@@ -1,0 +1,675 @@
+//! Collection runner panel: configure, run (streaming), filter, export.
+//!
+//! Construct with [`RunnerView::new`] and the loaded collection; the lead
+//! opens it from a palette command.
+
+// Not wired into AppView yet (the lead does that); drop this when it is.
+#![allow(dead_code)]
+
+pub mod model;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    Context, FontWeight, IntoElement, SharedString, UniformListScrollHandle, Window, div, px,
+    uniform_list,
+};
+use rigel_engine::runner::{RequestResult, RunSummary, Runner};
+use rigel_model::Collection;
+
+use crate::exec::runtime;
+use crate::theme::{Palette, font, pal, radius, s};
+use crate::ui::{empty_state, icon_btn, label};
+use crate::widgets::file_pick;
+use model::{RunConfig, RunPhase, RunState};
+
+/// Messages from the run task to the view.
+enum Msg {
+    Started(usize),
+    Result(Box<RequestResult>),
+    Done(Box<RunSummary>),
+    Error(String),
+}
+
+/// The runner view entity.
+pub struct RunnerView {
+    collection: Arc<Collection>,
+    base_dir: PathBuf,
+    allow_outside_files: bool,
+    config: RunConfig,
+    folders: Vec<model::FolderChoice>,
+    data_file: Option<PathBuf>,
+    state: RunState,
+    shown: Vec<usize>,
+    cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Bumped per run so a stale task cannot write into a newer run.
+    run_id: u64,
+    note: Option<SharedString>,
+    scroll: UniformListScrollHandle,
+}
+
+impl RunnerView {
+    /// Create a runner for `collection` rooted at `base_dir`.
+    pub fn new(
+        collection: Arc<Collection>,
+        base_dir: PathBuf,
+        allow_outside_files: bool,
+        default_env: Option<String>,
+    ) -> Self {
+        let folders = model::folder_choices(&collection);
+        Self {
+            collection,
+            base_dir,
+            allow_outside_files,
+            config: RunConfig {
+                environment: default_env,
+                ..RunConfig::default()
+            },
+            folders,
+            data_file: None,
+            state: RunState::default(),
+            shown: Vec::new(),
+            cancel: None,
+            run_id: 0,
+            note: None,
+            scroll: UniformListScrollHandle::new(),
+        }
+    }
+
+    /// Pre-select a folder or request path to run.
+    pub fn select_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        self.config.only = path;
+        cx.notify();
+    }
+
+    fn refresh(&mut self) {
+        self.shown = self
+            .state
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !self.state.only_failed || r.failed())
+            .map(|(i, _)| i)
+            .collect();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if self.state.is_running() {
+            return;
+        }
+        self.run_id += 1;
+        let id = self.run_id;
+        let per_iter = model::planned_requests(&self.collection, self.config.only.as_deref());
+        self.state.start(0);
+        self.shown.clear();
+        self.note = None;
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
+        let (ctx, mut crx) = tokio::sync::oneshot::channel::<()>();
+        self.cancel = Some(ctx);
+
+        let collection = self.collection.clone();
+        let config = self.config.clone();
+        let data_file = self.data_file.clone();
+        let base_dir = self.base_dir.clone();
+        let allow = self.allow_outside_files;
+        let iterations = config.iterations;
+        // The engine future is not `Send`: drive it on a blocking thread.
+        runtime().spawn_blocking(move || {
+            let data = match &data_file {
+                None => Vec::new(),
+                Some(path) => {
+                    let name = path.to_string_lossy().into_owned();
+                    match std::fs::read_to_string(path)
+                        .map_err(|e| format!("Cannot read {name}: {e}"))
+                        .and_then(|t| model::parse_data(&name, &t))
+                    {
+                        Ok(d) => d,
+                        Err(e) => {
+                            let _ = tx.send(Msg::Error(e));
+                            return;
+                        }
+                    }
+                }
+            };
+            let _ = tx.send(Msg::Started(model::expected_results(
+                per_iter,
+                iterations,
+                data.len(),
+            )));
+            let opts = config.to_options(&collection, data, &base_dir, allow);
+            let runner = Runner::default();
+            let tx2 = tx.clone();
+            tokio::runtime::Handle::current().block_on(async move {
+                tokio::select! {
+                    summary = runner.run(&collection, &opts, |r| {
+                        let _ = tx2.send(Msg::Result(Box::new(r.clone())));
+                    }) => {
+                        let _ = tx.send(Msg::Done(Box::new(summary)));
+                    }
+                    _ = &mut crx => {}
+                }
+            });
+        });
+
+        cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.recv().await {
+                let alive = this
+                    .update(cx, |this, cx| {
+                        if this.run_id != id {
+                            return false;
+                        }
+                        match msg {
+                            Msg::Started(n) => this.state.expected = n,
+                            Msg::Result(r) => {
+                                this.state.push(*r);
+                                this.refresh();
+                                if let Some(last) = this.shown.len().checked_sub(1) {
+                                    this.scroll
+                                        .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
+                                }
+                            }
+                            Msg::Done(s) => {
+                                this.state.finish(&s);
+                                this.cancel = None;
+                            }
+                            Msg::Error(e) => {
+                                this.state.fail(e);
+                                this.cancel = None;
+                            }
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(tx) = self.cancel.take() {
+            let _ = tx.send(());
+        }
+        self.state.cancel();
+        cx.notify();
+    }
+
+    fn pick_data(&mut self, cx: &mut Context<Self>) {
+        let pick = file_pick::pick_files(cx, false, "Choose a CSV or JSON data file");
+        cx.spawn(async move |this, cx| {
+            let Some(paths) = pick.await else { return };
+            this.update(cx, |this, cx| {
+                this.data_file = paths.into_iter().next();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn export(&mut self, junit: bool, cx: &mut Context<Self>) {
+        if self.state.results.is_empty() {
+            return;
+        }
+        let name = self.collection.meta.name.clone();
+        let env = self.config.environment.clone();
+        let results = self.state.results.clone();
+        let stats = self
+            .state
+            .stats
+            .clone()
+            .unwrap_or_else(|| model::stats_of(&results));
+        let dur = self.state.duration_ms;
+        let dir = directories::UserDirs::new()
+            .and_then(|d| d.download_dir().map(|p| p.to_owned()))
+            .unwrap_or_else(std::env::temp_dir);
+        let suggested = if junit {
+            "rigel-run.xml"
+        } else {
+            "rigel-run.json"
+        };
+        let rx = cx.prompt_for_new_path(&dir, Some(suggested));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let res = runtime()
+                .spawn_blocking(move || {
+                    let text = if junit {
+                        model::junit_xml(&name, &results, dur)
+                    } else {
+                        model::json_report(&name, env.as_deref(), &results, &stats, dur)
+                    };
+                    std::fs::write(&path, text).map(|_| path)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.note = Some(
+                    match res {
+                        Ok(Ok(p)) => format!("Saved to {}", p.display()),
+                        Ok(Err(e)) => format!("Export failed: {e}"),
+                        Err(e) => format!("Export failed: {e}"),
+                    }
+                    .into(),
+                );
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn chip(
+        id: &'static str,
+        text: impl Into<SharedString>,
+        on: bool,
+        p: Palette,
+    ) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id(id)
+            .px(s(8.))
+            .py(s(3.))
+            .rounded(s(radius::S))
+            .cursor_pointer()
+            .text_size(s(font::S))
+            .border_1()
+            .border_color(p.c(if on { p.accent } else { p.border }))
+            .text_color(p.c(if on { p.accent } else { p.muted }))
+            .hover(move |st| st.bg(p.c(p.raised)))
+            .child(text.into())
+    }
+
+    fn field(name: &str, p: Palette) -> gpui::Div {
+        div().w(s(78.)).flex_none().child(label(name, p))
+    }
+
+    fn config_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let running = self.state.is_running();
+        let folder_label = self
+            .folders
+            .iter()
+            .find(|f| f.path == self.config.only)
+            .map(|f| f.label.trim().to_owned())
+            .unwrap_or_else(|| self.config.only.clone().unwrap_or_default());
+        let env_label = self
+            .config
+            .environment
+            .clone()
+            .unwrap_or_else(|| "No environment".to_owned());
+        let data_label = self
+            .data_file
+            .as_ref()
+            .and_then(|f| f.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "None".to_owned());
+
+        let row = |name: &str| {
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .child(Self::field(name, p))
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .p(s(12.))
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .child(row("Folder").child(
+                Self::chip("run-folder", format!("{folder_label}  ▸"), true, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        let i = this
+                            .folders
+                            .iter()
+                            .position(|f| f.path == this.config.only)
+                            .map(|i| i + 1)
+                            .unwrap_or(0);
+                        this.config.only = this.folders[i % this.folders.len()].path.clone();
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .child(row("Environment").child(
+                Self::chip("run-env", format!("{env_label}  ▸"), true, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        let envs = &this.collection.environments;
+                        let next = match &this.config.environment {
+                            None => envs.first().map(|e| e.name.clone()),
+                            Some(cur) => envs
+                                .iter()
+                                .position(|e| &e.name == cur)
+                                .and_then(|i| envs.get(i + 1))
+                                .map(|e| e.name.clone()),
+                        };
+                        this.config.environment = next;
+                        cx.notify();
+                    },
+                )),
+            ))
+            .child(
+                row("Iterations")
+                    .child(
+                        icon_btn("run-iter-dec", "-", "Fewer iterations", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.config.step_iterations(-1);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .min_w(s(36.))
+                            .text_size(s(font::M))
+                            .text_color(p.c(p.text))
+                            .child(if self.data_file.is_some() {
+                                "from data".to_owned()
+                            } else {
+                                self.config.iterations.to_string()
+                            }),
+                    )
+                    .child(
+                        icon_btn("run-iter-inc", "+", "More iterations", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.config.step_iterations(1);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                row("Delay")
+                    .child(
+                        icon_btn("run-delay-dec", "-", "Less delay", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.config.step_delay(-100);
+                                cx.notify();
+                            },
+                        )),
+                    )
+                    .child(
+                        div()
+                            .min_w(s(60.))
+                            .text_size(s(font::M))
+                            .text_color(p.c(p.text))
+                            .child(format!("{} ms", self.config.delay_ms)),
+                    )
+                    .child(
+                        icon_btn("run-delay-inc", "+", "More delay", p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.config.step_delay(100);
+                                cx.notify();
+                            },
+                        )),
+                    ),
+            )
+            .child(
+                row("Data file")
+                    .child(
+                        Self::chip("run-data", data_label, self.data_file.is_some(), p)
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_data(cx))),
+                    )
+                    .children(self.data_file.is_some().then(|| {
+                        icon_btn("run-data-clear", "x", "Remove data file", p).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.data_file = None;
+                                cx.notify();
+                            }),
+                        )
+                    })),
+            )
+            .child(row("Options").child(
+                Self::chip("run-bail", "Stop on first failure", self.config.bail, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.config.bail = !this.config.bail;
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .gap(s(8.))
+                    .child(if running {
+                        Self::chip("run-stop", "Stop", true, p)
+                            .text_color(p.c(p.err))
+                            .border_color(p.c(p.err))
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    } else {
+                        Self::chip("run-start", "Run", true, p)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    })
+                    .child(
+                        Self::chip("run-failed-only", "Failed only", self.state.only_failed, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.only_failed = !this.state.only_failed;
+                                this.refresh();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Self::chip("run-junit", "Export JUnit", false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.export(true, cx))),
+                    )
+                    .child(
+                        Self::chip("run-json", "Export JSON", false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
+                    ),
+            )
+    }
+
+    fn progress_bar(&self, p: Palette) -> gpui::Div {
+        let c = self.state.counts();
+        let (done, total) = self.state.progress();
+        let color = if c.failed > 0 { p.err } else { p.ok };
+        let status: String = match &self.state.phase {
+            RunPhase::Idle => "Ready".into(),
+            RunPhase::Running => format!("Running {done} / {total}"),
+            RunPhase::Finished => format!("Finished in {} ms", self.state.duration_ms),
+            RunPhase::Cancelled => "Stopped".into(),
+            RunPhase::Failed(e) => e.clone(),
+        };
+        let phase_color = if matches!(self.state.phase, RunPhase::Failed(_)) {
+            p.err
+        } else {
+            p.muted
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(6.))
+            .px(s(12.))
+            .py(s(8.))
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .child(
+                div()
+                    .h(s(6.))
+                    .w_full()
+                    .rounded(s(3.))
+                    .bg(p.c(p.raised))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded(s(3.))
+                            .bg(p.c(color))
+                            .w(gpui::relative(self.state.fraction())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(s(14.))
+                    .text_size(s(font::S))
+                    .child(div().text_color(p.c(phase_color)).child(status))
+                    .child(
+                        div()
+                            .text_color(p.c(p.ok))
+                            .child(format!("{} passed", c.tests_passed)),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.c(p.err))
+                            .child(format!("{} failed", c.tests_failed)),
+                    )
+                    .child(
+                        div()
+                            .text_color(p.c(p.muted))
+                            .child(format!("{} requests, {} failing", c.requests, c.failed)),
+                    )
+                    .children(
+                        self.note
+                            .clone()
+                            .map(|n| div().text_color(p.c(p.faint)).child(n)),
+                    ),
+            )
+    }
+}
+
+fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::Div> {
+    let failed = r.failed();
+    let passed = r
+        .tests
+        .iter()
+        .filter(|t| t.status == rigel_script::TestStatus::Passed)
+        .count();
+    let mut crumbs = r.folders.join(" / ");
+    if !crumbs.is_empty() {
+        crumbs.push_str(" / ");
+    }
+    let detail = r
+        .error
+        .clone()
+        .or_else(|| {
+            r.tests
+                .iter()
+                .find(|t| t.status == rigel_script::TestStatus::Failed)
+                .map(|t| format!("{}: {}", t.name, t.error.clone().unwrap_or_default()))
+        })
+        .unwrap_or_default();
+    div()
+        .id(("run-row", ix))
+        .flex()
+        .items_center()
+        .gap(s(8.))
+        .h(s(28.))
+        .px(s(12.))
+        .text_size(s(font::S))
+        .child(
+            div()
+                .w(s(8.))
+                .h(s(8.))
+                .flex_none()
+                .rounded(s(4.))
+                .bg(p.c(if r.skipped {
+                    p.faint
+                } else if failed {
+                    p.err
+                } else {
+                    p.ok
+                })),
+        )
+        .child(
+            div()
+                .w(s(52.))
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.c(p.method(&r.method)))
+                .child(r.method.clone()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(p.c(p.text))
+                .child(format!(
+                    "{crumbs}{}{}",
+                    r.name,
+                    if r.iteration > 0 {
+                        format!("  #{}", r.iteration + 1)
+                    } else {
+                        String::new()
+                    }
+                )),
+        )
+        .child(
+            div()
+                .max_w(px(240.))
+                .overflow_hidden()
+                .text_color(p.c(p.err))
+                .child(detail),
+        )
+        .child(
+            div()
+                .w(s(48.))
+                .flex_none()
+                .text_color(p.c(r.status.map(|c| p.status(c)).unwrap_or(p.faint)))
+                .child(
+                    r.status
+                        .map(|c| c.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                ),
+        )
+        .child(
+            div()
+                .w(s(52.))
+                .flex_none()
+                .text_color(p.c(p.muted))
+                .child(format!("{} ms", r.time_ms)),
+        )
+        .child(
+            div()
+                .w(s(56.))
+                .flex_none()
+                .text_color(p.c(p.muted))
+                .child(format!("{passed}/{}", r.tests.len())),
+        )
+}
+
+impl Render for RunnerView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let body = if self.shown.is_empty() {
+            let (t, sub) = match self.state.phase {
+                RunPhase::Idle => ("Ready to run", "Pick a folder and press Run."),
+                RunPhase::Running => ("Running...", "Results appear as requests finish."),
+                _ if self.state.results.is_empty() => ("No results", "Nothing ran."),
+                _ => ("No failures", "Every request passed."),
+            };
+            empty_state(t, sub, p).into_any_element()
+        } else {
+            uniform_list(
+                "runner-rows",
+                self.shown.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, _w, _cx| {
+                    range
+                        .filter_map(|ix| {
+                            let r = this.state.results.get(*this.shown.get(ix)?)?;
+                            Some(result_row(r, ix, p))
+                        })
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(self.scroll.clone())
+            .flex_1()
+            .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(p.c(p.bg))
+            .child(self.config_panel(p, cx))
+            .child(self.progress_bar(p))
+            .child(body)
+    }
+}
