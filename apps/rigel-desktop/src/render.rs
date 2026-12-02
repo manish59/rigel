@@ -500,6 +500,23 @@ impl AppView {
         if STEP.fetch_add(1, Ordering::Relaxed) != 0 {
             return;
         }
+        // Screenshot runs: `RIGEL_DEMO_AUTH=<scheme label>` sets the auth scheme and
+        // `RIGEL_DEMO_PANEL=<n>` opens that request panel (1 = Authorization).
+        if let Ok(kind) = std::env::var("RIGEL_DEMO_AUTH")
+            && let Some(k) = crate::panels::request::auth::form::KINDS
+                .iter()
+                .find(|k| k.label().eq_ignore_ascii_case(&kind))
+            && let Some(live) = self.active_live()
+        {
+            let blank = k.blank();
+            live.draft.update(cx, |d, _| d.request.auth = blank);
+        }
+        if let Some(ix) = std::env::var("RIGEL_DEMO_PANEL")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            self.set_panel(ix, window, cx);
+        }
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
         }

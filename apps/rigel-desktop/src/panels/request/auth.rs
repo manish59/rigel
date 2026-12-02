@@ -22,7 +22,7 @@ use crate::model::{Draft, DraftEvent, Segment, var_segments};
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::icon_btn;
 
-mod form;
+pub(crate) mod form;
 mod inherit;
 
 use form::{FieldKind, FieldSpec, KINDS, Kind};
