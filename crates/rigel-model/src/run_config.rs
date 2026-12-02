@@ -227,7 +227,10 @@ mod tests {
     #[test]
     fn matrix_expands_in_key_order() {
         let mut c = RunConfig::named("m");
-        assert_eq!(c.matrix_combinations(), vec![Vec::<(String, String)>::new()]);
+        assert_eq!(
+            c.matrix_combinations(),
+            vec![Vec::<(String, String)>::new()]
+        );
         c.matrix.insert("a".into(), vec!["1".into(), "2".into()]);
         c.matrix.insert("b".into(), vec!["x".into(), "y".into()]);
         let combos = c.matrix_combinations();

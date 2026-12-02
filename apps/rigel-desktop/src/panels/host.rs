@@ -261,7 +261,10 @@ impl AppView {
             root: ws.root.clone(),
             allow_outside: self.settings.allow_outside_files,
             trust: ws.trust.level(),
-            env_name: ws.active_env.and_then(|i| ws.envs.get(i)).map(|e| e.name.clone()),
+            env_name: ws
+                .active_env
+                .and_then(|i| ws.envs.get(i))
+                .map(|e| e.name.clone()),
         };
         self.tools.runs.update(cx, |v, cx| v.set_context(ctx, cx));
         self.tools.open = Some(Tool::Runs);

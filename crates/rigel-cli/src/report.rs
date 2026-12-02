@@ -1,7 +1,5 @@
 //! Terminal and JUnit reporters.
 
-use std::time::Duration;
-
 use rigel_engine::{RequestResult, RunSummary};
 use rigel_script::TestStatus;
 
@@ -239,4 +237,4 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-pub use rigel_engine::report_junit::{junit, step_lines};
+pub use rigel_engine::report_junit::junit;

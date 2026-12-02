@@ -273,7 +273,11 @@ mod tests {
 
     #[test]
     fn sparkline_is_oldest_first_and_scaled() {
-        let metas = vec![meta("c", true, 100), meta("b", false, 400), meta("a", true, 200)];
+        let metas = vec![
+            meta("c", true, 100),
+            meta("b", false, 400),
+            meta("a", true, 200),
+        ];
         let bars = sparkline(&metas, 10);
         assert_eq!(bars.len(), 3);
         assert_eq!(bars[0].height, 0.5);

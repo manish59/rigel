@@ -211,7 +211,10 @@ pub fn mask(s: &str, secrets: &[String]) -> String {
 }
 
 fn mask_in_place(s: &mut String, secrets: &[String]) {
-    if secrets.iter().any(|v| !v.is_empty() && s.contains(v.as_str())) {
+    if secrets
+        .iter()
+        .any(|v| !v.is_empty() && s.contains(v.as_str()))
+    {
         *s = mask(s, secrets);
     }
 }
@@ -458,11 +461,7 @@ impl RunWriter {
 }
 
 /// Write a record for an already finished summary (used by the CLI and tests).
-pub fn save_run(
-    root: &Path,
-    summary: &RunSummary,
-    info: &RunInfo,
-) -> std::io::Result<RunMeta> {
+pub fn save_run(root: &Path, summary: &RunSummary, info: &RunInfo) -> std::io::Result<RunMeta> {
     let w = RunWriter::begin(
         root,
         info.config.as_ref().map(|c| c.name.as_str()),
@@ -576,8 +575,7 @@ pub fn prune(root: &Path, r: Retention, now: u64) -> std::io::Result<Vec<String>
     for (i, id) in ids.iter().enumerate() {
         let too_many = r.keep_last.is_some_and(|n| i >= n);
         let too_old = r.max_age_days.is_some_and(|days| {
-            read_meta(root, id)
-                .is_ok_and(|m| now.saturating_sub(m.started_ms) > days * 86_400_000)
+            read_meta(root, id).is_ok_and(|m| now.saturating_sub(m.started_ms) > days * 86_400_000)
         });
         if (too_many || too_old) && delete_run(root, id).is_ok() {
             removed.push(id.clone());
@@ -642,7 +640,10 @@ fn outcomes(s: &RunSummary) -> HashMap<(String, String), (bool, Option<String>)>
     let mut m = HashMap::new();
     for r in s.results.iter().filter(|r| !r.skipped) {
         if let Some(e) = &r.error {
-            m.insert((r.path.clone(), "(request)".to_owned()), (false, Some(e.clone())));
+            m.insert(
+                (r.path.clone(), "(request)".to_owned()),
+                (false, Some(e.clone())),
+            );
         }
         for t in &r.tests {
             let failed = t.status == rigel_script::TestStatus::Failed;
@@ -664,7 +665,9 @@ fn mean_times(s: &RunSummary) -> BTreeMap<String, u64> {
         e.0 += r.time_ms;
         e.1 += 1;
     }
-    acc.into_iter().map(|(k, (t, n))| (k, t / n.max(1))).collect()
+    acc.into_iter()
+        .map(|(k, (t, n))| (k, t / n.max(1)))
+        .collect()
 }
 
 /// Compare an older run `a` with a newer run `b`.
@@ -960,7 +963,13 @@ mod tests {
         assert!(!meta.success);
         assert_eq!(meta.requests_failed, 1);
         let rd = dir.path().join(".rigel/runs").join(&meta.id);
-        for f in ["summary.json", "report.html", "junit.xml", "snapshot.json", "meta.json"] {
+        for f in [
+            "summary.json",
+            "report.html",
+            "junit.xml",
+            "snapshot.json",
+            "meta.json",
+        ] {
             let text = std::fs::read_to_string(rd.join(f)).unwrap();
             assert!(!text.contains("SECRET123"), "{f} leaked a secret");
         }
@@ -976,7 +985,11 @@ mod tests {
             "*\n"
         );
         assert_eq!(
-            load_snapshot(dir.path(), &meta.id).unwrap().config.unwrap().name,
+            load_snapshot(dir.path(), &meta.id)
+                .unwrap()
+                .config
+                .unwrap()
+                .name,
             "Smoke"
         );
     }

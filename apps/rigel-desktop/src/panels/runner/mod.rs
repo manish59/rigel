@@ -240,10 +240,16 @@ impl RunnerView {
             Some(e) => format!("{scope} - {e}"),
             None => scope,
         };
-        let mut cfg = rigel_model::RunConfig::named(crate::panels::runs::model::unique_name(&existing, &base));
+        let mut cfg = rigel_model::RunConfig::named(crate::panels::runs::model::unique_name(
+            &existing, &base,
+        ));
         cfg.selection = self.config.only.iter().cloned().collect();
         cfg.environment = self.config.environment.clone();
-        cfg.iterations = if self.data_file.is_some() { 0 } else { self.config.iterations };
+        cfg.iterations = if self.data_file.is_some() {
+            0
+        } else {
+            self.config.iterations
+        };
         cfg.delay_ms = self.config.delay_ms;
         cfg.bail = self.config.bail;
         cfg.data_file = self.data_file.as_ref().map(|f| {

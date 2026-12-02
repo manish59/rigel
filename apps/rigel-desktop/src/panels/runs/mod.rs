@@ -448,11 +448,7 @@ impl RunsView {
                 &run_store::load_summary(&root, &a)?,
                 &run_store::load_summary(&root, &b)?,
             );
-            Ok::<_, std::io::Error>(CompareView {
-                a: ma,
-                b: mb,
-                cmp,
-            })
+            Ok::<_, std::io::Error>(CompareView { a: ma, b: mb, cmp })
         });
         cx.spawn(async move |this, cx| {
             let res = job.await;
@@ -669,10 +665,7 @@ impl RunsView {
             .as_ref()
             .filter(|_| self.pane == Pane::Detail)
             .and_then(|d| d.snapshot.config_file.clone())
-            .or_else(|| {
-                self.selected_config()
-                    .map(|(p, _)| self.rel_of(p))
-            });
+            .or_else(|| self.selected_config().map(|(p, _)| self.rel_of(p)));
         match rel {
             Some(rel) => {
                 cx.write_to_clipboard(ClipboardItem::new_string(model::cli_command(&rel)));
@@ -756,7 +749,11 @@ impl RunsView {
     /// Open the editor for a new configuration.
     pub fn new_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut cfg = RunConfig::named(model::unique_name(
-            &self.configs.iter().map(|(_, c)| c.clone()).collect::<Vec<_>>(),
+            &self
+                .configs
+                .iter()
+                .map(|(_, c)| c.clone())
+                .collect::<Vec<_>>(),
             "New run",
         ));
         cfg.environment = self.ctx.as_ref().and_then(|c| c.env_name.clone());
@@ -777,7 +774,11 @@ impl RunsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mk = |window: &mut Window, cx: &mut Context<Self>, text: String, ph: &'static str, multi: bool| {
+        let mk = |window: &mut Window,
+                  cx: &mut Context<Self>,
+                  text: String,
+                  ph: &'static str,
+                  multi: bool| {
             cx.new(|cx| {
                 let mut st = InputState::new(window, cx).placeholder(ph);
                 if multi {
@@ -788,7 +789,13 @@ impl RunsView {
             })
         };
         let name = mk(window, cx, cfg.name.clone(), "Name", false);
-        let desc = mk(window, cx, cfg.description.clone(), "What this run is for", false);
+        let desc = mk(
+            window,
+            cx,
+            cfg.description.clone(),
+            "What this run is for",
+            false,
+        );
         let data = mk(
             window,
             cx,
@@ -796,7 +803,13 @@ impl RunsView {
             "data/users.csv (relative to the collection)",
             false,
         );
-        let vars = mk(window, cx, model::format_kv(&cfg.variables), "KEY=VALUE, one per line", true);
+        let vars = mk(
+            window,
+            cx,
+            model::format_kv(&cfg.variables),
+            "KEY=VALUE, one per line",
+            true,
+        );
         let matrix = mk(
             window,
             cx,
@@ -907,8 +920,7 @@ impl RunsView {
         copy.name = model::unique_name(&all, &format!("{} copy", cfg.name));
         match rigel_model::run_config::save_run_config(&root, &copy) {
             Ok(path) => {
-                self.configs
-                    .push((path, copy));
+                self.configs.push((path, copy));
                 self.configs.sort_by(|a, b| a.0.cmp(&b.0));
                 self.note("Duplicated.", cx);
             }
@@ -986,7 +998,12 @@ pub fn pick_items(root: &Folder) -> Vec<PickItem> {
                 }
                 Item::Request(r) => out.push(PickItem {
                     path: r.path.clone(),
-                    label: format!("{}{}  {}", "    ".repeat(depth), r.request.method, r.request.name),
+                    label: format!(
+                        "{}{}  {}",
+                        "    ".repeat(depth),
+                        r.request.method,
+                        r.request.name
+                    ),
                     folder: false,
                 }),
             }

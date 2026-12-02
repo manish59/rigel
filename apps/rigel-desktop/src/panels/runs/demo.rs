@@ -125,6 +125,10 @@ impl RunsView {
                     t.select(Sel::Config(i), cx);
                 }
                 match scene.as_str() {
+                    "list" => {
+                        t.detail = None;
+                        t.pane = super::Pane::Empty;
+                    }
                     "detail" => {
                         if let Some(id) = t.all_runs.first().map(|m| m.id.clone()) {
                             t.open_run(&id, cx);

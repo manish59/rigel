@@ -69,7 +69,12 @@ pub fn btn(
         .child(text.into())
 }
 
-fn chip(id: impl Into<ElementId>, text: impl Into<SharedString>, on: bool, p: Palette) -> Stateful<Div> {
+fn chip(
+    id: impl Into<ElementId>,
+    text: impl Into<SharedString>,
+    on: bool,
+    p: Palette,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -145,7 +150,11 @@ fn field_label(text: &str, p: Palette) -> Div {
     div().w(s(120.)).flex_none().child(label(text, p))
 }
 
-fn input_box(p: Palette, input: &gpui::Entity<gpui_component::input::InputState>, h: Option<f32>) -> Div {
+fn input_box(
+    p: Palette,
+    input: &gpui::Entity<gpui_component::input::InputState>,
+    h: Option<f32>,
+) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -193,11 +202,19 @@ impl RunsView {
                         .child(self.all_runs.len().to_string()),
                 ),
         );
-        list = list.child(div().px(s(10.)).pt(s(8.)).pb(s(2.)).child(label("Saved configurations", p)));
+        list = list.child(
+            div()
+                .px(s(10.))
+                .pt(s(8.))
+                .pb(s(2.))
+                .child(label("Saved configurations", p)),
+        );
         for (i, (_, c)) in self.configs.iter().enumerate() {
             let on = self.sel == Sel::Config(i);
             let latest = self.latest_of(&c.name);
-            let status = latest.map(|m| if m.success { p.ok } else { p.err }).unwrap_or(p.faint);
+            let status = latest
+                .map(|m| if m.success { p.ok } else { p.err })
+                .unwrap_or(p.faint);
             let scope = if c.selection.is_empty() {
                 "Whole collection".to_owned()
             } else {
@@ -291,7 +308,12 @@ impl RunsView {
                             .on_click(cx.listener(|this, _, w, cx| this.new_config(w, cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(vscroll("runs-left", window, cx, list)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(vscroll("runs-left", window, cx, list)),
+            )
             .children(self.selected_config().map(|_| {
                 let ix = match self.sel {
                     Sel::Config(i) => i,
@@ -317,7 +339,9 @@ impl RunsView {
                             .child(
                                 btn("runs-run-with", "Run with...", Kind::Normal, p)
                                     .when(busy, |d| d.opacity(0.5))
-                                    .on_click(cx.listener(|this, _, w, cx| this.open_run_with(w, cx))),
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.open_run_with(w, cx)),
+                                    ),
                             ),
                     )
                     .child(
@@ -325,12 +349,14 @@ impl RunsView {
                             .flex()
                             .gap(s(6.))
                             .child(
-                                btn("runs-edit", "Edit", Kind::Normal, p)
-                                    .on_click(cx.listener(|this, _, w, cx| this.edit_config(w, cx))),
+                                btn("runs-edit", "Edit", Kind::Normal, p).on_click(
+                                    cx.listener(|this, _, w, cx| this.edit_config(w, cx)),
+                                ),
                             )
                             .child(
-                                btn("runs-dup", "Duplicate", Kind::Normal, p)
-                                    .on_click(cx.listener(|this, _, _, cx| this.duplicate_config(cx))),
+                                btn("runs-dup", "Duplicate", Kind::Normal, p).on_click(
+                                    cx.listener(|this, _, _, cx| this.duplicate_config(cx)),
+                                ),
                             )
                             .child(
                                 btn(
@@ -339,7 +365,9 @@ impl RunsView {
                                     Kind::Danger,
                                     p,
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| this.delete_config(ix, cx))),
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.delete_config(ix, cx)),
+                                ),
                             ),
                     )
             }))
@@ -348,7 +376,13 @@ impl RunsView {
 
     // ---- middle: history ------------------------------------------------------
 
-    fn history_row(&self, m: &RunMeta, ix: usize, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn history_row(
+        &self,
+        m: &RunMeta,
+        ix: usize,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let open = self.detail.as_ref().is_some_and(|d| d.meta.id == m.id)
             && matches!(self.pane, Pane::Detail);
         let picked = self.compare_pick.as_deref() == Some(m.id.as_str());
@@ -368,10 +402,14 @@ impl RunsView {
         };
         let sub = match self.sel {
             Sel::All => model::fmt_when(m.started_ms, run_store::now_ms(), self.tz_offset_min),
-            _ => m.environment.clone().unwrap_or_else(|| "No environment".into()),
+            _ => m
+                .environment
+                .clone()
+                .unwrap_or_else(|| "No environment".into()),
         };
         div()
             .id(("runs-hist", ix))
+            .w_full()
             .flex()
             .items_center()
             .gap(s(10.))
@@ -415,11 +453,21 @@ impl RunsView {
                     .items_end()
                     .gap(s(2.))
                     .text_size(s(font::S))
-                    .child(div().flex().gap(s(6.))
-                        .child(div().text_color(p.c(p.ok)).child(format!("{} passed", m.tests_passed)))
-                        .children((m.tests_failed > 0).then(|| {
-                            div().text_color(p.c(p.err)).child(format!("{} failed", m.tests_failed))
-                        })))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(s(6.))
+                            .child(
+                                div()
+                                    .text_color(p.c(p.ok))
+                                    .child(format!("{} passed", m.tests_passed)),
+                            )
+                            .children((m.tests_failed > 0).then(|| {
+                                div()
+                                    .text_color(p.c(p.err))
+                                    .child(format!("{} failed", m.tests_failed))
+                            })),
+                    )
                     .child(
                         div()
                             .text_color(p.c(p.faint))
@@ -472,6 +520,7 @@ impl RunsView {
                 }),
             )
             .track_scroll(self.scroll_history.clone())
+            .w_full()
             .flex_1()
             .into_any_element()
         };
@@ -499,7 +548,13 @@ impl RunsView {
                     .children(rate.map(|r| {
                         pill(
                             format!("{:.0}% pass", r * 100.0),
-                            p.c(if r >= 0.999 { p.ok } else if r >= 0.8 { p.warn } else { p.err }),
+                            p.c(if r >= 0.999 {
+                                p.ok
+                            } else if r >= 0.8 {
+                                p.warn
+                            } else {
+                                p.err
+                            }),
                         )
                     })),
             )
@@ -535,14 +590,23 @@ impl RunsView {
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
                     .child("Keep last")
-                    .child(icon_btn("runs-keep-dec", "-", "Keep fewer runs", p).on_click(
-                        cx.listener(move |this, _, _, cx| this.set_retention(keep.saturating_sub(10), cx)),
-                    ))
+                    .child(
+                        icon_btn("runs-keep-dec", "-", "Keep fewer runs", p).on_click(cx.listener(
+                            move |this, _, _, cx| this.set_retention(keep.saturating_sub(10), cx),
+                        )),
+                    )
                     .child(div().text_color(p.c(p.text)).child(keep.to_string()))
-                    .child(icon_btn("runs-keep-inc", "+", "Keep more runs", p).on_click(
-                        cx.listener(move |this, _, _, cx| this.set_retention(keep + 10, cx)),
-                    ))
-                    .child(div().flex_1().text_color(p.c(p.faint)).child("runs per collection, local only")),
+                    .child(
+                        icon_btn("runs-keep-inc", "+", "Keep more runs", p).on_click(
+                            cx.listener(move |this, _, _, cx| this.set_retention(keep + 10, cx)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(p.c(p.faint))
+                            .child("runs per collection, local only"),
+                    ),
             )
             .into_any_element()
     }
@@ -624,19 +688,29 @@ impl RunsView {
                     .gap(s(10.))
                     .p(s(16.))
                     .child(
-                        div().h(s(6.)).w_full().rounded(s(3.)).bg(p.c(p.raised)).child(
-                            div()
-                                .h_full()
-                                .rounded(s(3.))
-                                .bg(p.c(if l.failed > 0 { p.err } else { p.ok }))
-                                .w(relative(frac)),
-                        ),
+                        div()
+                            .h(s(6.))
+                            .w_full()
+                            .rounded(s(3.))
+                            .bg(p.c(p.raised))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .rounded(s(3.))
+                                    .bg(p.c(if l.failed > 0 { p.err } else { p.ok }))
+                                    .w(relative(frac)),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .gap(s(10.))
-                            .child(stat_card("Done", format!("{} / {}", l.done, l.expected.max(l.done)), p.text, p))
+                            .child(stat_card(
+                                "Done",
+                                format!("{} / {}", l.done, l.expected.max(l.done)),
+                                p.text,
+                                p,
+                            ))
                             .child(stat_card(
                                 "Failing",
                                 l.failed.to_string(),
@@ -657,7 +731,12 @@ impl RunsView {
 
     // ---- detail ---------------------------------------------------------------
 
-    fn detail_pane(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn detail_pane(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(d) = &self.detail else {
             return div().into_any_element();
         };
@@ -701,8 +780,14 @@ impl RunsView {
                             .text_color(p.c(p.muted))
                             .child(format!(
                                 "{}  ·  {}  ·  seed {}  ·  {}",
-                                model::fmt_when(m.started_ms, run_store::now_ms(), self.tz_offset_min),
-                                m.environment.clone().unwrap_or_else(|| "no environment".into()),
+                                model::fmt_when(
+                                    m.started_ms,
+                                    run_store::now_ms(),
+                                    self.tz_offset_min
+                                ),
+                                m.environment
+                                    .clone()
+                                    .unwrap_or_else(|| "no environment".into()),
                                 m.seed,
                                 m.source
                             )),
@@ -745,15 +830,18 @@ impl RunsView {
             .border_b_1()
             .border_color(p.c(p.border))
             .child(label("Export", p))
-            .child(chip("exp-junit", "JUnit", false, p).on_click(
-                cx.listener(|this, _, _, cx| this.export("junit.xml", cx)),
-            ))
-            .child(chip("exp-json", "JSON", false, p).on_click(
-                cx.listener(|this, _, _, cx| this.export("summary.json", cx)),
-            ))
-            .child(chip("exp-html", "HTML", false, p).on_click(
-                cx.listener(|this, _, _, cx| this.export("report.html", cx)),
-            ))
+            .child(
+                chip("exp-junit", "JUnit", false, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.export("junit.xml", cx))),
+            )
+            .child(
+                chip("exp-json", "JSON", false, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.export("summary.json", cx))),
+            )
+            .child(
+                chip("exp-html", "HTML", false, p)
+                    .on_click(cx.listener(|this, _, _, cx| this.export("report.html", cx))),
+            )
             .child(div().flex_1())
             .children(self.note.clone().map(|n| {
                 div()
@@ -773,7 +861,12 @@ impl RunsView {
             .px(s(14.))
             .py(s(10.))
             .child(stat_card("Requests", m.requests.to_string(), p.text, p))
-            .child(stat_card("Assertions passed", m.tests_passed.to_string(), p.ok, p))
+            .child(stat_card(
+                "Assertions passed",
+                m.tests_passed.to_string(),
+                p.ok,
+                p,
+            ))
             .child(stat_card(
                 "Assertions failed",
                 m.tests_failed.to_string(),
@@ -783,38 +876,62 @@ impl RunsView {
             .child(stat_card(
                 "Failed requests",
                 m.requests_failed.to_string(),
-                if m.requests_failed > 0 { p.err } else { p.muted },
+                if m.requests_failed > 0 {
+                    p.err
+                } else {
+                    p.muted
+                },
                 p,
             ))
-            .child(stat_card("Flaky", m.flaky.to_string(), if m.flaky > 0 { p.warn } else { p.muted }, p))
-            .child(stat_card("Duration", model::fmt_duration(m.duration_ms), p.text, p))
-            .children(slowest.map(|r| {
-                stat_card("Slowest", format!("{} ms", r.time_ms), p.text, p)
-            }));
+            .child(stat_card(
+                "Flaky",
+                m.flaky.to_string(),
+                if m.flaky > 0 { p.warn } else { p.muted },
+                p,
+            ))
+            .child(stat_card(
+                "Duration",
+                model::fmt_duration(m.duration_ms),
+                p.text,
+                p,
+            ))
+            .children(
+                slowest.map(|r| stat_card("Slowest", format!("{} ms", r.time_ms), p.text, p)),
+            );
         let tabs = div()
             .flex()
             .items_center()
             .gap(s(6.))
             .px(s(14.))
             .pb(s(6.))
-            .child(chip("tab-results", "Results", tab == DetailTab::Results, p).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.detail_tab = DetailTab::Results;
-                    cx.notify();
-                }),
-            ))
-            .child(chip("tab-timeline", "Timeline", tab == DetailTab::Timeline, p).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.detail_tab = DetailTab::Timeline;
-                    cx.notify();
-                }),
-            ))
-            .child(chip("tab-snapshot", "Config and environment", tab == DetailTab::Snapshot, p).on_click(
-                cx.listener(|this, _, _, cx| {
+            .child(
+                chip("tab-results", "Results", tab == DetailTab::Results, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.detail_tab = DetailTab::Results;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                chip("tab-timeline", "Timeline", tab == DetailTab::Timeline, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.detail_tab = DetailTab::Timeline;
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                chip(
+                    "tab-snapshot",
+                    "Config and environment",
+                    tab == DetailTab::Snapshot,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
                     this.detail_tab = DetailTab::Snapshot;
                     cx.notify();
-                }),
-            ))
+                })),
+            )
             .child(div().flex_1())
             .children((tab == DetailTab::Results).then(|| {
                 chip("only-failed", "Failures only", self.only_failed, p).on_click(cx.listener(
@@ -843,10 +960,19 @@ impl RunsView {
             .into_any_element()
     }
 
-    fn results_tab(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn results_tab(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         if self.rows.is_empty() {
             return empty_state(
-                if self.only_failed { "No failures" } else { "No results" },
+                if self.only_failed {
+                    "No failures"
+                } else {
+                    "No results"
+                },
                 if self.only_failed {
                     "Every request in this run passed."
                 } else {
@@ -893,7 +1019,11 @@ impl RunsView {
             .text_size(s(font::S));
         let Some(d) = &self.detail else { return base };
         match row {
-            Row::Iteration { n, requests, failed } => base
+            Row::Iteration {
+                n,
+                requests,
+                failed,
+            } => base
                 .bg(p.c(p.panel))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(format!("Iteration {}", n + 1))
@@ -915,7 +1045,11 @@ impl RunsView {
                 };
                 let selected = d.selected == Some(index);
                 let failed = r.failed();
-                let passed = r.tests.iter().filter(|t| t.status == TestStatus::Passed).count();
+                let passed = r
+                    .tests
+                    .iter()
+                    .filter(|t| t.status == TestStatus::Passed)
+                    .count();
                 let mut crumbs = r.folders.join(" / ");
                 if !crumbs.is_empty() {
                     crumbs.push_str(" / ");
@@ -933,12 +1067,11 @@ impl RunsView {
                         this.rebuild_rows();
                         cx.notify();
                     }))
-                    .child(
-                        div()
-                            .w(s(10.))
-                            .text_color(p.c(p.faint))
-                            .child(if open { "v" } else { ">" }),
-                    )
+                    .child(div().w(s(10.)).text_color(p.c(p.faint)).child(if open {
+                        "v"
+                    } else {
+                        ">"
+                    }))
                     .child(dot(p.c(if r.skipped {
                         p.faint
                     } else if failed {
@@ -954,28 +1087,26 @@ impl RunsView {
                             .text_color(p.c(p.method(&r.method)))
                             .child(r.method.clone()),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(format!(
-                                "{crumbs}{}{}{}",
-                                r.name,
-                                if r.iteration > 0 {
-                                    format!("  #{}", r.iteration + 1)
-                                } else {
-                                    String::new()
-                                },
-                                if r.flaky { "  (flaky)" } else { "" }
-                            )),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "{crumbs}{}{}{}",
+                        r.name,
+                        if r.iteration > 0 {
+                            format!("  #{}", r.iteration + 1)
+                        } else {
+                            String::new()
+                        },
+                        if r.flaky { "  (flaky)" } else { "" }
+                    )))
                     .child(
                         div()
                             .w(s(44.))
                             .flex_none()
                             .text_color(p.c(r.status.map(|c| p.status(c)).unwrap_or(p.faint)))
-                            .child(r.status.map(|c| c.to_string()).unwrap_or_else(|| "-".into())),
+                            .child(
+                                r.status
+                                    .map(|c| c.to_string())
+                                    .unwrap_or_else(|| "-".into()),
+                            ),
                     )
                     .child(
                         div()
@@ -1011,7 +1142,13 @@ impl RunsView {
                             .text_color(p.c(color))
                             .child(word),
                     )
-                    .child(div().flex_none().max_w(relative(0.5)).truncate().child(t.name.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w(relative(0.5))
+                            .truncate()
+                            .child(t.name.clone()),
+                    )
                     .children(t.error.clone().map(|e| {
                         div()
                             .flex_1()
@@ -1079,7 +1216,12 @@ impl RunsView {
                     .rounded(s(radius::S))
                     .bg(p.c(p.err).opacity(0.1))
                     .text_size(s(font::S))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(p.c(p.err)).child(t.name.clone()))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.c(p.err))
+                            .child(t.name.clone()),
+                    )
                     .child(
                         div()
                             .font_family(font::MONO)
@@ -1109,9 +1251,17 @@ impl RunsView {
                         .gap(s(8.))
                         .text_size(s(font::S))
                         .child(dot(p.c(if st.ok { p.ok } else { p.err })))
-                        .child(div().text_color(p.c(p.muted)).child(format!("{} {}", st.kind, st.name)))
+                        .child(
+                            div()
+                                .text_color(p.c(p.muted))
+                                .child(format!("{} {}", st.kind, st.name)),
+                        )
                         .child(div().flex_1().truncate().child(st.target.clone()))
-                        .child(div().text_color(p.c(p.faint)).child(format!("{} ms", st.duration_ms)))
+                        .child(
+                            div()
+                                .text_color(p.c(p.faint))
+                                .child(format!("{} ms", st.duration_ms)),
+                        )
                         .child(div().text_color(p.c(p.muted)).child(st.outcome.clone())),
                 );
             }
@@ -1131,7 +1281,8 @@ impl RunsView {
             return div().into_any_element();
         };
         if d.timeline.is_empty() {
-            return empty_state("No timings", "This run recorded no requests.", p).into_any_element();
+            return empty_state("No timings", "This run recorded no requests.", p)
+                .into_any_element();
         }
         uniform_list(
             "runs-timeline",
@@ -1180,7 +1331,11 @@ impl RunsView {
                                         .flex_none()
                                         .pl(s(indent))
                                         .truncate()
-                                        .text_color(p.c(if si.is_some() { p.muted } else { p.text }))
+                                        .text_color(p.c(if si.is_some() {
+                                            p.muted
+                                        } else {
+                                            p.text
+                                        }))
                                         .child(name),
                                 )
                                 .child(
@@ -1220,7 +1375,12 @@ impl RunsView {
         .into_any_element()
     }
 
-    fn snapshot_tab(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn snapshot_tab(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(d) = &self.detail else {
             return div().into_any_element();
         };
@@ -1249,7 +1409,10 @@ impl RunsView {
         body = body.child(label(
             &format!(
                 "Environment {}",
-                d.snapshot.environment.clone().unwrap_or_else(|| "(none)".into())
+                d.snapshot
+                    .environment
+                    .clone()
+                    .unwrap_or_else(|| "(none)".into())
             ),
             p,
         ));
@@ -1285,7 +1448,12 @@ impl RunsView {
 
     // ---- compare --------------------------------------------------------------
 
-    fn compare_pane(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn compare_pane(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(c) = &self.compare else {
             return div().into_any_element();
         };
@@ -1297,56 +1465,67 @@ impl RunsView {
             )
         };
         let (da, db) = (c.cmp.duration_ms.0 as i64, c.cmp.duration_ms.1 as i64);
-        let section = |title: &str, color: u32, items: &[run_store::TestChange], p: Palette| -> Div {
-            let mut d = div().flex().flex_col().gap(s(2.)).px(s(14.)).pb(s(10.));
-            d = d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s(8.))
-                    .py(s(6.))
-                    .child(dot(p.c(color)))
-                    .child(
-                        div()
-                            .text_size(s(font::M))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{title} ({})", items.len())),
-                    ),
-            );
-            if items.is_empty() {
-                return d.child(
-                    div()
-                        .pl(s(16.))
-                        .text_size(s(font::S))
-                        .text_color(p.c(p.faint))
-                        .child("None"),
-                );
-            }
-            for t in items.iter().take(100) {
+        let section =
+            |title: &str, color: u32, items: &[run_store::TestChange], p: Palette| -> Div {
+                let mut d = div().flex().flex_col().gap(s(2.)).px(s(14.)).pb(s(10.));
                 d = d.child(
                     div()
                         .flex()
-                        .gap(s(10.))
-                        .pl(s(16.))
-                        .text_size(s(font::S))
-                        .child(div().flex_none().text_color(p.c(p.muted)).child(t.request.clone()))
-                        .child(div().flex_none().child(t.test.clone()))
-                        .children(t.message.clone().map(|m| {
-                            div().flex_1().min_w_0().truncate().text_color(p.c(p.err)).child(m)
-                        })),
+                        .items_center()
+                        .gap(s(8.))
+                        .py(s(6.))
+                        .child(dot(p.c(color)))
+                        .child(
+                            div()
+                                .text_size(s(font::M))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{title} ({})", items.len())),
+                        ),
                 );
-            }
-            if items.len() > 100 {
-                d = d.child(
-                    div()
-                        .pl(s(16.))
-                        .text_size(s(font::S))
-                        .text_color(p.c(p.faint))
-                        .child(format!("and {} more", items.len() - 100)),
-                );
-            }
-            d
-        };
+                if items.is_empty() {
+                    return d.child(
+                        div()
+                            .pl(s(16.))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("None"),
+                    );
+                }
+                for t in items.iter().take(100) {
+                    d = d.child(
+                        div()
+                            .flex()
+                            .gap(s(10.))
+                            .pl(s(16.))
+                            .text_size(s(font::S))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(p.c(p.muted))
+                                    .child(t.request.clone()),
+                            )
+                            .child(div().flex_none().child(t.test.clone()))
+                            .children(t.message.clone().map(|m| {
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.c(p.err))
+                                    .child(m)
+                            })),
+                    );
+                }
+                if items.len() > 100 {
+                    d = d.child(
+                        div()
+                            .pl(s(16.))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child(format!("and {} more", items.len() - 100)),
+                    );
+                }
+                d
+            };
         let mut body = div().flex().flex_col();
         body = body
             .child(
@@ -1358,18 +1537,36 @@ impl RunsView {
                     .child(stat_card(
                         "Newly failing",
                         c.cmp.newly_failing.len().to_string(),
-                        if c.cmp.newly_failing.is_empty() { p.muted } else { p.err },
+                        if c.cmp.newly_failing.is_empty() {
+                            p.muted
+                        } else {
+                            p.err
+                        },
                         p,
                     ))
                     .child(stat_card(
                         "Fixed",
                         c.cmp.fixed.len().to_string(),
-                        if c.cmp.fixed.is_empty() { p.muted } else { p.ok },
+                        if c.cmp.fixed.is_empty() {
+                            p.muted
+                        } else {
+                            p.ok
+                        },
                         p,
                     ))
-                    .child(stat_card("Still failing", c.cmp.still_failing.len().to_string(), p.warn, p))
+                    .child(stat_card(
+                        "Still failing",
+                        c.cmp.still_failing.len().to_string(),
+                        p.warn,
+                        p,
+                    ))
                     .child(stat_card("Added", c.cmp.added.len().to_string(), p.info, p))
-                    .child(stat_card("Removed", c.cmp.removed.len().to_string(), p.muted, p))
+                    .child(stat_card(
+                        "Removed",
+                        c.cmp.removed.len().to_string(),
+                        p.muted,
+                        p,
+                    ))
                     .child(stat_card(
                         "Duration",
                         model::fmt_delta(db - da),
@@ -1382,7 +1579,12 @@ impl RunsView {
             .child(section("Still failing", p.warn, &c.cmp.still_failing, p))
             .child(section("Added", p.info, &c.cmp.added, p))
             .child(section("Removed", p.muted, &c.cmp.removed, p));
-        body = body.child(div().px(s(14.)).py(s(6.)).child(label("Timing changes (mean per request)", p)));
+        body = body.child(
+            div()
+                .px(s(14.))
+                .py(s(6.))
+                .child(label("Timing changes (mean per request)", p)),
+        );
         for t in c.cmp.timings.iter().filter(|t| t.delta() != 0).take(12) {
             let d = t.delta();
             body = body.child(
@@ -1401,11 +1603,11 @@ impl RunsView {
                             .child(model::fmt_delta(d)),
                     )
                     .child(div().flex_1().min_w_0().truncate().child(t.request.clone()))
-                    .child(
-                        div()
-                            .text_color(p.c(p.muted))
-                            .child(format!("{} -> {}", model::fmt_duration(t.a_ms), model::fmt_duration(t.b_ms))),
-                    ),
+                    .child(div().text_color(p.c(p.muted)).child(format!(
+                        "{} -> {}",
+                        model::fmt_duration(t.a_ms),
+                        model::fmt_duration(t.b_ms)
+                    ))),
             );
         }
         let (a_id, b_id) = (c.a.id.clone(), c.b.id.clone());
@@ -1445,12 +1647,18 @@ impl RunsView {
                             .on_click(cx.listener(move |this, _, _, cx| this.open_run(&a_id, cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(vscroll("runs-compare", window, cx, body)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(vscroll("runs-compare", window, cx, body)),
+            )
             .into_any_element()
     }
 
     // ---- editor ---------------------------------------------------------------
 
+    #[allow(clippy::too_many_arguments)]
     fn stepper(
         &self,
         id: &'static str,
@@ -1468,21 +1676,25 @@ impl RunsView {
             .gap(s(8.))
             .child(field_label(title, p))
             .child(
-                icon_btn((id, 0usize), "-", "Decrease", p).on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = this.editor.as_mut() {
-                        f1(e, -1);
-                    }
-                    cx.notify();
-                })),
+                icon_btn((id, 0usize), "-", "Decrease", p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(e) = this.editor.as_mut() {
+                            f1(e, -1);
+                        }
+                        cx.notify();
+                    },
+                )),
             )
             .child(div().min_w(s(64.)).text_size(s(font::M)).child(value))
             .child(
-                icon_btn((id, 1usize), "+", "Increase", p).on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = this.editor.as_mut() {
-                        f2(e, 1);
-                    }
-                    cx.notify();
-                })),
+                icon_btn((id, 1usize), "+", "Increase", p).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if let Some(e) = this.editor.as_mut() {
+                            f2(e, 1);
+                        }
+                        cx.notify();
+                    },
+                )),
             )
             .child(
                 div()
@@ -1492,7 +1704,12 @@ impl RunsView {
             )
     }
 
-    fn editor_pane(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn editor_pane(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(ed) = &self.editor else {
             return div().into_any_element();
         };
@@ -1554,43 +1771,62 @@ impl RunsView {
                             .text_size(s(font::S))
                             .child(path.clone()),
                     )
-                    .child(icon_btn(("sel-up", i), "Up", "Move up", p).when(i == 0, |d| d.opacity(0.3)).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(e) = this.editor.as_mut().filter(|_| i > 0) {
-                                e.cfg.selection.swap(i, i - 1);
-                            }
-                            cx.notify();
-                        }),
-                    ))
+                    .child(
+                        icon_btn(("sel-up", i), "Up", "Move up", p)
+                            .when(i == 0, |d| d.opacity(0.3))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(e) = this.editor.as_mut().filter(|_| i > 0) {
+                                    e.cfg.selection.swap(i, i - 1);
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         icon_btn(("sel-dn", i), "Down", "Move down", p)
                             .when(i + 1 == n, |d| d.opacity(0.3))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(e) = this.editor.as_mut().filter(|e| i + 1 < e.cfg.selection.len()) {
+                                if let Some(e) = this
+                                    .editor
+                                    .as_mut()
+                                    .filter(|e| i + 1 < e.cfg.selection.len())
+                                {
                                     e.cfg.selection.swap(i, i + 1);
                                 }
                                 cx.notify();
                             })),
                     )
-                    .child(icon_btn(("sel-rm", i), "x", "Remove", p).on_click(cx.listener(
-                        move |this, _, _, cx| {
-                            if let Some(e) = this.editor.as_mut().filter(|e| i < e.cfg.selection.len()) {
-                                e.cfg.selection.remove(i);
-                            }
-                            cx.notify();
-                        },
-                    ))),
+                    .child(
+                        icon_btn(("sel-rm", i), "x", "Remove", p).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                if let Some(e) =
+                                    this.editor.as_mut().filter(|e| i < e.cfg.selection.len())
+                                {
+                                    e.cfg.selection.remove(i);
+                                }
+                                cx.notify();
+                            },
+                        )),
+                    ),
             );
         }
         sel = sel.child(
             div().flex().gap(s(6.)).child(
-                chip("sel-add", if ed.picker { "Close list" } else { "Add folder or request" }, ed.picker, p)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(e) = this.editor.as_mut() {
-                            e.picker = !e.picker;
-                        }
-                        cx.notify();
-                    })),
+                chip(
+                    "sel-add",
+                    if ed.picker {
+                        "Close list"
+                    } else {
+                        "Add folder or request"
+                    },
+                    ed.picker,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(e) = this.editor.as_mut() {
+                        e.picker = !e.picker;
+                    }
+                    cx.notify();
+                })),
             ),
         );
         if ed.picker {
@@ -1623,12 +1859,11 @@ impl RunsView {
                             }
                             cx.notify();
                         }))
-                        .child(
-                            div()
-                                .w(s(12.))
-                                .text_color(p.c(p.accent))
-                                .child(if on { "x" } else { "" }),
-                        )
+                        .child(div().w(s(12.)).text_color(p.c(p.accent)).child(if on {
+                            "x"
+                        } else {
+                            ""
+                        }))
                         .child(it.label.clone()),
                 );
             }
@@ -1652,25 +1887,31 @@ impl RunsView {
         );
         // Environment chips.
         let mut env_row = div().flex().flex_wrap().gap(s(6.)).flex_1();
-        env_row = env_row.child(chip("env-none", "None", cfg.environment.is_none(), p).on_click(
-            cx.listener(|this, _, _, cx| {
-                if let Some(e) = this.editor.as_mut() {
-                    e.cfg.environment = None;
-                }
-                cx.notify();
-            }),
-        ));
+        env_row = env_row.child(
+            chip("env-none", "None", cfg.environment.is_none(), p).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(e) = this.editor.as_mut() {
+                        e.cfg.environment = None;
+                    }
+                    cx.notify();
+                },
+            )),
+        );
         for (i, name) in envs.iter().enumerate() {
             let n2 = name.clone();
             env_row = env_row.child(
-                chip(("env", i), name.clone(), cfg.environment.as_deref() == Some(name.as_str()), p).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(e) = this.editor.as_mut() {
-                            e.cfg.environment = Some(n2.clone());
-                        }
-                        cx.notify();
-                    }),
-                ),
+                chip(
+                    ("env", i),
+                    name.clone(),
+                    cfg.environment.as_deref() == Some(name.as_str()),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(e) = this.editor.as_mut() {
+                        e.cfg.environment = Some(n2.clone());
+                    }
+                    cx.notify();
+                })),
             );
         }
         form = form.child(
@@ -1685,7 +1926,11 @@ impl RunsView {
             .child(self.stepper(
                 "st-iter",
                 "Iterations",
-                if cfg.iterations == 0 { "auto".into() } else { cfg.iterations.to_string() },
+                if cfg.iterations == 0 {
+                    "auto".into()
+                } else {
+                    cfg.iterations.to_string()
+                },
                 "auto: one per data row",
                 |e, d| e.cfg.iterations = (e.cfg.iterations as i64 + d).clamp(0, 10_000) as u32,
                 p,
@@ -1720,18 +1965,21 @@ impl RunsView {
                 p,
                 cx,
             ))
-            .child(self.stepper(
-                "st-timeout",
-                "Timeout",
-                cfg.timeout_ms.map_or("default".into(), |t| format!("{t} ms")),
-                "per request",
-                |e, d| {
-                    let v = e.cfg.timeout_ms.map_or(0, |t| t as i64) + d * 1000;
-                    e.cfg.timeout_ms = (v > 0).then_some(v.min(600_000) as u64);
-                },
-                p,
-                cx,
-            ))
+            .child(
+                self.stepper(
+                    "st-timeout",
+                    "Timeout",
+                    cfg.timeout_ms
+                        .map_or("default".into(), |t| format!("{t} ms")),
+                    "per request",
+                    |e, d| {
+                        let v = e.cfg.timeout_ms.map_or(0, |t| t as i64) + d * 1000;
+                        e.cfg.timeout_ms = (v > 0).then_some(v.min(600_000) as u64);
+                    },
+                    p,
+                    cx,
+                ),
+            )
             .child(self.stepper(
                 "st-par",
                 "Parallel",
@@ -1745,14 +1993,16 @@ impl RunsView {
                 cx,
             ));
         let mut rep_row = div().flex().gap(s(6.));
-        rep_row = rep_row.child(chip("opt-bail", "Stop on first failure", cfg.bail, p).on_click(
-            cx.listener(|this, _, _, cx| {
-                if let Some(e) = this.editor.as_mut() {
-                    e.cfg.bail = !e.cfg.bail;
-                }
-                cx.notify();
-            }),
-        ));
+        rep_row = rep_row.child(
+            chip("opt-bail", "Stop on first failure", cfg.bail, p).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(e) = this.editor.as_mut() {
+                        e.cfg.bail = !e.cfg.bail;
+                    }
+                    cx.notify();
+                },
+            )),
+        );
         form = form.child(
             div()
                 .flex()
@@ -1762,18 +2012,23 @@ impl RunsView {
                 .child(rep_row),
         );
         let mut reps = div().flex().gap(s(6.));
-        for (i, r) in ["junit", "html", "json", "markdown"].into_iter().enumerate() {
+        for (i, r) in ["junit", "html", "json", "markdown"]
+            .into_iter()
+            .enumerate()
+        {
             let on = cfg.reporters.iter().any(|x| x == r);
-            reps = reps.child(chip(("rep", i), r, on, p).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(e) = this.editor.as_mut() {
-                    if let Some(pos) = e.cfg.reporters.iter().position(|x| x == r) {
-                        e.cfg.reporters.remove(pos);
-                    } else {
-                        e.cfg.reporters.push(r.to_owned());
+            reps = reps.child(chip(("rep", i), r, on, p).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    if let Some(e) = this.editor.as_mut() {
+                        if let Some(pos) = e.cfg.reporters.iter().position(|x| x == r) {
+                            e.cfg.reporters.remove(pos);
+                        } else {
+                            e.cfg.reporters.push(r.to_owned());
+                        }
                     }
-                }
-                cx.notify();
-            })));
+                    cx.notify();
+                },
+            )));
         }
         form = form
             .child(
@@ -1807,7 +2062,11 @@ impl RunsView {
                     .child(input_box(p, &ed.matrix, Some(62.))),
             );
         let err = ed.error.clone();
-        let title = if ed.path.is_some() { "Edit run configuration" } else { "New run configuration" };
+        let title = if ed.path.is_some() {
+            "Edit run configuration"
+        } else {
+            "New run configuration"
+        };
         div()
             .flex()
             .flex_col()
@@ -1822,20 +2081,29 @@ impl RunsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .children(err.map(|e| div().text_size(s(font::S)).text_color(p.c(p.err)).child(e)))
-                    .child(btn("ed-cancel", "Cancel", Kind::Normal, p).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.editor = None;
-                            this.pane = Pane::Empty;
-                            cx.notify();
-                        },
-                    )))
+                    .children(
+                        err.map(|e| div().text_size(s(font::S)).text_color(p.c(p.err)).child(e)),
+                    )
+                    .child(
+                        btn("ed-cancel", "Cancel", Kind::Normal, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.editor = None;
+                                this.pane = Pane::Empty;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         btn("ed-save", "Save", Kind::Primary, p)
                             .on_click(cx.listener(|this, _, _, cx| this.save_editor(cx))),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(vscroll("runs-editor", window, cx, form)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(vscroll("runs-editor", window, cx, form)),
+            )
             .into_any_element()
     }
 
@@ -1849,25 +2117,31 @@ impl RunsView {
             .map(|(_, c)| c.name.clone())
             .unwrap_or_default();
         let mut envs = div().flex().flex_wrap().gap(s(6.)).flex_1();
-        envs = envs.child(chip("rw-env-none", "None", rw.env.is_none(), p).on_click(cx.listener(
-            |this, _, _, cx| {
-                if let Some(r) = this.run_with.as_mut() {
-                    r.env = None;
-                }
-                cx.notify();
-            },
-        )));
+        envs = envs.child(
+            chip("rw-env-none", "None", rw.env.is_none(), p).on_click(cx.listener(
+                |this, _, _, cx| {
+                    if let Some(r) = this.run_with.as_mut() {
+                        r.env = None;
+                    }
+                    cx.notify();
+                },
+            )),
+        );
         for (i, n) in self.env_names.iter().enumerate() {
             let n2 = n.clone();
             envs = envs.child(
-                chip(("rw-env", i), n.clone(), rw.env.as_deref() == Some(n.as_str()), p).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        if let Some(r) = this.run_with.as_mut() {
-                            r.env = Some(n2.clone());
-                        }
-                        cx.notify();
-                    }),
-                ),
+                chip(
+                    ("rw-env", i),
+                    n.clone(),
+                    rw.env.as_deref() == Some(n.as_str()),
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(r) = this.run_with.as_mut() {
+                        r.env = Some(n2.clone());
+                    }
+                    cx.notify();
+                })),
             );
         }
         div()
@@ -1883,13 +2157,15 @@ impl RunsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("Run {name} with...")),
                     )
-                    .child(btn("rw-cancel", "Cancel", Kind::Normal, p).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.run_with = None;
-                            this.pane = Pane::Empty;
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        btn("rw-cancel", "Cancel", Kind::Normal, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.run_with = None;
+                                this.pane = Pane::Empty;
+                                cx.notify();
+                            },
+                        )),
+                    )
                     .child(
                         btn("rw-run", "Run", Kind::Primary, p)
                             .on_click(cx.listener(|this, _, _, cx| this.submit_run_with(cx))),
@@ -1901,12 +2177,9 @@ impl RunsView {
                     .flex_col()
                     .gap(s(12.))
                     .p(s(16.))
-                    .child(
-                        div()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.muted))
-                            .child("Changes apply to this run only. The saved configuration is not modified."),
-                    )
+                    .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
+                        "Changes apply to this run only. The saved configuration is not modified.",
+                    ))
                     .child(
                         div()
                             .flex()

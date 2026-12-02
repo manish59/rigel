@@ -60,7 +60,9 @@ async fn run_saved_config_twice_compare_and_rerun(cx: &mut TestAppContext) {
             cx,
         )
     });
-    wait(vcx, &view, |v| v.configs.len() == 1 && v.collection.is_some());
+    wait(vcx, &view, |v| {
+        v.configs.len() == 1 && v.collection.is_some()
+    });
     view.read_with(vcx, |v, _| {
         assert_eq!(v.configs[0].1.name, "Smoke");
         assert!(v.pick_items.iter().any(|i| i.path == "checks" && i.folder));
@@ -79,7 +81,10 @@ async fn run_saved_config_twice_compare_and_rerun(cx: &mut TestAppContext) {
         assert!(d.meta.success, "{:?}", d.summary.results);
         assert_eq!(d.summary.results.len(), 1);
         assert_eq!(d.meta.config.as_deref(), Some("Smoke"));
-        assert_eq!(d.snapshot.config_file.as_deref(), Some("runs/smoke.run.toml"));
+        assert_eq!(
+            d.snapshot.config_file.as_deref(),
+            Some("runs/smoke.run.toml")
+        );
         assert!(!v.rows.is_empty());
     });
 
@@ -93,13 +98,19 @@ async fn run_saved_config_twice_compare_and_rerun(cx: &mut TestAppContext) {
         v.run_config(cfg, Some(file), over, None, None, cx);
     });
     wait(vcx, &view, |v| {
-        v.live.is_none() && v.all_runs.len() == 2 && v.pane == Pane::Detail
+        v.live.is_none()
+            && v.all_runs.len() == 2
+            && v.pane == Pane::Detail
             && v.detail.as_ref().is_some_and(|d| !d.meta.success)
     });
     view.read_with(vcx, |v, _| {
         let d = v.detail.as_ref().unwrap();
         assert_eq!(d.meta.requests_failed, 1);
-        assert_eq!(d.selected, Some(0), "the failing request is inspected first");
+        assert_eq!(
+            d.selected,
+            Some(0),
+            "the failing request is inspected first"
+        );
         assert_eq!(v.history().len(), 2);
         assert_eq!(
             d.snapshot.overrides.get("expected").map(String::as_str),
@@ -172,16 +183,21 @@ async fn editor_creates_duplicates_and_deletes_configs(cx: &mut TestAppContext) 
                 let ed = v.editor.as_mut().unwrap();
                 ed.cfg.selection.push("checks".into());
                 ed.cfg.iterations = 2;
-                ed.name.update(cx, |s, cx| s.set_value("Nightly build", w, cx));
+                ed.name
+                    .update(cx, |s, cx| s.set_value("Nightly build", w, cx));
                 ed.vars.update(cx, |s, cx| s.set_value("a=1\nb=2", w, cx));
-                ed.matrix.update(cx, |s, cx| s.set_value("region=eu,us", w, cx));
+                ed.matrix
+                    .update(cx, |s, cx| s.set_value("region=eu,us", w, cx));
                 v.save_editor(cx);
             });
         })
         .unwrap();
     wait(vcx, &view, |v| v.configs.len() == 2 && v.editor.is_none());
     let saved = rigel_model::run_config::list_run_configs(dir.path());
-    let nightly = saved.iter().find(|(_, c)| c.name == "Nightly build").unwrap();
+    let nightly = saved
+        .iter()
+        .find(|(_, c)| c.name == "Nightly build")
+        .unwrap();
     assert_eq!(nightly.1.iterations, 2);
     assert_eq!(nightly.1.variables["b"], "2");
     assert_eq!(nightly.1.matrix["region"], vec!["eu", "us"]);
@@ -192,11 +208,17 @@ async fn editor_creates_duplicates_and_deletes_configs(cx: &mut TestAppContext) 
         v.select(Sel::Config(1), cx);
         v.duplicate_config(cx);
     });
-    assert_eq!(rigel_model::run_config::list_run_configs(dir.path()).len(), 3);
+    assert_eq!(
+        rigel_model::run_config::list_run_configs(dir.path()).len(),
+        3
+    );
     view.update(vcx, |v, cx| {
         v.delete_config(0, cx);
         assert_eq!(v.configs.len(), 3, "first click only asks");
         v.delete_config(0, cx);
     });
-    assert_eq!(rigel_model::run_config::list_run_configs(dir.path()).len(), 2);
+    assert_eq!(
+        rigel_model::run_config::list_run_configs(dir.path()).len(),
+        2
+    );
 }

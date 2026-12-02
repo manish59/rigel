@@ -467,7 +467,11 @@ fn apply_run_config(args: &mut RunArgs, path: &Path) -> Result<()> {
         args.parallel = cfg.parallel;
     }
     // Config variables first so `--env-var` wins.
-    let mut vars: Vec<String> = cfg.variables.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    let mut vars: Vec<String> = cfg
+        .variables
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
     vars.append(&mut args.env_vars);
     args.env_vars = vars;
     for r in &cfg.reporters {
@@ -800,12 +804,8 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
     } else {
         args.matrix.clone()
     };
-    let (mut summary, runtime) = rigel_engine::run_store::run_matrix(
-        &runner,
-        &collection,
-        &opts,
-        &combos,
-        |r| {
+    let (mut summary, runtime) =
+        rigel_engine::run_store::run_matrix(&runner, &collection, &opts, &combos, |r| {
             if let Some(w) = writer.as_mut() {
                 w.push(r);
             }
@@ -818,9 +818,8 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
                     None => printer.result(r),
                 }
             }
-        },
-    )
-    .await;
+        })
+        .await;
     if let Some(res) = &secret_resolver {
         // Resolved values must not reach the console summary, reports or history.
         cmd_secrets::mask_summary(&mut summary, &cmd_secrets::redactor(res, &runtime.secrets));
@@ -896,10 +895,7 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         match w.finish(&summary, &info) {
             Ok(meta) => {
                 if !json {
-                    eprintln!(
-                        "saved run {} (rigel runs show {})",
-                        meta.id, meta.id
-                    );
+                    eprintln!("saved run {} (rigel runs show {})", meta.id, meta.id);
                 }
                 record = Some(meta.id);
             }

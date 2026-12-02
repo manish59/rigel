@@ -139,7 +139,11 @@ pub fn run(args: RunsArgs, json: bool) -> Result<bool> {
                 );
             } else {
                 println!("{}", row(&meta));
-                println!("  seed {}, files in {}", meta.seed, run_store::runs_dir(&root).join(&id).display());
+                println!(
+                    "  seed {}, files in {}",
+                    meta.seed,
+                    run_store::runs_dir(&root).join(&id).display()
+                );
                 println!(
                     "  assertions: {} passed, {} failed; flaky requests: {}",
                     meta.tests_passed, meta.tests_failed, meta.flaky
@@ -194,7 +198,13 @@ pub fn run(args: RunsArgs, json: bool) -> Result<bool> {
                 println!("Duration: {} ms -> {} ms", c.duration_ms.0, c.duration_ms.1);
                 println!("Biggest timing changes:");
                 for t in c.timings.iter().take(5) {
-                    println!("  {:+} ms  {} ({} -> {})", t.delta(), t.request, t.a_ms, t.b_ms);
+                    println!(
+                        "  {:+} ms  {} ({} -> {})",
+                        t.delta(),
+                        t.request,
+                        t.a_ms,
+                        t.b_ms
+                    );
                 }
             }
             Ok(!regressed)
@@ -207,9 +217,15 @@ pub fn run(args: RunsArgs, json: bool) -> Result<bool> {
                 };
                 run_store::save_retention(&root, r)?;
             }
-            let removed = run_store::prune(&root, run_store::load_retention(&root), run_store::now_ms())?;
+            let removed =
+                run_store::prune(&root, run_store::load_retention(&root), run_store::now_ms())?;
             if json {
-                crate::json_out::emit("runs", true, &serde_json::json!({ "removed": removed }), &[]);
+                crate::json_out::emit(
+                    "runs",
+                    true,
+                    &serde_json::json!({ "removed": removed }),
+                    &[],
+                );
             } else {
                 println!("Removed {} run(s).", removed.len());
             }

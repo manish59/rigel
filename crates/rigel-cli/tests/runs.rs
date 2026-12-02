@@ -79,17 +79,33 @@ async fn config_run_saves_a_record_and_runs_lists_shows_compares_prunes() {
     // implies --save-results.
     let out = rigel(
         dir.path(),
-        &["run", "--config", "runs/smoke.run.toml", "--no-interactive", "--json"],
+        &[
+            "run",
+            "--config",
+            "runs/smoke.run.toml",
+            "--no-interactive",
+            "--json",
+        ],
     )
     .await;
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     let v = json(&out);
     let results = v["data"]["results"].as_array().unwrap();
     assert_eq!(results[0]["name"], "beta");
     assert_eq!(results[1]["name"], "alpha");
     let id = v["data"]["record"].as_str().unwrap().to_owned();
     let rec = dir.path().join(".rigel/runs").join(&id);
-    for f in ["summary.json", "junit.xml", "report.html", "snapshot.json", "meta.json"] {
+    for f in [
+        "summary.json",
+        "junit.xml",
+        "report.html",
+        "snapshot.json",
+        "meta.json",
+    ] {
         assert!(rec.join(f).is_file(), "missing {f}");
     }
     assert_eq!(
@@ -101,8 +117,13 @@ async fn config_run_saves_a_record_and_runs_lists_shows_compares_prunes() {
     let out = rigel(
         dir.path(),
         &[
-            "run", "--config", "runs/smoke.run.toml", "--no-interactive", "--json",
-            "--env-var", "want=404",
+            "run",
+            "--config",
+            "runs/smoke.run.toml",
+            "--no-interactive",
+            "--json",
+            "--env-var",
+            "want=404",
         ],
     )
     .await;
@@ -122,9 +143,19 @@ async fn config_run_saves_a_record_and_runs_lists_shows_compares_prunes() {
     assert_eq!(v["data"]["failures"].as_array().unwrap().len(), 2);
 
     let out = rigel(dir.path(), &["runs", "compare", &id, "latest", "--json"]).await;
-    assert_eq!(out.status.code(), Some(1), "newly failing tests fail the compare");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "newly failing tests fail the compare"
+    );
     let v = json(&out);
-    assert_eq!(v["data"]["comparison"]["newly_failing"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        v["data"]["comparison"]["newly_failing"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
 
     // Human output.
     let out = rigel(dir.path(), &["runs", "list"]).await;
@@ -150,18 +181,26 @@ async fn save_results_is_opt_in_and_masks_secrets() {
     let out = rigel(
         dir.path(),
         &[
-            "run", ".", "--no-interactive", "--save-results", "--env-var",
+            "run",
+            ".",
+            "--no-interactive",
+            "--save-results",
+            "--env-var",
             "api_key=SUPERSECRETVALUE",
         ],
     )
     .await;
     assert!(out.status.success());
-    let ids: Vec<_> = std::fs::read_dir(dir.path().join(".rigel/runs")).unwrap().collect();
+    let ids: Vec<_> = std::fs::read_dir(dir.path().join(".rigel/runs"))
+        .unwrap()
+        .collect();
     assert_eq!(ids.len(), 1);
     let rec = ids[0].as_ref().unwrap().path();
     for f in ["summary.json", "junit.xml", "report.html", "snapshot.json"] {
         assert!(
-            !std::fs::read_to_string(rec.join(f)).unwrap().contains("SUPERSECRETVALUE"),
+            !std::fs::read_to_string(rec.join(f))
+                .unwrap()
+                .contains("SUPERSECRETVALUE"),
             "{f}"
         );
     }
