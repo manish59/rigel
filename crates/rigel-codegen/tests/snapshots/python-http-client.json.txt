@@ -1,0 +1,14 @@
+import http.client
+
+conn = http.client.HTTPSConnection("api.example.com", timeout=5)
+payload = "{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n".encode("utf-8")
+
+headers = {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer tok123",
+    "X-Trace": "it's \"quoted\""
+}
+conn.request("POST", "/v1/items?limit=10&q=a%20b", payload, headers)
+res = conn.getresponse()
+data = res.read()
+print(data.decode("utf-8"))

@@ -1,0 +1,29 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+var request = URLRequest(url: URL(string: "http://localhost:8080/upload")!)
+request.httpMethod = "POST"
+request.addValue("7", forHTTPHeaderField: "X-Id")
+let boundary = "----RigelFormBoundary7MA4YWxkTrZu0gW"
+var body = Data()
+body.append(Data(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + "title" + "\"\r\n\r\n" + "hello \"world\" $x" + "\r\n").utf8))
+body.append(Data(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + "file" + "\"; filename=\"" + "data.bin" + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").utf8))
+body.append((try? Data(contentsOf: URL(fileURLWithPath: "data.bin"))) ?? Data())
+body.append(Data("\r\n".utf8))
+body.append(Data(("--" + boundary + "--\r\n").utf8))
+request.addValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
+request.httpBody = body
+
+let semaphore = DispatchSemaphore(value: 0)
+let task = URLSession.shared.dataTask(with: request) { data, response, error in
+    if let data = data {
+        print(String(decoding: data, as: UTF8.self))
+    } else {
+        print(String(describing: error))
+    }
+    semaphore.signal()
+}
+task.resume()
+semaphore.wait()

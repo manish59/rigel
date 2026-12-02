@@ -1,0 +1,14 @@
+using System;
+using System.IO;
+using System.Net.Http;
+using System.Text;
+
+using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMilliseconds(5000) };
+var request = new HttpRequestMessage(new HttpMethod("POST"), "https://api.example.com/v1/items?limit=10&q=a%20b");
+request.Content = new StringContent("{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n", Encoding.UTF8);
+request.Content.Headers.Remove("Content-Type");
+request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/json");
+request.Headers.TryAddWithoutValidation("Authorization", "Bearer tok123");
+request.Headers.TryAddWithoutValidation("X-Trace", "it's \"quoted\"");
+var response = await client.SendAsync(request);
+Console.WriteLine(await response.Content.ReadAsStringAsync());

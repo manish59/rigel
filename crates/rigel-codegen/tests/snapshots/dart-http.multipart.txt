@@ -1,0 +1,11 @@
+import 'package:http/http.dart' as http;
+
+Future<void> main() async {
+    var request = http.MultipartRequest("POST", Uri.parse("http://localhost:8080/upload"));
+    request.headers["X-Id"] = "7";
+    request.fields["title"] = "hello \"world\" \$x";
+    request.files.add(await http.MultipartFile.fromPath("file", "data.bin"));
+
+    http.StreamedResponse response = await request.send();
+    print(await response.stream.bytesToString());
+}

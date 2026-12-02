@@ -1,0 +1,5 @@
+http --ignore-stdin --timeout=5 --raw '{"name": "it'\''s $HOME `id`", "note": "line1\nline2 é世 100%"}
+' POST 'https://api.example.com/v1/items?limit=10&q=a%20b' \
+    'Content-Type:application/json' \
+    'Authorization:Bearer tok123' \
+    'X-Trace:it'\''s "quoted"'

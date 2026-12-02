@@ -1,0 +1,13 @@
+import 'package:http/http.dart' as http;
+
+Future<void> main() async {
+    var request = http.Request("POST", Uri.parse("https://api.example.com/v1/items?limit=10&q=a%20b"));
+    request.headers["Content-Type"] = "application/json";
+    request.headers["Authorization"] = "Bearer tok123";
+    request.headers["X-Trace"] = "it's \"quoted\"";
+    request.body = "{\"name\": \"it's \$HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n";
+    request.followRedirects = false;
+
+    http.StreamedResponse response = await request.send().timeout(const Duration(milliseconds: 5000));
+    print(await response.stream.bytesToString());
+}

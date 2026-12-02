@@ -1,0 +1,8 @@
+wget --quiet --method 'POST' --max-redirect=0 --timeout=5 \
+    --header 'Content-Type: application/json' \
+    --header 'Authorization: Bearer tok123' \
+    --header 'X-Trace: it'\''s "quoted"' \
+    --body-data '{"name": "it'\''s $HOME `id`", "note": "line1\nline2 é世 100%"}
+' \
+    -O - \
+    'https://api.example.com/v1/items?limit=10&q=a%20b'

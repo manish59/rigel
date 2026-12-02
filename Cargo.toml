@@ -18,6 +18,7 @@ rigel-workspace = { path = "crates/rigel-workspace" }
 rigel-vcs = { path = "crates/rigel-vcs" }
 rigel-grpc = { path = "crates/rigel-grpc" }
 rigel-realtime = { path = "crates/rigel-realtime" }
+rigel-codegen = { path = "crates/rigel-codegen" }
 
 anyhow = "1"
 thiserror = "2"

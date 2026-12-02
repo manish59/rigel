@@ -3,6 +3,7 @@
 mod cmd_grpc;
 mod cmd_ws;
 mod cmd_export;
+mod cmd_codegen;
 mod report;
 mod vcs;
 
@@ -73,6 +74,8 @@ enum Command {
     Ws(cmd_ws::WsArgs),
     /// Stream Server-Sent Events.
     Sse(cmd_ws::SseArgs),
+    /// Generate a code snippet (curl, Python, Go, …) for a request.
+    Codegen(cmd_codegen::CodegenArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -474,6 +477,7 @@ async fn main() -> ExitCode {
         Command::Grpc(a) => cmd_grpc::run(a).await,
         Command::Ws(a) => cmd_ws::ws(a).await,
         Command::Sse(a) => cmd_ws::sse(a).await,
+        Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

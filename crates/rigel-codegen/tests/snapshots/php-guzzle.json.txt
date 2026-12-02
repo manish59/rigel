@@ -1,0 +1,17 @@
+<?php
+
+require 'vendor/autoload.php';
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Psr7\Request;
+
+$client = new Client(['allow_redirects' => false, 'timeout' => 5]);
+$headers = [
+    'Content-Type' => 'application/json',
+    'Authorization' => 'Bearer tok123',
+    'X-Trace' => 'it\'s "quoted"',
+];
+$request = new Request('POST', 'https://api.example.com/v1/items?limit=10&q=a%20b', $headers, '{"name": "it\'s $HOME `id`", "note": "line1\\nline2 é世 100%"}
+');
+$response = $client->send($request);
+echo $response->getBody();

@@ -1,0 +1,11 @@
+$headers = @{
+    'X-Id' = '7'
+}
+
+$form = [ordered]@{
+    'title' = 'hello "world" $x'
+    'file' = Get-Item -Path 'data.bin'
+}
+
+$response = Invoke-RestMethod -Uri 'http://localhost:8080/upload' -Method Post -Headers $headers -Form $form
+$response | ConvertTo-Json

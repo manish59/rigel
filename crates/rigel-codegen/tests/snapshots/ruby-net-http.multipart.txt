@@ -1,0 +1,17 @@
+require 'uri'
+require 'net/http'
+
+url = URI('http://localhost:8080/upload')
+http = Net::HTTP.new(url.host, url.port)
+# Net::HTTP does not follow redirects by itself; check response['location'].
+
+request = Net::HTTP::Post.new(url)
+request['X-Id'] = '7'
+form_data = [
+    ['title', 'hello "world" $x'],
+    ['file', File.open('data.bin'), { filename: 'data.bin' }],
+]
+request.set_form(form_data, 'multipart/form-data')
+
+response = http.request(request)
+puts response.read_body

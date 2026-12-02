@@ -1,0 +1,16 @@
+const options = {
+    method: "POST",
+    headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer tok123",
+        "X-Trace": "it's \"quoted\""
+    },
+    body: "{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n",
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+};
+
+fetch("https://api.example.com/v1/items?limit=10&q=a%20b", options)
+    .then((response) => response.text())
+    .then((text) => console.log(text))
+    .catch((error) => console.error(error));

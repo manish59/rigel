@@ -1,0 +1,29 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+final class NoRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+var request = URLRequest(url: URL(string: "https://api.example.com/v1/items?limit=10&q=a%20b")!, timeoutInterval: 5)
+request.httpMethod = "POST"
+request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+request.addValue("Bearer tok123", forHTTPHeaderField: "Authorization")
+request.addValue("it's \"quoted\"", forHTTPHeaderField: "X-Trace")
+request.httpBody = Data("{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n".utf8)
+
+let semaphore = DispatchSemaphore(value: 0)
+let task = URLSession(configuration: .default, delegate: NoRedirect(), delegateQueue: nil).dataTask(with: request) { data, response, error in
+    if let data = data {
+        print(String(decoding: data, as: UTF8.self))
+    } else {
+        print(String(describing: error))
+    }
+    semaphore.signal()
+}
+task.resume()
+semaphore.wait()
