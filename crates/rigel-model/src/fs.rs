@@ -167,6 +167,16 @@ fn sorted_entries(dir: &Path) -> Result<Vec<PathBuf>, FsError> {
     Ok(paths)
 }
 
+fn has_run_configs(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.filter_map(|e| e.ok()).any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .ends_with(crate::run_config::RUN_EXT)
+        })
+    })
+}
+
 fn rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -200,6 +210,10 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
         // Symlinked directories are not followed: `a -> .` loops would explode.
         if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
             if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
+                continue;
+            }
+            // `runs/` holds saved run configurations, not requests.
+            if is_root && name == crate::run_config::RUNS_DIR && has_run_configs(&path) {
                 continue;
             }
             items.push(Item::Folder(load_folder(root, &path, false)?));

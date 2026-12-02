@@ -1,0 +1,1015 @@
+//! Runs window: saved run configurations, run history, run detail, compare.
+//!
+//! Left: the collection's `runs/*.run.toml` configurations. Middle: the history
+//! of the selected configuration (read lazily from `.rigel/runs/*/meta.json`).
+//! Right: the live run, a stored run's detail, a comparison of two runs, or the
+//! configuration editor. State and logic live here; rendering is in `view.rs`.
+
+mod demo;
+pub mod exec;
+pub mod model;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    ClipboardItem, Context, Entity, SharedString, Subscription, UniformListScrollHandle, Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use rigel_engine::Trust;
+use rigel_engine::run_store::{self, Comparison, Retention, RunMeta, Snapshot};
+use rigel_engine::runner::RunSummary;
+use rigel_model::run_config::{RUNS_DIR, RunConfig};
+use rigel_model::{Collection, Folder, Item};
+
+use crate::exec::runtime;
+use exec::{Msg, RunJob};
+
+/// Runs shown in the history without loading more (meta files only).
+const HISTORY_LIMIT: usize = 300;
+
+/// What the Runs window needs to know about the open collection.
+#[derive(Debug, Clone)]
+pub struct RunsContext {
+    /// Collection root.
+    pub root: PathBuf,
+    /// Allow uploads outside the collection (app setting).
+    pub allow_outside: bool,
+    /// Workspace trust level.
+    pub trust: Trust,
+    /// Environment active in the app; the default for new configurations.
+    pub env_name: Option<String>,
+}
+
+/// Which history the middle column shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sel {
+    /// Every stored run.
+    All,
+    /// One saved configuration (index into the list).
+    Config(usize),
+}
+
+/// What the right pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    /// Nothing selected yet.
+    Empty,
+    /// A run in progress.
+    Live,
+    /// A stored run.
+    Detail,
+    /// Two runs compared.
+    Compare,
+    /// The configuration editor.
+    Editor,
+    /// The "Run with..." form.
+    RunWith,
+}
+
+/// Tab of the run detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailTab {
+    /// Requests and assertions.
+    Results,
+    /// Request and step timings.
+    Timeline,
+    /// Configuration and environment as run.
+    Snapshot,
+}
+
+/// A stored run, loaded.
+pub struct Detail {
+    /// Index entry.
+    pub meta: RunMeta,
+    /// Full summary (secrets masked).
+    pub summary: RunSummary,
+    /// Config and environment as run.
+    pub snapshot: Snapshot,
+    /// Request currently inspected (index into results).
+    pub selected: Option<usize>,
+    /// Timeline rows: `(request index, step index)`; `None` is the request itself.
+    pub timeline: Vec<(usize, Option<usize>)>,
+    /// Longest request, the timeline scale.
+    pub max_ms: u64,
+}
+
+/// Two runs compared.
+pub struct CompareView {
+    /// Older run.
+    pub a: RunMeta,
+    /// Newer run.
+    pub b: RunMeta,
+    /// The differences.
+    pub cmp: Comparison,
+}
+
+/// A run in progress.
+pub struct Live {
+    /// Configuration name.
+    pub name: String,
+    /// Results expected.
+    pub expected: usize,
+    /// Results received.
+    pub done: usize,
+    /// Failing requests so far.
+    pub failed: usize,
+    /// Most recent failure texts.
+    pub failures: Vec<String>,
+    /// Cancel handle.
+    pub cancel: Option<tokio::sync::oneshot::Sender<()>>,
+    /// Bumped per run so a stale task cannot write into a newer one.
+    pub id: u64,
+}
+
+/// An option in the "add to selection" picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickItem {
+    /// Path stored in the configuration.
+    pub path: String,
+    /// Label with indent.
+    pub label: String,
+    /// Folder or request.
+    pub folder: bool,
+}
+
+/// The configuration editor.
+pub struct Editor {
+    /// File being edited (none for a new configuration).
+    pub path: Option<PathBuf>,
+    /// Structured fields (text fields are read from the inputs on save).
+    pub cfg: RunConfig,
+    /// Name input.
+    pub name: Entity<InputState>,
+    /// Description input.
+    pub desc: Entity<InputState>,
+    /// Data file input (path relative to the collection).
+    pub data: Entity<InputState>,
+    /// `KEY=VALUE` lines.
+    pub vars: Entity<InputState>,
+    /// `name=a,b,c` lines.
+    pub matrix: Entity<InputState>,
+    /// The "add to selection" list is open.
+    pub picker: bool,
+    /// Validation message.
+    pub error: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+/// The "Run with..." form.
+pub struct RunWith {
+    /// Configuration index.
+    pub index: usize,
+    /// Environment to use.
+    pub env: Option<String>,
+    /// `KEY=VALUE` override lines.
+    pub vars: Entity<InputState>,
+}
+
+/// The Runs window entity.
+pub struct RunsView {
+    pub(crate) ctx: Option<RunsContext>,
+    pub(crate) tz_offset_min: i32,
+    pub(crate) collection: Option<Arc<Collection>>,
+    pub(crate) env_names: Vec<String>,
+    pub(crate) pick_items: Vec<PickItem>,
+    pub(crate) configs: Vec<(PathBuf, RunConfig)>,
+    pub(crate) sel: Sel,
+    /// Newest first, meta only.
+    pub(crate) all_runs: Vec<RunMeta>,
+    pub(crate) pane: Pane,
+    pub(crate) detail: Option<Detail>,
+    pub(crate) detail_loading: Option<String>,
+    pub(crate) detail_tab: DetailTab,
+    pub(crate) toggled: HashSet<usize>,
+    pub(crate) only_failed: bool,
+    pub(crate) rows: Vec<model::Row>,
+    pub(crate) compare_pick: Option<String>,
+    pub(crate) compare: Option<CompareView>,
+    pub(crate) editor: Option<Editor>,
+    pub(crate) run_with: Option<RunWith>,
+    pub(crate) live: Option<Live>,
+    pub(crate) next_id: u64,
+    pub(crate) retention: Retention,
+    pub(crate) confirm_delete: Option<usize>,
+    pub(crate) note: Option<SharedString>,
+    pub(crate) scroll_history: UniformListScrollHandle,
+    pub(crate) scroll_rows: UniformListScrollHandle,
+    pub(crate) scroll_timeline: UniformListScrollHandle,
+}
+
+impl RunsView {
+    /// Create an empty window; call [`set_context`](Self::set_context) to fill it.
+    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+        Self {
+            ctx: None,
+            tz_offset_min: crate::panels::host::tz_offset_min(),
+            collection: None,
+            env_names: Vec::new(),
+            pick_items: Vec::new(),
+            configs: Vec::new(),
+            sel: Sel::All,
+            all_runs: Vec::new(),
+            pane: Pane::Empty,
+            detail: None,
+            detail_loading: None,
+            detail_tab: DetailTab::Results,
+            toggled: HashSet::new(),
+            only_failed: false,
+            rows: Vec::new(),
+            compare_pick: None,
+            compare: None,
+            editor: None,
+            run_with: None,
+            live: None,
+            next_id: 0,
+            retention: Retention::default(),
+            confirm_delete: None,
+            note: None,
+            scroll_history: UniformListScrollHandle::new(),
+            scroll_rows: UniformListScrollHandle::new(),
+            scroll_timeline: UniformListScrollHandle::new(),
+        }
+    }
+
+    /// Point the window at a collection and (re)load configurations and history.
+    pub fn set_context(&mut self, ctx: RunsContext, cx: &mut Context<Self>) {
+        let changed = self.ctx.as_ref().map(|c| &c.root) != Some(&ctx.root);
+        self.ctx = Some(ctx);
+        if changed {
+            self.sel = Sel::All;
+            self.pane = Pane::Empty;
+            self.detail = None;
+            self.compare = None;
+            self.editor = None;
+            self.run_with = None;
+        }
+        self.reload(cx);
+        if changed {
+            self.play_scene(cx);
+        }
+    }
+
+    /// Re-read configurations, the collection and the history in the background.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        let root = ctx.root.clone();
+        let job = runtime().spawn_blocking(move || {
+            let configs = rigel_model::run_config::list_run_configs(&root);
+            let runs = run_store::list_runs(&root, None, HISTORY_LIMIT);
+            let retention = run_store::load_retention(&root);
+            let collection = rigel_model::fs::load_collection(&root).ok();
+            (configs, runs, retention, collection)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((configs, runs, retention, collection)) = job.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                let keep = match this.sel {
+                    Sel::Config(i) => this.configs.get(i).map(|(p, _)| p.clone()),
+                    Sel::All => None,
+                };
+                this.configs = configs;
+                this.all_runs = runs;
+                this.retention = retention;
+                if let Some(c) = collection {
+                    this.env_names = c.environments.iter().map(|e| e.name.clone()).collect();
+                    this.pick_items = pick_items(&c.root);
+                    this.collection = Some(Arc::new(c));
+                }
+                if let Some(path) = keep {
+                    this.sel = this
+                        .configs
+                        .iter()
+                        .position(|(p, _)| *p == path)
+                        .map_or(Sel::All, Sel::Config);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- derived data ---------------------------------------------------------
+
+    /// Runs of the current selection, newest first.
+    pub fn history(&self) -> Vec<&RunMeta> {
+        match self.sel {
+            Sel::All => self.all_runs.iter().collect(),
+            Sel::Config(i) => match self.configs.get(i) {
+                Some((_, c)) => self
+                    .all_runs
+                    .iter()
+                    .filter(|m| m.config.as_deref() == Some(c.name.as_str()))
+                    .collect(),
+                None => vec![],
+            },
+        }
+    }
+
+    /// The selected configuration.
+    pub fn selected_config(&self) -> Option<(&PathBuf, &RunConfig)> {
+        match self.sel {
+            Sel::Config(i) => self.configs.get(i).map(|(p, c)| (p, c)),
+            Sel::All => None,
+        }
+    }
+
+    /// Latest stored run of a configuration.
+    pub fn latest_of(&self, name: &str) -> Option<&RunMeta> {
+        self.all_runs
+            .iter()
+            .find(|m| m.config.as_deref() == Some(name))
+    }
+
+    fn root(&self) -> Option<PathBuf> {
+        self.ctx.as_ref().map(|c| c.root.clone())
+    }
+
+    fn note(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.note = Some(msg.into());
+        cx.notify();
+    }
+
+    // ---- selection ------------------------------------------------------------
+
+    /// Select a configuration (or all runs) and show its history.
+    pub fn select(&mut self, sel: Sel, cx: &mut Context<Self>) {
+        self.sel = sel;
+        self.confirm_delete = None;
+        if matches!(self.pane, Pane::Editor | Pane::RunWith) {
+            self.pane = Pane::Empty;
+            self.editor = None;
+            self.run_with = None;
+        }
+        cx.notify();
+    }
+
+    /// Load a stored run into the detail pane.
+    pub fn open_run(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.root() else { return };
+        let id = id.to_owned();
+        self.detail_loading = Some(id.clone());
+        let job = runtime().spawn_blocking({
+            let id = id.clone();
+            move || {
+                let meta = run_store::read_meta(&root, &id)?;
+                let summary = run_store::load_summary(&root, &id)?;
+                let snapshot = run_store::load_snapshot(&root, &id).unwrap_or_default();
+                Ok::<_, std::io::Error>((meta, summary, snapshot))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            this.update(cx, |this, cx| {
+                if this.detail_loading.as_deref() != Some(id.as_str()) {
+                    return;
+                }
+                this.detail_loading = None;
+                match res {
+                    Ok(Ok((meta, summary, snapshot))) => {
+                        this.toggled.clear();
+                        let mut timeline = Vec::with_capacity(summary.results.len());
+                        for (i, r) in summary.results.iter().enumerate() {
+                            timeline.push((i, None));
+                            timeline.extend((0..r.steps.len()).map(|s| (i, Some(s))));
+                        }
+                        let max_ms = summary.results.iter().map(|r| r.time_ms).max().unwrap_or(1);
+                        let selected = summary.results.iter().position(|r| r.failed());
+                        this.detail = Some(Detail {
+                            meta,
+                            summary,
+                            snapshot,
+                            selected,
+                            timeline,
+                            max_ms: max_ms.max(1),
+                        });
+                        this.rebuild_rows();
+                        this.pane = Pane::Detail;
+                        this.compare = None;
+                    }
+                    Ok(Err(e)) => this.note(format!("Cannot read the run: {e}"), cx),
+                    Err(e) => this.note(format!("Cannot read the run: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Recompute the results tree after a toggle or filter change.
+    pub fn rebuild_rows(&mut self) {
+        self.rows = match &self.detail {
+            Some(d) => model::rows(&d.summary, &self.toggled, self.only_failed),
+            None => vec![],
+        };
+    }
+
+    /// Mark a run as the "A" side of a comparison, or complete one.
+    pub fn pick_for_compare(&mut self, id: &str, cx: &mut Context<Self>) {
+        match self.compare_pick.take() {
+            Some(first) if first != id => {
+                // Older run on the left.
+                let (a, b) = if first.as_str() < id {
+                    (first, id.to_owned())
+                } else {
+                    (id.to_owned(), first)
+                };
+                self.compare_runs(&a, &b, cx);
+            }
+            Some(_) => {}
+            None => {
+                self.compare_pick = Some(id.to_owned());
+                self.note("Pick a second run to compare with.", cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Compare an older run `a` with a newer run `b`.
+    pub fn compare_runs(&mut self, a: &str, b: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.root() else { return };
+        let (a, b) = (a.to_owned(), b.to_owned());
+        let job = runtime().spawn_blocking(move || {
+            let (ma, mb) = (
+                run_store::read_meta(&root, &a)?,
+                run_store::read_meta(&root, &b)?,
+            );
+            let cmp = run_store::compare(
+                &run_store::load_summary(&root, &a)?,
+                &run_store::load_summary(&root, &b)?,
+            );
+            Ok::<_, std::io::Error>(CompareView { a: ma, b: mb, cmp })
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(c)) => {
+                        this.compare = Some(c);
+                        this.pane = Pane::Compare;
+                        this.note = None;
+                    }
+                    Ok(Err(e)) => this.note(format!("Cannot compare: {e}"), cx),
+                    Err(e) => this.note(format!("Cannot compare: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Compare the open run with the run before it (same configuration).
+    pub fn compare_with_previous(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let id = d.meta.id.clone();
+        let cfg = d.meta.config.clone();
+        let prev = self
+            .all_runs
+            .iter()
+            .filter(|m| m.config == cfg)
+            .skip_while(|m| m.id != id)
+            .nth(1)
+            .map(|m| m.id.clone());
+        match prev {
+            Some(p) => self.compare_runs(&p, &id, cx),
+            None => self.note("No earlier run to compare with.", cx),
+        }
+    }
+
+    // ---- running --------------------------------------------------------------
+
+    /// Run the selected saved configuration.
+    pub fn run_selected(&mut self, cx: &mut Context<Self>) {
+        let Some((path, cfg)) = self.selected_config().map(|(p, c)| (p.clone(), c.clone())) else {
+            self.note("Select a run configuration first.", cx);
+            return;
+        };
+        let file = self.rel_of(&path);
+        self.run_config(cfg, Some(file), BTreeMap::new(), None, None, cx);
+    }
+
+    fn rel_of(&self, path: &std::path::Path) -> String {
+        match &self.ctx {
+            Some(c) => path
+                .strip_prefix(&c.root)
+                .unwrap_or(path)
+                .to_string_lossy()
+                .into_owned(),
+            None => path.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Start a run of `config`; results stream into the live pane and the record.
+    pub fn run_config(
+        &mut self,
+        config: RunConfig,
+        config_file: Option<String>,
+        overrides: BTreeMap<String, String>,
+        seed: Option<u64>,
+        rerun_of: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        if self.live.is_some() {
+            self.note("A run is already in progress.", cx);
+            return;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
+        let (ctx_tx, crx) = tokio::sync::oneshot::channel::<()>();
+        self.live = Some(Live {
+            name: config.name.clone(),
+            expected: 0,
+            done: 0,
+            failed: 0,
+            failures: Vec::new(),
+            cancel: Some(ctx_tx),
+            id,
+        });
+        self.pane = Pane::Live;
+        self.note = None;
+        let job = RunJob {
+            root: ctx.root.clone(),
+            config,
+            config_file,
+            overrides,
+            seed,
+            rerun_of,
+            allow_outside_files: ctx.allow_outside,
+            trust: ctx.trust,
+        };
+        // The engine future is not `Send`: drive it on a blocking thread.
+        runtime().spawn_blocking(move || exec::execute(job, tx, crx));
+        cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.recv().await {
+                let alive = this
+                    .update(cx, |this, cx| this.on_msg(id, msg, cx))
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_msg(&mut self, id: u64, msg: Msg, cx: &mut Context<Self>) -> bool {
+        if self.live.as_ref().map(|l| l.id) != Some(id) {
+            return false;
+        }
+        let mut finished = false;
+        match msg {
+            Msg::Started(n) => {
+                if let Some(l) = self.live.as_mut() {
+                    l.expected = n;
+                }
+            }
+            Msg::Result(r) => {
+                if let Some(l) = self.live.as_mut() {
+                    l.done += 1;
+                    if r.failed() {
+                        l.failed += 1;
+                        if l.failures.len() < 8 {
+                            l.failures.push(format!(
+                                "{}: {}",
+                                r.name,
+                                model::failure_text(&r).unwrap_or_default()
+                            ));
+                        }
+                    }
+                }
+            }
+            Msg::Done(meta) => {
+                self.live = None;
+                finished = true;
+                self.reload(cx);
+                self.open_run(&meta.id, cx);
+            }
+            Msg::Error(e) => {
+                self.live = None;
+                finished = true;
+                self.pane = Pane::Empty;
+                self.note(e, cx);
+            }
+            Msg::Cancelled => {
+                self.live = None;
+                finished = true;
+                self.pane = Pane::Empty;
+                self.note("Run stopped; nothing was recorded.", cx);
+            }
+        }
+        cx.notify();
+        !finished
+    }
+
+    /// Stop the run in progress.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(tx) = self.live.as_mut().and_then(|l| l.cancel.take()) {
+            let _ = tx.send(());
+        }
+        cx.notify();
+    }
+
+    /// Repeat the open run with the configuration and seed it used.
+    pub fn rerun(&mut self, failed_only: bool, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        let mut cfg = d
+            .snapshot
+            .config
+            .clone()
+            .unwrap_or_else(|| RunConfig::named(d.meta.config.clone().unwrap_or_default()));
+        if cfg.name.is_empty() {
+            cfg.name = "Ad hoc".into();
+        }
+        if cfg.environment.is_none() {
+            cfg.environment = d.snapshot.environment.clone();
+        }
+        if failed_only {
+            let failed = model::failed_paths(&d.summary);
+            if failed.is_empty() {
+                self.note("Nothing failed in this run.", cx);
+                return;
+            }
+            cfg.selection = failed;
+            cfg.name = format!("{} (failed only)", cfg.name);
+            cfg.matrix.clear();
+        }
+        let (file, overrides, seed, id) = (
+            d.snapshot.config_file.clone(),
+            d.snapshot.overrides.clone(),
+            d.meta.seed,
+            d.meta.id.clone(),
+        );
+        self.run_config(cfg, file, overrides, Some(seed), Some(id), cx);
+    }
+
+    // ---- exports --------------------------------------------------------------
+
+    /// Copy `rigel run --config ...` for the open run or selected configuration.
+    pub fn copy_cli(&mut self, cx: &mut Context<Self>) {
+        let rel = self
+            .detail
+            .as_ref()
+            .filter(|_| self.pane == Pane::Detail)
+            .and_then(|d| d.snapshot.config_file.clone())
+            .or_else(|| self.selected_config().map(|(p, _)| self.rel_of(p)));
+        match rel {
+            Some(rel) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(model::cli_command(&rel)));
+                self.note(format!("Copied: {}", model::cli_command(&rel)), cx);
+            }
+            None => self.note("This run was not started from a saved configuration.", cx),
+        }
+    }
+
+    /// Open the stored HTML report in the default browser.
+    pub fn open_report(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(d)) = (self.root(), &self.detail) else {
+            return;
+        };
+        let p = run_store::record_file(&root, &d.meta.id, "report.html");
+        cx.open_url(&format!("file://{}", p.display()));
+    }
+
+    /// Save a copy of a record file (`junit.xml`, `summary.json`, `report.html`).
+    pub fn export(&mut self, file: &'static str, cx: &mut Context<Self>) {
+        let (Some(root), Some(d)) = (self.root(), &self.detail) else {
+            return;
+        };
+        let src = run_store::record_file(&root, &d.meta.id, file);
+        let suggested = format!("{}-{file}", d.meta.id);
+        let dir = directories::UserDirs::new()
+            .and_then(|u| u.download_dir().map(|p| p.to_owned()))
+            .unwrap_or_else(std::env::temp_dir);
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(dest))) = rx.await else { return };
+            let res = runtime()
+                .spawn_blocking(move || std::fs::copy(&src, &dest).map(|_| dest))
+                .await;
+            this.update(cx, |this, cx| {
+                this.note(
+                    match res {
+                        Ok(Ok(p)) => format!("Saved to {}", p.display()),
+                        Ok(Err(e)) => format!("Export failed: {e}"),
+                        Err(e) => format!("Export failed: {e}"),
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Delete the open run's record.
+    pub fn delete_run(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(d)) = (self.root(), &self.detail) else {
+            return;
+        };
+        let id = d.meta.id.clone();
+        let _ = run_store::delete_run(&root, &id);
+        self.detail = None;
+        self.pane = Pane::Empty;
+        self.reload(cx);
+    }
+
+    /// Change the retention setting and prune now.
+    pub fn set_retention(&mut self, keep: usize, cx: &mut Context<Self>) {
+        let Some(root) = self.root() else { return };
+        self.retention.keep_last = Some(keep.clamp(1, 1000));
+        let r = self.retention;
+        let job = runtime().spawn_blocking(move || {
+            run_store::save_retention(&root, r)?;
+            run_store::prune(&root, r, run_store::now_ms())
+        });
+        cx.spawn(async move |this, cx| {
+            let _ = job.await;
+            this.update(cx, |this, cx| this.reload(cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    // ---- configuration management --------------------------------------------
+
+    /// Open the editor for a new configuration.
+    pub fn new_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut cfg = RunConfig::named(model::unique_name(
+            &self
+                .configs
+                .iter()
+                .map(|(_, c)| c.clone())
+                .collect::<Vec<_>>(),
+            "New run",
+        ));
+        cfg.environment = self.ctx.as_ref().and_then(|c| c.env_name.clone());
+        self.open_editor(None, cfg, window, cx);
+    }
+
+    /// Open the editor for the selected configuration.
+    pub fn edit_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((p, c)) = self.selected_config().map(|(p, c)| (p.clone(), c.clone())) {
+            self.open_editor(Some(p), c, window, cx);
+        }
+    }
+
+    fn open_editor(
+        &mut self,
+        path: Option<PathBuf>,
+        cfg: RunConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mk = |window: &mut Window,
+                  cx: &mut Context<Self>,
+                  text: String,
+                  ph: &'static str,
+                  multi: bool| {
+            cx.new(|cx| {
+                let mut st = InputState::new(window, cx).placeholder(ph);
+                if multi {
+                    st = st.multi_line(true);
+                }
+                st.set_value(text, window, cx);
+                st
+            })
+        };
+        let name = mk(window, cx, cfg.name.clone(), "Name", false);
+        let desc = mk(
+            window,
+            cx,
+            cfg.description.clone(),
+            "What this run is for",
+            false,
+        );
+        let data = mk(
+            window,
+            cx,
+            cfg.data_file.clone().unwrap_or_default(),
+            "data/users.csv (relative to the collection)",
+            false,
+        );
+        let vars = mk(
+            window,
+            cx,
+            model::format_kv(&cfg.variables),
+            "KEY=VALUE, one per line",
+            true,
+        );
+        let matrix = mk(
+            window,
+            cx,
+            model::format_matrix(&cfg.matrix),
+            "region=eu,us (one variable per line)",
+            true,
+        );
+        let subs = [&name, &desc, &data, &vars, &matrix]
+            .into_iter()
+            .map(|i| {
+                cx.subscribe(i, |_: &mut Self, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        cx.notify();
+                    }
+                })
+            })
+            .collect();
+        self.editor = Some(Editor {
+            path,
+            cfg,
+            name,
+            desc,
+            data,
+            vars,
+            matrix,
+            picker: false,
+            error: None,
+            _subs: subs,
+        });
+        self.pane = Pane::Editor;
+        cx.notify();
+    }
+
+    /// Validate and write the editor's configuration.
+    pub fn save_editor(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(ed)) = (self.root(), self.editor.as_mut()) else {
+            return;
+        };
+        let mut cfg = ed.cfg.clone();
+        cfg.name = ed.name.read(cx).value().trim().to_owned();
+        cfg.description = ed.desc.read(cx).value().trim().to_owned();
+        let data = ed.data.read(cx).value().trim().to_owned();
+        cfg.data_file = (!data.is_empty()).then_some(data);
+        cfg.variables = model::parse_kv(&ed.vars.read(cx).value());
+        cfg.matrix = model::parse_matrix(&ed.matrix.read(cx).value());
+        if cfg.name.is_empty() {
+            ed.error = Some("Give the configuration a name.".into());
+            cx.notify();
+            return;
+        }
+        let old = ed.path.clone();
+        let others: Vec<RunConfig> = self
+            .configs
+            .iter()
+            .filter(|(p, _)| Some(p) != old.as_ref())
+            .map(|(_, c)| c.clone())
+            .collect();
+        if others.iter().any(|c| c.slug() == cfg.slug()) {
+            if let Some(ed) = self.editor.as_mut() {
+                ed.error = Some("Another configuration already uses this name.".into());
+            }
+            cx.notify();
+            return;
+        }
+        let res = rigel_model::run_config::save_run_config(&root, &cfg);
+        match res {
+            Ok(new_path) => {
+                if let Some(o) = old.filter(|o| *o != new_path) {
+                    let _ = rigel_model::run_config::delete_run_config(&o);
+                }
+                self.editor = None;
+                self.pane = Pane::Empty;
+                self.note(format!("Saved {RUNS_DIR}/{}.run.toml", cfg.slug()), cx);
+                // Select the saved file once the list reloads.
+                let job = runtime().spawn_blocking({
+                    let root = root.clone();
+                    move || rigel_model::run_config::list_run_configs(&root)
+                });
+                cx.spawn(async move |this, cx| {
+                    let Ok(list) = job.await else { return };
+                    this.update(cx, |this, cx| {
+                        this.configs = list;
+                        if let Some(i) = this.configs.iter().position(|(p, _)| *p == new_path) {
+                            this.sel = Sel::Config(i);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Err(e) => {
+                if let Some(ed) = self.editor.as_mut() {
+                    ed.error = Some(e.to_string());
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Duplicate the selected configuration as "<name> copy".
+    pub fn duplicate_config(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some((_, cfg))) = (self.root(), self.selected_config()) else {
+            return;
+        };
+        let mut copy = cfg.clone();
+        let all: Vec<RunConfig> = self.configs.iter().map(|(_, c)| c.clone()).collect();
+        copy.name = model::unique_name(&all, &format!("{} copy", cfg.name));
+        match rigel_model::run_config::save_run_config(&root, &copy) {
+            Ok(path) => {
+                self.configs.push((path, copy));
+                self.configs.sort_by(|a, b| a.0.cmp(&b.0));
+                self.note("Duplicated.", cx);
+            }
+            Err(e) => self.note(format!("Cannot duplicate: {e}"), cx),
+        }
+    }
+
+    /// Delete the configuration at `ix` (second click confirms).
+    pub fn delete_config(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.confirm_delete != Some(ix) {
+            self.confirm_delete = Some(ix);
+            cx.notify();
+            return;
+        }
+        self.confirm_delete = None;
+        if let Some((p, _)) = self.configs.get(ix).cloned() {
+            match rigel_model::run_config::delete_run_config(&p) {
+                Ok(()) => {
+                    self.configs.remove(ix);
+                    self.sel = Sel::All;
+                    self.note("Run configuration deleted (run history is kept).", cx);
+                }
+                Err(e) => self.note(format!("Cannot delete: {e}"), cx),
+            }
+        }
+    }
+
+    /// Open the "Run with..." form for the selected configuration.
+    pub fn open_run_with(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Sel::Config(index) = self.sel else {
+            self.note("Select a run configuration first.", cx);
+            return;
+        };
+        let Some((_, cfg)) = self.configs.get(index) else {
+            return;
+        };
+        let env = cfg.environment.clone();
+        let vars = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .placeholder("KEY=VALUE overrides for this run only")
+        });
+        self.run_with = Some(RunWith { index, env, vars });
+        self.pane = Pane::RunWith;
+        cx.notify();
+    }
+
+    /// Run the "Run with..." form.
+    pub fn submit_run_with(&mut self, cx: &mut Context<Self>) {
+        let Some(rw) = &self.run_with else { return };
+        let Some((path, cfg)) = self.configs.get(rw.index).cloned() else {
+            return;
+        };
+        let mut cfg = cfg;
+        cfg.environment = rw.env.clone();
+        let overrides = model::parse_kv(&rw.vars.read(cx).value());
+        let file = self.rel_of(&path);
+        self.run_with = None;
+        self.run_config(cfg, Some(file), overrides, None, None, cx);
+    }
+}
+
+/// Folders and requests of the collection, depth first, for the picker.
+pub fn pick_items(root: &Folder) -> Vec<PickItem> {
+    fn walk(f: &Folder, depth: usize, out: &mut Vec<PickItem>) {
+        for item in &f.items {
+            match item {
+                Item::Folder(sub) => {
+                    out.push(PickItem {
+                        path: sub.path.clone(),
+                        label: format!("{}{}", "    ".repeat(depth), sub.name),
+                        folder: true,
+                    });
+                    walk(sub, depth + 1, out);
+                }
+                Item::Request(r) => out.push(PickItem {
+                    path: r.path.clone(),
+                    label: format!(
+                        "{}{}  {}",
+                        "    ".repeat(depth),
+                        r.request.method,
+                        r.request.name
+                    ),
+                    folder: false,
+                }),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 0, &mut out);
+    out
+}

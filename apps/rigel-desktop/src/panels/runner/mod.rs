@@ -144,14 +144,34 @@ impl RunnerView {
             let opts = config.to_options(&collection, data, &base_dir, allow, trust);
             let runner = Runner::default();
             let tx2 = tx.clone();
+            // Every run lands in the run history (`.rigel/runs/`).
+            let writer = std::cell::RefCell::new(
+                rigel_engine::run_store::RunWriter::begin(&base_dir, None, Vec::new()).ok(),
+            );
             tokio::runtime::Handle::current().block_on(async move {
                 tokio::select! {
-                    summary = runner.run(&collection, &opts, |r| {
+                    (summary, runtime) = runner.run_full(&collection, &opts, |r| {
+                        if let Some(w) = writer.borrow_mut().as_mut() {
+                            w.push(r);
+                        }
                         let _ = tx2.send(Msg::Result(Box::new(r.clone())));
                     }) => {
+                        if let Some(w) = writer.borrow_mut().take() {
+                            let info = rigel_engine::run_store::RunInfo {
+                                environment: opts.environment.clone(),
+                                source: "desktop".into(),
+                                secrets: runtime.secrets,
+                                ..Default::default()
+                            };
+                            let _ = w.finish(&summary, &info);
+                        }
                         let _ = tx.send(Msg::Done(Box::new(summary)));
                     }
-                    _ = &mut crx => {}
+                    _ = &mut crx => {
+                        if let Some(w) = writer.borrow_mut().take() {
+                            w.discard();
+                        }
+                    }
                 }
             });
         });
@@ -200,6 +220,51 @@ impl RunnerView {
             let _ = tx.send(());
         }
         self.state.cancel();
+        cx.notify();
+    }
+
+    /// Save the current settings as `runs/<name>.run.toml` (shared in git).
+    fn save_as_config(&mut self, cx: &mut Context<Self>) {
+        use rigel_model::run_config::{list_run_configs, save_run_config};
+        let existing: Vec<_> = list_run_configs(&self.base_dir)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        let scope = self
+            .folders
+            .iter()
+            .find(|f| f.path == self.config.only)
+            .map(|f| f.label.trim().to_owned())
+            .unwrap_or_else(|| "Whole collection".to_owned());
+        let base = match &self.config.environment {
+            Some(e) => format!("{scope} - {e}"),
+            None => scope,
+        };
+        let mut cfg = rigel_model::RunConfig::named(crate::panels::runs::model::unique_name(
+            &existing, &base,
+        ));
+        cfg.selection = self.config.only.iter().cloned().collect();
+        cfg.environment = self.config.environment.clone();
+        cfg.iterations = if self.data_file.is_some() {
+            0
+        } else {
+            self.config.iterations
+        };
+        cfg.delay_ms = self.config.delay_ms;
+        cfg.bail = self.config.bail;
+        cfg.data_file = self.data_file.as_ref().map(|f| {
+            f.strip_prefix(&self.base_dir)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .into_owned()
+        });
+        self.note = Some(
+            match save_run_config(&self.base_dir, &cfg) {
+                Ok(_) => format!("Saved {} (open Runs to repeat it)", cfg.rel_path()),
+                Err(e) => format!("Cannot save: {e}"),
+            }
+            .into(),
+        );
         cx.notify();
     }
 
@@ -472,6 +537,10 @@ impl RunnerView {
                     .child(
                         Self::chip("run-json", "Export JSON", false, p)
                             .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
+                    )
+                    .child(
+                        Self::chip("run-save-config", "Save as run configuration", false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_as_config(cx))),
                     ),
             )
     }

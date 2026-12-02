@@ -1,0 +1,157 @@
+//! Executing a saved run configuration off the UI thread and recording it.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use rigel_engine::run_store::{self, RunInfo, RunMeta, RunWriter};
+use rigel_engine::runner::{RequestResult, RunOptions, Runner};
+use rigel_engine::{HttpClient, Trust};
+use rigel_model::Collection;
+use rigel_model::run_config::RunConfig;
+use rigel_script::Engines;
+
+/// Everything needed to start a run.
+#[derive(Debug, Clone)]
+pub struct RunJob {
+    /// Collection root.
+    pub root: PathBuf,
+    /// Configuration to run (for "re-run" this is the stored snapshot).
+    pub config: RunConfig,
+    /// Config file relative to the collection, when it is a saved one.
+    pub config_file: Option<String>,
+    /// Extra variable overrides (`Run with...`).
+    pub overrides: BTreeMap<String, String>,
+    /// Reproduce the random stream of an earlier run.
+    pub seed: Option<u64>,
+    /// Record this run repeated.
+    pub rerun_of: Option<String>,
+    /// Allow uploads from outside the collection.
+    pub allow_outside_files: bool,
+    /// Trust level of the collection.
+    pub trust: Trust,
+}
+
+/// Messages from the run task to the view.
+pub enum Msg {
+    /// Total results expected.
+    Started(usize),
+    /// One request finished.
+    Result(Box<RequestResult>),
+    /// The run finished and was recorded.
+    Done(Box<RunMeta>),
+    /// The run could not start or could not be recorded.
+    Error(String),
+    /// The run was stopped by the user.
+    Cancelled,
+}
+
+/// Requests a run with `selection` executes per pass (empty: all).
+pub fn planned(collection: &Collection, selection: &[String]) -> usize {
+    collection
+        .flatten()
+        .into_iter()
+        .filter(|(anc, item)| {
+            selection.is_empty()
+                || selection.iter().any(|sel| {
+                    item.path == *sel
+                        || item.request.name == *sel
+                        || anc.iter().skip(1).any(|f| f.path == *sel || f.name == *sel)
+                })
+        })
+        .count()
+}
+
+/// Run `job` to completion. Blocking: call from `spawn_blocking`. Streams
+/// results to `tx` and to the record on disk; stops when `cancel` fires.
+pub fn execute(
+    job: RunJob,
+    tx: tokio::sync::mpsc::UnboundedSender<Msg>,
+    mut cancel: tokio::sync::oneshot::Receiver<()>,
+) {
+    let collection = match rigel_model::fs::load_collection(&job.root) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = tx.send(Msg::Error(format!("Cannot load the collection: {e}")));
+            return;
+        }
+    };
+    let mut opts = RunOptions {
+        base_dir: job.root.clone(),
+        allow_outside_files: job.allow_outside_files,
+        trust: job.trust,
+        seed: job.seed,
+        ..RunOptions::default()
+    };
+    if let Err(e) = run_store::apply_config(&job.config, &collection, &job.root, &mut opts) {
+        let _ = tx.send(Msg::Error(e));
+        return;
+    }
+    opts.environment_overrides.extend(job.overrides.clone());
+    let combos = job.config.matrix_combinations();
+    let rows = if opts.data.is_empty() {
+        opts.iterations.max(1) as usize
+    } else {
+        opts.data.len()
+    };
+    let _ = tx.send(Msg::Started(
+        planned(&collection, &job.config.selection) * rows * combos.len(),
+    ));
+
+    let secrets: Vec<String> = opts
+        .environment
+        .iter()
+        .flat_map(|e| e.variables.iter())
+        .chain(collection.meta.variables.iter())
+        .filter(|v| v.secret && !v.value.is_empty())
+        .map(|v| v.value.clone())
+        .collect();
+    let writer = match RunWriter::begin(&job.root, Some(&job.config.name), secrets.clone()) {
+        Ok(w) => std::cell::RefCell::new(Some(w)),
+        Err(e) => {
+            let _ = tx.send(Msg::Error(format!("Cannot create the run record: {e}")));
+            return;
+        }
+    };
+    let http = HttpClient::new(job.config.timeout_ms.map(Duration::from_millis));
+    let runner = Runner::new(http, Engines::default());
+    let tx2 = tx.clone();
+    let outcome = tokio::runtime::Handle::current().block_on(async {
+        tokio::select! {
+            out = run_store::run_matrix(&runner, &collection, &opts, &combos, |r| {
+                if let Some(w) = writer.borrow_mut().as_mut() {
+                    w.push(r);
+                }
+                let _ = tx2.send(Msg::Result(Box::new(r.clone())));
+            }) => Some(out),
+            _ = &mut cancel => None,
+        }
+    });
+    let Some((summary, runtime)) = outcome else {
+        if let Some(w) = writer.borrow_mut().take() {
+            w.discard();
+        }
+        let _ = tx.send(Msg::Cancelled);
+        return;
+    };
+    let Some(w) = writer.borrow_mut().take() else {
+        return;
+    };
+    let info = RunInfo {
+        config: Some(job.config.clone()),
+        config_file: job.config_file.clone(),
+        environment: opts.environment.clone(),
+        source: "desktop".into(),
+        rerun_of: job.rerun_of.clone(),
+        overrides: job.overrides.clone(),
+        secrets: runtime.secrets.into_iter().chain(secrets).collect(),
+    };
+    match w.finish(&summary, &info) {
+        Ok(meta) => {
+            let _ = tx.send(Msg::Done(Box::new(meta)));
+        }
+        Err(e) => {
+            let _ = tx.send(Msg::Error(format!("Cannot write the run record: {e}")));
+        }
+    }
+}

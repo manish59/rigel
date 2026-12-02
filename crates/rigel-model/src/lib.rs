@@ -6,6 +6,9 @@
 //! depend on it cheaply.
 
 pub mod fs;
+pub mod run_config;
+
+pub use run_config::RunConfig;
 
 /// URL schemes that mark a variable value as an external secret reference.
 pub const SECRET_REF_SCHEMES: &[&str] =

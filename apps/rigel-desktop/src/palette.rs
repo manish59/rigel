@@ -64,6 +64,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Runner, w, cx),
     },
     Cmd {
+        title: "Runs: saved runs and history",
+        keys: "secondary-alt-U",
+        run: |a, w, cx| a.toggle_tool(Tool::Runs, w, cx),
+    },
+    Cmd {
         title: "History: show sent requests",
         keys: "secondary-shift-Y",
         run: |a, w, cx| a.toggle_tool(Tool::History, w, cx),

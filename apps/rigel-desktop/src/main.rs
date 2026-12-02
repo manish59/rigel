@@ -85,6 +85,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Full Screen", ToggleFullScreen),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
+                MenuItem::action("Runs", ToggleRuns),
                 MenuItem::action("Capture Inbox", ToggleInbox),
                 MenuItem::action("Database", ToggleDatabase),
                 MenuItem::action("Realtime (WebSocket, SSE…)", ToggleRealtime),
