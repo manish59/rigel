@@ -1,0 +1,125 @@
+# Testing strategy
+
+How Rigel is tested, what counts as evidence that a feature works, and where the gaps are.
+The rules are in [CLAUDE.md](../CLAUDE.md) and [CONTRIBUTING.md](../CONTRIBUTING.md); the
+budgets are in [ARCHITECTURE.md](../ARCHITECTURE.md#performance-budgets); feature status
+and evidence are in [`features.toml`](features.toml).
+
+## Gates
+
+Every change must pass, before it is reported done:
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Lanes iterate with `-p <crate>`; the lead runs the full workspace gates after each merge
+(`docs/tasks/wave7.md`). CI (`.github/workflows/ci.yml`) runs the same gates on Ubuntu and
+macOS, an experimental Windows build, an MSRV check and `cargo deny`, but it is **currently
+disabled** (see [PROJECT_AUDIT.md](PROJECT_AUDIT.md#5-technical-risks)). Until it is
+re-enabled, the gates are only as good as the last local run.
+
+## Test layers in use
+
+The `verify` field of each feature in `features.toml` names the evidence it has. The same
+names are used here.
+
+| Layer | `verify` | What it is | Examples |
+|---|---|---|---|
+| Unit | `unit` | Pure functions and structs with fixed inputs, in `#[cfg(test)]` modules or `tests/` | `crates/rigel-model/src/fs.rs` round trips; `crates/rigel-app-core/tests/state_*.rs`; desktop logic in plain structs (45 source files in `apps/rigel-desktop/src` carry tests) |
+| Local mock server | `mock` | Integration tests against an in-process server: `wiremock`, or the library's own server (hyper/axum/tonic test servers, the capture and mock servers themselves) | `crates/rigel-engine/tests/{runner,net,single,script_host}.rs`; `crates/rigel-mcp/tests/{mcp,security}.rs` (hostile servers that echo credentials); `crates/rigel-capture/tests/{smtp,http,script}.rs`; `crates/rigel-grpc/tests/grpc.rs` |
+| Published vectors | `vectors` | Official test vectors from RFCs and vendor docs | Digest (RFC 7616), AWS SigV4, JWT, NTLM, Hawk, OAuth 1.0, PKCE (`crates/rigel-engine/tests/auth_*.rs` and unit tests in `crates/rigel-engine/src/auth/`) |
+| Snapshot / exec | `unit` | Generated code compared to snapshots and, where the toolchain exists, executed | `crates/rigel-codegen/tests/{snapshots,exec.rs}` |
+| Regression | `unit`/`mock` | One test per review finding, named after it | `tests/review_fixes.rs` in engine, import, codegen, script; `tests/hardening.rs` in grpc and realtime; `tests/net_hardening.rs` |
+| Live | `live` | The real CLI or app exercised by hand against a live server | recorded in `features.toml` only; not automated |
+| Review | `review` | An independent Opus reviewer read the code and found no open defects | recorded in `features.toml` |
+
+There are about 1,024 test functions in the workspace (`#[test]` and `#[tokio::test]`).
+
+## No network in tests
+
+Default test runs must not touch the internet or need Docker:
+- use `wiremock` or an in-process server bound to `127.0.0.1:0`;
+- prefer pure functions with fixed inputs and published vectors;
+- generate keys and certificates in the test (e.g. with `rcgen`) rather than fetching them;
+- never depend on httpbin or any public endpoint.
+
+## Opt-in suites
+
+| Suite | How to run | Needs |
+|---|---|---|
+| Kafka end to end | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka` | Docker |
+| Server + Postgres + OIDC | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server` | Docker, the `openssl` CLI |
+| OS keychain | `cargo test -p rigel-secrets -- --ignored` | a real keychain (touches it) |
+| Databases (planned) | `--features live-db` | local containers (`docs/tasks/wave8.md`) |
+
+Tests that need the environment skip themselves with a message when the variable is not
+set (`crates/rigel-server/tests/common/mod.rs`, `crates/rigel-stream/tests/docker_kafka.rs`).
+
+## Performance budgets
+
+Budgets are in `ARCHITECTURE.md`. Today they are measured, not enforced:
+
+| What | How to run | Covers |
+|---|---|---|
+| Workspace fast open | `cargo test -p rigel-workspace --release --test bench_fast_open -- --ignored --nocapture` | index load, session restore, re-validation of 10k files |
+| Editor on a 50 MB document | `cargo test --release -p rigel-app-core --test editor_bench -- --ignored --nocapture` | find, replace, highlight, fold |
+| Script runtime | `cargo test --release -p rigel-script --test perf -- --ignored --nocapture` | per-script time, `require` cost |
+| Desktop app | `cargo run -p rigel-desktop --release -- --bench` (prints one JSON line) | startup, RSS with 200 tabs, 50 MB load, frame times, idle CPU (`apps/rigel-desktop/src/bench.rs`) |
+| MCP token benchmark | `crates/rigel-mcp/tests/benchmark.rs`; results in `docs/ai.md` | tokens via raw curl vs `rigel mcp` |
+
+Gap: none of these runs in CI, and nothing fails when a budget is missed. Wave 8 lane W
+(`run.bench`) is meant to add `benches/`, scripts and CI enforcement. Until then, run the
+relevant benchmark before and after a performance-sensitive change and quote both numbers in
+the PR.
+
+## Timing-sensitive tests
+
+Tests that assert wall-clock bounds are fragile on loaded machines. Known case:
+`send_limit_and_deadline_apply` in `crates/rigel-engine/tests/script_host.rs` asserts that
+a run finishes in under 4 s. Prefer tokio's paused time (`tokio::time::pause`), generous
+margins, or asserting on outcomes (timed out / not timed out) rather than durations.
+
+## How reviews and defects feed the catalog
+
+1. A lane builds a feature with tests and sets `status` and `verify` (`unit`, `mock`,
+   `vectors`) in `features.toml`.
+2. An independent Opus review of the area lists defects. Each open defect increments
+   `defects` on the feature.
+3. Fixes go back to the builder; each fix gets a regression test, and the lead checks that
+   high-severity regression tests fail on the old code.
+4. When the defects are fixed, `defects` returns to 0 and `review` is added to `verify`.
+5. A feature counts as **verified** only when it is done or partial, has automated tests,
+   passed review and has no open defects. `python3 -I scripts/feature_report.py` prints the
+   scorecard.
+
+Keep the catalog current at each merge; it currently lags the code (see
+[PROJECT_AUDIT.md](PROJECT_AUDIT.md#2-what-works-what-is-partial-what-is-missing)).
+
+## Desktop verification gaps
+
+- gpui views have no headless test harness here; only logic moved into plain structs and
+  `rigel-app-core` is tested. Rendering, focus, keyboard handling, drag and drop, IME,
+  dialogs and file pickers are untested.
+- Most panels were built in parallel lanes (waves 6 and 7) and have not been exercised
+  together in a running app. `gui.shell` has 7 open defects.
+- The recorded runs and benchmarks are all on macOS. No run on Linux (X11, Wayland) or Windows is recorded.
+- The `--bench` numbers regressed against the spike and have not been re-measured since the
+  panel waves.
+
+Until there is automation, each desktop change should include a short manual check list in
+its PR (open a collection, send, edit and save, restart and restore) and a window-only
+screenshot (never a full-screen capture).
+
+## End-to-end features: how to test them
+
+For the end-to-end lanes (`docs/tasks/wave8.md`), the same rules apply:
+- capture servers and mocks are tested in-process on loopback (already done in
+  `crates/rigel-capture/tests`);
+- SQLite runs in-process; other database drivers use protocol-level fakes in the default run
+  and real containers only behind `live-db`;
+- the Playwright step is tested with a fake subprocess that prints recorded JSON, not a real
+  browser;
+- the unified report gets golden-file tests for HTML and JUnit output.

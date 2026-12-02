@@ -24,7 +24,7 @@ dependency enables only the `aws-lc-rs` feature. Code must build TLS configs wit
 
 - `ring` is still linked through third parties:
   - `gpui`'s `zed-reqwest` (desktop);
-  - `tonic`'s `tls-ring` feature, through `rigel-grpc`;
+  - `rigel-grpc` itself, which enables rustls's `ring` feature and `tonic`'s `tls-ring`;
   - `reqwest 0.12` through `openidconnect`/`oauth2` (server only);
   - `sqlx` with `tls-rustls` (server only).
 
