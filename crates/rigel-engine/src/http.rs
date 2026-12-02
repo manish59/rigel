@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::Bytes;
-use rigel_model::{ApiKeyLocation, Auth, Body, KeyValue, Request, RequestSettings};
+use rigel_model::{
+    ApiKeyLocation, Auth, Body, KeyValue, NetworkSettings, Request, RequestSettings,
+};
 use rigel_script::{Header, ScriptRequest, VariableScopes};
 use thiserror::Error;
 
@@ -36,12 +38,26 @@ pub struct PreparedPart {
     pub file_name: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+/// Where a request's time went. Phase values are milliseconds with
+/// sub-millisecond precision; connect phases are 0 on a reused connection.
+#[derive(Debug, Clone, Default)]
 pub struct Timing {
     /// Time until response headers arrived.
     pub headers_ms: u64,
     /// Time until the full body was read.
     pub total_ms: u64,
+    /// DNS lookup.
+    pub dns_ms: f64,
+    /// TCP connect (including any proxy tunnel setup).
+    pub connect_ms: f64,
+    /// TLS handshake.
+    pub tls_ms: f64,
+    /// Waiting for the first response byte after the connection was ready.
+    pub ttfb_ms: f64,
+    /// Reading the response body after the headers.
+    pub download_ms: f64,
+    /// True when a pooled connection was reused (no DNS/connect/TLS).
+    pub connection_reused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -421,7 +437,8 @@ pub struct HttpClient {
 
 struct Inner {
     jar: Arc<reqwest::cookie::Jar>,
-    clients: Mutex<HashMap<(bool, bool), reqwest::Client>>,
+    clients: tokio::sync::Mutex<HashMap<u64, reqwest::Client>>,
+    network: Mutex<Arc<NetworkSettings>>,
     default_timeout: Option<Duration>,
     user_agent: String,
 }
@@ -437,34 +454,45 @@ impl HttpClient {
         Self {
             inner: Arc::new(Inner {
                 jar: Arc::new(reqwest::cookie::Jar::default()),
-                clients: Mutex::new(HashMap::new()),
+                clients: tokio::sync::Mutex::new(HashMap::new()),
+                network: Mutex::new(Arc::new(NetworkSettings::default())),
                 default_timeout,
                 user_agent: format!("Rigel/{}", env!("CARGO_PKG_VERSION")),
             }),
         }
     }
 
-    fn client(
+    /// Set the default proxy/TLS/protocol settings (e.g. from the collection).
+    /// A request's own `settings.network` replaces them.
+    pub fn set_network(&self, network: NetworkSettings) {
+        *self.inner.network.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(network);
+    }
+
+    async fn client(
         &self,
         follow_redirects: bool,
         verify_tls: bool,
+        net: &NetworkSettings,
+        url: &reqwest::Url,
     ) -> Result<reqwest::Client, HttpError> {
-        let mut clients = self.inner.clients.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = clients.get(&(follow_redirects, verify_tls)) {
+        let cert = crate::net::select_cert(net, url);
+        let key = crate::net::cache_key(follow_redirects, verify_tls, net, cert).await;
+        // Held across the build so concurrent misses build once.
+        let mut clients = self.inner.clients.lock().await;
+        if let Some(c) = clients.get(&key) {
             return Ok(c.clone());
         }
-        let client = reqwest::Client::builder()
-            .cookie_provider(self.inner.jar.clone())
-            .redirect(if follow_redirects {
-                reqwest::redirect::Policy::limited(10)
-            } else {
-                reqwest::redirect::Policy::none()
-            })
-            .tls_danger_accept_invalid_certs(!verify_tls)
-            .user_agent(self.inner.user_agent.clone())
-            .build()
-            .map_err(|e| HttpError::Transport(error_chain(&e)))?;
-        clients.insert((follow_redirects, verify_tls), client.clone());
+        let client = crate::net::build_client(
+            self.inner.jar.clone(),
+            &self.inner.user_agent,
+            follow_redirects,
+            verify_tls,
+            net,
+            cert,
+        )
+        .await
+        .map_err(HttpError::Transport)?;
+        clients.insert(key, client.clone());
         Ok(client)
     }
 
@@ -477,7 +505,16 @@ impl HttpClient {
             .map_err(|_| HttpError::Invalid(format!("invalid method {:?}", req.method)))?;
         let url = reqwest::Url::parse(&req.url)
             .map_err(|e| HttpError::Invalid(format!("invalid URL {:?}: {e}", req.url)))?;
-        let client = self.client(settings.follow_redirects, settings.verify_tls)?;
+        let default_net = self
+            .inner
+            .network
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let net = settings.network.as_ref().unwrap_or(&default_net);
+        let client = self
+            .client(settings.follow_redirects, settings.verify_tls, net, &url)
+            .await?;
 
         let mut builder = client.request(method, url);
         for h in &req.headers {
@@ -503,10 +540,13 @@ impl HttpClient {
             .map(Duration::from_millis)
             .or(self.inner.default_timeout);
 
+        let recorder = Arc::new(crate::net::timing::Recorder::default());
         let start = Instant::now();
-        let fut = async {
+        let rec = recorder.clone();
+        let fut = crate::net::timing::CURRENT.scope(rec, async {
             let resp = builder.send().await?;
-            let headers_ms = start.elapsed().as_millis() as u64;
+            let headers_d = start.elapsed();
+            let headers_ms = headers_d.as_millis() as u64;
             let status = resp.status();
             let http_version = format!("{:?}", resp.version());
             let final_url = resp.url().to_string();
@@ -519,6 +559,10 @@ impl HttpClient {
                 })
                 .collect();
             let body = resp.bytes().await?;
+            let total = start.elapsed();
+            let ph = recorder.phases();
+            let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+            let connect = ph.dns + ph.tcp + ph.tls;
             Ok::<_, reqwest::Error>(HttpResponse {
                 status: status.as_u16(),
                 status_text: status.canonical_reason().unwrap_or("").to_owned(),
@@ -528,10 +572,16 @@ impl HttpClient {
                 body,
                 timing: Timing {
                     headers_ms,
-                    total_ms: start.elapsed().as_millis() as u64,
+                    total_ms: total.as_millis() as u64,
+                    dns_ms: ms(ph.dns),
+                    connect_ms: ms(ph.tcp),
+                    tls_ms: ms(ph.tls),
+                    ttfb_ms: ms(headers_d.saturating_sub(connect)),
+                    download_ms: ms(total.saturating_sub(headers_d)),
+                    connection_reused: ph.reused,
                 },
             })
-        };
+        });
 
         let result = match timeout {
             Some(t) => tokio::time::timeout(t, fut)
@@ -545,7 +595,7 @@ impl HttpClient {
 }
 
 /// Flatten an error and its sources into one readable line.
-fn error_chain(e: &dyn std::error::Error) -> String {
+pub(crate) fn error_chain(e: &dyn std::error::Error) -> String {
     let mut msg = e.to_string();
     let mut src = e.source();
     while let Some(s) = src {

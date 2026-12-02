@@ -497,6 +497,10 @@ pub struct RequestSettings {
     /// `Authorization` from auth) that must not be sent. Case-insensitive.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_auto_headers: Vec<String>,
+    /// Proxy, certificate and TLS/protocol overrides for this request;
+    /// when set they replace the client's default network settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkSettings>,
 }
 
 impl Default for RequestSettings {
@@ -506,6 +510,7 @@ impl Default for RequestSettings {
             follow_redirects: true,
             verify_tls: true,
             disabled_auto_headers: Vec::new(),
+            network: None,
         }
     }
 }
@@ -513,6 +518,133 @@ impl Default for RequestSettings {
 impl RequestSettings {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Network: proxies, certificates, TLS and protocol
+// ---------------------------------------------------------------------------
+
+/// How outgoing connections reach the network.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkSettings {
+    #[serde(default, skip_serializing_if = "ProxySettings::is_default")]
+    pub proxy: ProxySettings,
+    #[serde(default, skip_serializing_if = "TlsSettings::is_default")]
+    pub tls: TlsSettings,
+    #[serde(default, skip_serializing_if = "HttpVersion::is_auto")]
+    pub http_version: HttpVersion,
+}
+
+impl NetworkSettings {
+    /// True when nothing differs from the defaults.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Proxy selection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxySettings {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    /// Proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`); used by
+    /// `ProxyMode::Custom`. Credentials may be embedded or given below.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Hosts that bypass the proxy, comma-separated like `NO_PROXY`
+    /// (`localhost,.corp.example,10.0.0.0/8`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub no_proxy: String,
+}
+
+impl ProxySettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Where the proxy comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    /// `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` / `NO_PROXY` from the environment.
+    #[default]
+    System,
+    /// Never use a proxy.
+    None,
+    /// Use `ProxySettings::url`.
+    Custom,
+}
+
+/// TLS trust, client identities and version floor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlsSettings {
+    /// PEM files with extra CA certificates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ca_bundles: Vec<String>,
+    /// Trust only `ca_bundles`, ignoring the system roots.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub replace_system_roots: bool,
+    /// Lowest accepted TLS version (default: 1.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_version: Option<TlsVersion>,
+    /// Client certificates (mTLS); the first whose `host` matches is used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub client_certs: Vec<ClientCert>,
+}
+
+impl TlsSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A TLS protocol version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TlsVersion {
+    #[serde(rename = "1.2")]
+    V1_2,
+    #[serde(rename = "1.3")]
+    V1_3,
+}
+
+/// A client certificate for hosts matching a pattern.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientCert {
+    /// Host pattern: exact (`api.example.com`), wildcard (`*.example.com`)
+    /// or `*` for all hosts. An optional `:port` suffix restricts the port.
+    pub host: String,
+    /// PEM certificate chain (with `key_path`), or a PKCS#12 bundle when
+    /// `key_path` is absent.
+    pub cert_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_path: Option<String>,
+    /// PKCS#12 password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+}
+
+/// HTTP protocol version policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HttpVersion {
+    /// Negotiate (ALPN: h2 then HTTP/1.1).
+    #[default]
+    Auto,
+    /// HTTP/1.1 only.
+    Http1,
+    /// HTTP/2 with prior knowledge (no upgrade, cleartext allowed).
+    Http2PriorKnowledge,
+}
+
+impl HttpVersion {
+    fn is_auto(&self) -> bool {
+        *self == Self::Auto
     }
 }
 

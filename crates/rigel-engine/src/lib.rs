@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod http;
+pub mod net;
 pub mod runner;
 pub mod vars;
 

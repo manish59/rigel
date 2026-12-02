@@ -321,6 +321,7 @@ mod tests {
             timing: Timing {
                 headers_ms: 0,
                 total_ms: 0,
+                ..Timing::default()
             },
         }
     }
