@@ -134,7 +134,7 @@ features = [
   { id = "db.mongodb", area = "Databases & plugins", name = "MongoDB driver", status = "partial", verify = ["unit"], task = "wave8-db-nosql" },
   { id = "db.redis", area = "Databases & plugins", name = "Redis data browsing and commands", status = "done", verify = ["unit", "mock"], task = "wave8-db-nosql" },
   { id = "db.dynamodb", area = "Databases & plugins", name = "DynamoDB (SigV4, no AWS SDK)", status = "done", verify = ["unit", "mock"], task = "wave8-db-nosql" },
-  { id = "db.gui", area = "Databases & plugins", name = "Database window: connection tree, schema browser, query editor with completion, results grid, export", status = "todo" },
+  { id = "db.gui", area = "Databases & plugins", name = "Database window: connection tree, schema browser, query editor with completion, results grid, export", status = "done" },
   { id = "db.scripts", area = "Databases & plugins", name = "pm.db.query / pm.db.find in scripts; database assertions in collection runs", status = "done", tested = true },
   { id = "ext.plugins", area = "Databases & plugins", name = "WASM plugin system: drivers, protocols, auth, importers, codegen, script libraries; signed, permissioned", status = "partial", tested = true },
   { id = "ext.capabilities", area = "Databases & plugins", name = "Modular capabilities: lean baseline build, optional modules (databases, messaging, browser, perf) enabled per need, on-demand provisioning of heavy runtimes, versioned compatibility", status = "todo" },
