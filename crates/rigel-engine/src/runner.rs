@@ -86,6 +86,8 @@ pub struct RunOptions {
     pub fixture_data: BTreeMap<String, serde_json::Value>,
     /// Set to stop the run after the current request; teardown still runs.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Resolves external secret references in secret variables, once per run.
+    pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
 }
@@ -119,6 +121,7 @@ impl Default for RunOptions {
             after_all: None,
             fixture_data: BTreeMap::new(),
             cancel: None,
+            secret_resolver: None,
             trust: Trust::Full,
         }
     }
@@ -361,8 +364,33 @@ impl Runner {
         // Set when `before_all` or the collection setup failed: no requests run.
         let mut aborted = false;
 
+        // ---- external secret references resolve once, before anything runs
+        if let Some(resolver) = &opts.secret_resolver {
+            let sk = secret_keys(collection, opts.environment.as_ref());
+            if let Err(e) = crate::secret_refs::resolve_in_scopes(
+                &mut vars,
+                &sk,
+                resolver.as_ref(),
+                &log,
+                opts.trust,
+            )
+            .await
+            {
+                aborted = true;
+                hooks.push(HookResult {
+                    kind: HookKind::BeforeAll,
+                    scope: "secrets".into(),
+                    iteration: 0,
+                    ok: false,
+                    error: Some(e),
+                    tests: vec![],
+                    console: vec![],
+                });
+            }
+        }
+
         // ---- before_all, then collection setup
-        if let Some(script) = &opts.before_all {
+        if !aborted && let Some(script) = &opts.before_all {
             let p = params(0, &scope);
             let h = run_hook(
                 &self.http,

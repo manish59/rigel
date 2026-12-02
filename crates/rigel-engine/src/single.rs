@@ -72,6 +72,8 @@ pub struct SendOptions {
     pub guard: Option<Arc<dyn SendGuard>>,
     /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    /// Resolves external secret references in secret variables (see [`crate::secret_refs`]).
+    pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
 }
@@ -93,6 +95,7 @@ impl Default for SendOptions {
             tokens: None,
             guard: None,
             capture: None,
+            secret_resolver: None,
         }
     }
 }
@@ -209,6 +212,14 @@ impl RuntimeLog {
                 headers: headers.to_vec(),
                 body: PreparedBody::None,
             });
+        }
+    }
+
+    /// Register a resolved secret value for masking.
+    pub(crate) fn add_secret(&self, value: &str) {
+        if !value.is_empty() {
+            let mut out = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+            out.insert(value.to_owned());
         }
     }
 
@@ -448,6 +459,18 @@ pub async fn send_one(
         }
     };
     let log = Arc::new(RuntimeLog::default());
+    if let Some(resolver) = &opts.secret_resolver {
+        let keys = secret_keys(collection, opts.environment.as_ref());
+        crate::secret_refs::resolve_in_scopes(
+            &mut vars,
+            &keys,
+            resolver.as_ref(),
+            &log,
+            opts.trust,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    }
     let params = ExecParams {
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,

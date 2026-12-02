@@ -1,6 +1,13 @@
 //! Secret storage for Rigel: secret variable values live in the OS keychain,
 //! never in collection files (which are committed to git).
 
+pub mod providers;
+pub mod reference;
+pub mod resolver;
+
+pub use reference::{RefError, Reference, Scheme};
+pub use resolver::{Config, SecretsResolver};
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -199,7 +206,8 @@ pub fn resolve_secrets(
 /// drafts) and `rigel_model::fs` blanks them on save, so a non-blank secret
 /// only appears via a hand-edited file or an older copy. Call this after
 /// loading a collection or environment, or before saving an edit. Returns how
-/// many were moved.
+/// many were moved. External references (`vault://…`, see
+/// [`rigel_engine::is_reference`]) are not secret values and stay in place.
 pub fn migrate_from_session(
     store: &dyn SecretStore,
     scope: &str,
@@ -207,7 +215,10 @@ pub fn migrate_from_session(
     vars: &mut [Variable],
 ) -> Result<usize> {
     let mut moved = 0;
-    for v in vars.iter_mut().filter(|v| v.secret && !v.value.is_empty()) {
+    for v in vars
+        .iter_mut()
+        .filter(|v| v.secret && !v.value.is_empty() && !rigel_engine::is_reference(&v.value))
+    {
         store.set(&SecretKey::new(scope, env, &v.key), &v.value)?;
         v.value.clear();
         moved += 1;
@@ -227,6 +238,18 @@ mod tests {
             secret,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn migrate_leaves_external_references_in_place() {
+        let s = MemoryStore::new();
+        let mut vars = vec![
+            var("a", "vault://kv/x#k", true),
+            var("b", "plain-secret", true),
+        ];
+        assert_eq!(migrate_from_session(&s, "c", None, &mut vars).unwrap(), 1);
+        assert_eq!(vars[0].value, "vault://kv/x#k");
+        assert!(vars[1].value.is_empty());
     }
 
     #[test]

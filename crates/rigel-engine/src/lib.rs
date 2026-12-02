@@ -10,6 +10,7 @@ pub mod hooks;
 pub mod http;
 pub mod net;
 pub mod runner;
+pub mod secret_refs;
 pub mod single;
 pub mod soap;
 pub mod template;
@@ -18,6 +19,7 @@ pub mod vars;
 pub use hooks::{HookKind, HookResult};
 pub use http::{HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};
 pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner};
+pub use secret_refs::{ResolveFuture, SecretResolver, is_reference};
 pub use single::{
     FullResponse, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use, send_one,
 };
