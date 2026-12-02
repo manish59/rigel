@@ -283,7 +283,7 @@ fn ansi_c(chars: &[char], mut i: usize, out: &mut String) -> usize {
 // ---------------------------------------------------------------------------
 
 /// Short options that take a value.
-const SHORT_VALUE: &str = "XHdFuAebmocwxTDEKQrzCtyY";
+const SHORT_VALUE: &str = "XHdFuAebmocwxTDEKQrzCtyYU";
 
 /// Long options that take a value.
 const LONG_VALUE: &[&str] = &[
@@ -320,6 +320,15 @@ const LONG_VALUE: &[&str] = &[
     "interface",
     "proxy-user",
     "oauth2-bearer",
+    "max-redirs",
+    "retry-delay",
+    "retry-max-time",
+    "limit-rate",
+    "noproxy",
+    "connect-to",
+    "capath",
+    "cert-type",
+    "key-type",
 ];
 
 /// Flags that are silently ignored.
@@ -346,6 +355,7 @@ enum DataPiece {
 #[derive(Default)]
 struct Parsed {
     url: Option<String>,
+    extra_urls: Vec<String>,
     method: Option<String>,
     headers: Vec<KeyValue>,
     pieces: Vec<DataPiece>,
@@ -459,12 +469,16 @@ fn short_to_long(c: char) -> Option<&'static str> {
     })
 }
 
-fn set_url(p: &mut Parsed, url: &str, warnings: &mut Vec<String>) {
+fn set_url(p: &mut Parsed, url: &str, _warnings: &mut [String]) {
     if p.url.is_none() {
         p.url = Some(url.to_string());
     } else {
-        warnings.push(format!("ignored extra URL {url}"));
+        p.extra_urls.push(url.to_string());
     }
+}
+
+fn looks_like_url(s: &str) -> bool {
+    s.contains("://") || s.contains('.') || s.contains('/')
 }
 
 fn apply_option(p: &mut Parsed, name: &str, value: String, w: &mut Vec<String>) {
@@ -565,10 +579,19 @@ fn has_header(headers: &[KeyValue], name: &str) -> bool {
 }
 
 fn build_request(mut p: Parsed, warnings: &mut Vec<String>) -> Option<Request> {
-    let Some(url) = p.url.take() else {
+    let Some(mut url) = p.url.take() else {
         warnings.push("curl command without a URL was skipped".into());
         return None;
     };
+    let mut extras = std::mem::take(&mut p.extra_urls);
+    if !looks_like_url(&url)
+        && let Some(pos) = extras.iter().position(|u| looks_like_url(u))
+    {
+        std::mem::swap(&mut url, &mut extras[pos]);
+    }
+    for u in extras {
+        warnings.push(format!("ignored extra URL {u}"));
+    }
 
     let content_type = p
         .headers
@@ -582,8 +605,10 @@ fn build_request(mut p: Parsed, warnings: &mut Vec<String>) -> Option<Request> {
     if p.get {
         for piece in std::mem::take(&mut p.pieces) {
             match piece {
-                DataPiece::Raw(s) => params.extend(split_pairs(&s)),
-                DataPiece::Field(k, v) => params.push(KeyValue::new(k, v)),
+                DataPiece::Raw(s) => params.extend(split_pairs(&s, str::to_string)),
+                DataPiece::Field(k, v) => {
+                    params.push(KeyValue::new(percent_encode(&k), percent_encode(&v)))
+                }
             }
         }
     } else if !p.form.is_empty() {
@@ -618,7 +643,7 @@ fn build_request(mut p: Parsed, warnings: &mut Vec<String>) -> Option<Request> {
     // Split the query string (dropping any fragment) into params.
     let url_no_frag = url.split('#').next().unwrap_or("");
     let (base, mut url_params) = match url_no_frag.split_once('?') {
-        Some((b, q)) => (b.to_string(), split_pairs(q)),
+        Some((b, q)) => (b.to_string(), split_pairs(q, str::to_string)),
         None => (url_no_frag.to_string(), Vec::new()),
     };
     url_params.append(&mut params);
@@ -668,13 +693,13 @@ fn url_path(url: &str) -> String {
     }
 }
 
-/// Split `a=1&b=2` into key/values, percent-decoding both sides.
-fn split_pairs(s: &str) -> Vec<KeyValue> {
+/// Split `a=1&b=2` into key/values, applying `decode` to both sides.
+fn split_pairs(s: &str, decode: fn(&str) -> String) -> Vec<KeyValue> {
     s.split('&')
         .filter(|part| !part.is_empty())
         .map(|part| match part.split_once('=') {
-            Some((k, v)) => KeyValue::new(percent_decode(k), percent_decode(v)),
-            None => KeyValue::new(percent_decode(part), ""),
+            Some((k, v)) => KeyValue::new(decode(k), decode(v)),
+            None => KeyValue::new(decode(part), ""),
         })
         .collect()
 }
@@ -699,7 +724,7 @@ fn data_body(pieces: Vec<DataPiece>, content_type: Option<&str>) -> Body {
         }
         if !joined.is_empty() && joined.split('&').all(|p| p.contains('=')) {
             return Body::FormUrlencoded {
-                fields: split_pairs(&joined),
+                fields: split_pairs(&joined, form_decode),
             };
         }
         return Body::Raw {
@@ -710,7 +735,7 @@ fn data_body(pieces: Vec<DataPiece>, content_type: Option<&str>) -> Body {
     let mut fields = Vec::new();
     for piece in pieces {
         match piece {
-            DataPiece::Raw(s) => fields.extend(split_pairs(&s)),
+            DataPiece::Raw(s) => fields.extend(split_pairs(&s, form_decode)),
             DataPiece::Field(k, v) => fields.push(KeyValue::new(k, v)),
         }
     }
@@ -740,4 +765,22 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Decode `application/x-www-form-urlencoded` text (`+` is a space).
+fn form_decode(s: &str) -> String {
+    percent_decode(&s.replace('+', " "))
+}
+
+/// Percent-encode everything except RFC 3986 unreserved characters.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }

@@ -176,7 +176,7 @@ fn get_with_data_and_urlencode() {
         .iter()
         .map(|p| (p.key.as_str(), p.value.as_str()))
         .collect();
-    assert_eq!(kv, [("q", "{{v}}"), ("a", "1"), ("b", "/")]);
+    assert_eq!(kv, [("q", "%7B%7Bv%7D%7D"), ("a", "1"), ("b", "%2F")]);
 
     let r = one(
         "curl --data-urlencode 'n=a b' --data-urlencode '=lone' --data-urlencode raw https://h.io",
@@ -192,7 +192,7 @@ fn get_with_data_and_urlencode() {
         o => panic!("{o:?}"),
     }
     let r = one("curl -G --data-urlencode 'q=a b' https://h.io");
-    assert_eq!(r.params[0].value, "a b");
+    assert_eq!(r.params[0].value, "a%20b");
 }
 
 #[test]
@@ -226,4 +226,31 @@ fn auto_detect() {
     let imp = rigel_import::import("curl https://h.io/x", None).unwrap();
     assert_eq!(imp.collection.root.items.len(), 1);
     assert!(CurlImporter.detect("$ curl https://h.io"));
+}
+
+#[test]
+fn query_params_stay_wire_form() {
+    let r = one("curl 'https://x/cb?redirect=https%3A%2F%2Fa%2F%3Fx%3D1%26y%3D2'");
+    assert_eq!(r.params[0].value, "https%3A%2F%2Fa%2F%3Fx%3D1%26y%3D2");
+    let r = one("curl -G --data-urlencode 'q=a&b' https://x/s");
+    assert_eq!(r.params[0].value, "a%26b");
+}
+
+#[test]
+fn form_body_plus_is_space() {
+    match one("curl -d 'q=hello+world&r=a%2Bb' https://h.io").body {
+        Body::FormUrlencoded { fields } => {
+            assert_eq!(fields[0].value, "hello world");
+            assert_eq!(fields[1].value, "a+b");
+        }
+        o => panic!("{o:?}"),
+    }
+}
+
+#[test]
+fn unknown_value_options_do_not_swallow_url() {
+    let r = one("curl --max-redirs 3 --retry-delay 2 -x http://p:8 https://api/x");
+    assert_eq!(r.url, "https://api/x");
+    let r = one("curl --weird 3 https://api/x");
+    assert_eq!(r.url, "https://api/x");
 }
