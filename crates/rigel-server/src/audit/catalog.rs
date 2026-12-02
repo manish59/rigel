@@ -335,6 +335,10 @@ pub const CATALOG: &[(&str, &str, &str, Category)] = &[
 pub const PREFIX_RULES: &[(&str, Category)] = &[
     ("/orgs/{org_id}/jobs", Jobs),
     ("/orgs/{org_id}/runners", Jobs),
+    ("/orgs/{org_id}/runner-tokens", Jobs),
+    ("/orgs/{org_id}/runner-secrets", Secrets),
+    ("/orgs/{org_id}/job-settings", Jobs),
+    ("/orgs/{org_id}/schedules", Jobs),
     ("/orgs/{org_id}/runs", Jobs),
     ("/orgs/{org_id}/artifacts", Jobs),
     ("/runner", Jobs),
