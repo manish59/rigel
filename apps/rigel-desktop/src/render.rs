@@ -325,5 +325,6 @@ impl Render for AppView {
             .children(menu)
             .children(confirm)
             .children(palette)
+            .children(self.render_git_drawer(cx))
     }
 }

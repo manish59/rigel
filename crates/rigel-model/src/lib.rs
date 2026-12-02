@@ -768,6 +768,40 @@ pub struct CollectionMeta {
     pub auth: Auth,
     #[serde(default, skip_serializing_if = "Scripts::is_empty")]
     pub scripts: Scripts,
+    /// Git publish settings (`[git]` table).
+    #[serde(default, skip_serializing_if = "GitSettings::is_default")]
+    pub git: GitSettings,
+}
+
+/// How "Publish" shares local changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PublishPolicy {
+    /// Branch, push and open a pull request.
+    Pr,
+    /// Commit and push straight to the base branch.
+    Direct,
+    /// Prompt each time.
+    #[default]
+    Ask,
+}
+
+/// Per-collection git settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitSettings {
+    /// Publish policy.
+    #[serde(default)]
+    pub publish: PublishPolicy,
+    /// Base branch for publishing (default: the repository's default branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+}
+
+impl GitSettings {
+    /// True when every field is at its default (so `[git]` is omitted).
+    pub fn is_default(&self) -> bool {
+        *self == GitSettings::default()
+    }
 }
 
 fn default_format() -> u32 {

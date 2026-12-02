@@ -380,6 +380,7 @@ fn new_collection(path: &Path, name: Option<String>) -> Result<()> {
     save_collection_meta(
         path,
         &CollectionMeta {
+            git: Default::default(),
             name,
             format: rigel_model::FORMAT_VERSION,
             description: Some(

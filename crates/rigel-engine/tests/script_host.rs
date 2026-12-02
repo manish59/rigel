@@ -18,6 +18,7 @@ fn collection(root: &std::path::Path, reqs: Vec<Request>) -> rigel_model::Collec
     save_collection_meta(
         root,
         &CollectionMeta {
+            git: Default::default(),
             name: "Host".into(),
             format: 1,
             description: None,

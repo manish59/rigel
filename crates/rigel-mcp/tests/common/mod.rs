@@ -168,6 +168,7 @@ impl Fixture {
         save_collection_meta(
             &root,
             &CollectionMeta {
+                git: Default::default(),
                 name: "Test API".into(),
                 format: rigel_model::FORMAT_VERSION,
                 description: None,

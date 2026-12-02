@@ -97,6 +97,7 @@ pub fn collection(port: u16) -> Collection {
         ],
     );
     let meta = CollectionMeta {
+        git: Default::default(),
         name: "Rigel Demo API".into(),
         format: rigel_model::FORMAT_VERSION,
         description: None,
