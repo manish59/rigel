@@ -1,5 +1,6 @@
 [package]
 name = "rigel-grpc"
+publish = false
 description = "Rigel dynamic gRPC client"
 version.workspace = true
 edition.workspace = true

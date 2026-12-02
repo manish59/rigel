@@ -1,5 +1,6 @@
 [package]
 name = "rigel-codegen"
+publish = false
 description = "Code snippet generation (curl, Python, JS, Go, Rust, ...) for Rigel requests"
 version.workspace = true
 edition.workspace = true

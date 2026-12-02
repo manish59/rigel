@@ -1,5 +1,6 @@
 [package]
 name = "rigel-model"
+publish = false
 description = "Collection data model and git-friendly on-disk format for Rigel"
 version.workspace = true
 edition.workspace = true

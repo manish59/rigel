@@ -1,5 +1,6 @@
 [package]
 name = "rigel-mcp"
+publish = false
 description = "AI-native MCP server for Rigel: compact results, secret-blind, guardrails, audit"
 version.workspace = true
 edition.workspace = true

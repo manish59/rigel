@@ -1,5 +1,6 @@
 [package]
 name = "rigel-import"
+publish = false
 description = "Import Postman collections, cURL commands and more into Rigel"
 version.workspace = true
 edition.workspace = true

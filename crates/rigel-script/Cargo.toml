@@ -1,5 +1,6 @@
 [package]
 name = "rigel-script"
+publish = false
 description = "Sandboxed pre-request and test scripting for Rigel (JavaScript today, Python-ready)"
 version.workspace = true
 edition.workspace = true

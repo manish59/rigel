@@ -1,5 +1,6 @@
 [package]
 name = "rigel-engine"
+publish = false
 description = "Request execution, variable resolution and collection runner for Rigel"
 version.workspace = true
 edition.workspace = true

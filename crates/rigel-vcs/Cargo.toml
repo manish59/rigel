@@ -1,5 +1,6 @@
 [package]
 name = "rigel-vcs"
+publish = false
 description = "Git and GitHub integration for Rigel collections"
 version.workspace = true
 edition.workspace = true
