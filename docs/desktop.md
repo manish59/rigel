@@ -82,10 +82,15 @@ System/Light/Dark theme (persisted); session restore (only the active tab is par
 cached response mapped from the response cache); welcome screen (open, clone via
 `rigel-vcs`, Postman and cURL import, recents).
 
+Scripts run on Send: the app calls `rigel_engine::send_one` (the same per-request pipeline
+as `Runner::run`), so inherited auth, collection/folder/request pre-request and test
+scripts, the 401 challenge retry and `pm.visualizer` all work. `exec::Resp` carries `tests`,
+`console` and `visualizer` for the Tests, Console and Visualizer views, which are not wired
+to the UI yet. `exec::skeleton` builds the folder chain (auth and scripts) from a few small
+files, so a send never loads the whole collection.
+
 Placeholder: Authorization, Headers, Body (read-only summary), Scripts, Settings, Docs
-panels; response Tests view. Scripts do not run on Send: `Runner::run` returns only a
-summary (no body), so the app runs the engine's prepare, auth and send steps directly.
-It needs a single-request API from the engine that returns the response and test results.
+panels; response Tests view.
 
 ## Benchmark
 

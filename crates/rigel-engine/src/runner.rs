@@ -6,16 +6,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rigel_model::{Collection, Environment, Folder, RequestItem, RequestSettings, Script};
+use rigel_model::{Collection, Environment, Folder, NetworkSettings, RequestItem};
 use rigel_script::{
-    ConsoleLine, CookieEntry, Engines, Header, HostRequest, Limits, NextRequest, Phase,
-    ScriptError, ScriptHost, ScriptInfo, ScriptInput, ScriptOutput, ScriptRequest, ScriptResponse,
-    TestResult, TestStatus, VarMap, VariableScopes,
+    ConsoleLine, Engines, Limits, TestResult, TestStatus, VarMap, VariableScopes, Visualizer,
 };
 use serde::Serialize;
 
-use crate::auth::{self, AuthContext, TokenCache};
-use crate::http::{HttpClient, PreparedBody, PreparedRequest, prepare, script_view};
+use crate::auth::TokenCache;
+use crate::http::HttpClient;
+use crate::single::{ExecParams, Flow, execute_request, initial_scopes};
 
 /// Hard cap on executed requests per iteration, so `setNextRequest`
 /// loops cannot run forever.
@@ -50,6 +49,9 @@ pub struct RunOptions {
     pub max_steps_per_iteration: usize,
     /// Allow auth flows that need a human (browser login, device code).
     pub interactive: bool,
+    /// Default proxy/TLS/protocol settings for the client (a request's own
+    /// `settings.network` still wins).
+    pub network: Option<NetworkSettings>,
 }
 
 impl Default for RunOptions {
@@ -69,6 +71,7 @@ impl Default for RunOptions {
             collection_overrides: VarMap::new(),
             max_steps_per_iteration: MAX_STEPS_PER_ITERATION,
             interactive: false,
+            network: None,
         }
     }
 }
@@ -90,6 +93,9 @@ pub struct RequestResult {
     pub console: Vec<ConsoleLine>,
     pub error: Option<String>,
     pub skipped: bool,
+    /// `pm.visualizer.set` output, if a script set one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub visualizer: Option<Visualizer>,
 }
 
 impl RequestResult {
@@ -125,12 +131,6 @@ impl RunSummary {
     pub fn success(&self) -> bool {
         self.stats.requests_failed == 0 && self.stats.tests_failed == 0
     }
-}
-
-enum Flow {
-    Next,
-    Goto(String),
-    Stop,
 }
 
 #[derive(Clone)]
@@ -177,27 +177,16 @@ impl Runner {
             })
             .collect();
 
-        let mut vars = VariableScopes {
-            globals: opts.globals.clone(),
-            collection: collection
-                .meta
-                .variables
-                .iter()
-                .filter(|v| v.enabled)
-                .map(|v| (v.key.clone(), v.value.clone()))
-                .collect(),
-            environment: opts
-                .environment
-                .iter()
-                .flat_map(|e| &e.variables)
-                .filter(|v| v.enabled)
-                .map(|v| (v.key.clone(), v.value.clone()))
-                .collect(),
-            data: VarMap::new(),
-            local: VarMap::new(),
-        };
-        vars.collection.extend(opts.collection_overrides.clone());
-        vars.environment.extend(opts.environment_overrides.clone());
+        if let Some(n) = &opts.network {
+            self.http.set_network(n.clone());
+        }
+        let mut vars = initial_scopes(
+            collection,
+            opts.environment.as_ref(),
+            &opts.globals,
+            &opts.environment_overrides,
+            &opts.collection_overrides,
+        );
 
         let iterations = match (opts.iterations, opts.data.len()) {
             (0, 0) => 1,
@@ -241,6 +230,7 @@ impl Runner {
                             opts.max_steps_per_iteration
                         )),
                         skipped: false,
+                        visualizer: None,
                     };
                     stats.requests += 1;
                     stats.requests_failed += 1;
@@ -257,9 +247,27 @@ impl Runner {
                     tokio::time::sleep(d).await;
                 }
                 let (ancestors, item) = &flat[idx];
-                let (result, flow) = self
-                    .run_one(ancestors, item, &mut vars, iteration, iterations, opts)
-                    .await;
+                let exec = execute_request(
+                    &self.http,
+                    &self.engines,
+                    &self.tokens,
+                    ancestors,
+                    &item.path,
+                    &item.request,
+                    &mut vars,
+                    &ExecParams {
+                        script_limits: opts.script_limits,
+                        base_dir: &opts.base_dir,
+                        allow_outside_files: opts.allow_outside_files,
+                        interactive: opts.interactive,
+                        run_scripts: true,
+                        environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
+                        iteration,
+                        iteration_count: iterations,
+                    },
+                )
+                .await;
+                let (result, flow) = (exec.result, exec.flow);
 
                 stats.requests += 1;
                 stats.requests_failed += usize::from(result.error.is_some());
@@ -298,343 +306,5 @@ impl Runner {
             duration_ms: started.elapsed().as_millis() as u64,
             variables: vars,
         }
-    }
-
-    async fn run_script(
-        &self,
-        script: &Script,
-        input: Arc<ScriptInput>,
-        limits: Limits,
-        settings: &RequestSettings,
-    ) -> Result<ScriptOutput, ScriptError> {
-        let engines = self.engines.clone();
-        let code = script.code.clone();
-        let lang = script.lang;
-        // `pm.sendRequest` and `pm.cookies` go through the same client (jar,
-        // TLS, proxy) as the request itself.
-        let host: Arc<dyn ScriptHost> = Arc::new(RunnerHost {
-            http: self.http.clone(),
-            settings: settings.clone(),
-            handle: tokio::runtime::Handle::current(),
-        });
-        // Scripts are CPU-bound; keep them off the async worker threads.
-        tokio::task::spawn_blocking(move || {
-            engines.run_with_host(lang, &code, &input, &limits, Some(host))
-        })
-        .await
-        .unwrap_or_else(|e| Err(ScriptError::Internal(e.to_string())))
-    }
-
-    async fn run_one(
-        &self,
-        ancestors: &[&Folder],
-        item: &RequestItem,
-        vars: &mut VariableScopes,
-        iteration: u32,
-        iteration_count: u32,
-        opts: &RunOptions,
-    ) -> (RequestResult, Flow) {
-        let req = &item.request;
-        let info = ScriptInfo {
-            request_name: req.name.clone(),
-            request_path: item.path.clone(),
-            iteration,
-            iteration_count,
-            environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
-        };
-        let mut result = RequestResult {
-            iteration,
-            path: item.path.clone(),
-            name: req.name.clone(),
-            folders: ancestors.iter().skip(1).map(|f| f.name.clone()).collect(),
-            method: req.method.to_uppercase(),
-            url: req.url.clone(),
-            status: None,
-            status_text: String::new(),
-            time_ms: 0,
-            size: 0,
-            tests: vec![],
-            console: vec![],
-            error: None,
-            skipped: false,
-        };
-        let mut next: Option<NextRequest> = None;
-        let mut skip = false;
-
-        // ---- pre-request scripts: collection → folders → request
-        let mut view = script_view(req);
-        let pre: Vec<&Script> = ancestors
-            .iter()
-            .filter_map(|f| f.scripts.pre_request.as_ref())
-            .chain(req.scripts.pre_request.as_ref())
-            .collect();
-        for script in pre {
-            let input = Arc::new(ScriptInput {
-                phase: Phase::PreRequest,
-                variables: vars.clone(),
-                request: view.clone(),
-                response: None,
-                info: info.clone(),
-            });
-            match self
-                .run_script(script, input, opts.script_limits, &req.settings)
-                .await
-            {
-                Ok(out) => {
-                    *vars = out.variables;
-                    view = out.request;
-                    result.console.extend(out.console);
-                    result.tests.extend(out.tests);
-                    skip |= out.skip_request;
-                    if out.next_request.is_some() {
-                        next = out.next_request;
-                    }
-                    if let Some(e) = out.error {
-                        result.error = Some(format!("pre-request script: {e}"));
-                        break;
-                    }
-                }
-                Err(e) => {
-                    result.error = Some(format!("pre-request script: {e}"));
-                    break;
-                }
-            }
-        }
-        result.method = view.method.clone();
-        result.url = view.url.clone();
-
-        if result.error.is_some() || skip {
-            result.skipped = skip && result.error.is_none();
-            return (result, flow_of(next));
-        }
-
-        // ---- send
-        let effective_auth = Collection::effective_auth(ancestors, req);
-        let (mut prepared, display_url) = match prepare(
-            req,
-            &view,
-            effective_auth,
-            vars,
-            &opts.base_dir,
-            opts.allow_outside_files,
-        )
-        .await
-        {
-            Ok(p) => p,
-            Err(e) => {
-                result.error = Some(e.to_string());
-                return (result, flow_of(next));
-            }
-        };
-        let resolved_auth = auth::resolve(effective_auth, vars);
-        let auth_ctx = AuthContext {
-            http: &self.http,
-            tokens: &self.tokens,
-            interactive: opts.interactive,
-        };
-        if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
-            result.error = Some(e.to_string());
-            return (result, flow_of(next));
-        }
-        result.method = prepared.method.clone();
-        // Report the URL as it was before credentials were added to the query.
-        result.url = display_url;
-
-        let mut response = match self.http.send(&prepared, &req.settings).await {
-            Ok(r) => r,
-            Err(e) => {
-                result.error = Some(e.to_string());
-                return (result, flow_of(next));
-            }
-        };
-        if response.status == 401 {
-            match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
-                Ok(Some(retry)) => match self.http.send(&retry, &req.settings).await {
-                    Ok(r) => {
-                        response = r;
-                        prepared = retry;
-                    }
-                    Err(e) => {
-                        result.error = Some(e.to_string());
-                        return (result, flow_of(next));
-                    }
-                },
-                Ok(None) => {}
-                Err(e) => {
-                    result.error = Some(e.to_string());
-                    return (result, flow_of(next));
-                }
-            }
-        }
-        result.status = Some(response.status);
-        result.status_text = response.status_text.clone();
-        result.time_ms = response.timing.total_ms;
-        result.size = response.body.len() as u64;
-
-        // ---- test scripts: collection → folders → request
-        let tests: Vec<&Script> = ancestors
-            .iter()
-            .filter_map(|f| f.scripts.tests.as_ref())
-            .chain(req.scripts.tests.as_ref())
-            .collect();
-        if !tests.is_empty() {
-            let response_view = ScriptResponse {
-                code: response.status,
-                status: response.status_text.clone(),
-                headers: response.headers.clone(),
-                body: String::from_utf8_lossy(&response.body).into_owned(),
-                response_time_ms: response.timing.total_ms,
-                size: response.body.len() as u64,
-            };
-            // Built once; only `variables` changes between scripts.
-            let mut input = Arc::new(ScriptInput {
-                phase: Phase::Test,
-                variables: vars.clone(),
-                request: request_view(&prepared),
-                response: Some(response_view),
-                info: info.clone(),
-            });
-            for script in tests {
-                // The previous script's Arc clone is gone, so this never copies.
-                Arc::make_mut(&mut input).variables = vars.clone();
-                match self
-                    .run_script(script, input.clone(), opts.script_limits, &req.settings)
-                    .await
-                {
-                    Ok(out) => {
-                        *vars = out.variables;
-                        result.console.extend(out.console);
-                        result.tests.extend(out.tests);
-                        if out.next_request.is_some() {
-                            next = out.next_request;
-                        }
-                        if let Some(e) = out.error {
-                            result.error = Some(format!("test script: {e}"));
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        result.error = Some(format!("test script: {e}"));
-                        break;
-                    }
-                }
-            }
-        }
-
-        (result, flow_of(next))
-    }
-}
-
-/// The script sandbox's window to the outside: requests and cookies, served
-/// by the runner's own [`HttpClient`]. It is called from a blocking thread,
-/// so `block_on` never stalls an async worker.
-struct RunnerHost {
-    http: HttpClient,
-    settings: RequestSettings,
-    handle: tokio::runtime::Handle,
-}
-
-impl RunnerHost {
-    fn parse(url: &str) -> Result<reqwest::Url, String> {
-        reqwest::Url::parse(url).map_err(|e| format!("invalid URL {url:?}: {e}"))
-    }
-}
-
-impl ScriptHost for RunnerHost {
-    fn send(&self, req: HostRequest, timeout: Duration) -> Result<ScriptResponse, String> {
-        let prepared = PreparedRequest {
-            method: req.method.to_uppercase(),
-            url: req.url,
-            headers: req.headers,
-            body: match req.body {
-                Some(b) => PreparedBody::Bytes(b.into()),
-                None => PreparedBody::None,
-            },
-        };
-        let settings = RequestSettings {
-            timeout_ms: Some(timeout.as_millis().max(1) as u64),
-            ..self.settings.clone()
-        };
-        let res = self
-            .handle
-            .block_on(self.http.send(&prepared, &settings))
-            .map_err(|e| e.to_string())?;
-        Ok(ScriptResponse {
-            code: res.status,
-            status: res.status_text,
-            headers: res.headers,
-            body: String::from_utf8_lossy(&res.body).into_owned(),
-            response_time_ms: res.timing.total_ms,
-            size: res.body.len() as u64,
-        })
-    }
-
-    fn cookies(&self, url: &str) -> Result<Vec<CookieEntry>, String> {
-        use reqwest::cookie::CookieStore;
-        let url = Self::parse(url)?;
-        let header = self.http.cookie_jar().cookies(&url);
-        let line = header.as_ref().and_then(|h| h.to_str().ok()).unwrap_or("");
-        Ok(line
-            .split("; ")
-            .filter_map(|kv| kv.split_once('='))
-            .map(|(n, v)| CookieEntry {
-                name: n.to_owned(),
-                value: v.to_owned(),
-            })
-            .collect())
-    }
-
-    fn set_cookie(&self, url: &str, set_cookie: &str) -> Result<(), String> {
-        self.http
-            .cookie_jar()
-            .add_cookie_str(set_cookie, &Self::parse(url)?);
-        Ok(())
-    }
-
-    fn remove_cookie(&self, url: &str, name: &str) -> Result<(), String> {
-        // The jar cannot list attributes, so expire the cookie at every path
-        // prefix of the URL (a cookie can only apply from one of them).
-        let url = Self::parse(url)?;
-        let mut path = String::new();
-        let mut paths = vec!["/".to_owned()];
-        for seg in url.path().split('/').filter(|s| !s.is_empty()) {
-            path.push('/');
-            path.push_str(seg);
-            paths.push(path.clone());
-        }
-        for p in paths {
-            self.http.cookie_jar().add_cookie_str(
-                &format!("{name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path={p}"),
-                &url,
-            );
-        }
-        Ok(())
-    }
-}
-
-fn flow_of(next: Option<NextRequest>) -> Flow {
-    match next {
-        None => Flow::Next,
-        Some(NextRequest { name: None }) => Flow::Stop,
-        Some(NextRequest { name: Some(n) }) => Flow::Goto(n),
-    }
-}
-
-fn request_view(p: &PreparedRequest) -> ScriptRequest {
-    ScriptRequest {
-        method: p.method.clone(),
-        url: p.url.clone(),
-        headers: p
-            .headers
-            .iter()
-            .map(|h| Header {
-                key: h.key.clone(),
-                value: h.value.clone(),
-            })
-            .collect(),
-        body: match &p.body {
-            PreparedBody::Bytes(b) => Some(String::from_utf8_lossy(b).into_owned()),
-            _ => None,
-        },
     }
 }

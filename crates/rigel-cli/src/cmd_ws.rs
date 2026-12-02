@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use rigel_model::{Auth, KeyValue};
 use rigel_realtime::gqlws::{GqlEvent, GqlWsClient, GqlWsOptions};
+use rigel_realtime::model::{ConnectionKind, MessageFormat, RealtimeConnection};
 use rigel_realtime::socketio::{SioEvent, SioOptions, SocketIo};
 use rigel_realtime::sse::{SseItem, SseOptions, SseStream};
 use rigel_realtime::ws::{PayloadFormat, Reconnect, WsClient, WsOptions};
@@ -16,8 +17,9 @@ use tokio::time::{Instant, sleep_until};
 /// Arguments shared by realtime commands.
 #[derive(clap::Args)]
 pub struct CommonArgs {
-    /// URL (`{{var}}` placeholders are resolved from --var).
-    pub url: String,
+    /// URL (`{{var}}` placeholders are resolved from --var). Optional with
+    /// `rigel ws --file`.
+    pub url: Option<String>,
     /// Header: `Name: value` (repeatable).
     #[arg(short = 'H', long = "header")]
     pub headers: Vec<String>,
@@ -82,6 +84,9 @@ pub struct WsArgs {
     /// GraphQL variables as JSON.
     #[arg(long = "variables")]
     pub variables: Option<String>,
+    /// Load a saved `*.ws.toml` connection; other flags override it.
+    #[arg(long)]
+    pub file: Option<std::path::PathBuf>,
 }
 
 /// `rigel sse` arguments.
@@ -129,7 +134,11 @@ async fn resolve(c: &CommonArgs) -> Result<handshake::Handshake> {
         }
         _ => Auth::None,
     };
-    Ok(handshake::resolve(&c.url, &headers, &auth, &vars).await?)
+    let url = c
+        .url
+        .as_deref()
+        .context("a URL is required (or use `rigel ws --file <connection.ws.toml>`)")?;
+    Ok(handshake::resolve(url, &headers, &auth, &vars).await?)
 }
 
 fn deadline(c: &CommonArgs) -> Instant {
@@ -186,8 +195,89 @@ fn print_entry(e: &LogEntry, json_out: bool) {
     }
 }
 
+/// Merge a saved connection into the arguments. Explicit flags win; the
+/// file supplies the URL, handshake, protocol mode and saved messages.
+pub(crate) fn apply_file(a: &mut WsArgs, conn: &RealtimeConnection) -> Result<()> {
+    if a.common.url.is_none() {
+        a.common.url = Some(conn.url.clone());
+    }
+    let mut headers: Vec<String> = conn
+        .headers
+        .iter()
+        .filter(|h| h.enabled)
+        .map(|h| format!("{}: {}", h.key, h.value))
+        .collect();
+    headers.append(&mut a.common.headers);
+    a.common.headers = headers;
+    if a.common.bearer.is_none() && a.common.basic.is_none() {
+        match &conn.auth {
+            Auth::Bearer { token } => a.common.bearer = Some(token.clone()),
+            Auth::Basic { username, password } => {
+                a.common.basic = Some(format!("{username}:{password}"));
+            }
+            Auth::None | Auth::Inherit => {}
+            _ => bail!(
+                "{}: only bearer and basic auth are supported by `rigel ws`",
+                conn.name
+            ),
+        }
+    }
+    a.common.insecure |= conn.insecure;
+    a.reconnect |= conn.reconnect;
+    for p in &conn.subprotocols {
+        if !a.protocols.contains(p) {
+            a.protocols.push(p.clone());
+        }
+    }
+    match conn.kind {
+        ConnectionKind::Websocket => {
+            for m in &conn.messages {
+                match m.format {
+                    MessageFormat::Text => a.send.push(m.body.clone()),
+                    MessageFormat::Json => a.send_json.push(m.body.clone()),
+                    MessageFormat::Hex => a.send_hex.push(m.body.clone()),
+                    MessageFormat::Base64 => a.send_base64.push(m.body.clone()),
+                }
+            }
+        }
+        ConnectionKind::SocketIo => {
+            a.socketio = true;
+            if a.namespace == "/"
+                && let Some(ns) = &conn.namespace
+            {
+                a.namespace = ns.clone();
+            }
+            for m in &conn.messages {
+                let Some(event) = &m.event else { continue };
+                if m.body.trim().is_empty() {
+                    a.emit.push(event.clone());
+                } else {
+                    a.emit.push(format!("{event}={}", m.body));
+                }
+            }
+        }
+        ConnectionKind::GraphqlWs => {
+            if a.subscribe.is_none() {
+                a.subscribe = conn.messages.first().map(|m| m.body.clone());
+            }
+            if a.subscribe.is_none() {
+                bail!(
+                    "{}: a GraphQL connection needs a saved query message",
+                    conn.name
+                );
+            }
+        }
+        ConnectionKind::Sse => bail!("{}: this is an SSE connection; use `rigel sse`", conn.name),
+    }
+    Ok(())
+}
+
 /// Run `rigel ws`.
-pub async fn ws(a: WsArgs) -> Result<bool> {
+pub async fn ws(mut a: WsArgs) -> Result<bool> {
+    if let Some(path) = a.file.clone() {
+        let conn = rigel_realtime::model::load(&path)?;
+        apply_file(&mut a, &conn)?;
+    }
     let hs = resolve(&a.common).await?;
     if a.socketio {
         return socketio(&a, hs).await;
@@ -380,4 +470,104 @@ pub async fn sse(a: SseArgs) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use rigel_realtime::model::SavedMessage;
+
+    #[derive(Parser)]
+    struct Wrap {
+        #[command(flatten)]
+        ws: WsArgs,
+    }
+
+    fn args(extra: &[&str]) -> WsArgs {
+        let mut v = vec!["x"];
+        v.extend_from_slice(extra);
+        Wrap::parse_from(v).ws
+    }
+
+    fn msg(format: MessageFormat, body: &str, event: Option<&str>) -> SavedMessage {
+        SavedMessage {
+            name: "m".into(),
+            format,
+            body: body.into(),
+            event: event.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn file_fills_url_headers_auth_and_messages() {
+        let mut conn = RealtimeConnection::new("chat", ConnectionKind::Websocket, "wss://h/chat");
+        conn.headers = vec![KeyValue::new("X-A", "1")];
+        conn.auth = Auth::Bearer { token: "t".into() };
+        conn.reconnect = true;
+        conn.subprotocols = vec!["v1".into()];
+        conn.messages = vec![
+            msg(MessageFormat::Text, "hi", None),
+            msg(MessageFormat::Json, "{}", None),
+        ];
+        let mut a = args(&["--file", "chat.ws.toml", "-H", "X-B: 2"]);
+        apply_file(&mut a, &conn).unwrap();
+        assert_eq!(a.common.url.as_deref(), Some("wss://h/chat"));
+        assert_eq!(a.common.headers, ["X-A: 1", "X-B: 2"]);
+        assert_eq!(a.common.bearer.as_deref(), Some("t"));
+        assert!(a.reconnect);
+        assert_eq!(a.protocols, ["v1"]);
+        assert_eq!(a.send, ["hi"]);
+        assert_eq!(a.send_json, ["{}"]);
+    }
+
+    #[test]
+    fn explicit_url_and_auth_win() {
+        let mut conn = RealtimeConnection::new("c", ConnectionKind::Websocket, "wss://file");
+        conn.auth = Auth::Bearer {
+            token: "file".into(),
+        };
+        let mut a = args(&["wss://cli", "--bearer", "cli"]);
+        apply_file(&mut a, &conn).unwrap();
+        assert_eq!(a.common.url.as_deref(), Some("wss://cli"));
+        assert_eq!(a.common.bearer.as_deref(), Some("cli"));
+    }
+
+    #[test]
+    fn socketio_and_graphql_kinds() {
+        let mut conn = RealtimeConnection::new("s", ConnectionKind::SocketIo, "https://h");
+        conn.namespace = Some("/chat".into());
+        conn.messages = vec![
+            msg(MessageFormat::Json, "[1]", Some("join")),
+            msg(MessageFormat::Json, "", Some("ping")),
+        ];
+        let mut a = args(&[]);
+        apply_file(&mut a, &conn).unwrap();
+        assert!(a.socketio);
+        assert_eq!(a.namespace, "/chat");
+        assert_eq!(a.emit, ["join=[1]", "ping"]);
+
+        let mut g = RealtimeConnection::new("g", ConnectionKind::GraphqlWs, "wss://h/graphql");
+        g.messages = vec![msg(MessageFormat::Text, "subscription { a }", None)];
+        let mut a = args(&[]);
+        apply_file(&mut a, &g).unwrap();
+        assert_eq!(a.subscribe.as_deref(), Some("subscription { a }"));
+        g.messages.clear();
+        assert!(apply_file(&mut args(&[]), &g).is_err());
+    }
+
+    #[test]
+    fn sse_file_is_rejected_and_real_file_loads() {
+        let conn = RealtimeConnection::new("e", ConnectionKind::Sse, "https://h/events");
+        assert!(apply_file(&mut args(&[]), &conn).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("chat.ws.toml");
+        let saved = RealtimeConnection::new("chat", ConnectionKind::Websocket, "wss://h");
+        rigel_realtime::model::save(&p, &saved).unwrap();
+        let mut a = args(&["--file", p.to_str().unwrap()]);
+        let loaded = rigel_realtime::model::load(&p).unwrap();
+        apply_file(&mut a, &loaded).unwrap();
+        assert_eq!(a.common.url.as_deref(), Some("wss://h"));
+    }
 }

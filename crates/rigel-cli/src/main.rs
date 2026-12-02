@@ -43,7 +43,7 @@ enum Command {
     Run(Box<RunArgs>),
     /// Import a Postman collection, cURL command, … into a new collection directory.
     Import {
-        /// File to import (`-` for stdin).
+        /// File to import (`-` for stdin), or a Bruno collection directory.
         input: PathBuf,
         /// Directory to write the collection to.
         out: PathBuf,
@@ -302,6 +302,7 @@ async fn run(args: RunArgs) -> Result<bool> {
             || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
         collection_overrides,
         max_steps_per_iteration: 10_000,
+        network: None,
     };
 
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
@@ -446,16 +447,36 @@ pm.test("server received our JSON", () => {
     Ok(())
 }
 
-fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
-    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
-        bail!("{} already contains a collection", out.display());
+/// Read `input` (a file, a Bruno directory, or `-` for stdin) and import it.
+/// OpenAPI files are imported from disk so relative `$ref`s resolve.
+fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Imported> {
+    use rigel_import::{Importer, bruno, openapi::OpenApiImporter};
+    if input.is_dir() {
+        if format.is_some_and(|f| f != "bruno") {
+            bail!("a directory can only be imported as a Bruno collection");
+        }
+        return Ok(bruno::import_dir(input)?);
     }
     let text = if input == Path::new("-") {
         std::io::read_to_string(std::io::stdin())?
     } else {
         std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?
     };
-    let imported = rigel_import::import(&text, format)?;
+    let is_openapi = match format {
+        Some(f) => f == "openapi",
+        None => OpenApiImporter.detect(&text),
+    };
+    if is_openapi && input != Path::new("-") {
+        return Ok(OpenApiImporter.import_file(input)?);
+    }
+    Ok(rigel_import::import(&text, format)?)
+}
+
+fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
+    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
+        bail!("{} already contains a collection", out.display());
+    }
+    let imported = load_import(input, format)?;
     rigel_model::fs::save_collection(out, &imported.collection)?;
     let count = imported.collection.flatten().len();
     println!("Imported {count} request(s) into {}", out.display());

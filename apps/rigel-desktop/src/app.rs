@@ -855,6 +855,9 @@ impl AppView {
                                 doc,
                                 headers: meta.headers,
                                 body: bytes::Bytes::new(),
+                                tests: vec![],
+                                console: vec![],
+                                visualizer: None,
                             })),
                             cx,
                         );
@@ -1030,6 +1033,9 @@ impl AppView {
                     base_dir: root,
                     inherited_auth: ctxinfo.auth,
                     allow_outside_files,
+                    collection: Some(ctxinfo.collection),
+                    path: src.unwrap_or_default(),
+                    run_scripts: true,
                 }
             },
             req,
