@@ -1,0 +1,13 @@
+Rigel
+Copyright 2026 The Rigel Authors
+
+This product includes software developed by The Rigel Authors, licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Bundled third-party JavaScript libraries (crates/rigel-script/vendor/) are distributed
+under their own licenses, reproduced in crates/rigel-script/vendor/licenses/:
+lodash, moment, crypto-js, uuid, chai, ajv, tv4, xml2js, csv-parse, cheerio
+(MIT, BSD-2-Clause, BSD-3-Clause or ISC).
+
+Rust dependencies are listed in Cargo.lock; their licenses are checked with
+cargo-deny (deny.toml).

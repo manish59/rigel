@@ -1,0 +1,22 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Request engine: all HTTP methods and body modes, cookies, redirects, proxies, custom CAs,
+  mTLS, HTTP/2 and per-phase timing.
+- Authentication: Basic, Bearer, API key, Digest, OAuth 1.0, OAuth 2.0 (all grants, PKCE,
+  device code), JWT, AWS SigV4, NTLM, Hawk, Akamai EdgeGrid and ASAP.
+- Sandboxed JavaScript scripting with Postman's `pm.*` API, `pm.sendRequest` and bundled libraries.
+- Collection runner with data files, iterations and JUnit/JSON reports.
+- Import from Postman, OpenAPI/Swagger, HAR, Insomnia, Bruno and cURL; export to Postman and HAR.
+- Code generation for 22 languages and clients.
+- gRPC, WebSocket, SSE, Socket.IO, GraphQL subscription and Kafka clients.
+- Git and GitHub integration: clone, pull with request-level changes, push.
+- MCP server for AI agents with policies, secret masking and an audit trail.
+- Self-hosted team server: orgs, RBAC, API tokens, OIDC SSO and a hash-chained audit log.
+- Desktop app (gpui) with light and dark themes, command palette and session restore.

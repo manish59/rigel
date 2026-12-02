@@ -7,6 +7,9 @@ version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.93"
+repository = "https://github.com/manish59/rigel"
+homepage = "https://github.com/manish59/rigel"
+authors = ["The Rigel Authors"]
 
 [workspace.dependencies]
 rigel-model = { path = "crates/rigel-model" }
