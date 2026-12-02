@@ -792,6 +792,7 @@ pub(crate) async fn run_script(
         log: p.log.clone(),
         fixtures: p.run.fixtures.clone(),
         cancel: p.run.cancel.clone(),
+        rigel: None,
     });
     // Scripts are CPU-bound; keep them off the async worker threads.
     tokio::task::spawn_blocking(move || {
@@ -804,16 +805,22 @@ pub(crate) async fn run_script(
 /// The script sandbox's window to the outside: requests and cookies, served
 /// by the runner's own [`HttpClient`]. It is called from a blocking thread,
 /// so `block_on` never stalls an async worker.
-struct RunnerHost {
-    http: HttpClient,
-    settings: RequestSettings,
-    handle: tokio::runtime::Handle,
-    guard: Option<Arc<dyn SendGuard>>,
-    capture: Option<Arc<dyn rigel_script::CaptureService>>,
-    log: Arc<RuntimeLog>,
-    fixtures: Option<Arc<crate::fixtures::Fixtures>>,
-    cancel: Option<Arc<AtomicBool>>,
+pub(crate) struct RunnerHost {
+    pub(crate) http: HttpClient,
+    pub(crate) settings: RequestSettings,
+    pub(crate) handle: tokio::runtime::Handle,
+    pub(crate) guard: Option<Arc<dyn SendGuard>>,
+    pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    pub(crate) log: Arc<RuntimeLog>,
+    pub(crate) fixtures: Option<Arc<crate::fixtures::Fixtures>>,
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
+    /// Handler of the code-first test API (`rigel test` only).
+    pub(crate) rigel: Option<RigelCall>,
 }
+
+/// Handler behind `rigel.send` / `rigel.request`.
+pub(crate) type RigelCall =
+    Arc<dyn Fn(serde_json::Value, Duration) -> Result<serde_json::Value, String> + Send + Sync>;
 
 impl RunnerHost {
     fn parse(url: &str) -> Result<reqwest::Url, String> {
@@ -863,6 +870,17 @@ impl ScriptHost for RunnerHost {
     ) -> Result<serde_json::Value, String> {
         self.handle
             .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
+    }
+
+    fn rigel(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        match &self.rigel {
+            Some(f) => f(arg, timeout),
+            None => Err("rigel.send is only available in `rigel test` files".into()),
+        }
     }
 
     fn capture(

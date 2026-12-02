@@ -153,6 +153,10 @@ pub struct Scripts {
     /// or everything under the folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Folder opt-in: its requests may run concurrently (`rigel run --parallel`).
+    /// Set from `parallel = true` in `folder.toml`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
 }
 
 /// Tag whose failures are reported but do not fail the run.
@@ -177,6 +181,7 @@ impl Scripts {
             && self.teardown.is_none()
             && self.retry.is_none()
             && self.tags.is_empty()
+            && !self.parallel
     }
 
     /// Whether the quarantine tag is set.
@@ -879,6 +884,9 @@ pub struct FolderMeta {
     pub auth: Auth,
     #[serde(default, skip_serializing_if = "Scripts::is_empty")]
     pub scripts: Scripts,
+    /// Requests of this folder may run concurrently when the runner has workers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
