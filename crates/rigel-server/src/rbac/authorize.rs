@@ -132,9 +132,10 @@ pub async fn authorize(
 ) -> Result<Authz, Forbidden> {
     let org = resource.org_id();
     let row = sqlx::query(
-        "SELECT m.role, o.enforce_sso, oo.issuer AS org_issuer
+        "SELECT o.enforce_sso, oo.issuer AS org_issuer, os.idp_entity_id AS saml_idp
          FROM org_members m JOIN orgs o ON o.id = m.org_id
          LEFT JOIN org_oidc oo ON oo.org_id = o.id
+         LEFT JOIN org_saml os ON os.org_id = o.id
          WHERE m.org_id = $1 AND m.user_id = $2",
     )
     .bind(org)
@@ -142,29 +143,44 @@ pub async fn authorize(
     .fetch_optional(&st.db)
     .await?
     .ok_or(Forbidden::NotFound)?;
-    let org_role = OrgRole::parse(&row.try_get::<String, _>("role")?)
-        .ok_or_else(|| Forbidden::Internal("bad role in db".into()))?;
-    let enforce_sso: bool = row.try_get("enforce_sso")?;
+    // The higher of the direct role and any group grant; the matrix stays the ceiling.
+    let org_role = crate::identity::groups::effective_org_role(&st.db, principal.user_id, org)
+        .await
+        .map_err(|e| Forbidden::Internal(e.to_string()))?
+        .ok_or(Forbidden::NotFound)?;
+    // Without enterprise org SSO the flag is inert (no lock-out after an upgrade).
+    let enforce_sso: bool = row.try_get::<bool, _>("enforce_sso")? && st.cfg.enterprise_org_sso;
     // Only members may write into the org's audit chain; outsiders land on the
     // platform chain (set nothing).
     principal.slot.update(|a| a.chains = vec![org]);
 
-    if enforce_sso {
+    // Service accounts have no interactive login: exempt from SSO, still org/scope bound.
+    if enforce_sso && org_role != OrgRole::ServiceAccount {
         // The credential must have been minted by *this org's* IdP.
         let org_issuer: Option<String> = row.try_get("org_issuer")?;
-        let (method, issuer) = match &principal.via {
+        let saml_issuer: Option<String> = row
+            .try_get::<Option<String>, _>("saml_idp")?
+            .map(|e| format!("saml:{e}"));
+        let (method, issuer, minted_by) = match &principal.via {
             Via::Session {
                 auth_method,
                 oidc_issuer,
+                oidc_org,
                 ..
             }
             | Via::Token {
                 auth_method,
                 oidc_issuer,
+                oidc_org,
                 ..
-            } => (auth_method.as_str(), oidc_issuer.as_deref()),
+            } => (auth_method.as_str(), oidc_issuer.as_deref(), *oidc_org),
         };
-        if method != "oidc" || org_issuer.is_none() || issuer != org_issuer.as_deref() {
+        let expected = match method {
+            "oidc" => org_issuer.as_deref(),
+            "saml" => saml_issuer.as_deref(),
+            _ => None,
+        };
+        if expected.is_none() || issuer != expected || minted_by != Some(org) {
             return Err(Forbidden::Denied("this organization requires SSO login"));
         }
     }

@@ -1569,3 +1569,172 @@ docker_test!(no_secrets_in_audit, || async {
             .ok
     );
 });
+
+// ------------------------------------------------- SSO enforcement and group roles
+
+docker_test!(saml_sessions_under_sso_enforcement, || async {
+    let w = world().await;
+    let r = w
+        .saml_login(
+            "alice@corp.test",
+            vec![("email".into(), vec!["alice@corp.test".into()])],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+    let s = w.session_of(&r);
+    let org_url = format!("/api/v1/orgs/{}", w.org);
+    sqlx::query("UPDATE orgs SET enforce_sso = true")
+        .execute(&w.app.st.db)
+        .await
+        .unwrap();
+    // The org's own SAML IdP satisfies enforcement; a password session does not.
+    assert_eq!(w.app.get(&org_url, &s).await.status, StatusCode::OK);
+    assert_eq!(
+        w.app.get(&org_url, &w.owner).await.status,
+        StatusCode::FORBIDDEN
+    );
+    // A token minted from the SAML session inherits it.
+    let cs = w.csrf_session(&s).await;
+    let t = w
+        .app
+        .post(
+            "/api/v1/tokens",
+            &cs,
+            json!({"name": "t", "scope": "read", "expires_in_days": 1}),
+        )
+        .await;
+    assert_eq!(t.status, StatusCode::CREATED, "{}", t.text());
+    let tok = Auth::Bearer(t.json()["token"].as_str().unwrap().to_string());
+    assert_eq!(w.app.get(&org_url, &tok).await.status, StatusCode::OK);
+
+    // The same issuer string minted for a different org's IdP is refused.
+    sqlx::query("UPDATE sessions SET oidc_org_id = gen_random_uuid() WHERE auth_method = 'saml'")
+        .execute(&w.app.st.db)
+        .await
+        .unwrap();
+    assert_eq!(w.app.get(&org_url, &s).await.status, StatusCode::FORBIDDEN);
+    // And so is one whose IdP is no longer the org's configured IdP.
+    sqlx::query("UPDATE sessions SET oidc_org_id = $1 WHERE auth_method = 'saml'")
+        .bind(w.org.parse::<Uuid>().unwrap())
+        .execute(&w.app.st.db)
+        .await
+        .unwrap();
+    assert_eq!(w.app.get(&org_url, &s).await.status, StatusCode::OK);
+    sqlx::query("UPDATE org_saml SET idp_entity_id = 'https://other.idp/entity'")
+        .execute(&w.app.st.db)
+        .await
+        .unwrap();
+    assert_eq!(w.app.get(&org_url, &s).await.status, StatusCode::FORBIDDEN);
+});
+
+docker_test!(
+    service_account_tokens_are_exempt_from_sso_but_stay_bound,
+    || async {
+        let w = world().await;
+        let base = format!("/api/v1/orgs/{}/service-accounts", w.org);
+        let sa = w
+            .app
+            .post(&base, &w.owner, json!({"name": "ci"}))
+            .await
+            .json()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r = w
+            .app
+            .post(
+                &format!("{base}/{sa}/tokens"),
+                &w.owner,
+                json!({"name": "r", "scope": "read", "expires_in_days": 7}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        let tok = Auth::Bearer(r.json()["token"].as_str().unwrap().to_string());
+        let other = w.app.user("o@globex.test").await;
+        let other_org = w.app.create_org(&other, "globex").await;
+        sqlx::query("UPDATE orgs SET enforce_sso = true")
+            .execute(&w.app.st.db)
+            .await
+            .unwrap();
+        let org_url = format!("/api/v1/orgs/{}", w.org);
+        assert_eq!(w.app.get(&org_url, &tok).await.status, StatusCode::OK);
+        assert_eq!(
+            w.app.get(&org_url, &w.owner).await.status,
+            StatusCode::FORBIDDEN
+        );
+        // Still bound to its org and its scope.
+        assert_eq!(
+            w.app
+                .get(&format!("/api/v1/orgs/{other_org}"), &tok)
+                .await
+                .status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            w.app
+                .post(&format!("{org_url}/workspaces"), &tok, json!({"name": "x"}))
+                .await
+                .status,
+            StatusCode::FORBIDDEN
+        );
+    }
+);
+
+docker_test!(group_granted_roles_apply_per_org, || async {
+    let w = world().await;
+    w.app.user("v@corp.test").await;
+    w.app
+        .add_member(&w.owner, &w.org, "v@corp.test", "viewer")
+        .await;
+    let v = w
+        .app
+        .login("v@corp.test", "correct-horse-battery")
+        .await
+        .unwrap();
+    let vid: Uuid = w.app.user_id(&v).await.parse().unwrap();
+    // The same person is a plain viewer in a second org.
+    let other = w.app.user("o@globex.test").await;
+    let other_org = w.app.create_org(&other, "globex").await;
+    w.app
+        .add_member(&other, &other_org, "v@corp.test", "viewer")
+        .await;
+
+    let groups = format!("/api/v1/orgs/{}/groups", w.org);
+    let g = w
+        .app
+        .post(&groups, &w.owner, json!({"name": "Ops", "role": "admin"}))
+        .await;
+    let gid = g.json()["id"].as_str().unwrap().to_string();
+    let try_group = |org: String| {
+        let (app, v) = (&w.app, &v);
+        async move {
+            app.post(
+                &format!("/api/v1/orgs/{org}/groups"),
+                v,
+                json!({"name": format!("g{}", Uuid::new_v4().simple())}),
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(try_group(w.org.clone()).await, StatusCode::FORBIDDEN);
+    let r = w
+        .app
+        .put(
+            &format!("{groups}/{gid}/members/{vid}"),
+            &w.owner,
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    // The group-granted admin role takes effect in this org only.
+    assert_eq!(try_group(w.org.clone()).await, StatusCode::CREATED);
+    assert_eq!(try_group(other_org.clone()).await, StatusCode::FORBIDDEN);
+    // Removal revokes it.
+    let r = w
+        .app
+        .delete(&format!("{groups}/{gid}/members/{vid}"), &w.owner)
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(try_group(w.org.clone()).await, StatusCode::FORBIDDEN);
+});

@@ -553,7 +553,8 @@ pub async fn acs(
     groups::sync_external(&st.db, cfg.org, uid, "saml", &groups).await?;
 
     let issuer = format!("saml:{}", cfg.idp_entity_id);
-    let (sid, _csrf) = auth::create_session(&st, uid, "saml", Some(&issuer)).await?;
+    let (sid, _csrf) =
+        auth::create_session_for(&st, uid, "saml", Some(&issuer), Some(cfg.org)).await?;
     slot.update(|a| {
         a.actor_id = Some(uid);
         a.action = Some("auth.login.saml".into());
