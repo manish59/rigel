@@ -105,7 +105,9 @@ fn engines() -> &'static Arc<Engines> {
 
 /// Send one request through the engine, then pretty-print and index the body
 /// on a blocking thread.
-pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, String> {
+pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<Resp, String> {
+    // App-wide defaults (timeout, redirects, TLS verify) from the settings window.
+    crate::panels::app_settings::prefs::current().apply_to_request(&mut request);
     let collection = env.collection.clone().unwrap_or_else(|| {
         let mut c = empty_collection();
         c.root.auth = env.inherited_auth.clone();

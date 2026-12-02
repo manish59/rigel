@@ -104,6 +104,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
     },
     Cmd {
+        title: "Settings…",
+        keys: "secondary-,",
+        run: |a, w, cx| a.toggle_tool(Tool::AppSettings, w, cx),
+    },
+    Cmd {
+        title: "Copy request as cURL",
+        keys: "",
+        run: |a, _, cx| a.copy_active_as_curl(cx),
+    },
+    Cmd {
         title: "Git: toggle panel",
         keys: "",
         run: |a, w, cx| a.toggle_git_panel(w, cx),

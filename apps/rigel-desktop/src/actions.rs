@@ -51,6 +51,8 @@ actions!(
         ToggleKafka,
         ToggleMessaging,
         SaveExample,
+        CopyAsCurl,
+        OpenAppSettings,
         // Viewer-local
         ViewerCopy,
         ViewerSelectAll,
@@ -109,6 +111,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-shift-i", ToggleImport, app),
         KeyBinding::new("secondary-shift-e", ToggleExport, app),
         KeyBinding::new("secondary-shift-c", ToggleCodegen, app),
+        KeyBinding::new("secondary-,", OpenAppSettings, app),
         KeyBinding::new("secondary-alt-m", ToggleInbox, app),
         KeyBinding::new("secondary-alt-d", ToggleDatabase, app),
         KeyBinding::new("secondary-alt-w", ToggleRealtime, app),

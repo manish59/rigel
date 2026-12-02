@@ -19,7 +19,7 @@ use gpui_component::scroll::ScrollbarHandle as _;
 
 use crate::actions::{FindNext, FindPrev, VIEWER_CTX, ViewerCopy, ViewerSelectAll};
 use crate::exec::runtime;
-use crate::json::{Doc, Pos, Tok, tokens};
+use crate::json::{Doc, FindOpts, Pos, Tok, tokens};
 use crate::theme::{Palette, editor_px, font, pal, s};
 use crate::ui::icon_btn;
 
@@ -34,6 +34,9 @@ struct Find {
     query: String,
     matches: Arc<Vec<(usize, usize, usize)>>,
     cur: usize,
+    opts: FindOpts,
+    /// Invalid regex message, when the query does not compile.
+    error: Option<String>,
     _sub: Subscription,
 }
 
@@ -132,6 +135,8 @@ impl Viewer {
                 query: String::new(),
                 matches: Arc::new(Vec::new()),
                 cur: 0,
+                opts: FindOpts::default(),
+                error: None,
                 _sub: sub,
             });
         }
@@ -157,6 +162,7 @@ impl Viewer {
     fn run_find(&mut self, query: String, cx: &mut Context<Self>) {
         let Some(f) = &mut self.find else { return };
         f.query = query.clone();
+        f.error = None;
         if query.is_empty() {
             f.matches = Arc::new(Vec::new());
             f.cur = 0;
@@ -165,13 +171,25 @@ impl Viewer {
         }
         let doc = self.doc.clone();
         let q = query.clone();
-        let job = runtime().spawn_blocking(move || doc.find_all(&q, MAX_MATCHES));
+        let opts = f.opts;
+        let job = runtime().spawn_blocking(move || doc.find_opts(&q, opts, MAX_MATCHES));
         cx.spawn(async move |this, cx| {
-            let found = job.await.unwrap_or_default();
+            let found = job.await.unwrap_or_else(|e| Err(e.to_string()));
             this.update(cx, |this, cx| {
                 if let Some(f) = &mut this.find
                     && f.query == query
+                    && f.opts == opts
                 {
+                    let found = match found {
+                        Ok(v) => {
+                            f.error = None;
+                            v
+                        }
+                        Err(e) => {
+                            f.error = Some(e);
+                            Vec::new()
+                        }
+                    };
                     f.matches = Arc::new(found);
                     f.cur = 0;
                     this.reveal_current(cx);
@@ -181,6 +199,18 @@ impl Viewer {
             .ok();
         })
         .detach();
+    }
+
+    /// Flip a find option and search again.
+    fn toggle_find_opt(&mut self, which: u8, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.find else { return };
+        match which {
+            0 => f.opts.match_case = !f.opts.match_case,
+            1 => f.opts.whole_word = !f.opts.whole_word,
+            _ => f.opts.regex = !f.opts.regex,
+        }
+        let q = f.query.clone();
+        self.run_find(q, cx);
     }
 
     fn step_find(&mut self, forward: bool, cx: &mut Context<Self>) {
@@ -253,6 +283,21 @@ impl Viewer {
         self.line_h = (size * 1.5).round();
         self.metrics_for = (1, size);
     }
+}
+
+/// A small toggle for a find option.
+fn opt_btn(
+    id: &'static str,
+    text: &'static str,
+    tip: &'static str,
+    on: bool,
+    which: u8,
+    p: Palette,
+    cx: &mut Context<Viewer>,
+) -> gpui::Stateful<Div> {
+    icon_btn(id, text, tip, p)
+        .when(on, |d| d.bg(p.c(p.accent)).text_color(p.c(p.on_accent)))
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle_find_opt(which, cx)))
 }
 
 fn tok_color(p: &Palette, t: Tok) -> u32 {
@@ -465,7 +510,9 @@ impl Render for Viewer {
 
         let find_bar = self.find.as_ref().map(|f| {
             let total = f.matches.len();
-            let status = if f.query.is_empty() {
+            let status = if let Some(e) = &f.error {
+                e.clone()
+            } else if f.query.is_empty() {
                 String::new()
             } else if total == 0 {
                 "No results".to_owned()
@@ -497,6 +544,38 @@ impl Render for Viewer {
                                 .bordered(false)
                                 .focus_bordered(false),
                         ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(s(2.))
+                        .child(opt_btn(
+                            "find-case",
+                            "Aa",
+                            "Match case",
+                            f.opts.match_case,
+                            0,
+                            p,
+                            cx,
+                        ))
+                        .child(opt_btn(
+                            "find-word",
+                            "W",
+                            "Whole word",
+                            f.opts.whole_word,
+                            1,
+                            p,
+                            cx,
+                        ))
+                        .child(opt_btn(
+                            "find-re",
+                            ".*",
+                            "Regular expression",
+                            f.opts.regex,
+                            2,
+                            p,
+                            cx,
+                        )),
                 )
                 .child(
                     div()
