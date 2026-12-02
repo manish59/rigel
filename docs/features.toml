@@ -160,15 +160,15 @@ features = [
   { id = "gui.params-table", area = "Desktop GUI", name = "Params table: enable toggles, bulk edit, two-way sync with URL", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.headers-editor", area = "Desktop GUI", name = "Headers editor: auto-generated headers visible, presets, bulk edit", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.body-modes", area = "Desktop GUI", name = "Body mode selector: none, form-data, urlencoded, raw (JSON/XML/Text/HTML/JS), binary, GraphQL", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.beautify", area = "Desktop GUI", name = "Beautify body (JSON/XML/HTML/GraphQL)", status = "todo" },
-  { id = "gui.find-replace", area = "Desktop GUI", name = "Find, replace, replace all (match case, whole word, regex) in body + script editors", status = "todo" },
-  { id = "gui.response-find", area = "Desktop GUI", name = "Find in response (incl. 50 MB bodies)", status = "todo" },
+  { id = "gui.beautify", area = "Desktop GUI", name = "Beautify body (JSON/XML/HTML/GraphQL)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
+  { id = "gui.find-replace", area = "Desktop GUI", name = "Find, replace, replace all (match case, whole word, regex) in body + script editors", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
+  { id = "gui.response-find", area = "Desktop GUI", name = "Find in response (incl. 50 MB bodies)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
   { id = "gui.auth-editor", area = "Desktop GUI", name = "Auth tab with a form for every auth type + inherit preview", status = "todo" },
   { id = "gui.scripts-editor", area = "Desktop GUI", name = "Script editor: pm.* autocomplete, snippets, lint", status = "todo" },
   { id = "gui.test-results", area = "Desktop GUI", name = "Test results panel", status = "todo" },
   { id = "gui.response-tabs", area = "Desktop GUI", name = "Response views: pretty, raw, preview (HTML/image/PDF), visualize", status = "todo" },
   { id = "gui.response-meta", area = "Desktop GUI", name = "Response headers, cookies, timing breakdown, size", status = "todo" },
-  { id = "gui.json-folding", area = "Desktop GUI", name = "JSON folding / tree view, copy path, filter (JSONPath)", status = "todo" },
+  { id = "gui.json-folding", area = "Desktop GUI", name = "JSON folding / tree view, copy path, filter (JSONPath)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
   { id = "gui.var-highlight", area = "Desktop GUI", name = "{{var}} highlighting: hover shows value + scope, unresolved flagged", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.env-quicklook", area = "Desktop GUI", name = "Environment selector + quick look", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit"], task = "app-core-state" },
@@ -413,3 +413,11 @@ tool_calls = 46
 minutes = 13.5
 tests = 76
 note = "View-model: tabs, drafts, URL<->params sync, auto headers, vars, 60 commands + keymaps, zoom, settings, history (logic done; UI wiring pending)"
+
+[tasks.app-core-editor]
+model = "sonnet-5.5"
+tokens = 210972
+tool_calls = 59
+minutes = 18.5
+tests = 51
+note = "Editor engine: replace-all 101k matches 28 ms, beautify 50 MB 184 ms, insert <0.1 ms; all budgets met"
