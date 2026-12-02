@@ -139,3 +139,29 @@ all I/O and scripts run off the UI thread.
 | TLS | rustls | Memory-safe; FIPS mode possible via aws-lc-rs |
 | License | Apache-2.0 | Maximal adoption, enterprise-friendly |
 | Server | axum + Postgres, Docker-first | Self-hosted like Jenkins |
+
+
+## AI-native layer (planned)
+
+Agents can already call HTTP APIs directly with curl. Rigel only earns a place
+in the middle if it measurably makes agents **cheaper, safer and more
+observable**:
+
+| Value | Mechanism |
+|---|---|
+| Fewer tokens | `rigel mcp` returns status, timing and a compact schema/shape of the body with a handle; the agent pulls only the fields it needs (JSONPath/jq). Saved requests are invoked by name, so the agent doesn't re-write URLs, headers and auth every time. |
+| Secrets never reach the model | Auth (OAuth flows, signing, vault secrets) is applied inside Rigel; the agent only sees `{{token}}`-style references. |
+| Guardrails | Per-agent policies: host allow-lists, method/environment rules, approval prompts, rate limits. |
+| Observability | Every agent call lands in history tagged with the agent's identity, replayable and diffable in the GUI, and goes to the audit log on the server. |
+| Reviewable work | Agents author requests and tests as plain files; humans review them in the GUI or as a pull request. |
+
+These claims are proven with a published benchmark (`ai.benchmark`) of the
+same agent tasks run via raw curl and via Rigel MCP, comparing tokens, cost
+and success rate.
+
+## Event-streaming clients (planned)
+
+Kafka uses `rdkafka` (librdkafka, the industry-standard client, with full
+SASL/TLS/MSK IAM support) behind a `trait StreamClient`. The same UI also
+serves MQTT, AMQP, NATS, Redis streams and cloud queues. Message lists use the
+same virtualized viewer as HTTP responses.
