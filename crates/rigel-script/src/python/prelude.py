@@ -1372,6 +1372,46 @@ class _Otp:
         return self._call("hotp", secret, o, {"counter": str(counter)})
 
 
+class _Db:
+    """`pm.db.query(conn, sql, params)`: rows come back as dicts."""
+
+    def _call(self, arg, timeout):
+        if timeout is not None:
+            arg["timeout_ms"] = int(timeout)
+        return _host("db", arg)
+
+    def query(self, conn, sql, params=None, timeout=None):
+        return self._call({"op": "query", "conn": str(conn), "sql": str(sql), "params": params or []}, timeout)
+
+    def one(self, conn, sql, params=None, timeout=None):
+        return self._call({"op": "one", "conn": str(conn), "sql": str(sql), "params": params or []}, timeout)
+
+    def exec(self, conn, sql, params=None, timeout=None):
+        return self._call({"op": "exec", "conn": str(conn), "sql": str(sql), "params": params or []}, timeout)
+
+    def find(self, conn, target, filter=None, timeout=None, **opts):
+        args = {"filter": filter or {}}
+        args.update(opts)
+        return self._call({"op": "nosql", "nosql_op": "find", "conn": str(conn), "target": str(target), "args": args}, timeout)
+
+    def aggregate(self, conn, target, pipeline=None, timeout=None):
+        return self._call({"op": "nosql", "nosql_op": "aggregate", "conn": str(conn), "target": str(target), "args": {"pipeline": pipeline or []}}, timeout)
+
+    def get(self, conn, target, key=None, timeout=None):
+        return self._call({"op": "nosql", "nosql_op": "get", "conn": str(conn), "target": str(target), "args": {"key": key}}, timeout)
+
+
+class _Messages:
+    """`pm.messages.wait_for(source=..., match=...)` and `listen(source)`."""
+
+    def wait_for(self, source="", profile=None, match=None, timeout=None, **kw):
+        return _host("messages", {"op": "wait", "source": str(source), "profile": profile, "match": match or {},
+                                  "timeout_ms": timeout, "from": kw.get("from_")})
+
+    def listen(self, source, profile=None):
+        _host("messages", {"op": "listen", "source": str(source), "profile": profile})
+
+
 class _Fixtures:
     def get(self, name):
         return _host("fixture", {"name": str(name)})
@@ -1595,6 +1635,8 @@ class _PM:
         self.tls = _Tls()
         self.jwt = _Jwt()
         self.otp = _Otp()
+        self.db = _Db()
+        self.messages = _Messages()
         self.fixtures = _Fixtures()
         self.vault = _Vault()
         self.test = _test
@@ -1872,9 +1914,54 @@ for _n in list(_modules.keys()):
             pass
 
 
+_lib_cache = {}
+_lib_root = _Module()
+
+
+def _lib_load(name):
+    """Load `scripts/lib/x.py` for `import lib.x`; cached per run."""
+    if name in _lib_cache:
+        return _lib_cache[name]
+    path = name.replace(".", "/") + ".py"
+    src = _host("library", {"path": path})
+    ns = dict(_user)
+    ns["__name__"] = name
+    mod = _Module()
+    _lib_cache[name] = mod
+    try:
+        exec(compile(src, path, "exec"), ns)
+    except BaseException:
+        del _lib_cache[name]
+        raise
+    mod.__dict__.update(ns)
+    return mod
+
+
+def _lib_import(name, fromlist):
+    parts = name.split(".")
+    if len(parts) == 1:
+        for f in fromlist or ():
+            setattr(_lib_root, f, _lib_load("lib." + f))
+        return _lib_root
+    leaf = _lib_load(name)
+    if fromlist:
+        return leaf
+    cur = _lib_root
+    for p in parts[1:-1]:
+        nxt = getattr(cur, p, None)
+        if nxt is None:
+            nxt = _Module()
+            setattr(cur, p, nxt)
+        cur = nxt
+    setattr(cur, parts[-1], leaf)
+    return _lib_root
+
+
 def _guard_import(name, globals=None, locals=None, fromlist=(), level=0):
     if name in _ALLOWED and level == 0:
         return _modules[name]
+    if level == 0 and (name == "lib" or name.startswith("lib.")):
+        return _lib_import(name, fromlist)
     raise ImportError("import of " + repr(name) + " is not allowed in Rigel's Python sandbox", name=name)
 
 

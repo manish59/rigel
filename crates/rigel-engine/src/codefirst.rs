@@ -355,7 +355,17 @@ impl Runner {
             steps: vec![],
         };
         let steps: Arc<crate::steps::StepSink> = Arc::default();
-        let code = rigel_script::codefirst::wrap(&file.code, &file.path, grep);
+        let python = file.path.ends_with(".py");
+        let lang = if python {
+            ScriptLang::Python
+        } else {
+            ScriptLang::Js
+        };
+        let code = if python {
+            rigel_script::codefirst::wrap_python(&file.code, &file.path, grep)
+        } else {
+            rigel_script::codefirst::wrap(&file.code, &file.path, grep)
+        };
         let input = Arc::new(ScriptInput {
             phase: Phase::PreRequest,
             variables: initial_scopes(
@@ -393,6 +403,8 @@ impl Runner {
             capture: opts.capture.clone(),
             db: opts.db.clone(),
             messages: opts.messages.clone(),
+            secret_resolver: opts.secret_resolver.clone(),
+            lib_dir: Some(opts.base_dir.join("scripts")),
             steps: steps.clone(),
             trusted: opts.trust == Trust::Full,
             log: Arc::new(RuntimeLog::default()),
@@ -406,7 +418,7 @@ impl Runner {
         let engines = self.engines.clone();
         let limits = opts.script_limits;
         let out = tokio::task::spawn_blocking(move || {
-            engines.run_with_host(ScriptLang::Js, &code, &input, &limits, Some(host))
+            engines.run_with_host(lang, &code, &input, &limits, Some(host))
         })
         .await
         .unwrap_or_else(|e| Err(rigel_script::ScriptError::Internal(e.to_string())));

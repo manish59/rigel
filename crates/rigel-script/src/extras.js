@@ -207,6 +207,13 @@ module.exports = function (env) {
     list: () => hostCall("fixtures", {}),
   };
 
+  // ------------------------------------------------------------- pm.vault
+  // A secret behind a reference such as `vault://kv/app#token`. The value is
+  // registered for masking by the runner, so it never reaches logs or reports.
+  const vault = {
+    get: (name) => hostCall("vault", { name: String(name) }),
+  };
+
   // -------------------------------------------------------------- pm.faker
   function hashSeed(str) {
     let h = 1779033703 ^ str.length;
@@ -437,5 +444,5 @@ module.exports = function (env) {
   // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
 
-  return { rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

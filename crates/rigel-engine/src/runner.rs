@@ -472,6 +472,7 @@ impl Runner {
             capture: opts.capture.clone(),
             db: opts.db.clone(),
             messages: opts.messages.clone(),
+            secret_resolver: opts.secret_resolver.clone(),
             steps: Arc::default(),
             log: log.clone(),
             secret_keys: keys.clone(),

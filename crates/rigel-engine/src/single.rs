@@ -374,6 +374,8 @@ pub(crate) struct ExecParams<'a> {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Resolver behind `pm.vault.get`.
+    pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Steps (db, message, mail, probe calls) the scripts of this request performed.
     pub steps: Arc<crate::steps::StepSink>,
     pub log: Arc<RuntimeLog>,
@@ -519,6 +521,7 @@ pub async fn send_one(
         capture: opts.capture.clone(),
         db: opts.db.clone(),
         messages: opts.messages.clone(),
+        secret_resolver: opts.secret_resolver.clone(),
         steps: Arc::default(),
         log: log.clone(),
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
@@ -847,6 +850,8 @@ pub(crate) async fn run_script(
         capture: p.capture.clone(),
         db: p.db.clone(),
         messages: p.messages.clone(),
+        secret_resolver: p.secret_resolver.clone(),
+        lib_dir: Some(p.base_dir.join("scripts")),
         steps: p.steps.clone(),
         trusted: p.trust == Trust::Full,
         log: p.log.clone(),
@@ -873,6 +878,10 @@ pub(crate) struct RunnerHost {
     pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
     pub(crate) db: Option<Arc<dyn rigel_script::DbService>>,
     pub(crate) messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Resolver behind `pm.vault.get`.
+    pub(crate) secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
+    /// Root of the collection's script library (`<collection>/scripts`).
+    pub(crate) lib_dir: Option<PathBuf>,
     pub(crate) steps: Arc<crate::steps::StepSink>,
     /// False for a restricted (untrusted) collection: db and messages are refused.
     pub(crate) trusted: bool,
@@ -1032,6 +1041,34 @@ impl ScriptHost for RunnerHost {
                 _ => "ok".into(),
             },
         )
+    }
+
+    fn vault(&self, name: &str) -> Result<String, String> {
+        if !self.trusted {
+            return Err("pm.vault is refused: the collection is not trusted".into());
+        }
+        let Some(resolver) = &self.secret_resolver else {
+            return Err("pm.vault is not available: no secret resolver is configured".into());
+        };
+        if !crate::secret_refs::is_reference(name) {
+            return Err(format!(
+                "pm.vault.get expects a secret reference such as `vault://kv/app#token` (got `{name}`)"
+            ));
+        }
+        let value = self
+            .handle
+            .block_on(resolver.resolve(name.trim()))
+            .map_err(|e| format!("cannot resolve `{name}`: {e}"))?;
+        // Masked in console, test output and reports from here on.
+        self.log.add_secret(&value);
+        Ok(value)
+    }
+
+    fn library(&self, path: &str) -> Result<String, String> {
+        let Some(dir) = &self.lib_dir else {
+            return Err("the script library is not available here".into());
+        };
+        crate::script_lib::read(dir, path)
     }
 
     fn messages(

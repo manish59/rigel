@@ -579,8 +579,40 @@ const finish = (function () {
   // ---------------------------------------------------------------- require
   const ALIASES = { "csv-parse": "csv-parse/lib/sync", "cryptojs": "crypto-js" };
   const libCache = {};
+  // Collection script library: `require("./lib/x")` reads `scripts/lib/x.js`
+  // through the host (confined to the collection), cached per run.
+  function requireLocal(name, fromDir) {
+    const parts = [];
+    for (const seg of (fromDir ? fromDir + "/" + name : name).split("/")) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") {
+        if (!parts.length) throw new Error(`module '${name}' is outside the collection's script library`);
+        parts.pop();
+      } else parts.push(seg);
+    }
+    let path = parts.join("/");
+    if (!/\.js$/.test(path)) path += ".js";
+    const key = "@" + path;
+    const hit = libCache[key];
+    if (hit) return hit.exports;
+    const r = jsonParse(nativeHost("library", jsonStringify({ path: path })));
+    if (r.error !== undefined) throw new Error(r.error);
+    const dir = path.split("/").slice(0, -1).join("/");
+    const m = { exports: {} };
+    libCache[key] = m;
+    const req = (n) => (/^\.{1,2}\//.test(String(n)) ? requireLocal(String(n), dir) : requireLib(n));
+    try {
+      new Function("module", "exports", "require", r.ok).call(m.exports, m, m.exports, req);
+    } catch (err) {
+      delete libCache[key];
+      throw err;
+    }
+    return m.exports;
+  }
+
   function requireLib(name) {
     name = String(name);
+    if (/^\.{1,2}\//.test(name) || name.startsWith("lib/")) return requireLocal(name, "");
     if (name.startsWith("rigel:")) throw new Error(`module '${name}' is not available in Rigel's script sandbox`);
     if (name === "atob") return globalThis.atob;
     if (name === "btoa") return globalThis.btoa;
@@ -613,6 +645,7 @@ const finish = (function () {
     sendRequest: (r, cb) => extras().sendRequest(r, cb),
     get __rigel() { return extras().rigelApi; },
     get mail() { return extras().mail; },
+    get vault() { return extras().vault; },
     get dns() { return extras().dns; },
     get tcp() { return extras().tcp; },
     get tls() { return extras().tls; },
