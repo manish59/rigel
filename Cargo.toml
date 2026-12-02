@@ -24,6 +24,7 @@ rigel-realtime = { path = "crates/rigel-realtime" }
 rigel-codegen = { path = "crates/rigel-codegen" }
 rigel-mcp = { path = "crates/rigel-mcp" }
 rigel-stream = { path = "crates/rigel-stream" }
+rigel-queues = { path = "crates/rigel-queues" }
 
 anyhow = "1"
 thiserror = "2"
@@ -60,6 +61,7 @@ rustls-native-certs = "0.8"
 serde-saphyr = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 rigel-secrets = { path = "crates/rigel-secrets" }
+redis = { version = "1.8", default-features = false, features = ["aio", "tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure", "streams"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
 
 [profile.release]

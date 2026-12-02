@@ -5,6 +5,7 @@ mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
+mod cmd_queues;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -91,6 +92,16 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
+    /// Redis: pub/sub, streams and arbitrary commands.
+    Redis(Box<cmd_queues::RedisArgs>),
+    /// Amazon SQS: send, receive, purge.
+    Sqs(Box<cmd_queues::SqsArgs>),
+    /// Amazon SNS: publish.
+    Sns(Box<cmd_queues::SnsArgs>),
+    /// Google Cloud Pub/Sub: publish, pull.
+    Pubsub(Box<cmd_queues::PubsubArgs>),
+    /// Azure Service Bus: send, receive.
+    Servicebus(Box<cmd_queues::ServicebusArgs>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -567,6 +578,11 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Redis(a) => cmd_queues::redis(*a, json).await,
+        Command::Sqs(a) => cmd_queues::sqs(*a, json).await,
+        Command::Sns(a) => cmd_queues::sns(*a, json).await,
+        Command::Pubsub(a) => cmd_queues::pubsub(*a, json).await,
+        Command::Servicebus(a) => cmd_queues::servicebus(*a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -597,5 +613,10 @@ fn command_name(c: &Command) -> &'static str {
         Command::Codegen(_) => "codegen",
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
+        Command::Redis(_) => "redis",
+        Command::Sqs(_) => "sqs",
+        Command::Sns(_) => "sns",
+        Command::Pubsub(_) => "pubsub",
+        Command::Servicebus(_) => "servicebus",
     }
 }
