@@ -47,6 +47,7 @@ fn write_collection(root: &Path, base: &str) -> Collection {
             scripts: Scripts {
                 pre_request: js("pm.request.headers.add({ key: 'X-Root', value: 'r' });"),
                 tests: None,
+                ..Default::default()
             },
             git: Default::default(),
         },

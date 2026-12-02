@@ -28,6 +28,7 @@ const finish = (function () {
     skip: false,
     next: undefined,
     viz: undefined,
+    eventually: [],
   };
 
   // ---------------------------------------------------------------- helpers
@@ -499,6 +500,7 @@ const finish = (function () {
       extrasApi = m.exports({
         req: req, toStr: toStr, replaceIn: replaceIn, makeResponse: makeResponse,
         nativeHost: nativeHost, jsonParse: jsonParse, jsonStringify: jsonStringify,
+        info: input.info, track: (e) => { state.eventually.push(e); },
       });
     }
     return extrasApi;
@@ -566,6 +568,7 @@ const finish = (function () {
     return m.exports;
   }
 
+  let fakerApi;
   function setNext(name) { state.next = name === null || name === undefined ? null : String(name); }
 
   const pm = {
@@ -579,6 +582,17 @@ const finish = (function () {
     get mail() { return extras().mail; },
     get webhook() { return extras().webhook; },
     get sms() { return extras().sms; },
+    eventually: (fn, o) => extras().eventually(fn, o),
+    get otp() { return extras().otp; },
+    get fixtures() { return extras().fixtures; },
+    get faker() { return fakerApi || (fakerApi = extras().makeFaker()); },
+    run: {
+      id: input.info.run_id || "",
+      seed: input.info.seed === null || input.info.seed === undefined ? undefined : input.info.seed,
+      // Namespaced test data: `run-<id>+<label>@test.local`.
+      email: (label) => "run-" + (input.info.run_id || "local") + "+" + String(label === undefined ? "user" : label) + "@test.local",
+      name: (label) => String(label) + "-" + (input.info.run_id || "local"),
+    },
     visualizer: {
       set: (template, data, options) => {
         state.viz = { template: toStr(template), data: data === undefined ? null : data };
@@ -723,6 +737,10 @@ const finish = (function () {
         const ok = !!legacy[names[i]];
         tests[tests.length] = { name: names[i], status: ok ? "passed" : "failed", error: ok ? undefined : "legacy test evaluated to false" };
       }
+    }
+    for (let i = 0; i < state.eventually.length; i++) {
+      const e = state.eventually[i];
+      if (!e.handled && e.failed) tests[tests.length] = { name: "pm.eventually", status: "failed", error: e.error };
     }
     const scopes = ["globals", "collection", "environment", "data", "local"];
     const variables = {};

@@ -2,22 +2,30 @@
 //! iterations and flow control. Used by the CLI, the desktop app and
 //! server-side runner agents alike.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use rigel_model::{Collection, Environment, Folder, NetworkSettings, RequestItem};
+use rigel_model::{Collection, Environment, Folder, NetworkSettings, RequestItem, Script};
 use rigel_script::{
     ConsoleLine, Engines, Limits, TestResult, TestStatus, VarMap, VariableScopes, Visualizer,
 };
 use serde::Serialize;
 
 use crate::auth::TokenCache;
+use crate::fixtures::Fixtures;
+use crate::hooks::{HookKind, HookResult, run_hook};
 use crate::http::HttpClient;
 use crate::single::{
-    ExecParams, Flow, RunRuntime, RuntimeLog, SendGuard, execute_request, initial_scopes,
+    ExecParams, Flow, RunRuntime, RunScope, RuntimeLog, SendGuard, execute_request, initial_scopes,
     secret_keys,
 };
+use crate::template::{RunContext, TemplateCtx, scope_run};
+
+/// Largest accepted seed (exactly representable in a JS number).
+pub const MAX_SEED: u64 = (1 << 53) - 1;
 
 /// Hard cap on executed requests per iteration, so `setNextRequest`
 /// loops cannot run forever.
@@ -59,6 +67,25 @@ pub struct RunOptions {
     pub guard: Option<Arc<dyn SendGuard>>,
     /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`. `None`
+    /// picks a random one; the seed used is reported in [`RunSummary::seed`].
+    pub seed: Option<u64>,
+    /// Override the generated run id (`pm.run.id`, `{{$runId}}`).
+    pub run_id: Option<String>,
+    /// Retries for requests whose folder/collection/request sets no policy.
+    pub retries: Option<u32>,
+    /// Pause between retries when the policy sets none.
+    pub retry_delay: Option<Duration>,
+    /// Treat `quarantine`-tagged requests as non-failing (default on).
+    pub quarantine: bool,
+    /// Run-level script before everything else.
+    pub before_all: Option<Script>,
+    /// Run-level script after everything else; always runs.
+    pub after_all: Option<Script>,
+    /// Per-run fixtures served by `pm.fixtures.get`, over `fixtures/` files.
+    pub fixture_data: BTreeMap<String, serde_json::Value>,
+    /// Set to stop the run after the current request; teardown still runs.
+    pub cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Default for RunOptions {
@@ -81,6 +108,15 @@ impl Default for RunOptions {
             network: None,
             guard: None,
             capture: None,
+            seed: None,
+            run_id: None,
+            retries: None,
+            retry_delay: None,
+            quarantine: true,
+            before_all: None,
+            after_all: None,
+            fixture_data: BTreeMap::new(),
+            cancel: None,
         }
     }
 }
@@ -105,6 +141,23 @@ pub struct RequestResult {
     /// `pm.visualizer.set` output, if a script set one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub visualizer: Option<Visualizer>,
+    /// Times the request was sent (1 unless retried).
+    #[serde(skip_serializing_if = "is_one")]
+    pub attempts: u32,
+    /// Passed, but only after a retry.
+    #[serde(skip_serializing_if = "is_false")]
+    pub flaky: bool,
+    /// Failed while quarantined: reported, not counted as a failure.
+    #[serde(skip_serializing_if = "is_false")]
+    pub quarantined: bool,
+}
+
+fn is_one(n: &u32) -> bool {
+    *n == 1
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl RequestResult {
@@ -122,6 +175,12 @@ pub struct RunStats {
     pub tests_passed: usize,
     pub tests_failed: usize,
     pub tests_skipped: usize,
+    /// Requests that passed only after a retry.
+    pub requests_flaky: usize,
+    /// Quarantined requests that failed (not in `requests_failed`).
+    pub requests_quarantined: usize,
+    /// Hooks (setup, teardown, before/after all) that failed.
+    pub hooks_failed: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -131,6 +190,14 @@ pub struct RunSummary {
     pub results: Vec<RequestResult>,
     pub stats: RunStats,
     pub duration_ms: u64,
+    /// Seed of the run's random stream; pass it back to reproduce the run.
+    pub seed: u64,
+    /// Short unique id of the run (`pm.run.id`).
+    pub run_id: String,
+    /// Every hook that ran, in order.
+    pub hooks: Vec<HookResult>,
+    /// The run was stopped through [`RunOptions::cancel`].
+    pub cancelled: bool,
     /// Variable state at the end of the run (for `--export-environment`).
     #[serde(skip)]
     pub variables: VariableScopes,
@@ -138,7 +205,9 @@ pub struct RunSummary {
 
 impl RunSummary {
     pub fn success(&self) -> bool {
-        self.stats.requests_failed == 0 && self.stats.tests_failed == 0
+        self.stats.requests_failed == 0
+            && self.stats.tests_failed == 0
+            && self.stats.hooks_failed == 0
     }
 }
 
@@ -181,6 +250,33 @@ impl Runner {
         &self,
         collection: &Collection,
         opts: &RunOptions,
+        on_result: impl FnMut(&RequestResult),
+    ) -> (RunSummary, RunRuntime) {
+        let seed = opts
+            .seed
+            .unwrap_or_else(|| u64::from(uuid::Uuid::new_v4().as_u128() as u32))
+            .min(MAX_SEED);
+        let run_id = opts
+            .run_id
+            .clone()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned());
+        let ctx = RunContext {
+            template: TemplateCtx::with_seed(Some(seed)),
+            run_id: run_id.clone(),
+        };
+        scope_run(
+            ctx,
+            self.run_inner(collection, opts, seed, run_id, on_result),
+        )
+        .await
+    }
+
+    async fn run_inner(
+        &self,
+        collection: &Collection,
+        opts: &RunOptions,
+        seed: u64,
+        run_id: String,
         mut on_result: impl FnMut(&RequestResult),
     ) -> (RunSummary, RunRuntime) {
         let log = Arc::new(RuntimeLog::default());
@@ -217,100 +313,252 @@ impl Runner {
             (n, _) => n,
         };
 
+        let fixtures = Arc::new(Fixtures::new(&opts.base_dir, opts.fixture_data.clone()));
+        let scope = RunScope {
+            run_id: run_id.clone(),
+            seed: Some(seed),
+            fixtures: Some(fixtures),
+            cancel: opts.cancel.clone(),
+            stream: Arc::default(),
+        };
+        // Teardown and `after_all` ignore cancellation: they are cleanup.
+        let cleanup_scope = RunScope {
+            cancel: None,
+            ..scope.clone()
+        };
+        let params = |iteration: u32, scope: &RunScope| ExecParams {
+            script_limits: opts.script_limits,
+            base_dir: &opts.base_dir,
+            allow_outside_files: opts.allow_outside_files,
+            interactive: opts.interactive,
+            run_scripts: true,
+            environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
+            iteration,
+            iteration_count: iterations,
+            guard: opts.guard.clone(),
+            capture: opts.capture.clone(),
+            log: log.clone(),
+            secret_keys: keys.clone(),
+            run: scope.clone(),
+        };
+        let cancelled = || {
+            opts.cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+        };
+
         let mut results = Vec::new();
+        let mut hooks: Vec<HookResult> = Vec::new();
         let mut stats = RunStats {
             iterations,
             ..Default::default()
         };
-        'outer: for iteration in 0..iterations {
+        let mut was_cancelled = false;
+        // Set when `before_all` or the collection setup failed: no requests run.
+        let mut aborted = false;
+
+        // ---- before_all, then collection setup
+        if let Some(script) = &opts.before_all {
+            let p = params(0, &scope);
+            let h = run_hook(
+                &self.http,
+                &self.engines,
+                HookKind::BeforeAll,
+                "run",
+                script,
+                &mut vars,
+                0,
+                &p,
+            )
+            .await;
+            aborted |= !h.ok;
+            hooks.push(h);
+        }
+        if !aborted && let Some(script) = &collection.root.scripts.setup {
+            let p = params(0, &scope);
+            let h = run_hook(
+                &self.http,
+                &self.engines,
+                HookKind::Setup,
+                "collection",
+                script,
+                &mut vars,
+                0,
+                &p,
+            )
+            .await;
+            aborted |= !h.ok;
+            hooks.push(h);
+        }
+
+        for iteration in 0..iterations {
+            if aborted {
+                break;
+            }
+            if cancelled() {
+                was_cancelled = true;
+                break;
+            }
             vars.data = if opts.data.is_empty() {
                 VarMap::new()
             } else {
                 opts.data[iteration as usize % opts.data.len()].clone()
             };
 
+            // Folders (below the root) whose setup ran, outermost first; the
+            // flag records a failed setup, which skips the folder's requests.
+            let mut entered: Vec<(&Folder, bool)> = Vec::new();
+            let mut stop = false;
             let mut idx = 0;
             let mut steps = 0;
             while idx < flat.len() {
+                if cancelled() {
+                    was_cancelled = true;
+                    break;
+                }
                 steps += 1;
+                let (ancestors, item) = &flat[idx];
                 if steps > opts.max_steps_per_iteration {
-                    let (ancestors, item) = &flat[idx];
-                    let result = RequestResult {
-                        iteration,
-                        path: item.path.clone(),
-                        name: item.request.name.clone(),
-                        folders: ancestors.iter().skip(1).map(|f| f.name.clone()).collect(),
-                        method: item.request.method.to_uppercase(),
-                        url: item.request.url.clone(),
-                        status: None,
-                        status_text: String::new(),
-                        time_ms: 0,
-                        size: 0,
-                        tests: vec![],
-                        console: vec![],
-                        error: Some(format!(
-                            "setNextRequest loop exceeded {} steps",
-                            opts.max_steps_per_iteration
-                        )),
-                        skipped: false,
-                        visualizer: None,
-                    };
+                    let mut result = blank_result(iteration, ancestors, item);
+                    result.error = Some(format!(
+                        "setNextRequest loop exceeded {} steps",
+                        opts.max_steps_per_iteration
+                    ));
                     stats.requests += 1;
                     stats.requests_failed += 1;
                     on_result(&result);
                     results.push(result);
-                    if opts.bail {
-                        break 'outer;
-                    }
+                    stop = opts.bail;
                     break;
                 }
+
+                // ---- folder transitions: teardown what we left, set up what we entered
+                let chain = &ancestors[1.min(ancestors.len())..];
+                let common = entered
+                    .iter()
+                    .zip(chain)
+                    .take_while(|((a, _), b)| a.path == b.path)
+                    .count();
+                while entered.len() > common {
+                    if let Some((folder, _)) = entered.pop()
+                        && let Some(script) = &folder.scripts.teardown
+                    {
+                        let p = params(iteration, &cleanup_scope);
+                        let h = run_hook(
+                            &self.http,
+                            &self.engines,
+                            HookKind::Teardown,
+                            &folder.path,
+                            script,
+                            &mut vars,
+                            iteration,
+                            &p,
+                        )
+                        .await;
+                        hooks.push(h);
+                    }
+                }
+                for folder in &chain[common..] {
+                    let parent_failed = entered.iter().any(|(_, f)| *f);
+                    let mut failed = parent_failed;
+                    if !parent_failed && let Some(script) = &folder.scripts.setup {
+                        let p = params(iteration, &scope);
+                        let h = run_hook(
+                            &self.http,
+                            &self.engines,
+                            HookKind::Setup,
+                            &folder.path,
+                            script,
+                            &mut vars,
+                            iteration,
+                            &p,
+                        )
+                        .await;
+                        failed = !h.ok;
+                        hooks.push(h);
+                    }
+                    entered.push((folder, failed));
+                }
+                if entered.iter().any(|(_, f)| *f) {
+                    let mut result = blank_result(iteration, ancestors, item);
+                    result.skipped = true;
+                    result.console.push(rigel_script::ConsoleLine {
+                        level: "warn".into(),
+                        message: "skipped: folder setup failed".into(),
+                    });
+                    stats.requests += 1;
+                    stats.requests_skipped += 1;
+                    on_result(&result);
+                    results.push(result);
+                    idx += 1;
+                    continue;
+                }
+
                 if (idx > 0 || iteration > 0)
                     && let Some(d) = opts.delay
                 {
                     tokio::time::sleep(d).await;
                 }
-                let (ancestors, item) = &flat[idx];
-                let exec = execute_request(
-                    &self.http,
-                    &self.engines,
-                    &self.tokens,
-                    ancestors,
-                    &item.path,
-                    &item.request,
-                    &mut vars,
-                    &ExecParams {
-                        script_limits: opts.script_limits,
-                        base_dir: &opts.base_dir,
-                        allow_outside_files: opts.allow_outside_files,
-                        interactive: opts.interactive,
-                        run_scripts: true,
-                        environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
-                        iteration,
-                        iteration_count: iterations,
-                        guard: opts.guard.clone(),
-                        capture: opts.capture.clone(),
-                        log: log.clone(),
-                        secret_keys: keys.clone(),
-                    },
-                )
-                .await;
-                let (result, flow) = (exec.result, exec.flow);
+
+                // ---- execute, retrying failures per policy
+                let (retries, delay) = retry_policy(ancestors, &item.request.scripts, opts);
+                let quarantine = opts.quarantine
+                    && (item.request.scripts.quarantined()
+                        || ancestors.iter().any(|f| f.scripts.quarantined()));
+                let mut attempt = 1u32;
+                let exec = loop {
+                    let exec = execute_request(
+                        &self.http,
+                        &self.engines,
+                        &self.tokens,
+                        ancestors,
+                        &item.path,
+                        &item.request,
+                        &mut vars,
+                        &params(iteration, &scope),
+                    )
+                    .await;
+                    if exec.result.failed()
+                        && !exec.result.skipped
+                        && attempt <= retries
+                        && !cancelled()
+                    {
+                        attempt += 1;
+                        if !delay.is_zero() {
+                            tokio::time::sleep(delay).await;
+                        }
+                        continue;
+                    }
+                    break exec;
+                };
+                let (mut result, flow) = (exec.result, exec.flow);
+                let failed = result.failed();
+                result.attempts = attempt;
+                result.flaky = !failed && attempt > 1;
+                result.quarantined = quarantine && failed;
 
                 stats.requests += 1;
-                stats.requests_failed += usize::from(result.error.is_some());
                 stats.requests_skipped += usize::from(result.skipped);
+                stats.requests_flaky += usize::from(result.flaky);
+                if result.quarantined {
+                    stats.requests_quarantined += 1;
+                } else {
+                    stats.requests_failed += usize::from(result.error.is_some());
+                }
                 for t in &result.tests {
                     match t.status {
                         TestStatus::Passed => stats.tests_passed += 1,
-                        TestStatus::Failed => stats.tests_failed += 1,
+                        TestStatus::Failed if !result.quarantined => stats.tests_failed += 1,
+                        TestStatus::Failed => {}
                         TestStatus::Skipped => stats.tests_skipped += 1,
                     }
                 }
                 on_result(&result);
-                let failed = result.failed();
+                let counts = failed && !result.quarantined;
                 results.push(result);
-                if opts.bail && failed {
-                    break 'outer;
+                if opts.bail && counts {
+                    stop = true;
+                    break;
                 }
 
                 idx = match flow {
@@ -323,7 +571,62 @@ impl Runner {
                     },
                 };
             }
+
+            // ---- leaving the iteration: teardown the folders still open
+            while let Some((folder, _)) = entered.pop() {
+                if let Some(script) = &folder.scripts.teardown {
+                    let p = params(iteration, &cleanup_scope);
+                    let h = run_hook(
+                        &self.http,
+                        &self.engines,
+                        HookKind::Teardown,
+                        &folder.path,
+                        script,
+                        &mut vars,
+                        iteration,
+                        &p,
+                    )
+                    .await;
+                    hooks.push(h);
+                }
+            }
+            if stop || was_cancelled {
+                break;
+            }
         }
+
+        // ---- collection teardown and after_all: always
+        if let Some(script) = &collection.root.scripts.teardown {
+            let p = params(0, &cleanup_scope);
+            let h = run_hook(
+                &self.http,
+                &self.engines,
+                HookKind::Teardown,
+                "collection",
+                script,
+                &mut vars,
+                0,
+                &p,
+            )
+            .await;
+            hooks.push(h);
+        }
+        if let Some(script) = &opts.after_all {
+            let p = params(0, &cleanup_scope);
+            let h = run_hook(
+                &self.http,
+                &self.engines,
+                HookKind::AfterAll,
+                "run",
+                script,
+                &mut vars,
+                0,
+                &p,
+            )
+            .await;
+            hooks.push(h);
+        }
+        stats.hooks_failed = hooks.iter().filter(|h| !h.ok).count();
 
         let summary = RunSummary {
             collection: collection.meta.name.clone(),
@@ -331,8 +634,64 @@ impl Runner {
             results,
             stats,
             duration_ms: started.elapsed().as_millis() as u64,
+            seed,
+            run_id,
+            hooks,
+            cancelled: was_cancelled,
             variables: vars,
         };
         (summary, log.finish())
+    }
+}
+
+/// A result with nothing run yet, for steps that never reach the network.
+fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> RequestResult {
+    RequestResult {
+        iteration,
+        path: item.path.clone(),
+        name: item.request.name.clone(),
+        folders: ancestors.iter().skip(1).map(|f| f.name.clone()).collect(),
+        method: item.request.method.to_uppercase(),
+        url: item.request.url.clone(),
+        status: None,
+        status_text: String::new(),
+        time_ms: 0,
+        size: 0,
+        tests: vec![],
+        console: vec![],
+        error: None,
+        skipped: false,
+        visualizer: None,
+        attempts: 1,
+        flaky: false,
+        quarantined: false,
+    }
+}
+
+/// Retries and delay for a request: its own policy, else the nearest folder's
+/// (collection included), else the run default.
+fn retry_policy(
+    ancestors: &[&Folder],
+    own: &rigel_model::Scripts,
+    opts: &RunOptions,
+) -> (u32, Duration) {
+    let found = own.retry.as_ref().or_else(|| {
+        ancestors
+            .iter()
+            .rev()
+            .find_map(|f| f.scripts.retry.as_ref())
+    });
+    match found {
+        Some(p) => (
+            p.retries,
+            Duration::from_millis(
+                p.delay_ms
+                    .unwrap_or_else(|| opts.retry_delay.map_or(0, |d| d.as_millis() as u64)),
+            ),
+        ),
+        None => (
+            opts.retries.unwrap_or(0),
+            opts.retry_delay.unwrap_or_default(),
+        ),
     }
 }

@@ -54,7 +54,22 @@ impl CliPrinter {
         } else {
             String::new()
         };
-        println!("→ {}{}", crumbs.join(" / "), self.dim(&iter));
+        let mut notes = String::new();
+        if r.attempts > 1 {
+            notes.push_str(&format!(" (attempt {})", r.attempts));
+        }
+        if r.flaky {
+            notes.push_str(" flaky: passed after retry");
+        }
+        if r.quarantined {
+            notes.push_str(" quarantined: failure does not fail the run");
+        }
+        println!(
+            "→ {}{}{}",
+            crumbs.join(" / "),
+            self.dim(&iter),
+            self.yellow(&notes)
+        );
 
         if r.skipped {
             println!("  {}", self.yellow("skipped"));
@@ -123,11 +138,83 @@ impl CliPrinter {
                 ))
             );
         }
+        if st.requests_flaky + st.requests_quarantined > 0 {
+            println!(
+                "  {}",
+                self.yellow(&format!(
+                    "flaky (passed after retry): {}, quarantined failures: {}",
+                    st.requests_flaky, st.requests_quarantined
+                ))
+            );
+        }
+        for h in &s.hooks {
+            if !h.ok {
+                println!(
+                    "  {} {:?} hook ({}): {}",
+                    self.red("hook failed:"),
+                    h.kind,
+                    h.scope,
+                    h.error.as_deref().unwrap_or("")
+                );
+            } else if self.verbose {
+                println!(
+                    "  {}",
+                    self.dim(&format!("hook ok: {:?} ({})", h.kind, h.scope))
+                );
+            }
+            if self.verbose {
+                for line in &h.console {
+                    println!(
+                        "  {} {}",
+                        self.dim(&format!("[{}]", line.level)),
+                        line.message
+                    );
+                }
+            }
+        }
+        if s.cancelled {
+            println!("  {}", self.yellow("run was cancelled"));
+        }
         println!("\n  total run duration: {} ms", s.duration_ms);
+        println!(
+            "  {}",
+            self.dim(&format!("seed: {} · run id: {}", s.seed, s.run_id))
+        );
         if s.success() {
             println!("  {}", self.green("✓ all passed"));
         } else {
             println!("  {}", self.red("✗ failures"));
+        }
+    }
+}
+
+impl CliPrinter {
+    /// Slow and flaky requests found by comparing with the run history.
+    pub fn history(&self, rep: &rigel_engine::history::HistoryReport) {
+        for s in &rep.slow {
+            println!(
+                "  {}",
+                self.yellow(&format!(
+                    "slower than usual: {} took {} ms (median {} ms)",
+                    s.path, s.time_ms, s.median_ms
+                ))
+            );
+        }
+        for f in &rep.flaky {
+            println!(
+                "  {}",
+                self.yellow(&format!(
+                    "flaky: {} needed a retry in {} of {} runs{}",
+                    f.path,
+                    f.runs_flaky,
+                    f.runs,
+                    if f.this_run {
+                        " (including this one)"
+                    } else {
+                        ""
+                    }
+                ))
+            );
         }
     }
 }
@@ -154,8 +241,14 @@ pub fn junit(s: &RunSummary) -> anyhow::Result<String> {
         let mut suite = TestSuite::new(name.clone());
         suite.set_time(Duration::from_millis(r.time_ms));
         if let Some(e) = &r.error {
-            let mut status = TestCaseStatus::non_success(NonSuccessKind::Error);
-            status.set_message(e.clone());
+            let mut status = if r.quarantined {
+                TestCaseStatus::skipped()
+            } else {
+                TestCaseStatus::non_success(NonSuccessKind::Error)
+            };
+            if !r.quarantined {
+                status.set_message(e.clone());
+            }
             let mut case = TestCase::new("request", status);
             case.set_classname(name.clone());
             suite.add_test_case(case);
@@ -164,6 +257,7 @@ pub fn junit(s: &RunSummary) -> anyhow::Result<String> {
             let status = match t.status {
                 TestStatus::Passed => TestCaseStatus::success(),
                 TestStatus::Skipped => TestCaseStatus::skipped(),
+                TestStatus::Failed if r.quarantined => TestCaseStatus::skipped(),
                 TestStatus::Failed => {
                     let mut st = TestCaseStatus::non_success(NonSuccessKind::Failure);
                     st.set_message(t.error.clone().unwrap_or_default());

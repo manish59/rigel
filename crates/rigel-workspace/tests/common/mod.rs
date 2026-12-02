@@ -46,6 +46,7 @@ pub fn realistic_request(folder: usize, n: usize) -> Request {
             lang: ScriptLang::Js,
             code: "pm.test('ok', () => pm.response.to.have.status(200));\npm.test('json', () => pm.response.to.be.json);\n".into(),
         }),
+        ..Default::default()
     };
     r.docs = Some("Documentation for this endpoint.\n".repeat(3));
     r

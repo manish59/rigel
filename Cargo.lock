@@ -7839,11 +7839,14 @@ name = "rigel-script"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "hmac 0.13.0",
  "indexmap 2.14.2",
  "rigel-model",
  "rquickjs",
  "serde",
  "serde_json",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
 

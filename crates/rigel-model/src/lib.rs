@@ -94,11 +94,51 @@ pub struct Scripts {
     pub pre_request: Option<Script>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests: Option<Script>,
+    /// Hook run before the requests of this collection or folder. Setup
+    /// failures skip the requests it guards; teardown still runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<Script>,
+    /// Hook run after the requests of this collection or folder, even after
+    /// failures, `--bail` or cancellation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub teardown: Option<Script>,
+    /// Retry policy for failed requests (this request, or every request
+    /// under this folder or collection that has no policy of its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<RetryPolicy>,
+    /// Free-form tags. The tag [`QUARANTINE_TAG`] quarantines the request
+    /// or everything under the folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+/// Tag whose failures are reported but do not fail the run.
+pub const QUARANTINE_TAG: &str = "quarantine";
+
+/// Retry policy for flaky requests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetryPolicy {
+    /// Extra attempts after the first failure.
+    #[serde(default)]
+    pub retries: u32,
+    /// Pause between attempts in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
 }
 
 impl Scripts {
     pub fn is_empty(&self) -> bool {
-        self.pre_request.is_none() && self.tests.is_none()
+        self.pre_request.is_none()
+            && self.tests.is_none()
+            && self.setup.is_none()
+            && self.teardown.is_none()
+            && self.retry.is_none()
+            && self.tags.is_empty()
+    }
+
+    /// Whether the quarantine tag is set.
+    pub fn quarantined(&self) -> bool {
+        self.tags.iter().any(|t| t == QUARANTINE_TAG)
     }
 }
 

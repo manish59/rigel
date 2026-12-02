@@ -149,6 +149,7 @@ mod tests {
                 code: "const t = pm.environment.get('tenant');".into(),
             }),
             tests: None,
+            ..Default::default()
         };
         let sub = Folder {
             name: "Users".into(),

@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -283,6 +284,19 @@ pub(crate) struct ExecParams<'a> {
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
     pub log: Arc<RuntimeLog>,
     pub secret_keys: Arc<BTreeSet<String>>,
+    /// Run id, seed, fixtures and cancellation seen by scripts.
+    pub run: RunScope,
+}
+
+/// Run-level state handed to scripts: id, seed, fixtures, cancellation.
+#[derive(Clone, Default)]
+pub(crate) struct RunScope {
+    pub run_id: String,
+    pub seed: Option<u64>,
+    pub fixtures: Option<Arc<crate::fixtures::Fixtures>>,
+    pub cancel: Option<Arc<AtomicBool>>,
+    /// Counts script executions so each gets its own faker stream.
+    pub stream: Arc<AtomicU64>,
 }
 
 /// Output of the shared pipeline.
@@ -398,6 +412,7 @@ pub async fn send_one(
         capture: opts.capture.clone(),
         log: log.clone(),
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
+        run: RunScope::default(),
     };
     let exec = execute_request(
         http, engines, tokens, &ancestors, path, request, &mut vars, &params,
@@ -429,6 +444,9 @@ pub(crate) async fn execute_request(
         iteration: p.iteration,
         iteration_count: p.iteration_count,
         environment_name: p.environment_name.clone(),
+        run_id: p.run.run_id.clone(),
+        seed: p.run.seed,
+        stream: 0,
     };
     let mut result = RequestResult {
         iteration: p.iteration,
@@ -446,6 +464,9 @@ pub(crate) async fn execute_request(
         error: None,
         skipped: false,
         visualizer: None,
+        attempts: 1,
+        flaky: false,
+        quarantined: false,
     };
     p.log.note_secrets(&p.secret_keys, vars);
     let mut next: Option<NextRequest> = None;
@@ -473,7 +494,7 @@ pub(crate) async fn execute_request(
                 variables: vars.clone(),
                 request: view.clone(),
                 response: None,
-                info: info.clone(),
+                info: p.run.info_for(&info),
             });
             match run_script(http, engines, script, input, p, &req.settings).await {
                 Ok(out) => {
@@ -595,7 +616,9 @@ pub(crate) async fn execute_request(
         });
         for script in tests {
             // The previous script's Arc clone is gone, so this never copies.
-            Arc::make_mut(&mut input).variables = vars.clone();
+            let i = Arc::make_mut(&mut input);
+            i.variables = vars.clone();
+            i.info = p.run.info_for(&info);
             match run_script(http, engines, script, input.clone(), p, &req.settings).await {
                 Ok(out) => {
                     *vars = out.variables;
@@ -628,7 +651,17 @@ pub(crate) async fn execute_request(
     }
 }
 
-async fn run_script(
+impl RunScope {
+    /// `info` with a fresh faker stream for the next script.
+    pub(crate) fn info_for(&self, info: &ScriptInfo) -> ScriptInfo {
+        ScriptInfo {
+            stream: self.stream.fetch_add(1, Ordering::Relaxed),
+            ..info.clone()
+        }
+    }
+}
+
+pub(crate) async fn run_script(
     http: &HttpClient,
     engines: &Arc<Engines>,
     script: &Script,
@@ -649,6 +682,8 @@ async fn run_script(
         guard: p.guard.clone(),
         capture: p.capture.clone(),
         log: p.log.clone(),
+        fixtures: p.run.fixtures.clone(),
+        cancel: p.run.cancel.clone(),
     });
     // Scripts are CPU-bound; keep them off the async worker threads.
     tokio::task::spawn_blocking(move || {
@@ -668,6 +703,8 @@ struct RunnerHost {
     guard: Option<Arc<dyn SendGuard>>,
     capture: Option<Arc<dyn rigel_script::CaptureService>>,
     log: Arc<RuntimeLog>,
+    fixtures: Option<Arc<crate::fixtures::Fixtures>>,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl RunnerHost {
@@ -720,6 +757,36 @@ impl ScriptHost for RunnerHost {
             Some(c) => c.call(arg, timeout),
             None => Err("capture servers are not enabled (use `rigel run --capture`)".into()),
         }
+    }
+
+    fn sleep(&self, d: Duration) -> Result<(), String> {
+        // Sleep in slices so a cancelled run stops waiting promptly.
+        let deadline = std::time::Instant::now() + d;
+        loop {
+            if self
+                .cancel
+                .as_ref()
+                .is_some_and(|c| c.load(Ordering::Relaxed))
+            {
+                return Err("cancelled".into());
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(());
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
+    fn fixture(&self, name: &str) -> Result<serde_json::Value, String> {
+        match &self.fixtures {
+            Some(f) => f.get(name),
+            None => Err("fixtures are not available here".into()),
+        }
+    }
+
+    fn fixtures(&self) -> Result<Vec<String>, String> {
+        Ok(self.fixtures.as_ref().map(|f| f.list()).unwrap_or_default())
     }
 
     fn cookies(&self, url: &str) -> Result<Vec<CookieEntry>, String> {

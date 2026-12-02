@@ -110,7 +110,7 @@ fn lookup(name: &str, vars: &VariableScopes) -> Option<String> {
 }
 
 fn random_u128() -> u128 {
-    uuid::Uuid::new_v4().as_u128()
+    crate::template::seeded_u128().unwrap_or_else(|| uuid::Uuid::new_v4().as_u128())
 }
 
 /// Postman-style dynamic variables (`{{$guid}}` etc.).
@@ -119,7 +119,14 @@ pub fn dynamic_var(name: &str) -> Option<String> {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     Some(match name {
-        "guid" | "randomUUID" => uuid::Uuid::new_v4().to_string(),
+        "guid" | "randomUUID" => match crate::template::seeded_u128() {
+            // Version 4, variant 1 bits set so seeded ids are valid UUIDs.
+            Some(bits) => uuid::Builder::from_random_bytes(bits.to_be_bytes())
+                .into_uuid()
+                .to_string(),
+            None => uuid::Uuid::new_v4().to_string(),
+        },
+        "runId" => crate::template::current_run_id()?,
         "timestamp" => now.as_secs().to_string(),
         "isoTimestamp" => iso8601(now.as_millis() as i64),
         "randomInt" => (random_u128() % 1001).to_string(),
