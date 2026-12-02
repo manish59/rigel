@@ -100,7 +100,7 @@ fn main() {
     let bench = args.iter().any(|a| a == "--bench");
     let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
     let demo_mode = bench
-        || args.iter().any(|a| a == "--demo")
+        || args.iter().any(|a| a == "--demo" || a == "--demo-deep")
         || (scene_arg && !args.iter().any(|a| a == "--scene=welcome"));
     let path_arg: Option<PathBuf> = args
         .iter()
@@ -124,7 +124,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        match demo::write(port) {
+        match demo::write_with(port, args.iter().any(|a| a == "--demo-deep")) {
             Ok(dir) => root = Some(dir),
             Err(e) => {
                 eprintln!("cannot write demo collection: {e}");

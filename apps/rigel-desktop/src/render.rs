@@ -235,6 +235,7 @@ impl Render for AppView {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hook_startup(window);
         self.demo_open_tool(window, cx);
+        self.demo_hooks(window, cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
         }
@@ -298,6 +299,11 @@ impl Render for AppView {
             .text_color(p.c(p.text))
             .font_family(".SystemUIFont")
             .text_size(s(font::M))
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.import_dropped(paths.paths(), window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_quit(cx)))
             .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
@@ -495,5 +501,47 @@ impl AppView {
                 .ok();
         })
         .detach();
+    }
+}
+
+impl AppView {
+    /// Demo/screenshot runs only. `RIGEL_DEMO_TABS=n` opens `n` tabs (requests,
+    /// then scratch tabs); `RIGEL_DEMO_ACTION=rename|delete-confirm|settings`
+    /// puts the UI into that state once the collection has loaded.
+    fn demo_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if !self.ephemeral || self.ws.is_none() || self.rows.is_empty() {
+            return;
+        }
+        let tabs = std::env::var("RIGEL_DEMO_TABS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok());
+        let action = std::env::var("RIGEL_DEMO_ACTION").ok();
+        if (tabs.is_none() && action.is_none()) || DONE.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let reqs: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, crate::app::RowKind::Req { .. }))
+            .map(|r| r.path.clone())
+            .collect();
+        if let Some(n) = tabs {
+            for i in 0..n {
+                match reqs.get(i) {
+                    Some(path) => self.open_request(path, window, cx),
+                    None => self.new_scratch(window, cx),
+                }
+            }
+        }
+        let first = reqs.first().cloned();
+        match (action.as_deref(), first) {
+            (Some("rename"), Some(path)) => self.start_rename(&path, window, cx),
+            (Some("delete-confirm"), Some(path)) => self.ask_delete(&path, false, cx),
+            (Some("settings"), _) => self.toggle_tool(Tool::Settings, window, cx),
+            _ => {}
+        }
+        cx.notify();
     }
 }

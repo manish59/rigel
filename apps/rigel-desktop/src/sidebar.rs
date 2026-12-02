@@ -62,6 +62,13 @@ impl AppView {
             .map(|w| w.index.requests().len())
             .unwrap_or(0);
 
+        let query = self.filter.read(cx).value().trim().to_owned();
+        let filtering = !query.is_empty();
+        let shown = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Req { .. }))
+            .count();
         let list = uniform_list(
             "sidebar-rows",
             self.rows.len(),
@@ -132,20 +139,18 @@ impl AppView {
                                 ),
                             )
                             .child(
-                                icon_btn("sb-new-req", "+ Req", "New request (⌘N)", p).on_click(
-                                    cx.listener(|this, _, window, cx| {
+                                icon_btn("sb-new-req", "+ Request", "New request (⌘N)", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         let f = this.default_folder();
                                         this.new_request_in(&f, window, cx)
-                                    }),
-                                ),
+                                    })),
                             )
                             .child(
-                                icon_btn("sb-new-folder", "+ Dir", "New folder (⇧⌘N)", p).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                icon_btn("sb-new-folder", "+ Folder", "New folder (⇧⌘N)", p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         let f = this.default_folder();
                                         this.new_folder_in(&f, cx)
-                                    }),
-                                ),
+                                    })),
                             ),
                     ),
             )
@@ -187,6 +192,42 @@ impl AppView {
                         }),
                     )
                     .child(list)
+                    .when(filtering && shown == 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(s(6.))
+                                .p(s(16.))
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.muted))
+                                .child(format!("No requests match \u{201c}{query}\u{201d}"))
+                                .child(
+                                    div()
+                                        .id("sb-clear-filter")
+                                        .px(s(10.))
+                                        .h(s(24.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(s(radius::M))
+                                        .border_1()
+                                        .border_color(p.c(p.border))
+                                        .cursor_pointer()
+                                        .hover(move |h| h.bg(p.c(p.raised)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.filter
+                                                .update(cx, |st, cx| st.set_value("", window, cx));
+                                            cx.notify();
+                                        }))
+                                        .child("Clear filter"),
+                                ),
+                        )
+                    })
                     .vertical_scrollbar(&self.sidebar_scroll),
             )
             .child(
@@ -197,7 +238,11 @@ impl AppView {
                     .border_color(p.c(p.border))
                     .text_size(s(font::XS))
                     .text_color(p.c(p.faint))
-                    .child(format!("{count} requests")),
+                    .child(if filtering {
+                        format!("{shown} of {count} requests")
+                    } else {
+                        format!("{count} requests")
+                    }),
             )
     }
 

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FontWeight, IntoElement, SharedString, UniformListScrollHandle, Window, div, px,
+    Context, FontWeight, IntoElement, SharedString, UniformListScrollHandle, Window, div,
     uniform_list,
 };
 use rigel_engine::runner::{RequestResult, RunSummary, Runner};
@@ -287,7 +287,11 @@ impl RunnerView {
     }
 
     fn field(name: &str, p: Palette) -> gpui::Div {
-        div().w(s(78.)).flex_none().child(label(name, p))
+        div()
+            .w(s(112.))
+            .flex_none()
+            .whitespace_nowrap()
+            .child(label(name, p))
     }
 
     fn config_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -451,7 +455,11 @@ impl RunnerView {
                     })
                     .child(
                         Self::chip("run-failed-only", "Failed only", self.state.only_failed, p)
+                            .when(self.state.results.is_empty(), |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                if this.state.results.is_empty() {
+                                    return;
+                                }
                                 this.state.only_failed = !this.state.only_failed;
                                 this.refresh();
                                 cx.notify();
@@ -605,8 +613,9 @@ fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::
         )
         .child(
             div()
-                .max_w(px(240.))
-                .overflow_hidden()
+                .w(s(200.))
+                .flex_none()
+                .truncate()
                 .text_color(p.c(p.err))
                 .child(detail),
         )
@@ -635,6 +644,40 @@ fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::
                 .text_color(p.c(p.muted))
                 .child(format!("{passed}/{}", r.tests.len())),
         )
+}
+
+/// Column titles above the result rows (same widths as `result_row`).
+fn result_header(p: Palette) -> gpui::Div {
+    let col = |w: f32, t: &'static str| {
+        div()
+            .w(s(w))
+            .flex_none()
+            .text_size(s(font::XS))
+            .text_color(p.c(p.faint))
+            .child(t)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(s(8.))
+        .h(s(22.))
+        .px(s(12.))
+        .border_b_1()
+        .border_color(p.c(p.border))
+        .child(div().w(s(8.)).flex_none())
+        .child(col(52., "Method"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child("Request"),
+        )
+        .child(col(200., "Detail"))
+        .child(col(48., "Status"))
+        .child(col(52., "Time"))
+        .child(col(56., "Tests"))
 }
 
 impl Render for RunnerView {
@@ -672,6 +715,7 @@ impl Render for RunnerView {
             .bg(p.c(p.bg))
             .child(self.config_panel(p, cx))
             .child(self.progress_bar(p))
+            .when(!self.shown.is_empty(), |d| d.child(result_header(p)))
             .child(body)
     }
 }

@@ -758,6 +758,15 @@ impl AppView {
                 IndexItem::Folder(sub) => has_match(q, sub),
             })
         }
+        fn count_matches(q: &str, f: &IndexFolder) -> usize {
+            f.items
+                .iter()
+                .map(|i| match i {
+                    IndexItem::Request(r) => usize::from(matches(q, r)),
+                    IndexItem::Folder(sub) => count_matches(q, sub),
+                })
+                .sum()
+        }
         fn walk(
             f: &IndexFolder,
             depth: usize,
@@ -778,7 +787,11 @@ impl AppView {
                             path: sub.path.clone(),
                             kind: RowKind::Folder {
                                 open: is_open,
-                                count: sub.items.len(),
+                                count: if q.is_empty() {
+                                    sub.items.len()
+                                } else {
+                                    count_matches(q, sub)
+                                },
                             },
                         });
                         if is_open {

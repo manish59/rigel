@@ -190,3 +190,34 @@ async fn new_folder_is_named_by_typing_and_requests_nest_one_deeper(cx: &mut Tes
     });
     assert_eq!(child_depth, Some(depth + 1));
 }
+
+#[gpui::test]
+async fn many_tabs_overflow_into_a_list_that_can_activate_any_tab(cx: &mut TestAppContext) {
+    let (view, cx) = open_app(cx);
+    for _ in 0..30 {
+        cx.update(|window, app| {
+            view.update(app, |v, cx| v.new_scratch(window, cx));
+        });
+    }
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.tabs.len()), 30);
+    // Open the overflow list and render with it open.
+    view.update(cx, |v, cx| {
+        v.tab_menu_open = true;
+        cx.notify();
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    view.update_in(cx, |v, window, cx| v.activate(3, window, cx));
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.active), 3);
+}
+
+#[test]
+fn tab_width_is_content_sized_and_bounded() {
+    use crate::tabbar::tab_width;
+    assert_eq!(tab_width("x", false), 112.0);
+    assert_eq!(tab_width(&"long title ".repeat(20), false), 220.0);
+    assert!(tab_width("List users", false) > 112.0);
+    assert_eq!(tab_width("anything", true), 112.0);
+}

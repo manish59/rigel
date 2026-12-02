@@ -147,11 +147,51 @@ pub fn collection(port: u16) -> Collection {
     }
 }
 
-/// Write the demo collection into a fresh temp dir and return it.
-pub fn write(port: u16) -> Result<PathBuf, String> {
+/// The demo collection plus a 3-level nested tree with 80-character names
+/// (`--demo-deep`), for auditing indentation, truncation and tab overflow.
+pub fn deep_collection(port: u16) -> Collection {
+    let mut c = collection(port);
+    let u = |p: &str| format!("{{{{base_url}}}}{p}");
+    let long = "Retrieve the full billing history for a customer including refunds and credits";
+    let leaf = |seq: u32, m: &str, n: &str| req(n, seq, m, &u("/health"), None);
+    let billing = folder(
+        "Billing and invoicing, customer facing endpoints (EU region, v2)",
+        1,
+        vec![
+            leaf(1, "GET", long),
+            leaf(2, "POST", "Create an invoice"),
+            leaf(
+                3,
+                "DELETE",
+                "Void an invoice that was issued in error and notify the customer",
+            ),
+        ],
+    );
+    let services = folder(
+        "Internal services",
+        1,
+        vec![billing, leaf(4, "GET", "List services")],
+    );
+    let platform = folder(
+        "Platform engineering and reliability tooling for the payments organisation",
+        4,
+        vec![services, leaf(5, "PUT", "Rotate keys")],
+    );
+    c.root.items.push(platform);
+    c
+}
+
+/// Write the demo collection into a fresh temp dir and return it; `deep` adds
+/// the nested long-name fixture.
+pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("rigel-demo-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    rigel_model::fs::save_collection(&dir, &collection(port)).map_err(|e| e.to_string())?;
+    let c = if deep {
+        deep_collection(port)
+    } else {
+        collection(port)
+    };
+    rigel_model::fs::save_collection(&dir, &c).map_err(|e| e.to_string())?;
     Ok(dir)
 }

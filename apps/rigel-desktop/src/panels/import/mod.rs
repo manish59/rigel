@@ -351,7 +351,7 @@ impl Render for ImportView {
                     .text_color(p.c(p.muted))
                     .hover(move |h| h.text_color(p.c(p.text)))
                     .on_click(cx.listener(|this, _, _, cx| this.pick_target(cx)))
-                    .child(self.target.display().to_string()),
+                    .child(friendly_path(&self.target)),
             )
             .child(
                 div()
@@ -373,4 +373,14 @@ impl Render for ImportView {
                     ),
             )
     }
+}
+
+/// A path with the home folder shortened to `~`.
+fn friendly_path(p: &std::path::Path) -> String {
+    if let Some(home) = directories::UserDirs::new().map(|d| d.home_dir().to_owned())
+        && let Ok(rest) = p.strip_prefix(&home)
+    {
+        return format!("~/{}", rest.display());
+    }
+    p.display().to_string()
 }

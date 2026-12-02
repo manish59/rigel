@@ -68,7 +68,7 @@ impl Palette {
             chrome: 0x0d1428,
             panel: 0x111a32,
             raised: 0x1a2646,
-            border: 0x25325a,
+            border: 0x3a4a78,
             text: 0xe8edf8,
             muted: 0xa3b0cf,
             faint: 0x8593b8,

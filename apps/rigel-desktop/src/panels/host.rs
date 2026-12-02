@@ -351,8 +351,12 @@ impl AppView {
         let target = self
             .ws
             .as_ref()
+            .filter(|_| !self.ephemeral)
             .and_then(|w| w.root.parent().map(|p| p.to_owned()))
-            .or_else(|| directories::UserDirs::new().map(|d| d.home_dir().to_owned()))
+            .or_else(|| {
+                directories::UserDirs::new()
+                    .map(|d| d.document_dir().unwrap_or_else(|| d.home_dir()).to_owned())
+            })
             .unwrap_or_else(std::env::temp_dir);
         let view = cx.new(|cx| ImportView::new(target, window, cx));
         self.tools.sub = Some(cx.subscribe_in(
@@ -371,6 +375,42 @@ impl AppView {
         ));
         self.tools.import = Some(view);
         self.tools.open = Some(Tool::Import);
+    }
+
+    /// Context menu "Export folder…": export one folder as a Postman collection.
+    pub fn export_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let folder = folder.to_owned();
+        let dir = directories::UserDirs::new()
+            .and_then(|d| d.document_dir().map(|p| p.to_owned()))
+            .unwrap_or_else(std::env::temp_dir);
+        let rx = cx.prompt_for_new_path(&dir, None);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let job = runtime().spawn_blocking(move || {
+                let c = rigel_model::fs::load_collection(&root).map_err(|e| e.to_string())?;
+                let sub = crate::panels::export::logic::subtree(&c, &folder)
+                    .ok_or_else(|| "folder not found".to_owned())?;
+                let out = crate::panels::export::logic::export(
+                    &sub,
+                    crate::panels::export::logic::Format::Postman,
+                );
+                std::fs::write(&path, out.text.as_bytes()).map_err(|e| e.to_string())?;
+                Ok::<_, String>(path)
+            });
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| {
+                let msg = match res {
+                    Ok(p) => format!("Exported folder to {}", p.display()),
+                    Err(e) => format!("Export failed: {e}"),
+                };
+                this.toast(msg, cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Runner and Export need the whole collection: load it off the UI thread.

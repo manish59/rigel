@@ -20,6 +20,7 @@ enum Act {
     Duplicate(String),
     Delete(String, bool),
     Reveal(String),
+    ExportFolder(String),
     Open(String),
     TogglePin(u64),
     CloseTab(u64),
@@ -58,6 +59,11 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
             ("New folder".into(), Act::NewFolder(path.clone()), false),
             ("Rename".into(), Act::Rename(path.clone()), false),
             ("Settings…".into(), Act::Settings(Some(path.clone())), false),
+            (
+                "Export folder…".into(),
+                Act::ExportFolder(path.clone()),
+                false,
+            ),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -599,6 +605,7 @@ impl AppView {
             Act::Duplicate(path) => self.duplicate(&path, window, cx),
             Act::Delete(path, is_folder) => self.ask_delete(&path, is_folder, cx),
             Act::Reveal(path) => self.reveal(&path, cx),
+            Act::ExportFolder(path) => self.export_folder(&path, cx),
             Act::Open(path) => self.open_request(&path, window, cx),
             Act::Tool(t) => self.toggle_tool(t, window, cx),
             Act::Settings(folder) => {
