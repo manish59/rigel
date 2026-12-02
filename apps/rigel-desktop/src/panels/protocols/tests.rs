@@ -14,7 +14,6 @@ use super::realtime::RealtimeView;
 use super::realtime::model::Kind;
 use crate::app::AppView;
 use crate::exec::runtime;
-use crate::panels::host::Tool;
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
