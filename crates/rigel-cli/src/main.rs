@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_capture;
 mod cmd_codegen;
 mod cmd_export;
 mod cmd_grpc;
@@ -94,6 +95,8 @@ enum Command {
     Mock(cmd_mock::MockArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
+    /// Capture mail, webhooks and SMS locally for end-to-end tests.
+    Capture(cmd_capture::CaptureArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -173,6 +176,13 @@ struct RunArgs {
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
+    /// Start the capture servers (SMTP, webhooks, fake Twilio/SNS/FCM) for the duration
+    /// of the run and enable `pm.mail` / `pm.webhook` / `pm.sms`. Sets the globals
+    /// `rigel_run_id`, `rigel_smtp_host`, `rigel_smtp_port` and `rigel_http_base`.
+    #[arg(long)]
+    capture: bool,
+    #[command(flatten)]
+    capture_server: cmd_capture::ServerArgs,
 }
 
 fn parse_kv(items: &[String]) -> Result<VarMap> {
@@ -300,10 +310,31 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
     secret_keys.extend(env_vars.keys().cloned());
     overrides.extend(env_vars);
 
+    let mut globals = parse_kv(&args.global_vars)?;
+    // Held until the run ends; dropping it stops the capture servers.
+    let capture = if args.capture {
+        let cap = cmd_capture::start(&args.capture_server).await?;
+        let run_id = rigel_capture::new_run_id();
+        let smtp = cap.smtp_addr.unwrap_or(rigel_capture::DEFAULT_SMTP);
+        let http = cap.http_addr.unwrap_or(rigel_capture::DEFAULT_HTTP);
+        globals.insert("rigel_run_id".into(), run_id.clone());
+        globals.insert("rigel_smtp_host".into(), smtp.ip().to_string());
+        globals.insert("rigel_smtp_port".into(), smtp.port().to_string());
+        globals.insert("rigel_http_base".into(), format!("http://{http}"));
+        eprintln!("capture: SMTP {smtp}, HTTP {http}, run id {run_id}");
+        let handler = cap.handler(Some(run_id));
+        Some((cap, handler))
+    } else {
+        None
+    };
+
     let opts = RunOptions {
+        capture: capture
+            .as_ref()
+            .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
         environment: environment.clone(),
         environment_overrides: overrides,
-        globals: parse_kv(&args.global_vars)?,
+        globals,
         iterations: args.iterations,
         data: match &args.data {
             Some(p) => load_data(p)?,
@@ -578,6 +609,7 @@ async fn main() -> ExitCode {
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Capture(a) => cmd_capture::run(a).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

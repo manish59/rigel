@@ -183,5 +183,35 @@ module.exports = function (env) {
     }),
   };
 
-  return { urlObject, sendRequest, cookies };
+  // --------------------------------------- capture servers: mail/webhook/sms
+  function captureApi(channel) {
+    const call = (op, filter, options) => hostCall("capture", { op: op, channel: channel, filter: filter || {}, options: options || {} });
+    const decorate = (item) => {
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        Object.defineProperty(item, "code", {
+          enumerable: false,
+          value: (re) => {
+            const rx = new RegExp(re === undefined ? "\\b\\d{4,8}\\b" : re);
+            const texts = [item.text, item.body, item.html && String(item.html).replace(/<[^>]*>/g, " ")];
+            for (const t of texts) {
+              const m = typeof t === "string" ? t.match(rx) : null;
+              if (m) return m[1] !== undefined ? m[1] : m[0];
+            }
+            return null;
+          },
+        });
+      }
+      return item;
+    };
+    return {
+      waitFor: (filter, options) => deliver(() => decorate(call("wait", filter, options))),
+      list: (filter) => deliver(() => call("list", filter).map(decorate)),
+      clear: (filter) => deliver(() => { call("clear", filter); }),
+    };
+  }
+  const mail = captureApi("mail");
+  const webhook = captureApi("webhook");
+  const sms = captureApi("sms");
+
+  return { urlObject, sendRequest, cookies, mail, webhook, sms };
 };
