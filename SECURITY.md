@@ -29,3 +29,128 @@ Of particular interest:
 - MCP policy bypasses (host allow-lists, method rules, confirmations);
 - server authentication, RBAC, SSO and audit-log integrity issues;
 - path traversal from collection files, and malicious Git repositories.
+
+## Threat model
+
+This section covers what Rigel protects, where trust changes, and how each threat is handled
+today. It reflects `main` on 2026-12-02. Paths are relative to the repository root. Open
+review defects are tracked as `defects = N` in [`docs/features.toml`](docs/features.toml).
+The design is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasons behind it are in
+[`docs/decisions/`](docs/decisions/).
+
+### Assets
+
+| Asset | Where it lives |
+|---|---|
+| Credentials: secret variables, auth config (tokens, client secrets, private keys, SigV4 keys), OAuth tokens obtained at run time, client certificates | OS keychain (`crates/rigel-secrets`), `RIGEL_SECRET_<KEY>` environment variables, process memory. Never in collection files (`secret = true`). |
+| Systems under test: APIs, databases, queues, mail and SMS providers reachable from the user's machine or CI runner | The network around the machine that runs Rigel |
+| The user's machine: files, processes, git credentials, SSH agent | The host running the desktop app, the CLI or the MCP server |
+| Collections and their history: requests, scripts, environments, captured mail and webhooks, cached responses, agent history | The collection directory; the app-data directory (response cache, session, `agent-history.jsonl`); the capture store (`--persist`) |
+| Integrity of test results: a green CI run must mean the checks ran | CLI exit codes and reports |
+| Server data (deferred): orgs, users, RBAC, the audit chain | Postgres behind `crates/rigel-server` |
+
+### Trust boundaries
+
+1. **Collections from untrusted repositories.** A cloned or imported collection is
+   attacker-controlled input: TOML, scripts, file references, network settings, auth
+   endpoints. Opening, running or importing one crosses a boundary.
+2. **Scripts** (`pm.*` JavaScript) run in the QuickJS sandbox. The host calls are the
+   boundary: `pm.sendRequest`, `pm.mail/webhook/sms.waitFor`, `require`, and later `pm.db`.
+3. **Templating** (`{{ expr }}`, minijinja) evaluates expressions taken from collection files.
+4. **Plugins** (planned, [ADR 0009](docs/decisions/0009-wasm-plugin-system.md)): third-party
+   WASM code behind declared host capabilities.
+5. **MCP agents.** An AI agent drives `rigel mcp`. It must not learn secrets or exceed its
+   policy, and its output is untrusted.
+6. **Capture servers** (`rigel capture serve`, `rigel run --capture`) accept SMTP and HTTP
+   from anything that can reach them.
+7. **Mock server** (`rigel mock`) serves saved examples to anything that can reach it.
+8. **Database connections** (planned, wave 8 lanes N1–N3): credentials, plus the power to
+   change real data.
+9. **Proxy / interceptor** (planned, wave 8 lane J): a local MITM proxy with a CA the user
+   trusts.
+10. **Remote servers** the engine talks to: responses, redirects, OAuth and OIDC endpoints,
+    gRPC reflection, Kafka brokers and schema registries. All of it is untrusted input.
+11. **Git** (`crates/rigel-vcs`) runs the user's `git` against repositories that may be
+    hostile.
+12. **Team server** (deferred, [ADR 0006](docs/decisions/0006-defer-server-and-enterprise.md)):
+    browser clients, identity providers, other orgs on the same instance.
+
+### Threats and current mitigations
+
+| Threat | Mitigation today | Where |
+|---|---|---|
+| A script escapes the sandbox (file, process or network access) | QuickJS with no host bindings except the `pm` host; `require` resolves only bundled libraries; 64 MB memory cap; 5 s timeout through an interrupt handler; a fresh context per script | `crates/rigel-script/src/js.rs`; `Limits` in `crates/rigel-script/src/lib.rs` |
+| A script floods or hangs the network with `pm.sendRequest` | At most 20 sends per script (`max_sends`), each bounded by the script's remaining time. Sends go through the engine and its `SendGuard` hook. | `host_call` in `crates/rigel-script/src/js.rs`; `SendGuard` in `crates/rigel-engine/src/single.rs`; test `send_limit_and_deadline_apply` in `crates/rigel-engine/tests/script_host.rs` |
+| A collection loops forever (`setNextRequest`) | A cap of 10,000 steps per iteration | `MAX_STEPS_PER_ITERATION` in `crates/rigel-engine/src/runner.rs` |
+| Template expressions are abused (DoS; file or environment access) | No filesystem, environment, network or includes; a fuel limit of 200,000 instructions; nesting depth 10; output capped at 16 MiB | `crates/rigel-engine/src/template.rs`; [docs/templating.md](docs/templating.md#sandbox) |
+| A collection reads arbitrary local files (multipart or binary uploads with `..`, absolute paths or symlinks) | Upload paths are resolved against the collection directory and canonicalized. Paths outside it are refused unless `--allow-files-outside-collection` is passed. | Upload path resolution in `crates/rigel-engine/src/http.rs` |
+| Secrets are written to disk and committed | Values of `secret = true` variables are blanked on save. Secrets live in the OS keychain or in `RIGEL_SECRET_*`. `Debug` output redacts secrets and proxy credentials. Writes are atomic. | `crates/rigel-model/src/fs.rs` (tests `secret_collection_variables_are_blanked`, `debug_redacts_secrets`); `crates/rigel-model/src/lib.rs`; `crates/rigel-secrets` |
+| Credentials leak on a redirect | A redirect limit (`MAX_REDIRECTS`); only http and https; credential headers dropped when the origin changes; https→http refused while credentials are attached | Redirect loop and `same_origin` in `crates/rigel-engine/src/http.rs` |
+| A hostile server exhausts memory | A response size cap (512 MiB default, configurable). MCP tool results are capped at about 64 KB. | `DEFAULT_MAX_RESPONSE_BYTES` in `crates/rigel-engine/src/http.rs`; [docs/ai.md](docs/ai.md) |
+| An agent reads secrets | Agents can run only saved requests, and auth is applied inside Rigel. Every output is masked (raw, JSON-escaped, percent-encoded, and `Bearer`-shaped text). Bodies are masked before slicing. | `crates/rigel-mcp/src/redact.rs`, `crates/rigel-mcp/src/server.rs`; [docs/ai.md](docs/ai.md#secrets-never-reach-the-model) |
+| An agent exceeds its mandate (wrong host, DELETE on production) | `agent-policy.toml` provides host allow-lists, checked on the fully resolved request, on every redirect hop and on every script send. It also has per-environment and per-host method denials, human confirmation through MCP elicitation, and rate limits. An invalid policy fails closed. Agent `vars` are literal and cannot retarget auth endpoints. | `crates/rigel-mcp/src/policy.rs`; [docs/ai.md](docs/ai.md#guardrails-agent-policytoml) |
+| Agent actions go unrecorded | Every tool call is appended to `agent-history.jsonl` with the agent's name and the policy decision. | `crates/rigel-mcp/src/audit.rs` |
+| Unauthenticated access to the MCP HTTP transport | `--http` requires a bearer token (one is generated when none is given). | `crates/rigel-cli/src/cmd_mcp.rs` |
+| Capture servers become an open relay or are exposed to the network | They never relay. Non-loopback binds are refused unless `--allow-remote` is passed. Item count and size are capped. | `crates/rigel-capture/src/lib.rs`, `store.rs`; [docs/capture.md](docs/capture.md) |
+| The mock server is exposed to the network | It binds `127.0.0.1` by default; `0.0.0.0` must be passed explicitly. | `crates/rigel-cli/src/cmd_mock.rs` |
+| A hostile git repository runs code | `git` is called with arguments only (no shell), with `protocol.ext.allow=never` and `core.fsmonitor=false`. Read-only commands also disable repository hooks. Tokens are redacted from git output. | `base_command`, `ro_command` and `redact` in `crates/rigel-vcs/src/git.rs` |
+| Accidental writes to production from the GUI | An environment can be marked as production (red bar), and sends to it ask for confirmation. | `apps/rigel-desktop/src/panels/env/host.rs`, `color.rs` |
+| TLS downgrade or weak crypto | Rigel's own HTTP stack uses only rustls (no OpenSSL) with the aws-lc-rs provider. TLS verification is on by default. | [ADR 0008](docs/decisions/0008-aws-lc-rs-tls-provider.md); `crates/rigel-engine/src/net/` |
+| A hostile gRPC, realtime or Kafka server abuses the client (huge reflection payloads, unbounded buffers) | Bounded reflection, examples and calls; bounded buffers, timeouts and ping values; schema registry hardening; secrets redacted in `Debug` | Commits `3d18cc8`, `7aa775e`, `c4a69e1`; `crates/rigel-grpc/tests/hardening.rs`; `crates/rigel-realtime/tests/hardening.rs` |
+| Vulnerable or incompatibly licensed dependencies | `cargo deny` (advisories, bans, licenses, sources); Dependabot; GitHub secret scanning with push protection | `deny.toml`; `.github/dependabot.yml` |
+
+### Open gaps
+
+Known weaknesses, roughly by priority. Several match open review defects in
+`docs/features.toml`.
+
+1. **No trust prompt for untrusted collections.** `rigel run` and a Send in the desktop app
+   run a collection's scripts without asking. The sandbox limits the damage, but a script can
+   still reach any host the machine can reach (internal services, cloud metadata endpoints)
+   through `pm.sendRequest`, from the user's network position. There is no local SSRF guard.
+   That is normal for an API client, but it should be explicit for repositories the user did
+   not write.
+2. **Collection files control network settings.** A request's `settings.network` (proxy and
+   TLS options) and `settings.verify_tls = false` come from the request file
+   (`RequestSettings` in `crates/rigel-model/src/lib.rs`, applied in
+   `crates/rigel-engine/src/http.rs`). A hostile collection can route traffic, including
+   injected credentials, through an attacker's proxy, or turn certificate checks off. These
+   settings should be shown, or need confirmation, for untrusted collections.
+3. **The team server on `main` is not safe to deploy.** The cross-org account takeover and
+   other review findings are fixed only on the parked branch
+   `worktree-agent-ab2d4baa4c6e12f42`. Open defects: `srv.core` 5, `ent.oidc` 3, `ent.rbac` 4,
+   `ent.audit` 4. See [ADR 0006](docs/decisions/0006-defer-server-and-enterprise.md) and
+   [ADR 0007](docs/decisions/0007-github-sign-in-server-auth.md).
+4. **MCP.** `ai.policy` has 2 open defects and `ai.observe` 1. Known limits:
+   - secrets shorter than 4 characters are not masked, and transformed secrets (hashed,
+     reversed) are not detected;
+   - `denied_methods` is keyed on an environment name the agent chooses (use
+     `denied_methods_by_host` for rules that must hold);
+   - the agent name in the history is self-reported;
+   - with no policy file, the default is permissive;
+   - `--http` accepts any bind address and serves plain HTTP, so its bearer token is only
+     safe on loopback.
+5. **Engine and protocol defects.** `http.proxy` 1 (no PAC; HTTPS proxy untested),
+   `script.send-request` 1, `proto.websocket` 1 (no custom CA, mTLS or proxy for WebSocket),
+   `proto.kafka-auth` 1.
+6. **Desktop defects.** `gui.shell` 7, `gui.request-editor` 1, `gui.response-viewer` 1. Panel
+   logic has unit tests, but the panels were not verified in a running app (see
+   `docs/TESTING_STRATEGY.md`).
+7. **Capture servers speak plain text.** There is no STARTTLS or TLS, and SMTP accepts any
+   credentials. That is by design on loopback, but `--allow-remote` exposes captured mail
+   (password-reset links, one-time codes) to the network. `--persist` writes captured items
+   to disk unencrypted.
+8. **A vulnerable transitive dependency is pinned by the GUI toolkit.** `grid 0.18.0`
+   (GHSA-38c5-483c-4qqp, an integer overflow in `Grid::expand_rows`) comes from
+   `gpui =0.2.2` → `taffy 0.9.0`. It cannot be updated without upgrading gpui. Nobody has yet
+   checked whether Rigel's layouts can reach the vulnerable code path.
+9. **Ignored advisories.** `chrono` (RUSTSEC-2026-0543) and `rsa` (RUSTSEC-2023-0071) are
+   ignored in `deny.toml`. Both come from the server.
+10. **No supply-chain attestations yet.** There is no SBOM, no artifact signing and no
+    signature check on updates (`dist.sbom` and `dist.update` are todo). The release
+    workflow has never run.
+11. **Rules only, not built yet.** Database connections (read-only by default, confirmation
+    before production writes, credentials only in the keychain), plugins (WASM, declared
+    capabilities, signed packages) and the interceptor (never installs its CA by itself)
+    exist only as rules in `docs/tasks/wave8.md`. Each needs its own security review when it
+    lands.
