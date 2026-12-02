@@ -28,7 +28,7 @@ use crate::app::{AuditSlot, ClientIp, Shared};
 use crate::auth::{self, AuthCtx, build_cookie, cookie_value};
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 const NS_SAML: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 const NS_SAMLP: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
@@ -889,7 +889,7 @@ pub async fn get_config(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     Ok(Json(out(&st, org).await?))
 }
 
@@ -903,7 +903,7 @@ pub async fn put_config(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     let (entity, sso, certs) = if let Some(xml) = &req.idp_metadata_xml {
         parse_idp_metadata(xml)?
@@ -932,7 +932,7 @@ pub async fn put_config(
         stored.push(B64.encode(der));
     }
     let jit_role = req.jit_role.unwrap_or(OrgRole::Viewer);
-    if jit_role == OrgRole::Owner {
+    if matches!(jit_role, OrgRole::Owner | OrgRole::ServiceAccount) {
         return Err(AppError::bad("jit_role cannot be owner"));
     }
     sqlx::query(
@@ -977,7 +977,7 @@ pub async fn delete_config(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     let r = sqlx::query("DELETE FROM org_saml WHERE org_id = $1")
         .bind(org)

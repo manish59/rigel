@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::app::Shared;
 use crate::auth::AuthCtx;
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 /// A group a user belongs to.
 #[derive(Debug, Clone, Serialize)]
@@ -76,26 +76,28 @@ pub async fn effective_org_role(
         .await?
         .into_iter()
         .filter_map(|g| g.role)
-        .max();
-    Ok(Some(best.map_or(direct, |g| g.max(direct))))
+        .max_by_key(|r| r.rank());
+    Ok(Some(match best {
+        Some(g) if g.rank() > direct.rank() => g,
+        _ => direct,
+    }))
 }
 
 /// Keep a group-derived membership in step with the group grants.
 pub async fn reconcile_member(db: &PgPool, org: Uuid, user: Uuid) -> Result<(), AppError> {
-    let best: Option<i32> = sqlx::query_scalar(
-        "SELECT max(CASE g.role WHEN 'admin' THEN 3 WHEN 'member' THEN 2 ELSE 1 END)::int4
-         FROM org_group_members gm JOIN org_groups g ON g.id = gm.group_id
+    let roles: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT g.role FROM org_group_members gm JOIN org_groups g ON g.id = gm.group_id
          WHERE gm.org_id = $1 AND gm.user_id = $2 AND g.role IS NOT NULL",
     )
     .bind(org)
     .bind(user)
-    .fetch_one(db)
+    .fetch_all(db)
     .await?;
-    let role = best.map(|b| match b {
-        3 => "admin",
-        2 => "member",
-        _ => "viewer",
-    });
+    let role = roles
+        .iter()
+        .filter_map(|r| OrgRole::parse(r))
+        .max_by_key(|r| r.rank())
+        .map(OrgRole::as_str);
     let cur: Option<String> =
         sqlx::query_scalar("SELECT source FROM org_members WHERE org_id = $1 AND user_id = $2")
             .bind(org)
@@ -195,7 +197,9 @@ async fn members_of(db: &PgPool, group: Uuid) -> Result<Vec<Uuid>, AppError> {
 /// Parse a group role grant (`owner` is not grantable through groups).
 pub fn parse_grant(role: &str) -> ApiResult<OrgRole> {
     match OrgRole::parse(role) {
-        Some(OrgRole::Owner) | None => Err(AppError::bad("role must be admin, member or viewer")),
+        Some(OrgRole::Owner | OrgRole::ServiceAccount) | None => Err(AppError::bad(
+            "role must be admin, team_admin, member, viewer or auditor",
+        )),
         Some(r) => Ok(r),
     }
 }
@@ -240,7 +244,7 @@ pub async fn list(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<GroupOut>>> {
-    ctx.authorize(&st, org, Action::TeamRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamRead, &ResourceRef::org(org)).await?;
     let ids: Vec<Uuid> =
         sqlx::query_scalar("SELECT id FROM org_groups WHERE org_id = $1 ORDER BY lower(name)")
             .bind(org)
@@ -269,13 +273,13 @@ pub async fn create(
     Path(org): Path<Uuid>,
     Json(req): Json<CreateGroup>,
 ) -> ApiResult<(StatusCode, Json<GroupOut>)> {
-    let az = ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    let az = rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let name = req.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 200 {
         return Err(AppError::bad("name must be 1 to 200 characters"));
     }
     let role = req.role.as_deref().map(parse_grant).transpose()?;
-    if role.is_some_and(|r| r > az.org_role) {
+    if role.is_some_and(|r| r.rank() > az.org_role.rank()) {
         return Err(AppError::forbidden("cannot grant a role above your own"));
     }
     let id = Uuid::new_v4();
@@ -304,7 +308,7 @@ pub async fn get(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<GroupOut>> {
-    ctx.authorize(&st, org, Action::TeamRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamRead, &ResourceRef::org(org)).await?;
     Ok(Json(load_group(&st.db, org, id).await?))
 }
 
@@ -324,7 +328,7 @@ pub async fn patch(
     Path((org, id)): Path<(Uuid, Uuid)>,
     Json(req): Json<PatchGroup>,
 ) -> ApiResult<Json<GroupOut>> {
-    let az = ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    let az = rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let g = load_group(&st.db, org, id).await?;
     if let Some(n) = &req.name {
         if g.source != "manual" {
@@ -347,7 +351,7 @@ pub async fn patch(
         } else {
             Some(parse_grant(r)?)
         };
-        if role.is_some_and(|r| r > az.org_role) {
+        if role.is_some_and(|r| r.rank() > az.org_role.rank()) {
             return Err(AppError::forbidden("cannot grant a role above your own"));
         }
         sqlx::query("UPDATE org_groups SET role = $1 WHERE id = $2 AND org_id = $3")
@@ -373,7 +377,7 @@ pub async fn delete(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let members = members_of(&st.db, id).await?;
     let r = sqlx::query("DELETE FROM org_groups WHERE id = $1 AND org_id = $2")
         .bind(id)
@@ -399,7 +403,7 @@ pub async fn add_member(
     ctx: AuthCtx,
     Path((org, id, user)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let g = load_group(&st.db, org, id).await?;
     if g.source != "manual" {
         return Err(AppError::bad(
@@ -437,7 +441,7 @@ pub async fn remove_member(
     ctx: AuthCtx,
     Path((org, id, user)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let g = load_group(&st.db, org, id).await?;
     if g.source != "manual" {
         return Err(AppError::bad(
@@ -480,7 +484,7 @@ pub async fn list_mappings(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<Mapping>>> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT id, provider, external_group, group_id FROM org_group_mappings WHERE org_id = $1
          ORDER BY provider, external_group",
@@ -507,7 +511,7 @@ pub async fn create_mapping(
     Path(org): Path<Uuid>,
     Json(req): Json<Mapping>,
 ) -> ApiResult<(StatusCode, Json<Mapping>)> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     if !matches!(req.provider.as_str(), "saml" | "oidc" | "github")
         || req.external_group.is_empty()
         || req.external_group.len() > 500
@@ -548,7 +552,7 @@ pub async fn delete_mapping(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let r = sqlx::query("DELETE FROM org_group_mappings WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(org)

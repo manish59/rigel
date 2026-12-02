@@ -15,12 +15,11 @@ use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
 
-use super::groups::parse_grant;
 use crate::app::Shared;
 use crate::auth::AuthCtx;
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{Action, OrgRole, Scope};
+use crate::rbac::{self, Action, ResourceRef, Scope};
 
 /// A service account.
 #[derive(Debug, Serialize)]
@@ -31,8 +30,6 @@ pub struct SaOut {
     pub name: String,
     /// Description.
     pub description: String,
-    /// Org role.
-    pub role: String,
     /// Creation time.
     pub created_at: DateTime<Utc>,
     /// Set when disabled.
@@ -44,13 +41,12 @@ fn sa_out(r: &sqlx::postgres::PgRow) -> Result<SaOut, sqlx::Error> {
         id: r.try_get("id")?,
         name: r.try_get("name")?,
         description: r.try_get("description")?,
-        role: r.try_get("role")?,
         created_at: r.try_get("created_at")?,
         disabled_at: r.try_get("disabled_at")?,
     })
 }
 
-const SA_COLS: &str = "id, name, description, role, created_at, disabled_at";
+const SA_COLS: &str = "id, name, description, created_at, disabled_at";
 
 async fn load(st: &Shared, org: Uuid, id: Uuid) -> ApiResult<(SaOut, Uuid)> {
     let r = sqlx::query(&format!(
@@ -71,8 +67,6 @@ pub struct CreateSa {
     pub name: String,
     /// Description.
     pub description: Option<String>,
-    /// Org role (admin, member or viewer); cannot exceed the creator's role.
-    pub role: String,
 }
 
 /// List the org's service accounts.
@@ -81,7 +75,7 @@ pub async fn list(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<SaOut>>> {
-    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(&format!(
         "SELECT {SA_COLS} FROM service_accounts WHERE org_id = $1 ORDER BY lower(name)"
     ))
@@ -102,14 +96,10 @@ pub async fn create(
     Path(org): Path<Uuid>,
     Json(req): Json<CreateSa>,
 ) -> ApiResult<(StatusCode, Json<SaOut>)> {
-    let az = ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     let name = req.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 100 {
         return Err(AppError::bad("name must be 1 to 100 characters"));
-    }
-    let role = parse_grant(&req.role)?;
-    if role > az.org_role {
-        return Err(AppError::forbidden("cannot grant a role above your own"));
     }
     let id = Uuid::new_v4();
     let uid = Uuid::new_v4();
@@ -121,8 +111,8 @@ pub async fn create(
         .execute(&mut *tx)
         .await?;
     sqlx::query(
-        "INSERT INTO service_accounts (id, org_id, user_id, name, description, role, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO service_accounts (id, org_id, user_id, name, description, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6)",
     )
     .bind(id)
     .bind(org)
@@ -135,20 +125,18 @@ pub async fn create(
             .take(500)
             .collect::<String>(),
     )
-    .bind(role.as_str())
     .bind(ctx.user_id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3)")
+    sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,'service_account')")
         .bind(org)
         .bind(uid)
-        .bind(role.as_str())
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
     ctx.slot.update(|a| {
         a.action = Some("service_account.create".into());
-        a.detail = Some(json!({ "service_account_id": id, "role": role.as_str() }));
+        a.detail = Some(json!({ "service_account_id": id }));
     });
     Ok((StatusCode::CREATED, Json(load(&st, org, id).await?.0)))
 }
@@ -156,45 +144,21 @@ pub async fn create(
 /// Update-account request.
 #[derive(Debug, Deserialize)]
 pub struct PatchSa {
-    /// New role.
-    pub role: Option<String>,
     /// Disable (true) or re-enable (false) the account.
     pub disabled: Option<bool>,
     /// New description.
     pub description: Option<String>,
 }
 
-/// Change a service account's role, description or disabled state.
+/// Disable or re-enable a service account, or change its description.
 pub async fn patch(
     State(st): State<Shared>,
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
     Json(req): Json<PatchSa>,
 ) -> ApiResult<Json<SaOut>> {
-    let az = ctx.authorize(&st, org, Action::MemberManage, None).await?;
-    let (cur, uid) = load(&st, org, id).await?;
-    // Changing an account whose role is above yours would be a demotion of someone senior.
-    if OrgRole::parse(&cur.role).is_some_and(|r| r > az.org_role) {
-        return Err(AppError::forbidden("insufficient permissions"));
-    }
-    if let Some(r) = &req.role {
-        let role = parse_grant(r)?;
-        if role > az.org_role {
-            return Err(AppError::forbidden("cannot grant a role above your own"));
-        }
-        sqlx::query("UPDATE service_accounts SET role = $1 WHERE id = $2 AND org_id = $3")
-            .bind(role.as_str())
-            .bind(id)
-            .bind(org)
-            .execute(&st.db)
-            .await?;
-        sqlx::query("UPDATE org_members SET role = $1 WHERE org_id = $2 AND user_id = $3")
-            .bind(role.as_str())
-            .bind(org)
-            .bind(uid)
-            .execute(&st.db)
-            .await?;
-    }
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
+    let (_, uid) = load(&st, org, id).await?;
     if let Some(d) = req.disabled {
         sqlx::query(
             "UPDATE service_accounts SET disabled_at = CASE WHEN $1 THEN coalesce(disabled_at, now()) ELSE NULL END
@@ -221,9 +185,7 @@ pub async fn patch(
     }
     ctx.slot.update(|a| {
         a.action = Some("service_account.update".into());
-        a.detail = Some(json!({
-            "service_account_id": id, "role": req.role, "disabled": req.disabled,
-        }));
+        a.detail = Some(json!({ "service_account_id": id, "disabled": req.disabled }));
     });
     Ok(Json(load(&st, org, id).await?.0))
 }
@@ -234,11 +196,8 @@ pub async fn delete(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let az = ctx.authorize(&st, org, Action::MemberManage, None).await?;
-    let (cur, uid) = load(&st, org, id).await?;
-    if OrgRole::parse(&cur.role).is_some_and(|r| r > az.org_role) {
-        return Err(AppError::forbidden("insufficient permissions"));
-    }
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
+    let (_, uid) = load(&st, org, id).await?;
     // Removing the user cascades to the account, its membership and its tokens.
     sqlx::query("DELETE FROM users WHERE id = $1")
         .bind(uid)
@@ -345,7 +304,7 @@ pub async fn create_token(
     Path((org, id)): Path<(Uuid, Uuid)>,
     Json(req): Json<CreateSaToken>,
 ) -> ApiResult<(StatusCode, Json<SaTokenOut>)> {
-    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     let (sa, uid) = load(&st, org, id).await?;
     if sa.disabled_at.is_some() {
@@ -367,7 +326,7 @@ pub async fn list_tokens(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Vec<SaTokenOut>>> {
-    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     load(&st, org, id).await?;
     let rows = sqlx::query(
         "SELECT id, name, prefix, scope, expires_at, last_used_at FROM api_tokens
@@ -388,7 +347,7 @@ pub async fn revoke_token(
     ctx: AuthCtx,
     Path((org, id, tid)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     load(&st, org, id).await?;
     let r = sqlx::query("DELETE FROM api_tokens WHERE id = $1 AND service_account_id = $2")
         .bind(tid)
@@ -412,7 +371,7 @@ pub async fn rotate_token(
     ctx: AuthCtx,
     Path((org, id, tid)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<(StatusCode, Json<SaTokenOut>)> {
-    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     let (sa, uid) = load(&st, org, id).await?;
     if sa.disabled_at.is_some() {

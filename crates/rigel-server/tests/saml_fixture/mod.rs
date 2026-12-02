@@ -236,9 +236,7 @@ pub fn response(key: &IdpKey, p: &P) -> String {
         ii = p.issue_instant,
         iss = p.issuer,
     );
-    let status = format!(
-        "<samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"></samlp:StatusCode></samlp:Status>"
-    );
+    let status = "<samlp:Status><samlp:StatusCode Value=\"urn:oasis:names:tc:SAML:2.0:status:Success\"></samlp:StatusCode></samlp:Status>".to_string();
     if p.signed == Signed::Response {
         // Canonical form of the unsigned response (all saml elements declare their own prefix).
         let canon = format!("{head}{status}{a_canon}</samlp:Response>");

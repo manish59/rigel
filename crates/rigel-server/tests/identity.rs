@@ -214,7 +214,7 @@ docker_test!(saml_sp_initiated_login_jit_groups_and_replay, || async {
     assert_eq!(gs[0].name, "Engineers");
     assert_eq!(
         effective_org_role(&w.app.st.db, uid, org).await.unwrap(),
-        Some(OrgRole::Member)
+        Some(OrgRole::Developer)
     );
 
     // Replay of the very same response is rejected (and so is a new request id reuse).
@@ -1085,29 +1085,17 @@ docker_test!(service_accounts_scoping_rotation_and_isolation, || async {
     let base = format!("/api/v1/orgs/{}/service-accounts", w.org);
     let r = w
         .app
-        .post(
-            &base,
-            &w.owner,
-            json!({"name": "ci", "role": "member", "description": "CI"}),
-        )
+        .post(&base, &w.owner, json!({"name": "ci", "description": "CI"}))
         .await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
     let sa = r.json()["id"].as_str().unwrap().to_string();
     assert_eq!(
         w.app
-            .post(&base, &w.owner, json!({"name": "CI", "role": "viewer"}))
+            .post(&base, &w.owner, json!({"name": "CI"}))
             .await
             .status,
         StatusCode::CONFLICT
     );
-    assert_eq!(
-        w.app
-            .post(&base, &w.owner, json!({"name": "o", "role": "owner"}))
-            .await
-            .status,
-        StatusCode::BAD_REQUEST
-    );
-
     // Expiry is mandatory and bounded.
     let tp = format!("{base}/{sa}/tokens");
     assert!(
@@ -1141,7 +1129,8 @@ docker_test!(service_accounts_scoping_rotation_and_isolation, || async {
     let tid = r.json()["id"].as_str().unwrap().to_string();
     let tok = Auth::Bearer(secret.clone());
 
-    // Scope ceiling: read works, write does not (even though the role is member).
+    // Scope ceiling and the service_account role: read works; a service account never
+    // creates workspaces, even with a write token.
     assert_eq!(
         w.app
             .get(&format!("/api/v1/orgs/{}", w.org), &tok)
@@ -1149,16 +1138,6 @@ docker_test!(service_accounts_scoping_rotation_and_isolation, || async {
             .status,
         StatusCode::OK
     );
-    let r = w
-        .app
-        .post(
-            &format!("/api/v1/orgs/{}/workspaces", w.org),
-            &tok,
-            json!({"name": "ws"}),
-        )
-        .await;
-    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
-    // A write-scoped token of a member can create workspaces but not administer.
     let wr = w
         .app
         .post(
@@ -1177,11 +1156,54 @@ docker_test!(service_accounts_scoping_rotation_and_isolation, || async {
             json!({"name": "ws"}),
         )
         .await;
-    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    // With a workspace grant the write token may edit, the read token may not.
+    let ws = w
+        .app
+        .post(
+            &format!("/api/v1/orgs/{}/workspaces", w.org),
+            &w.owner,
+            json!({"name": "ws"}),
+        )
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let sa_uid: Uuid =
+        sqlx::query_scalar("SELECT user_id FROM service_accounts WHERE id = $1::uuid")
+            .bind(&sa)
+            .fetch_one(&w.app.st.db)
+            .await
+            .unwrap();
+    let r = w
+        .app
+        .put(
+            &format!("/api/v1/orgs/{}/workspaces/{ws}/members/{sa_uid}", w.org),
+            &w.owner,
+            json!({"role": "editor"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    let wsp = format!("/api/v1/orgs/{}/workspaces/{ws}", w.org);
+    assert_eq!(
+        w.app
+            .patch(&wsp, &wtok, json!({"description": "x"}))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        w.app
+            .patch(&wsp, &tok, json!({"description": "x"}))
+            .await
+            .status,
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         w.app.get(&base, &wtok).await.status,
         StatusCode::FORBIDDEN,
-        "member role cannot manage accounts"
+        "no account management"
     );
     assert_eq!(
         w.app
@@ -1357,10 +1379,10 @@ docker_test!(service_accounts_scoping_rotation_and_isolation, || async {
         .patch(
             &format!("{base}/{sa}"),
             &w.owner,
-            json!({"disabled": false, "role": "viewer"}),
+            json!({"disabled": false}),
         )
         .await;
-    assert_eq!(r.json()["role"], "viewer");
+    assert_eq!(r.json()["disabled_at"], Value::Null);
     assert_eq!(
         w.app
             .get(&format!("/api/v1/orgs/{}", w.org), &t3)
@@ -1463,7 +1485,7 @@ docker_test!(no_secrets_in_audit, || async {
         .post(
             &format!("/api/v1/orgs/{}/service-accounts", w.org),
             &w.owner,
-            json!({"name": "bot", "role": "viewer"}),
+            json!({"name": "bot"}),
         )
         .await
         .json();
@@ -1540,11 +1562,10 @@ docker_test!(no_secrets_in_audit, || async {
             "missing audit action {action}\n{text}"
         );
     }
-    assert_eq!(
+    assert!(
         rigel_server::audit::verify(&w.app.st.db, w.org.parse().unwrap())
             .await
             .unwrap()
-            .ok,
-        true
+            .ok
     );
 });

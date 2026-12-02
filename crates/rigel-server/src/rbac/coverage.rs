@@ -25,6 +25,68 @@ const PUBLIC: &[(&str, &str)] = &[
     ),
     ("oidc::login", "starts an org SSO redirect"),
     ("oidc::callback", "SSO redirect target (state-bound)"),
+    ("saml::metadata", "public SP metadata derived from the slug"),
+    ("saml::login", "starts an org SAML redirect"),
+    (
+        "saml::acs",
+        "authenticates by the IdP's signed assertion (verified, replay-checked)",
+    ),
+    (
+        "oidc_presets::list_presets",
+        "static list of provider presets",
+    ),
+    (
+        "scim::service_provider_config",
+        "SCIM bearer token (ScimOrg)",
+    ),
+    (
+        "scim::list_users",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::create_user",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::get_user",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::replace_user",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::patch_user",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::delete_user",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::list_groups",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::create_group",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::get_group",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::replace_group",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::patch_group",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
+    (
+        "scim::delete_group",
+        "SCIM bearer token (ScimOrg); org comes from the token",
+    ),
 ];
 
 /// Authenticated, acting only on the caller's own account (every query is keyed by

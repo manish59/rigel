@@ -19,7 +19,7 @@ use crate::auth::AuthCtx;
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
 use crate::oidc::issuer_ok_with;
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 /// A known provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -231,7 +231,7 @@ pub async fn apply(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     let p = preset(&req.preset).ok_or_else(|| AppError::bad("unknown preset"))?;
     let issuer = resolve_issuer(p, &req.params).map_err(AppError::bad)?;
@@ -248,7 +248,7 @@ pub async fn apply(
         return Err(AppError::bad("client_id and client_secret are required"));
     }
     let jit_role = req.jit_role.unwrap_or(OrgRole::Viewer);
-    if jit_role == OrgRole::Owner {
+    if matches!(jit_role, OrgRole::Owner | OrgRole::ServiceAccount) {
         return Err(AppError::bad("jit_role cannot be owner"));
     }
     let claim = req

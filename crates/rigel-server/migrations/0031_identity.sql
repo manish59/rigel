@@ -20,7 +20,7 @@ CREATE TABLE org_saml (
     idp_certs           text[] NOT NULL,          -- base64 DER signing certificates (public)
     allow_idp_initiated boolean NOT NULL DEFAULT false,
     jit_enabled         boolean NOT NULL DEFAULT true,
-    jit_role            text NOT NULL DEFAULT 'viewer' CHECK (jit_role IN ('admin','member','viewer')),
+    jit_role            text NOT NULL DEFAULT 'viewer' CHECK (jit_role IN ('admin','team_admin','member','viewer','auditor')),
     email_attribute     text NOT NULL DEFAULT 'email',
     name_attribute      text NOT NULL DEFAULT 'name',
     groups_attribute    text NOT NULL DEFAULT 'groups',
@@ -51,7 +51,7 @@ CREATE TABLE org_groups (
     source      text NOT NULL DEFAULT 'manual'
                 CHECK (source IN ('manual','scim','saml','oidc','github')),
     external_id text,
-    role        text CHECK (role IS NULL OR role IN ('admin','member','viewer')),
+    role        text CHECK (role IS NULL OR role IN ('admin','team_admin','member','viewer','auditor')),
     created_at  timestamptz NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX org_groups_name ON org_groups(org_id, lower(name));
@@ -87,7 +87,7 @@ CREATE TABLE org_oidc_groups (
 CREATE TABLE org_scim (
     org_id       uuid PRIMARY KEY REFERENCES orgs(id) ON DELETE CASCADE,
     enabled      boolean NOT NULL DEFAULT true,
-    default_role text NOT NULL DEFAULT 'viewer' CHECK (default_role IN ('admin','member','viewer'))
+    default_role text NOT NULL DEFAULT 'viewer' CHECK (default_role IN ('admin','team_admin','member','viewer','auditor'))
 );
 
 CREATE TABLE scim_tokens (
@@ -124,7 +124,6 @@ CREATE TABLE service_accounts (
     user_id     uuid NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
     name        text NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
     description text NOT NULL DEFAULT '',
-    role        text NOT NULL CHECK (role IN ('admin','member','viewer')),
     created_by  uuid REFERENCES users(id) ON DELETE SET NULL,
     created_at  timestamptz NOT NULL DEFAULT now(),
     disabled_at timestamptz

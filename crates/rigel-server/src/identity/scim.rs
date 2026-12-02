@@ -24,7 +24,7 @@ use crate::app::{AuditSlot, Shared};
 use crate::auth::{self, AuthCtx};
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 const SCHEMA_USER: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
 const SCHEMA_GROUP: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
@@ -1209,7 +1209,7 @@ pub async fn get_config(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<ScimConfig>> {
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     let r = sqlx::query("SELECT enabled, default_role FROM org_scim WHERE org_id = $1")
         .bind(org)
         .fetch_optional(&st.db)
@@ -1232,7 +1232,7 @@ pub async fn put_config(
     Path(org): Path<Uuid>,
     Json(req): Json<ScimConfig>,
 ) -> ApiResult<Json<ScimConfig>> {
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     groups::parse_grant(&req.default_role)?;
     sqlx::query(
@@ -1288,7 +1288,7 @@ pub async fn create_token(
     Path(org): Path<Uuid>,
     Json(req): Json<NewToken>,
 ) -> ApiResult<(StatusCode, Json<TokenOut>)> {
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     let name = req.name.trim().to_string();
     if name.is_empty() || name.chars().count() > 100 {
@@ -1342,7 +1342,7 @@ pub async fn list_tokens(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<TokenOut>>> {
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT id, name, prefix, expires_at, last_used_at FROM scim_tokens WHERE org_id = $1 ORDER BY created_at",
     )
@@ -1369,7 +1369,7 @@ pub async fn revoke_token(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     let r = sqlx::query("DELETE FROM scim_tokens WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(org)
