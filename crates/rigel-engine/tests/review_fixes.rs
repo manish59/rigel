@@ -111,3 +111,20 @@ async fn collection_overrides_fill_secret_variables() {
     let summary = Runner::default().run(&c, &opts, |_| {}).await;
     assert_eq!(summary.results[0].status, Some(200));
 }
+
+#[tokio::test]
+async fn transport_error_omits_query_credentials() {
+    // Port 1 on loopback: connection refused, no network needed.
+    let mut r = Request::new("A", "GET", "http://127.0.0.1:1/x");
+    r.auth = Auth::ApiKey {
+        key: "api_key".into(),
+        value: "s3cr3t".into(),
+        location: ApiKeyLocation::Query,
+    };
+    let c = collection(vec![], Auth::None, vec![r]);
+    let summary = Runner::default()
+        .run(&c, &RunOptions::default(), |_| {})
+        .await;
+    let err = summary.results[0].error.clone().expect("transport error");
+    assert!(!err.contains("s3cr3t"), "secret leaked: {err}");
+}

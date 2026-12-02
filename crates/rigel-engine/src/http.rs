@@ -464,7 +464,8 @@ impl HttpClient {
                 .map_err(|_| HttpError::Timeout(t.as_millis() as u64))?,
             None => fut.await,
         };
-        result.map_err(|e| HttpError::Transport(error_chain(&e)))
+        // `without_url`: the URL may carry query credentials (API key, JWT, OAuth 1.0).
+        result.map_err(|e| HttpError::Transport(error_chain(&e.without_url())))
     }
 }
 
