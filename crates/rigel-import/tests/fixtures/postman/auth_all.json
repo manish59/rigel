@@ -1,0 +1,68 @@
+{
+  "info": { "name": "All auth", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "item": [
+    { "name": "OAuth1", "request": { "method": "GET", "url": "http://x.test/1", "auth": { "type": "oauth1", "oauth1": [
+      { "key": "consumerKey", "value": "ck" }, { "key": "consumerSecret", "value": "cs" },
+      { "key": "token", "value": "t" }, { "key": "tokenSecret", "value": "ts" },
+      { "key": "signatureMethod", "value": "HMAC-SHA256" }, { "key": "realm", "value": "r" },
+      { "key": "addParamsToHeader", "value": true }, { "key": "addEmptyParamsToSign", "value": true },
+      { "key": "includeBodyHash", "value": true }, { "key": "timestamp", "value": "1700000000" },
+      { "key": "nonce", "value": "abc" }, { "key": "version", "value": "1.0" },
+      { "key": "callback", "value": "http://cb" }, { "key": "verifier", "value": "v" }
+    ] } } },
+    { "name": "OAuth1 body", "request": { "method": "POST", "url": "http://x.test/1b", "auth": { "type": "oauth1", "oauth1": [
+      { "key": "consumerKey", "value": "ck" }, { "key": "signatureMethod", "value": "PLAINTEXT" },
+      { "key": "addParamsToHeader", "value": false }
+    ] } } },
+    { "name": "OAuth1 bad", "request": { "method": "GET", "url": "http://x.test/1c", "auth": { "type": "oauth1", "oauth1": [
+      { "key": "signatureMethod", "value": "MD5" }
+    ] } } },
+    { "name": "Hawk", "request": { "method": "GET", "url": "http://x.test/h", "auth": { "type": "hawk", "hawk": [
+      { "key": "authId", "value": "id" }, { "key": "authKey", "value": "key" },
+      { "key": "algorithm", "value": "sha1" }, { "key": "user", "value": "u" },
+      { "key": "nonce", "value": "n" }, { "key": "extraData", "value": "x" },
+      { "key": "app", "value": "a" }, { "key": "delegation", "value": "d" },
+      { "key": "timestamp", "value": "123" }, { "key": "includePayloadHash", "value": true }
+    ] } } },
+    { "name": "NTLM", "request": { "method": "GET", "url": "http://x.test/n", "auth": { "type": "ntlm", "ntlm": [
+      { "key": "username", "value": "bob" }, { "key": "password", "value": "pw" },
+      { "key": "domain", "value": "CORP" }, { "key": "workstation", "value": "WS1" },
+      { "key": "disableRetryRequest", "value": true }
+    ] } } },
+    { "name": "Edgegrid", "request": { "method": "GET", "url": "http://x.test/e", "auth": { "type": "edgegrid", "edgegrid": [
+      { "key": "accessToken", "value": "at" }, { "key": "clientToken", "value": "ct" },
+      { "key": "clientSecret", "value": "cs" }, { "key": "nonce", "value": "n" },
+      { "key": "timestamp", "value": "20240101T00:00:00+0000" },
+      { "key": "baseURL", "value": "https://akab.example.net" },
+      { "key": "headersToSign", "value": "x-a, x-b" }
+    ] } } },
+    { "name": "ASAP", "request": { "method": "GET", "url": "http://x.test/a", "auth": { "type": "asap", "asap": [
+      { "key": "alg", "value": "ES256" }, { "key": "issuer", "value": "iss" },
+      { "key": "subject", "value": "sub" }, { "key": "audience", "value": "aud" },
+      { "key": "kid", "value": "k1" }, { "key": "privateKey", "value": "PEM" },
+      { "key": "claims", "value": "{\"x\":1}" }, { "key": "exp", "value": "600" }
+    ] } } },
+    { "name": "JWT PS384", "request": { "method": "GET", "url": "http://x.test/j", "auth": { "type": "jwt", "jwt": [
+      { "key": "algorithm", "value": "PS384" }, { "key": "privateKey", "value": "PEM" },
+      { "key": "header", "value": "{\"kid\":\"k\"}" }, { "key": "payload", "value": "{}" }
+    ] } } },
+    { "name": "OAuth2 code", "request": { "method": "GET", "url": "http://x.test/o", "auth": { "type": "oauth2", "oauth2": [
+      { "key": "grant_type", "value": "authorization_code" }, { "key": "authUrl", "value": "https://a.test/auth" },
+      { "key": "accessTokenUrl", "value": "https://a.test/token" }, { "key": "clientId", "value": "cid" },
+      { "key": "redirect_uri", "value": "http://127.0.0.1:8080/cb" }, { "key": "refreshToken", "value": "rt" },
+      { "key": "refreshTokenUrl", "value": "https://a.test/refresh" }
+    ] } } },
+    { "name": "OAuth2 pkce", "request": { "method": "GET", "url": "http://x.test/o2", "auth": { "type": "oauth2", "oauth2": [
+      { "key": "grant_type", "value": "authorization_code_with_pkce" }, { "key": "authUrl", "value": "https://a.test/auth" },
+      { "key": "accessTokenUrl", "value": "https://a.test/token" }, { "key": "clientId", "value": "cid" }
+    ] } } },
+    { "name": "OAuth2 implicit", "request": { "method": "GET", "url": "http://x.test/o3", "auth": { "type": "oauth2", "oauth2": [
+      { "key": "grant_type", "value": "implicit" }, { "key": "authUrl", "value": "https://a.test/auth" },
+      { "key": "clientId", "value": "cid" }
+    ] } } },
+    { "name": "OAuth2 device", "request": { "method": "GET", "url": "http://x.test/o4", "auth": { "type": "oauth2", "oauth2": [
+      { "key": "grant_type", "value": "device_code" }, { "key": "authUrl", "value": "https://a.test/device" },
+      { "key": "accessTokenUrl", "value": "https://a.test/token" }, { "key": "clientId", "value": "cid" }
+    ] } } }
+  ]
+}

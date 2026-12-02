@@ -304,7 +304,7 @@ fn v21_auth_and_warnings() {
         })
     );
     assert_eq!(req(c, "JWT RS256").auth, Auth::None);
-    assert_eq!(req(c, "Hawk").auth, Auth::None);
+    assert_eq!(req(c, "Kerberos").auth, Auth::None);
     assert_eq!(
         req(c, "Bearer").auth,
         Auth::Bearer {
@@ -313,9 +313,9 @@ fn v21_auth_and_warnings() {
     );
 
     let has = |needle: &str| imp.warnings.iter().any(|w| w.contains(needle));
-    assert!(has("OAuth2 code") && has("authorization_code"));
-    assert!(has("JWT RS256") && has("RS256"));
-    assert!(has("Hawk") && has("hawk"));
+    assert!(has("OAuth2 code") && has("custom_grant"));
+    assert!(has("JWT RS256") && has("EdDSA"));
+    assert!(has("Kerberos") && has("kerberos"));
     assert!(has("Multipart") && has("docs"));
     assert!(has("folder \"Users\"") && has("description"));
 }
@@ -451,4 +451,135 @@ fn jwt_base64_secret_warns() {
     );
     // the secret is kept as-is
     assert!(matches!(req(&imp.collection, "JWT HS512").auth, Auth::Jwt(j) if j.secret == "s3"));
+}
+
+const AUTH_ALL: &str = include_str!("fixtures/postman/auth_all.json");
+
+fn auth_of(imp: &rigel_import::Imported, name: &str) -> Auth {
+    req(&imp.collection, name).auth
+}
+
+#[test]
+fn every_auth_type_maps() {
+    let imp = PostmanImporter.import(AUTH_ALL).unwrap();
+
+    assert_eq!(
+        auth_of(&imp, "OAuth1"),
+        Auth::OAuth1(OAuth1Auth {
+            signature_method: OAuth1SignatureMethod::HmacSha256,
+            consumer_key: "ck".into(),
+            consumer_secret: "cs".into(),
+            token: "t".into(),
+            token_secret: "ts".into(),
+            realm: Some("r".into()),
+            callback: Some("http://cb".into()),
+            verifier: Some("v".into()),
+            timestamp: Some("1700000000".into()),
+            nonce: Some("abc".into()),
+            placement: OAuth1Placement::Header,
+            include_body_hash: true,
+        })
+    );
+    assert!(matches!(auth_of(&imp, "OAuth1 body"),
+        Auth::OAuth1(o) if o.signature_method == OAuth1SignatureMethod::Plaintext
+            && o.placement == OAuth1Placement::Query));
+    assert_eq!(auth_of(&imp, "OAuth1 bad"), Auth::None);
+
+    assert_eq!(
+        auth_of(&imp, "Hawk"),
+        Auth::Hawk(HawkAuth {
+            id: "id".into(),
+            key: "key".into(),
+            algorithm: HawkAlgorithm::Sha1,
+            user: Some("u".into()),
+            ext: Some("x".into()),
+            app: Some("a".into()),
+            dlg: Some("d".into()),
+            nonce: Some("n".into()),
+            timestamp: Some("123".into()),
+            include_payload_hash: true,
+        })
+    );
+    assert_eq!(
+        auth_of(&imp, "NTLM"),
+        Auth::Ntlm(NtlmAuth {
+            username: "bob".into(),
+            password: "pw".into(),
+            domain: "CORP".into(),
+            workstation: "WS1".into(),
+        })
+    );
+    assert_eq!(
+        auth_of(&imp, "Edgegrid"),
+        Auth::Akamai(AkamaiAuth {
+            access_token: "at".into(),
+            client_token: "ct".into(),
+            client_secret: "cs".into(),
+            headers_to_sign: vec!["x-a".into(), "x-b".into()],
+            max_body: None,
+            nonce: Some("n".into()),
+            timestamp: Some("20240101T00:00:00+0000".into()),
+        })
+    );
+    assert_eq!(
+        auth_of(&imp, "ASAP"),
+        Auth::Asap(AsapAuth {
+            algorithm: JwtAlgorithm::ES256,
+            issuer: "iss".into(),
+            audience: "aud".into(),
+            key_id: "k1".into(),
+            private_key: "PEM".into(),
+            subject: Some("sub".into()),
+            claims: "{\"x\":1}".into(),
+            expiry_secs: Some(600),
+        })
+    );
+    assert!(matches!(auth_of(&imp, "JWT PS384"),
+        Auth::Jwt(j) if j.algorithm == JwtAlgorithm::PS384 && j.secret == "PEM"
+            && j.header == "{\"kid\":\"k\"}"));
+
+    assert_eq!(
+        auth_of(&imp, "OAuth2 code"),
+        Auth::OAuth2(OAuth2Auth {
+            grant: OAuth2Grant::AuthorizationCode,
+            token_url: "https://a.test/token".into(),
+            client_id: "cid".into(),
+            auth_url: Some("https://a.test/auth".into()),
+            redirect_uri: Some("http://127.0.0.1:8080/cb".into()),
+            refresh_token: Some("rt".into()),
+            disable_pkce: true,
+            ..Default::default()
+        })
+    );
+    assert!(matches!(auth_of(&imp, "OAuth2 pkce"),
+        Auth::OAuth2(o) if o.grant == OAuth2Grant::AuthorizationCode && !o.disable_pkce
+            && o.auth_url.as_deref() == Some("https://a.test/auth")));
+    assert!(matches!(auth_of(&imp, "OAuth2 implicit"),
+        Auth::OAuth2(o) if o.grant == OAuth2Grant::Implicit && o.auth_url.is_some()));
+    assert!(matches!(auth_of(&imp, "OAuth2 device"),
+        Auth::OAuth2(o) if o.grant == OAuth2Grant::DeviceCode && o.auth_url.is_none()
+            && o.device_auth_url.as_deref() == Some("https://a.test/device")));
+}
+
+#[test]
+fn auth_import_warnings_are_not_silent() {
+    let imp = PostmanImporter.import(AUTH_ALL).unwrap();
+    let has = |label: &str, needle: &str| {
+        imp.warnings
+            .iter()
+            .any(|w| w.contains(label) && w.contains(needle))
+    };
+    assert!(has("request \"OAuth1\"", "addEmptyParamsToSign"));
+    assert!(has("request \"OAuth1 body\"", "query parameters"));
+    assert!(has("request \"OAuth1 bad\"", "MD5"));
+    assert!(has("request \"NTLM\"", "disableRetryRequest"));
+    assert!(has("request \"Edgegrid\"", "baseURL"));
+    assert!(has("request \"OAuth2 code\"", "refreshTokenUrl"));
+    // fully mappable types stay quiet
+    for quiet in ["\"Hawk\"", "\"ASAP\"", "\"JWT PS384\"", "\"OAuth2 pkce\""] {
+        assert!(
+            !imp.warnings.iter().any(|w| w.contains(quiet)),
+            "unexpected warning for {quiet}"
+        );
+    }
 }

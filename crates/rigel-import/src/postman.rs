@@ -5,9 +5,10 @@
 use std::collections::HashMap;
 
 use rigel_model::{
-    ApiKeyLocation, Auth, AwsSigV4Auth, Body, DigestAuth, Folder, Item, JwtAlgorithm, JwtAuth,
-    KeyValue, MultipartPart, OAuth2Auth, OAuth2ClientAuth, OAuth2Grant, Request, RequestItem,
-    Script, ScriptLang, Scripts, Variable,
+    AkamaiAuth, ApiKeyLocation, AsapAuth, Auth, AwsSigV4Auth, Body, DigestAuth, Folder,
+    HawkAlgorithm, HawkAuth, Item, JwtAlgorithm, JwtAuth, KeyValue, MultipartPart, NtlmAuth,
+    OAuth1Auth, OAuth1Placement, OAuth1SignatureMethod, OAuth2Auth, OAuth2ClientAuth, OAuth2Grant,
+    Request, RequestItem, Script, ScriptLang, Scripts, Variable,
 };
 use serde_json::Value;
 
@@ -505,8 +506,6 @@ impl Cx {
             return Auth::Inherit;
         };
         let mut p = auth_params(auth, ty);
-        let header_prefix = p.get("headerPrefix").cloned();
-        let b64 = p.get("isSecretBase64Encoded").is_some_and(|v| v == "true");
         let mut take = |k: &str| p.remove(k).unwrap_or_default();
         match ty {
             "inherit" => Auth::Inherit,
@@ -531,43 +530,13 @@ impl Cx {
                 username: take("username"),
                 password: take("password"),
             }),
-            "oauth2" => {
-                let grant = take("grant_type");
-                let grant = match grant.as_str() {
-                    "client_credentials" => OAuth2Grant::ClientCredentials,
-                    "password_credentials" | "password" => OAuth2Grant::Password,
-                    other => {
-                        let shown = if other.is_empty() {
-                            "authorization_code"
-                        } else {
-                            other
-                        };
-                        self.warnings.push(format!(
-                            "{label}: OAuth 2.0 grant \"{shown}\" is not supported, auth set to none"
-                        ));
-                        return Auth::None;
-                    }
-                };
-                let password_grant = grant == OAuth2Grant::Password;
-                let username = non_empty(Some(take("username")));
-                let password = non_empty(Some(take("password")));
-                Auth::OAuth2(OAuth2Auth {
-                    grant,
-                    token_url: take("accessTokenUrl"),
-                    client_id: take("clientId"),
-                    client_secret: take("clientSecret"),
-                    scope: non_empty(Some(take("scope"))),
-                    audience: non_empty(Some(take("audience"))),
-                    username: username.filter(|_| password_grant),
-                    password: password.filter(|_| password_grant),
-                    client_auth: if take("client_authentication") == "body" {
-                        OAuth2ClientAuth::Body
-                    } else {
-                        OAuth2ClientAuth::BasicHeader
-                    },
-                    ..Default::default()
-                })
-            }
+            "oauth2" => self.auth_oauth2(&mut p, label),
+            "oauth1" => self.auth_oauth1(&mut p, label),
+            "hawk" => self.auth_hawk(&mut p, label),
+            "ntlm" => self.auth_ntlm(&mut p, label),
+            "edgegrid" => self.auth_edgegrid(&mut p, label),
+            "asap" => self.auth_asap(&mut p, label),
+            "jwt" => self.auth_jwt(&mut p, label),
             "awsv4" => Auth::AwsSigV4(AwsSigV4Auth {
                 access_key: take("accessKey"),
                 secret_key: take("secretKey"),
@@ -575,37 +544,6 @@ impl Cx {
                 service: take("service"),
                 session_token: non_empty(Some(take("sessionToken"))),
             }),
-            "jwt" => {
-                let algorithm = match take("algorithm").as_str() {
-                    "" | "HS256" => JwtAlgorithm::HS256,
-                    "HS384" => JwtAlgorithm::HS384,
-                    "HS512" => JwtAlgorithm::HS512,
-                    other => {
-                        self.warnings.push(format!(
-                            "{label}: JWT algorithm \"{other}\" is not supported, auth set to none"
-                        ));
-                        return Auth::None;
-                    }
-                };
-                if b64 {
-                    self.warnings.push(format!(
-                        "{label}: JWT secret is base64-encoded in Postman; decode it into the secret field manually"
-                    ));
-                }
-                Auth::Jwt(JwtAuth {
-                    algorithm,
-                    secret: take("secret"),
-                    payload: take("payload"),
-                    header_prefix,
-                    location: if take("addTokenTo") == "queryParam" {
-                        ApiKeyLocation::Query
-                    } else {
-                        ApiKeyLocation::Header
-                    },
-                    query_param: non_empty(Some(take("queryParamKey"))),
-                    ..Default::default()
-                })
-            }
             other => {
                 self.warnings.push(format!(
                     "{label}: auth type \"{other}\" is not supported, auth set to none"
@@ -614,4 +552,321 @@ impl Cx {
             }
         }
     }
+
+    /// Warn about parameters of `ty` that were set but have no Rigel equivalent.
+    fn warn_leftovers(&mut self, p: &HashMap<String, String>, label: &str, ty: &str) {
+        let mut keys: Vec<&str> = p
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, _)| k.as_str())
+            .collect();
+        keys.sort_unstable();
+        for k in keys {
+            self.warnings.push(format!(
+                "{label}: {ty} option \"{k}\" is not supported and was dropped"
+            ));
+        }
+    }
+
+    fn auth_oauth2(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let grant_raw = take(p, "grant_type");
+        let mut disable_pkce = false;
+        let grant = match grant_raw.as_str() {
+            "client_credentials" => OAuth2Grant::ClientCredentials,
+            "password_credentials" | "password" => OAuth2Grant::Password,
+            "" | "authorization_code" => {
+                // Postman's plain authorization_code has no PKCE.
+                disable_pkce = true;
+                OAuth2Grant::AuthorizationCode
+            }
+            "authorization_code_with_pkce" => OAuth2Grant::AuthorizationCode,
+            "implicit" => OAuth2Grant::Implicit,
+            "device_code" | "device" => OAuth2Grant::DeviceCode,
+            other => {
+                self.warnings.push(format!(
+                    "{label}: OAuth 2.0 grant \"{other}\" is not supported, auth set to none"
+                ));
+                return Auth::None;
+            }
+        };
+        let password_grant = grant == OAuth2Grant::Password;
+        let username = non_empty(Some(take(p, "username")));
+        let password = non_empty(Some(take(p, "password")));
+        let token_url = take(p, "accessTokenUrl");
+        let auth_url = non_empty(Some(take(p, "authUrl")));
+        let refresh_url = take(p, "refreshTokenUrl");
+        if !refresh_url.is_empty() && refresh_url != token_url {
+            self.warnings.push(format!(
+                "{label}: OAuth 2.0 refreshTokenUrl differs from the access token URL; Rigel refreshes at the token URL"
+            ));
+        }
+        if take(p, "challengeAlgorithm") == "plain" {
+            self.warnings.push(format!(
+                "{label}: OAuth 2.0 PKCE method \"plain\" is not supported; S256 is used"
+            ));
+        }
+        for k in ["state", "code_verifier"] {
+            if !take(p, k).is_empty() {
+                self.warnings.push(format!(
+                    "{label}: OAuth 2.0 \"{k}\" is generated by Rigel and the imported value was dropped"
+                ));
+            }
+        }
+        let (auth_url, device_auth_url) = match grant {
+            OAuth2Grant::DeviceCode => (None, auth_url),
+            OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit => (auth_url, None),
+            _ => (None, None),
+        };
+        Auth::OAuth2(OAuth2Auth {
+            grant,
+            token_url,
+            client_id: take(p, "clientId"),
+            client_secret: take(p, "clientSecret"),
+            scope: non_empty(Some(take(p, "scope"))),
+            audience: non_empty(Some(take(p, "audience"))),
+            username: username.filter(|_| password_grant),
+            password: password.filter(|_| password_grant),
+            client_auth: if take(p, "client_authentication") == "body" {
+                OAuth2ClientAuth::Body
+            } else {
+                OAuth2ClientAuth::BasicHeader
+            },
+            auth_url,
+            device_auth_url,
+            redirect_uri: non_empty(Some(take(p, "redirect_uri"))),
+            disable_pkce: disable_pkce && grant == OAuth2Grant::AuthorizationCode,
+            refresh_token: non_empty(Some(take(p, "refreshToken"))),
+            ..Default::default()
+        })
+    }
+
+    fn auth_jwt(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let algorithm = match take(p, "algorithm").as_str() {
+            "" | "HS256" => JwtAlgorithm::HS256,
+            "HS384" => JwtAlgorithm::HS384,
+            "HS512" => JwtAlgorithm::HS512,
+            other => match jwt_asym_alg(other) {
+                Some(a) => a,
+                None => {
+                    self.warnings.push(format!(
+                        "{label}: JWT algorithm \"{other}\" is not supported, auth set to none"
+                    ));
+                    return Auth::None;
+                }
+            },
+        };
+        let asym = !matches!(
+            algorithm,
+            JwtAlgorithm::HS256 | JwtAlgorithm::HS384 | JwtAlgorithm::HS512
+        );
+        if truthy(&take(p, "isSecretBase64Encoded")) {
+            self.warnings.push(format!(
+                "{label}: JWT secret is base64-encoded in Postman; decode it into the secret field manually"
+            ));
+        }
+        let secret = take(p, "secret");
+        let private_key = take(p, "privateKey");
+        let secret = if asym && !private_key.is_empty() {
+            private_key
+        } else {
+            secret
+        };
+        Auth::Jwt(JwtAuth {
+            algorithm,
+            secret,
+            header: take(p, "header"),
+            payload: take(p, "payload"),
+            header_prefix: p.remove("headerPrefix"),
+            location: if take(p, "addTokenTo") == "queryParam" {
+                ApiKeyLocation::Query
+            } else {
+                ApiKeyLocation::Header
+            },
+            query_param: non_empty(Some(take(p, "queryParamKey"))),
+        })
+    }
+
+    fn auth_oauth1(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let signature_method = match take(p, "signatureMethod").as_str() {
+            "" | "HMAC-SHA1" => OAuth1SignatureMethod::HmacSha1,
+            "HMAC-SHA256" => OAuth1SignatureMethod::HmacSha256,
+            "HMAC-SHA512" => OAuth1SignatureMethod::HmacSha512,
+            "RSA-SHA1" => OAuth1SignatureMethod::RsaSha1,
+            "RSA-SHA256" => OAuth1SignatureMethod::RsaSha256,
+            "RSA-SHA512" => OAuth1SignatureMethod::RsaSha512,
+            "PLAINTEXT" => OAuth1SignatureMethod::Plaintext,
+            other => {
+                self.warnings.push(format!(
+                    "{label}: OAuth 1.0 signature method \"{other}\" is not supported, auth set to none"
+                ));
+                return Auth::None;
+            }
+        };
+        let placement = if truthy(&take(p, "addParamsToHeader")) {
+            OAuth1Placement::Header
+        } else {
+            self.warnings.push(format!(
+                "{label}: OAuth 1.0 parameters are not sent in the header in Postman; imported as query parameters (Postman uses the body for form requests)"
+            ));
+            OAuth1Placement::Query
+        };
+        if truthy(&take(p, "addEmptyParamsToSign")) {
+            self.warnings.push(format!(
+                "{label}: OAuth 1.0 \"addEmptyParamsToSign\" is not supported and was dropped"
+            ));
+        }
+        let version = take(p, "version");
+        if !version.is_empty() && version != "1.0" {
+            self.warnings.push(format!(
+                "{label}: OAuth version \"{version}\" ignored; Rigel signs as 1.0"
+            ));
+        }
+        let a = OAuth1Auth {
+            signature_method,
+            consumer_key: take(p, "consumerKey"),
+            consumer_secret: take(p, "consumerSecret"),
+            token: take(p, "token"),
+            token_secret: take(p, "tokenSecret"),
+            realm: non_empty(Some(take(p, "realm"))),
+            callback: non_empty(Some(take(p, "callback"))),
+            verifier: non_empty(Some(take(p, "verifier"))),
+            timestamp: non_empty(Some(take(p, "timestamp"))),
+            nonce: non_empty(Some(take(p, "nonce"))),
+            placement,
+            include_body_hash: truthy(&take(p, "includeBodyHash")),
+        };
+        self.warn_leftovers(p, label, "OAuth 1.0");
+        Auth::OAuth1(a)
+    }
+
+    fn auth_hawk(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let algorithm = match take(p, "algorithm").to_ascii_lowercase().as_str() {
+            "" | "sha256" => HawkAlgorithm::Sha256,
+            "sha1" => HawkAlgorithm::Sha1,
+            other => {
+                self.warnings.push(format!(
+                    "{label}: Hawk algorithm \"{other}\" is not supported, auth set to none"
+                ));
+                return Auth::None;
+            }
+        };
+        let a = HawkAuth {
+            id: take(p, "authId"),
+            key: take(p, "authKey"),
+            algorithm,
+            user: non_empty(Some(take(p, "user"))),
+            ext: non_empty(Some(take(p, "extraData"))),
+            app: non_empty(Some(take(p, "app"))),
+            dlg: non_empty(Some(take(p, "delegation"))),
+            nonce: non_empty(Some(take(p, "nonce"))),
+            timestamp: non_empty(Some(take(p, "timestamp"))),
+            include_payload_hash: truthy(&take(p, "includePayloadHash")),
+        };
+        self.warn_leftovers(p, label, "Hawk");
+        Auth::Hawk(a)
+    }
+
+    fn auth_ntlm(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let a = NtlmAuth {
+            username: take(p, "username"),
+            password: take(p, "password"),
+            domain: take(p, "domain"),
+            workstation: take(p, "workstation"),
+        };
+        if truthy(&take(p, "disableRetryRequest")) {
+            self.warnings.push(format!(
+                "{label}: NTLM \"disableRetryRequest\" is not supported and was dropped"
+            ));
+        }
+        self.warn_leftovers(p, label, "NTLM");
+        Auth::Ntlm(a)
+    }
+
+    fn auth_edgegrid(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let headers_to_sign = take(p, "headersToSign")
+            .split(',')
+            .map(str::trim)
+            .filter(|h| !h.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if !take(p, "baseURL").is_empty() {
+            self.warnings.push(format!(
+                "{label}: EdgeGrid \"baseURL\" is not supported; the request URL is used"
+            ));
+        }
+        let a = AkamaiAuth {
+            access_token: take(p, "accessToken"),
+            client_token: take(p, "clientToken"),
+            client_secret: take(p, "clientSecret"),
+            headers_to_sign,
+            max_body: None,
+            nonce: non_empty(Some(take(p, "nonce"))),
+            timestamp: non_empty(Some(take(p, "timestamp"))),
+        };
+        self.warn_leftovers(p, label, "EdgeGrid");
+        Auth::Akamai(a)
+    }
+
+    fn auth_asap(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
+        let algorithm = match take(p, "alg").as_str() {
+            "" => JwtAlgorithm::RS256,
+            other => match jwt_asym_alg(other) {
+                Some(a) => a,
+                None => {
+                    self.warnings.push(format!(
+                        "{label}: ASAP algorithm \"{other}\" is not supported, auth set to none"
+                    ));
+                    return Auth::None;
+                }
+            },
+        };
+        let exp = take(p, "exp");
+        let expiry_secs = if exp.is_empty() {
+            None
+        } else if let Ok(n) = exp.trim().parse::<u64>() {
+            Some(n)
+        } else {
+            self.warnings.push(format!(
+                "{label}: ASAP expiry \"{exp}\" is not a number of seconds and was dropped"
+            ));
+            None
+        };
+        let a = AsapAuth {
+            algorithm,
+            issuer: take(p, "issuer"),
+            audience: take(p, "audience"),
+            key_id: take(p, "kid"),
+            private_key: take(p, "privateKey"),
+            subject: non_empty(Some(take(p, "subject"))),
+            claims: take(p, "claims"),
+            expiry_secs,
+        };
+        self.warn_leftovers(p, label, "ASAP");
+        Auth::Asap(a)
+    }
+}
+
+/// Remove and return a parameter (empty when absent).
+fn take(p: &mut HashMap<String, String>, k: &str) -> String {
+    p.remove(k).unwrap_or_default()
+}
+
+/// Postman booleans arrive as `true`/`false` (bool or string).
+fn truthy(v: &str) -> bool {
+    v == "true"
+}
+
+/// RS*/PS*/ES* algorithm names Rigel can sign with.
+fn jwt_asym_alg(name: &str) -> Option<JwtAlgorithm> {
+    Some(match name {
+        "RS256" => JwtAlgorithm::RS256,
+        "RS384" => JwtAlgorithm::RS384,
+        "RS512" => JwtAlgorithm::RS512,
+        "PS256" => JwtAlgorithm::PS256,
+        "PS384" => JwtAlgorithm::PS384,
+        "PS512" => JwtAlgorithm::PS512,
+        "ES256" => JwtAlgorithm::ES256,
+        "ES384" => JwtAlgorithm::ES384,
+        _ => return None,
+    })
 }
