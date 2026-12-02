@@ -1,4 +1,2 @@
-curl --location "http://localhost:8080/upload" ^
-    --header "X-Id: 7" ^
-    --form-string "title=hello \"world\" $x" ^
-    --form "file=@\"data.bin\""
+REM This request has values with quotes or line breaks that cmd.exe cannot
+REM quote safely. Use the PowerShell or bash cURL snippet instead.

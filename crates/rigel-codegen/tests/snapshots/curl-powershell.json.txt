@@ -1,6 +1,8 @@
+# Embedded quotes are escaped for curl.exe. If you run PowerShell 7.3+, first set
+# $PSNativeCommandArgumentPassing = 'Legacy' so they are not escaped twice.
 curl.exe --max-time 5 'https://api.example.com/v1/items?limit=10&q=a%20b' `
     --header 'Content-Type: application/json' `
     --header 'Authorization: Bearer tok123' `
-    --header 'X-Trace: it''s "quoted"' `
-    --data-raw '{"name": "it''s $HOME `id`", "note": "line1\nline2 é世 100%"}
+    --header 'X-Trace: it''s \"quoted\"' `
+    --data-raw '{\"name\": \"it''s $HOME `id`\", \"note\": \"line1\nline2 é世 100%\"}
 '

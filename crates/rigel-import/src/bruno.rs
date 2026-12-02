@@ -142,9 +142,28 @@ fn list(dir: &Path) -> Result<Vec<std::path::PathBuf>, ImportError> {
     Ok(v)
 }
 
+/// Largest `.bru` / config file read.
+const MAX_BRU_BYTES: u64 = 4 * 1024 * 1024;
+/// Deepest folder nesting walked.
+const MAX_DEPTH: usize = 32;
+
 fn read_blocks(path: &Path) -> Result<Vec<Block>, ImportError> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| invalid(format!("reading {}: {e}", path.display())))?;
+    use std::io::Read;
+    let bad = |e: String| invalid(format!("reading {}: {e}", path.display()));
+    let meta = std::fs::symlink_metadata(path).map_err(|e| bad(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(bad("not a regular file (symlinks are not followed)".into()));
+    }
+    let mut buf = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|e| bad(e.to_string()))?
+        .take(MAX_BRU_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| bad(e.to_string()))?;
+    if buf.len() as u64 > MAX_BRU_BYTES {
+        return Err(bad("file too large".into()));
+    }
+    let text = String::from_utf8(buf).map_err(|e| bad(e.to_string()))?;
     parse_blocks(&text).map_err(|e| invalid(format!("{}: {e}", path.display())))
 }
 
@@ -273,6 +292,7 @@ fn kvs(lines: &[String]) -> Vec<KeyValue> {
 struct Cx {
     warnings: Vec<String>,
     warned_api: bool,
+    depth: usize,
 }
 
 const METHODS: &[&str] = &[
@@ -283,12 +303,25 @@ impl Cx {
     fn walk(&mut self, dir: &Path) -> Result<Vec<Item>, ImportError> {
         // (seq, name, item)
         let mut found: Vec<(Option<u32>, String, Item)> = Vec::new();
+        if self.depth >= MAX_DEPTH {
+            self.warnings
+                .push(format!("{}: nested too deeply, skipped", dir.display()));
+            return Ok(Vec::new());
+        }
         for path in list(dir)? {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                self.warnings
+                    .push(format!("{}: symlink skipped", path.display()));
+                continue;
+            }
             let fname = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            if path.is_dir() {
+            if meta.is_dir() {
                 if fname.starts_with('.') || fname == "node_modules" || fname == "environments" {
                     continue;
                 }
@@ -315,7 +348,10 @@ impl Cx {
                     folder.auth = auth;
                     folder.scripts = scripts;
                 }
-                folder.items = self.walk(&path)?;
+                self.depth += 1;
+                let items = self.walk(&path);
+                self.depth -= 1;
+                folder.items = items?;
                 found.push((seq, folder.name.clone(), Item::Folder(folder)));
             } else if fname.ends_with(".bru") && fname != "collection.bru" && fname != "folder.bru"
             {

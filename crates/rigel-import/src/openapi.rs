@@ -136,16 +136,44 @@ fn parse_doc(input: &str) -> Result<Value, String> {
 struct Bundler {
     ids: HashMap<PathBuf, usize>,
     queue: VecDeque<(usize, PathBuf)>,
+    /// Canonical directory external `$ref`s must stay inside.
+    root: Option<PathBuf>,
+}
+
+/// Largest single referenced file, and total across all of them.
+const MAX_REF_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_REF_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Read a regular file with a size cap; never reads devices or huge files.
+fn read_capped(path: &Path, budget: &mut u64) -> Result<String, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = f.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    let cap = MAX_REF_FILE_BYTES.min(*budget);
+    let mut buf = Vec::new();
+    f.take(cap + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > cap {
+        return Err("file too large".into());
+    }
+    *budget -= buf.len() as u64;
+    String::from_utf8(buf).map_err(|e| e.to_string())
 }
 
 fn bundle(root: &mut Value, base: Option<&Path>, warnings: &mut Vec<String>) {
-    let mut b = Bundler::default();
+    let mut b = Bundler {
+        root: base.and_then(|d| d.canonicalize().ok()),
+        ..Bundler::default()
+    };
+    let mut budget = MAX_REF_TOTAL_BYTES;
     rewrite_refs(root, "", base, &mut b, warnings);
     let mut loaded: Vec<Value> = vec![Value::Null; b.ids.len()];
     while let Some((id, path)) = b.queue.pop_front() {
-        let doc = std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|t| parse_doc(&t));
+        let doc = read_capped(&path, &mut budget).and_then(|t| parse_doc(&t));
         match doc {
             Ok(mut doc) => {
                 let prefix = format!("/{EXT}/{id}");
@@ -234,6 +262,13 @@ fn new_ref(
             return None;
         }
     };
+    if !b.root.as_ref().is_some_and(|root| path.starts_with(root)) {
+        push_unique(
+            w,
+            format!("referenced file `{file}` is outside the spec directory; skipped"),
+        );
+        return None;
+    }
     let id = match b.ids.get(&path) {
         Some(id) => *id,
         None => {

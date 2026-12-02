@@ -116,7 +116,7 @@ module.exports = function (env) {
       } else if (mode === "formdata") {
         const boundary = "----RigelBoundary" + Math.random().toString(16).slice(2);
         const items = Array.isArray(b.formdata) ? b.formdata : [];
-        body = items.filter((x) => x.disabled !== true).map((x) => `--${boundary}\r\nContent-Disposition: form-data; name="${x.key}"\r\n\r\n${toStr(x.value)}\r\n`).join("") + `--${boundary}--\r\n`;
+        body = items.filter((x) => x.disabled !== true).map((x) => `--${boundary}\r\nContent-Disposition: form-data; name="${String(x.key).replace(/["\r\n]/g, (c) => (c === '"' ? "%22" : c === "\r" ? "%0D" : "%0A"))}"\r\n\r\n${toStr(x.value)}\r\n`).join("") + `--${boundary}--\r\n`;
         if (!hasHeader("content-type")) headers.push({ key: "Content-Type", value: "multipart/form-data; boundary=" + boundary });
       } else if (mode === "graphql" && b.graphql) {
         body = jsonStringify({ query: b.graphql.query, variables: typeof b.graphql.variables === "string" ? jsonParse(b.graphql.variables || "{}") : b.graphql.variables });
@@ -154,6 +154,10 @@ module.exports = function (env) {
   function toCookie(c, url) { return { name: c.name, value: c.value, domain: hostOf(url), path: "/" }; }
   function setCookie(url, a, b) {
     const c = typeof a === "object" && a !== null ? a : { name: a, value: b };
+    const bad = /[;\r\n]/;
+    for (const f of [c.name, toStr(c.value), c.domain, c.path, c.expires instanceof Date ? "" : c.expires]) {
+      if (f !== undefined && f !== null && bad.test(String(f))) throw new Error("invalid cookie: ';' and line breaks are not allowed in cookie fields");
+    }
     let s = String(c.name) + "=" + toStr(c.value);
     s += "; Path=" + (c.path || "/");
     if (c.domain) s += "; Domain=" + c.domain;
