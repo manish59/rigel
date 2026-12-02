@@ -23,9 +23,9 @@ features = [
   { id = "body.raw", area = "Request engine", name = "Raw body (text/XML/HTML/JS)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "body.json", area = "Request engine", name = "JSON body", status = "done", verify = ["unit", "mock", "live", "review"], task = "lead" },
   { id = "body.urlencoded", area = "Request engine", name = "x-www-form-urlencoded body", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "body.multipart", area = "Request engine", name = "Multipart form-data + file upload", status = "done", verify = ["unit", "review"], task = "lead", defects = 1 },
+  { id = "body.multipart", area = "Request engine", name = "Multipart form-data + file upload", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "body.graphql", area = "Request engine", name = "GraphQL body (query + variables)", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "body.binary", area = "Request engine", name = "Binary file body", status = "done", verify = ["review"], task = "lead", defects = 1 },
+  { id = "body.binary", area = "Request engine", name = "Binary file body", status = "done", verify = ["review"], task = "lead" },
   { id = "http.redirects", area = "Request engine", name = "Follow/disable redirects", status = "done", verify = ["review"], task = "lead" },
   { id = "http.timeout", area = "Request engine", name = "Request timeouts", status = "done", verify = ["review"], task = "lead" },
   { id = "http.cookies", area = "Request engine", name = "Cookie jar across requests", status = "done", verify = ["review"], task = "lead" },
@@ -37,14 +37,14 @@ features = [
   { id = "http.custom-ca", area = "Request engine", name = "Custom CA certificates", status = "todo" },
   { id = "http.proxy", area = "Request engine", name = "Proxy (HTTP/SOCKS/PAC/system)", status = "todo" },
   { id = "http.timing", area = "Request engine", name = "Timing breakdown (DNS/TCP/TLS/TTFB)", status = "partial", verify = ["review"], task = "lead" },
-  { id = "vars.scopes", area = "Request engine", name = "Variable scopes + precedence", status = "done", verify = ["unit", "mock", "review"], task = "lead", defects = 1 },
+  { id = "vars.scopes", area = "Request engine", name = "Variable scopes + precedence", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "partial", verify = ["unit", "review"], task = "lead" },
-  { id = "vars.secrets", area = "Request engine", name = "Secrets never written to disk", status = "done", verify = ["unit", "review"], task = "lead", defects = 2 },
+  { id = "vars.secrets", area = "Request engine", name = "Secrets never written to disk", status = "done", verify = ["unit", "review"], task = "lead" },
 
   # ---- Authorization
   { id = "auth.basic", area = "Authorization", name = "Basic", status = "done", verify = ["unit", "live", "review"], task = "lead" },
   { id = "auth.bearer", area = "Authorization", name = "Bearer token", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
-  { id = "auth.apikey", area = "Authorization", name = "API key (header/query)", status = "done", verify = ["unit", "review"], task = "lead", defects = 1 },
+  { id = "auth.apikey", area = "Authorization", name = "API key (header/query)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "auth.inherit", area = "Authorization", name = "Inherit auth from folder/collection", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "auth.digest", area = "Authorization", name = "Digest (RFC 7616)", status = "done", verify = ["unit", "vectors", "mock", "review"], task = "auth-digest" },
   { id = "auth.oauth2-cc", area = "Authorization", name = "OAuth 2.0 client credentials", status = "done", verify = ["unit", "mock", "review"], task = "auth-oauth2" },
@@ -69,7 +69,7 @@ features = [
   { id = "script.pm-response", area = "Scripting & tests", name = "pm.response + to.have/to.be assertions", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD subset)", status = "partial", verify = ["unit", "review"], task = "lead" },
   { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead", defects = 1 },
+  { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.console", area = "Scripting & tests", name = "console.log capture", status = "done", verify = ["unit", "review"], task = "lead" },
@@ -83,12 +83,12 @@ features = [
   { id = "script.fast-runtime", area = "Scripting & tests", name = "Reused runtime + precompiled prelude (perf)", status = "done", verify = ["unit"], task = "perf-script-runtime" },
 
   # ---- Runner & automation
-  { id = "run.collection", area = "Runner & automation", name = "Collection runner", status = "done", verify = ["mock", "live", "review"], task = "lead", defects = 1 },
+  { id = "run.collection", area = "Runner & automation", name = "Collection runner", status = "done", verify = ["mock", "live", "review"], task = "lead" },
   { id = "run.iterations", area = "Runner & automation", name = "Iterations", status = "done", verify = ["mock", "live", "review"], task = "lead" },
   { id = "run.data", area = "Runner & automation", name = "CSV/JSON iteration data", status = "done", verify = ["mock", "review"], task = "lead" },
   { id = "run.folder", area = "Runner & automation", name = "Run a folder / single request", status = "done", verify = ["review"], task = "lead" },
   { id = "run.bail-delay", area = "Runner & automation", name = "Bail on failure, delay between requests", status = "done", verify = ["review"], task = "lead" },
-  { id = "run.reporters", area = "Runner & automation", name = "Reporters: CLI, JSON, JUnit", status = "done", verify = ["live", "review"], task = "lead", defects = 1 },
+  { id = "run.reporters", area = "Runner & automation", name = "Reporters: CLI, JSON, JUnit", status = "done", verify = ["live", "review"], task = "lead" },
   { id = "run.html-report", area = "Runner & automation", name = "HTML reporter", status = "todo" },
   { id = "run.export-env", area = "Runner & automation", name = "Export environment after run", status = "done", verify = ["review"], task = "lead" },
   { id = "run.monitors", area = "Runner & automation", name = "Scheduled monitors", status = "todo" },
@@ -148,7 +148,7 @@ features = [
   { id = "gui.installers", area = "Desktop GUI", name = "Signed installers (MSI, PKG, deb/rpm) + auto-update", status = "todo" },
 
   # ---- Version control
-  { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead", defects = 2 },
+  { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "todo" },
   { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "todo" },
   { id = "vcs.merge", area = "Version control", name = "Merge + conflict resolution UI", status = "todo" },
@@ -256,3 +256,11 @@ tool_calls = 47
 minutes = 10.4
 tests = 18
 note = "Per-script cost 3.95 ms -> ~0.4 ms (10x); 1,000 scripted requests 2.08 s -> 0.99 s; also fixed 4 script review findings"
+
+[tasks.fix-core-review]
+model = "sonnet-5.5"
+tokens = 99096
+tool_calls = 26
+minutes = 5.9
+tests = 11
+note = "Fixed 8 core review findings: path traversal, secrets in reports/on disk, interpolation bomb, body copies, fs edge cases, step cap"
