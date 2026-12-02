@@ -7610,6 +7610,7 @@ dependencies = [
  "rigel-script",
  "rigel-stream",
  "rigel-vcs",
+ "rigel-workspace",
  "serde",
  "serde_json",
  "tempfile",

@@ -197,6 +197,17 @@ Reading it honestly:
 - Success rate was not measured here (the scripted tasks are deterministic);
   that needs a live-model harness.
 
+## Workspace trust
+
+`rigel mcp` runs every collection **restricted** unless its root (or an
+ancestor) is passed with `--trust <dir>` (repeatable; `McpConfig::trusted_roots`
+for library users). The trust store used by `rigel trust` is not consulted, so
+an agent host decides explicitly. Restricted means: no pre-request, test or
+hook scripts run (`run_collection` reports `incomplete: true` and a
+`workspace not trusted` warning), request-level proxy, CA, client-certificate
+and `verify_tls = false` settings are ignored, and file body parts and binary
+bodies are refused in `run_request` and `run_collection`.
+
 ## Not done / limits
 
 - `run_request` does not execute pre-request or test scripts (it says so in a

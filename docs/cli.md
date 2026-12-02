@@ -58,6 +58,22 @@ line. The remaining subcommands (`codegen`, `grpc`, `kafka`, `mcp`, `clone`,
 error envelope with the exit codes above, but their successful output is still
 their own format.
 
+## Workspace trust
+
+A collection you did not create is untrusted until you say otherwise. `rigel run` on an
+untrusted directory runs **restricted**: no scripts (so no tests), request-level proxy/TLS
+overrides and `verify_tls = false` are ignored, and file body parts are refused. One notice
+line says so. With `--json`, the document has `"trust": "restricted"` and `"incomplete": true`
+when scripts were skipped; the exit code is unchanged.
+
+- `rigel trust <dir>`: trust a directory (and everything under it).
+- `rigel trust --list`: list trusted directories, with git remote and date.
+- `rigel trust --revoke <dir>`: stop trusting it.
+- `rigel run --trust` or `RIGEL_TRUST=1`: trust for this invocation only (CI).
+- `rigel new` trusts the collection it creates.
+
+The store is `trusted.toml` in the app config directory (override with `RIGEL_TRUST_FILE`).
+
 ## Reporters
 
 `rigel run -r html` writes a single self-contained HTML report (inline CSS, no

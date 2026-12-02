@@ -14,6 +14,7 @@ mod index;
 mod loader;
 mod response_cache;
 mod session;
+mod trust;
 mod util;
 mod walk;
 
@@ -27,3 +28,4 @@ pub use response_cache::{CachedResponse, ResponseCache, ResponseMeta, ResponseRe
 pub use session::{
     SessionState, SessionWriter, TabState, load_session, save_session, session_file,
 };
+pub use trust::{TrustEntry, TrustStore, default_trust_file};
