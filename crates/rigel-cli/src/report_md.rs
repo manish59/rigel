@@ -194,6 +194,7 @@ mod tests {
             console: vec![],
             error: error.map(str::to_owned),
             skipped: false,
+            visualizer: None,
         }
     }
 

@@ -336,6 +336,7 @@ mod tests {
                     token: "root".into(),
                 },
                 scripts: Scripts::default(),
+                git: Default::default(),
             },
         )
         .unwrap();

@@ -488,6 +488,7 @@ mod tests {
             console: vec![],
             error: None,
             skipped: false,
+            visualizer: None,
         }
     }
 
