@@ -1,6 +1,7 @@
 //! `rigel` — run API collections from the terminal and CI.
 
 mod report;
+mod vcs;
 
 use std::collections::HashSet;
 use std::io::IsTerminal;
@@ -51,6 +52,16 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Clone a git repo (URL or `owner/repo`) and list the collections in it.
+    Clone(vcs::CloneArgs),
+    /// Pull upstream changes and show which requests changed.
+    Pull(vcs::PullArgs),
+    /// Show local changes grouped by collection.
+    Status(vcs::StatusArgs),
+    /// Commit local changes and push (optionally on a new branch).
+    Push(vcs::PushArgs),
+    /// List your GitHub repositories.
+    Repos(vcs::ReposArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -443,6 +454,11 @@ async fn main() -> ExitCode {
         Command::Import { input, out, format } => {
             import(&input, &out, format.as_deref()).map(|()| true)
         }
+        Command::Clone(a) => vcs::clone(a).await.map(|()| true),
+        Command::Pull(a) => vcs::pull(a).await,
+        Command::Status(a) => vcs::status(a).await.map(|()| true),
+        Command::Push(a) => vcs::push(a).await.map(|()| true),
+        Command::Repos(a) => vcs::repos(a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

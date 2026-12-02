@@ -1530,6 +1530,7 @@ dependencies = [
  "rigel-import",
  "rigel-model",
  "rigel-script",
+ "rigel-vcs",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1592,6 +1593,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "rigel-vcs"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rigel-model",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

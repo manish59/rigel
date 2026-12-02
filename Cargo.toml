@@ -13,6 +13,7 @@ rigel-model = { path = "crates/rigel-model" }
 rigel-engine = { path = "crates/rigel-engine" }
 rigel-script = { path = "crates/rigel-script" }
 rigel-import = { path = "crates/rigel-import" }
+rigel-vcs = { path = "crates/rigel-vcs" }
 
 anyhow = "1"
 thiserror = "2"
