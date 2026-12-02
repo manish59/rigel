@@ -31,6 +31,8 @@ use form::{FieldKind, FieldSpec, KINDS, Kind};
 const LABEL_W: f32 = 150.0;
 /// Maximum width of a field in the auth form.
 const FIELD_MAX_W: f32 = 460.0;
+/// Width of the scheme select and its menu.
+const PICKER_W: f32 = 260.0;
 // `chain_for` is for whoever knows the request path (wired by the lead).
 pub use inherit::{Ancestor, chain_for, resolve};
 
@@ -109,7 +111,8 @@ impl AuthPanel {
             chain: Vec::new(),
             token: TokenState::Idle,
             token_revealed: false,
-            picker_open: false,
+            // Screenshot runs open the scheme menu.
+            picker_open: std::env::var_os("RIGEL_DEMO_AUTH_MENU").is_some(),
             advanced_open: false,
             _sub: sub,
         };
@@ -399,14 +402,7 @@ impl Render for AuthPanel {
         let p = pal(cx);
         let auth = self.auth(cx);
 
-        let kinds = KINDS.iter().enumerate().map(|(i, k)| {
-            let k = *k;
-            chip(("auth-kind", i), k.label(), k == self.kind, p)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_kind(k, window, cx)))
-        });
-        let kinds: Vec<_> = kinds.collect();
-
-        let mut body = div().flex().flex_col().gap(s(10.));
+        let mut body = div().w_full().flex().flex_col().flex_none().gap(s(10.));
         match self.kind {
             Kind::Inherit => {
                 let r = resolve(&self.chain);
@@ -484,52 +480,14 @@ impl Render for AuthPanel {
             }
         }
 
-        // Below ~1000 px the 13-chip row is replaced by a dropdown.
-        // A dropdown keeps the panel calm; the chip row of 13 schemes was noisy.
-        let narrow = true;
-        let picker = if narrow {
-            let cur = self.kind.label();
-            let open = self.picker_open;
-            let list = open.then(|| {
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(s(6.))
-                    .p(s(6.))
-                    .rounded(s(radius::M))
-                    .bg(p.c(p.raised))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .children(kinds)
-            });
-            div()
-                .flex()
-                .flex_col()
-                .gap(s(6.))
-                .child(
-                    chip("auth-kind-menu", &format!("{cur}  ▾"), true, p).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.picker_open = !this.picker_open;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .children(list)
-                .into_any_element()
-        } else {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(s(6.))
-                .children(kinds)
-                .into_any_element()
-        };
+        let picker = self.render_picker(p, cx);
         crate::ui::vscroll(
             "auth-scroll",
             window,
             cx,
             div()
                 .id("auth-panel")
+                .w_full()
                 .flex()
                 .flex_col()
                 .p(s(14.))
@@ -538,26 +496,95 @@ impl Render for AuthPanel {
                 .child(
                     div()
                         .flex()
-                        .items_start()
+                        .flex_none()
+                        .items_center()
                         .gap(s(16.))
                         .child(
                             div()
                                 .w(s(LABEL_W))
                                 .flex_none()
-                                .pt(s(5.))
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.muted))
                                 .child("Auth type"),
                         )
                         .child(div().flex_1().min_w_0().child(picker)),
                 )
-                .child(div().h(s(1.)).bg(p.c(p.border)))
+                .child(div().flex_none().h(s(1.)).bg(p.c(p.border)))
                 .child(body),
         )
     }
 }
 
 impl AuthPanel {
+    /// The scheme select: a fixed-width trigger and a floating menu over the page.
+    fn render_picker(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let open = self.picker_open;
+        let cur = self.kind;
+        let trigger = div()
+            .id("auth-kind-menu")
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .w(s(PICKER_W))
+            .h(s(32.))
+            .px(s(10.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(if open { p.c(p.accent) } else { p.c(p.border) })
+            .bg(p.c(p.panel))
+            .cursor_pointer()
+            .hover(move |h| h.border_color(p.c(p.accent)))
+            .text_size(s(font::M))
+            .text_color(p.c(p.text))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.picker_open = !this.picker_open;
+                cx.notify();
+            }))
+            .child(crate::ui::icon("shield-check", 15.0, p.c(p.muted)))
+            .child(div().flex_1().truncate().child(cur.label()))
+            .child(crate::ui::icon("chevrons-up-down", 14.0, p.c(p.muted)));
+        let menu = open.then(|| {
+            let mut list = div()
+                .absolute()
+                .top(s(36.))
+                .left(gpui::px(0.))
+                .w(s(PICKER_W))
+                .p(s(4.))
+                .rounded(s(radius::L))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.picker_open = false;
+                    cx.notify();
+                }));
+            for (i, k) in KINDS.iter().copied().enumerate() {
+                // Inherit and None are about where auth comes from; the rest are schemes.
+                if i == 2 {
+                    list = list.child(crate::ui::menu_sep(p));
+                }
+                let check = (k == cur).then_some("check");
+                list = list.child(
+                    crate::ui::menu_item(("auth-kind", i), check, k.label(), None, false, p)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.picker_open = false;
+                            this.set_kind(k, window, cx);
+                        })),
+                );
+            }
+            gpui::deferred(list).with_priority(10)
+        });
+        div()
+            .relative()
+            .flex_none()
+            .w(s(PICKER_W))
+            .child(trigger)
+            .children(menu)
+            .into_any_element()
+    }
+
     /// One form row: label column on the left, a width-capped control on the right.
     fn render_field(
         &self,
@@ -571,6 +598,8 @@ impl AuthPanel {
         let is_bool = spec.kind == FieldKind::Bool;
         div()
             .flex()
+            .flex_none()
+            .w_full()
             .items_start()
             .gap(s(16.))
             .child(
@@ -584,9 +613,9 @@ impl AuthPanel {
             )
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .max_w(s(FIELD_MAX_W))
+                    .w(s(FIELD_MAX_W))
+                    .flex_shrink()
+                    .min_w(s(220.))
                     .when(is_bool, |d| d.pt(s(6.)))
                     .child(self.render_control(i, f, auth, p, cx)),
             )
