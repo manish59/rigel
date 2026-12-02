@@ -182,7 +182,11 @@ impl Form {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect(),
-            namespace: if ns.is_empty() { "/".into() } else { ns.to_owned() },
+            namespace: if ns.is_empty() {
+                "/".into()
+            } else {
+                ns.to_owned()
+            },
             init_payload,
         })
     }
@@ -631,9 +635,20 @@ mod tests {
         assert!(build_cmd(Kind::SocketIo, MessageFormat::Json, "[1]", " ").is_err());
         assert!(build_cmd(Kind::SocketIo, MessageFormat::Json, "[1", "e").is_err());
 
-        let c = build_cmd(Kind::GraphQl, MessageFormat::Text, "subscription{a}", "{\"x\":1}")
-            .unwrap();
-        assert!(matches!(c, Cmd::Subscribe { variables: Some(_), .. }));
+        let c = build_cmd(
+            Kind::GraphQl,
+            MessageFormat::Text,
+            "subscription{a}",
+            "{\"x\":1}",
+        )
+        .unwrap();
+        assert!(matches!(
+            c,
+            Cmd::Subscribe {
+                variables: Some(_),
+                ..
+            }
+        ));
         assert!(build_cmd(Kind::GraphQl, MessageFormat::Text, "q", "{bad").is_err());
     }
 
@@ -663,7 +678,10 @@ mod tests {
         assert!(!e.tick(999));
         assert!(e.tick(1_000));
         assert!(matches!(e.status, ExpectStatus::Failed(_)));
-        assert!(!e.feed("{\"ok\":1}", 1_100), "a failed expectation stays failed");
+        assert!(
+            !e.feed("{\"ok\":1}", 1_100),
+            "a failed expectation stays failed"
+        );
 
         assert!(Expect::start("", "", 1.0, 0).is_err());
         assert!(Expect::start("$.a", "", 0.0, 0).is_err());

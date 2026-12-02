@@ -149,7 +149,9 @@ async fn run_ws(
     for e in log.since(next) {
         emit(&ev, line_from_entry(&e));
     }
-    let why = info.map(|i| format!("{} {}", i.code, i.reason)).unwrap_or_default();
+    let why = info
+        .map(|i| format!("{} {}", i.code, i.reason))
+        .unwrap_or_default();
     state(&ev, ConnState::Closed(why.trim().to_owned()));
 }
 

@@ -9,6 +9,7 @@
 pub mod demo;
 pub mod form;
 pub mod grpc;
+pub mod kafka;
 pub mod logpane;
 pub mod messaging;
 pub mod model;
@@ -19,10 +20,13 @@ pub mod realtime;
 mod tests;
 #[cfg(test)]
 mod tests_grpc;
+#[cfg(test)]
+mod tests_kafka;
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement, Window};
 
 use self::grpc::GrpcView;
+use self::kafka::KafkaView;
 use self::realtime::RealtimeView;
 use crate::app::AppView;
 use crate::panels::host::{Tool, tz_offset_min};
@@ -36,12 +40,18 @@ pub struct Protocols {
     pub picker: Option<String>,
     realtime: Option<Entity<RealtimeView>>,
     grpc: Option<Entity<GrpcView>>,
+    kafka: Option<Entity<KafkaView>>,
 }
 
 impl AppView {
     /// Open (creating on first use) the protocol screen for `tool`, handing it
     /// the active environment and collection root.
-    pub(crate) fn open_protocol(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_protocol(
+        &mut self,
+        tool: Tool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scopes = self.scopes();
         let root = self.ws.as_ref().map(|w| w.root.clone());
         match tool {
@@ -50,10 +60,13 @@ impl AppView {
                     .tools
                     .protocols
                     .realtime
-                    .get_or_insert_with(|| cx.new(|cx| RealtimeView::new(tz_offset_min(), window, cx)))
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| RealtimeView::new(tz_offset_min(), window, cx))
+                    })
                     .clone();
                 view.update(cx, |v, cx| v.set_context(scopes, root, cx));
-                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed {
+                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
                 }
@@ -66,7 +79,26 @@ impl AppView {
                     .get_or_insert_with(|| cx.new(|cx| GrpcView::new(tz_offset_min(), window, cx)))
                     .clone();
                 view.update(cx, |v, _| v.set_context(scopes, root));
-                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed {
+                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                {
+                    self.tools.protocols.demoed = true;
+                    view.update(cx, |v, cx| v.demo(window, cx));
+                }
+            }
+            Tool::Kafka => {
+                let trusted = self
+                    .ws
+                    .as_ref()
+                    .is_none_or(|w| w.trust.level() == rigel_engine::Trust::Full);
+                let view = self
+                    .tools
+                    .protocols
+                    .kafka
+                    .get_or_insert_with(|| cx.new(|cx| KafkaView::new(tz_offset_min(), window, cx)))
+                    .clone();
+                view.update(cx, |v, _| v.set_context(root, trusted));
+                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
                 }
@@ -117,6 +149,12 @@ impl AppView {
                 .tools
                 .protocols
                 .grpc
+                .clone()
+                .map(IntoElement::into_any_element),
+            Tool::Kafka => self
+                .tools
+                .protocols
+                .kafka
                 .clone()
                 .map(IntoElement::into_any_element),
             _ => None,

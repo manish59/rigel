@@ -46,7 +46,11 @@ pub fn open_view<V: gpui::Render + 'static>(
 }
 
 /// Poll (with real sleeps: the engines run on the tokio runtime) until `f` holds.
-pub fn wait_for(cx: &mut VisualTestContext, what: &str, mut f: impl FnMut(&mut VisualTestContext) -> bool) {
+pub fn wait_for(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut f: impl FnMut(&mut VisualTestContext) -> bool,
+) {
     for _ in 0..300 {
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
@@ -67,7 +71,9 @@ async fn realtime_tab_talks_to_a_websocket_echo(cx: &mut TestAppContext) {
         v.connect(cx);
     });
     wait_for(vcx, "connect", |c| {
-        view.read_with(c, |v, _| *v.state() == crate::panels::protocols::model::ConnState::Connected)
+        view.read_with(c, |v, _| {
+            *v.state() == crate::panels::protocols::model::ConnState::Connected
+        })
     });
     view.update(vcx, |v, cx| {
         v.set_body("hello rigel", cx);
@@ -82,12 +88,19 @@ async fn realtime_tab_talks_to_a_websocket_echo(cx: &mut TestAppContext) {
         })
     });
     pane.read_with(vcx, |p, _| {
-        assert!(p.log().iter().any(|l| l.dir == Dir::Sent && &*l.body == "hello rigel"));
+        assert!(
+            p.log()
+                .iter()
+                .any(|l| l.dir == Dir::Sent && &*l.body == "hello rigel")
+        );
     });
     view.update(vcx, |v, cx| v.disconnect(cx));
     wait_for(vcx, "close", |c| {
         view.read_with(c, |v, _| {
-            matches!(v.state(), crate::panels::protocols::model::ConnState::Closed(_))
+            matches!(
+                v.state(),
+                crate::panels::protocols::model::ConnState::Closed(_)
+            )
         })
     });
 }
@@ -104,7 +117,11 @@ async fn realtime_tab_streams_sse(cx: &mut TestAppContext) {
     let pane = view.read_with(vcx, |v, _| v.log_pane().clone());
     wait_for(vcx, "three events", |c| {
         pane.read_with(c, |p, _| {
-            p.log().iter().filter(|l| l.dir == Dir::Received && l.label.starts_with("update")).count() >= 3
+            p.log()
+                .iter()
+                .filter(|l| l.dir == Dir::Received && l.label.starts_with("update"))
+                .count()
+                >= 3
         })
     });
 }
@@ -118,12 +135,17 @@ async fn realtime_connect_failure_is_reported(cx: &mut TestAppContext) {
     });
     wait_for(vcx, "failure", |c| {
         view.read_with(c, |v, _| {
-            matches!(v.state(), crate::panels::protocols::model::ConnState::Failed(_))
+            matches!(
+                v.state(),
+                crate::panels::protocols::model::ConnState::Failed(_)
+            )
         })
     });
 }
 
-fn open_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext, std::path::PathBuf) {
+fn open_app(
+    cx: &mut TestAppContext,
+) -> (Entity<AppView>, &mut VisualTestContext, std::path::PathBuf) {
     init(cx);
     let dir = tempfile::tempdir().unwrap().keep();
     rigel_model::fs::save_collection(&dir, &crate::demo::collection(1)).unwrap();
@@ -138,7 +160,9 @@ fn open_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext
     let view = slot.borrow().clone().unwrap();
     let vcx = VisualTestContext::from_window(window.into(), cx).into_mut();
     vcx.executor().allow_parking();
-    wait_for(vcx, "collection", |c| view.read_with(c, |v, _| v.ws.is_some()));
+    wait_for(vcx, "collection", |c| {
+        view.read_with(c, |v, _| v.ws.is_some())
+    });
     (view, vcx, dir)
 }
 

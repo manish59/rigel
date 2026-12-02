@@ -10,7 +10,7 @@ use gpui::{
 use gpui_component::input::{Input, InputEvent, InputState};
 
 use super::model::{
-    Dir, Line, LineFilter, LineLog, LOG_CAP, clip, clock_ms, pretty, preview, size_label,
+    Dir, LOG_CAP, Line, LineFilter, LineLog, clip, clock_ms, pretty, preview, size_label,
 };
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{empty_state, icon_btn};
@@ -232,7 +232,11 @@ impl LogPane {
             .child(
                 icon_btn(
                     SharedString::from(format!("{id}-follow")),
-                    if self.follow { "Follow: on" } else { "Follow: off" },
+                    if self.follow {
+                        "Follow: on"
+                    } else {
+                        "Follow: off"
+                    },
                     "Keep the newest message in view",
                     p,
                 )
@@ -296,18 +300,13 @@ impl LogPane {
                             .text_color(Self::dir_color(p, line.dir))
                             .child(format!("{} {}", line.dir.glyph(), line.label)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(p.c(p.faint))
-                            .child(format!(
-                                "{}  {}{}{}",
-                                clock_ms(line.ts_ms, self.tz),
-                                size_label(line.size),
-                                if line.binary { "  binary" } else { "" },
-                                if line.cut { "  cut at 16 MB" } else { "" },
-                            )),
-                    )
+                    .child(div().flex_1().text_color(p.c(p.faint)).child(format!(
+                        "{}  {}{}{}",
+                        clock_ms(line.ts_ms, self.tz),
+                        size_label(line.size),
+                        if line.binary { "  binary" } else { "" },
+                        if line.cut { "  cut at 16 MB" } else { "" },
+                    )))
                     .when(clipped, |d| {
                         d.child(
                             icon_btn(

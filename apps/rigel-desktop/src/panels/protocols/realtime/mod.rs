@@ -170,9 +170,12 @@ impl RealtimeView {
         self.set_url(&format!("ws://{addr}/stream"), window, cx);
         self.connect(cx);
         cx.spawn(async move |this, cx| {
-            for (i, msg) in [r#"{"op":"subscribe","channel":"prices"}"#, "ping from rigel"]
-                .into_iter()
-                .enumerate()
+            for (i, msg) in [
+                r#"{"op":"subscribe","channel":"prices"}"#,
+                "ping from rigel",
+            ]
+            .into_iter()
+            .enumerate()
             {
                 cx.background_executor()
                     .timer(Duration::from_millis(900 + 300 * i as u64))
@@ -243,9 +246,7 @@ impl RealtimeView {
         for ev in evs {
             match ev {
                 Ev::Line(l) => {
-                    if l.dir == Dir::Received
-                        && self.expect.feed(&l.body, now_ms())
-                    {
+                    if l.dir == Dir::Received && self.expect.feed(&l.body, now_ms()) {
                         lines.push(Line::info(self.expect.describe()));
                     }
                     lines.push(l);
@@ -513,7 +514,11 @@ impl RealtimeView {
     fn compose_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let kind = self.kind;
-        let mut col = div().flex().flex_col().gap(s(6.)).child(heading("Message", p));
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(s(6.))
+            .child(heading("Message", p));
         if !kind.can_send() {
             return col.child(
                 div()
@@ -532,7 +537,11 @@ impl RealtimeView {
                     cx,
                     |this: &mut Self, ix, cx| {
                         this.fmt = ix;
-                        let lang = if ix == 1 { Language::Json } else { Language::Text };
+                        let lang = if ix == 1 {
+                            Language::Json
+                        } else {
+                            Language::Text
+                        };
                         this.body.update(cx, |e, cx| e.set_language(lang, cx));
                         cx.notify();
                     },
@@ -569,7 +578,11 @@ impl RealtimeView {
                     .child(
                         button(
                             "rt-send",
-                            if kind == Kind::GraphQl { "Subscribe" } else { "Send" },
+                            if kind == Kind::GraphQl {
+                                "Subscribe"
+                            } else {
+                                "Send"
+                            },
                             true,
                             p,
                         )
@@ -613,7 +626,9 @@ impl RealtimeView {
                             .text_size(s(font::S))
                             .text_color(p.c(p.text))
                             .hover(move |st| st.text_color(p.c(p.accent)))
-                            .on_click(cx.listener(move |this, _, w, cx| this.load_message(ix, w, cx)))
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.load_message(ix, w, cx)),
+                            )
                             .child(format!("{}  ", m.name))
                             .child(
                                 div()
@@ -699,9 +714,21 @@ impl RealtimeView {
                     .flex()
                     .items_end()
                     .gap(s(6.))
-                    .child(div().flex_1().child(field("JSONPath", boxed(&self.ex_path, p), p)))
-                    .child(div().flex_1().child(field("Equals", boxed(&self.ex_equals, p), p)))
-                    .child(div().w(s(46.)).child(field("Secs", boxed(&self.ex_secs, p), p))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(field("JSONPath", boxed(&self.ex_path, p), p)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(field("Equals", boxed(&self.ex_equals, p), p)),
+                    )
+                    .child(
+                        div()
+                            .w(s(46.))
+                            .child(field("Secs", boxed(&self.ex_secs, p), p)),
+                    ),
             )
             .child(
                 div()
@@ -757,12 +784,10 @@ impl Render for RealtimeView {
             })
             .child(state_pill(&self.state, p));
 
-        let status = self.status.clone().map(|t| {
-            div()
-                .text_size(s(font::S))
-                .text_color(p.c(p.err))
-                .child(t)
-        });
+        let status = self
+            .status
+            .clone()
+            .map(|t| div().text_size(s(font::S)).text_color(p.c(p.err)).child(t));
         let left = div()
             .id("rt-left")
             .flex()

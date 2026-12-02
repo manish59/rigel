@@ -280,16 +280,18 @@ impl GrpcView {
     /// Screenshot demo (`RIGEL_PROTOCOL_DEMO=1`): start a local server, load its
     /// schema and stream a call.
     pub fn demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(Ok((addr, proto))) = std::panic::catch_unwind(|| {
-            crate::exec::runtime().block_on(demo::start())
-        }) else {
+        let Ok(Ok((addr, proto))) =
+            std::panic::catch_unwind(|| crate::exec::runtime().block_on(demo::start()))
+        else {
             return;
         };
         self.set_addr(&addr.to_string(), window, cx);
         self.use_protos(&proto.display().to_string(), window, cx);
         self.load_schema(cx);
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(1200))
+                .await;
             this.update(cx, |t, cx| {
                 if let Some(ix) = t.items.iter().position(|i| i.name == "ServerStream") {
                     t.select(ix, cx);
@@ -341,24 +343,29 @@ impl GrpcView {
                     .child("Certificate verification is off: the connection can be intercepted."),
             );
         }
-        col = col
-            .child(field(
-                "Schema",
-                seg(
-                    "grpc-src",
-                    &["Reflection", ".proto files"],
-                    src_ix,
-                    p,
-                    cx,
-                    |this: &mut Self, ix, cx| {
-                        this.source = if ix == 1 { SchemaSource::Proto } else { SchemaSource::Reflection };
-                        cx.notify();
-                    },
-                ),
+        col = col.child(field(
+            "Schema",
+            seg(
+                "grpc-src",
+                &["Reflection", ".proto files"],
+                src_ix,
                 p,
-            ));
+                cx,
+                |this: &mut Self, ix, cx| {
+                    this.source = if ix == 1 {
+                        SchemaSource::Proto
+                    } else {
+                        SchemaSource::Reflection
+                    };
+                    cx.notify();
+                },
+            ),
+            p,
+        ));
         if self.source == SchemaSource::Proto {
-            col = col.child(boxed(&self.protos, p)).child(boxed(&self.includes, p));
+            col = col
+                .child(boxed(&self.protos, p))
+                .child(boxed(&self.includes, p));
         }
         col.child(
             div()
@@ -368,7 +375,11 @@ impl GrpcView {
                 .child(
                     button(
                         "grpc-load",
-                        if self.loading { "Loading…" } else { "Load schema" },
+                        if self.loading {
+                            "Loading…"
+                        } else {
+                            "Load schema"
+                        },
                         self.loaded.is_none(),
                         p,
                     )
@@ -487,7 +498,11 @@ impl GrpcView {
                     .flex()
                     .items_end()
                     .gap(s(8.))
-                    .child(div().w(s(80.)).child(field("Timeout s", boxed(&self.timeout, p), p)))
+                    .child(
+                        div()
+                            .w(s(80.))
+                            .child(field("Timeout s", boxed(&self.timeout, p), p)),
+                    )
                     .child(if self.calling {
                         button("grpc-cancel", "Cancel", false, p)
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))

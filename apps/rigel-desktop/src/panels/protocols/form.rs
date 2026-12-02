@@ -17,11 +17,7 @@ pub fn input(
     value: &str,
 ) -> Entity<InputState> {
     let (ph, v) = (placeholder.to_owned(), value.to_owned());
-    cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder(ph)
-            .default_value(v)
-    })
+    cx.new(|cx| InputState::new(window, cx).placeholder(ph).default_value(v))
 }
 
 /// A single-line text box whose text is hidden.
@@ -148,13 +144,7 @@ pub fn seg<V: 'static>(
                 .text_size(s(font::S))
                 .text_color(if sel { p.c(p.on_accent) } else { p.c(p.muted) })
                 .when(sel, |d| d.bg(p.c(p.accent)))
-                .hover(move |st| {
-                    if sel {
-                        st
-                    } else {
-                        st.bg(p.c(p.raised))
-                    }
-                })
+                .hover(move |st| if sel { st } else { st.bg(p.c(p.raised)) })
                 .on_click(cx.listener(move |this, _, _, cx| on(this, ix, cx)))
                 .child((*name).to_owned()),
         );

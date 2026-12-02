@@ -128,7 +128,11 @@ pub fn start_call(
                             pairs_text(&out.trailers),
                         )));
                     }
-                    let dir = if out.status.is_ok() { Dir::Info } else { Dir::Error };
+                    let dir = if out.status.is_ok() {
+                        Dir::Info
+                    } else {
+                        Dir::Error
+                    };
                     let _ = ev.send(Ev::Line(Line::new(dir, "status", status_text(&out.status))));
                     let _ = ev.send(Ev::State(ConnState::Closed(out.status.code_name.clone())));
                 }

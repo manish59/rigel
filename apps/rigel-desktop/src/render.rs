@@ -287,7 +287,7 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_quit(cx)))
             .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
-            .on_action(cx.listener(|this, _: &NewRequest, w, cx| {
+            .on_action(cx.listener(|this, _: &NewRequest, _w, cx| {
                 let f = this.default_folder();
                 this.show_type_picker(f, cx)
             }))

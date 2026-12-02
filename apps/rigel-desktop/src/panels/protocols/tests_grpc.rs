@@ -26,7 +26,9 @@ async fn grpc_tab_loads_a_proto_and_streams(cx: &mut TestAppContext) {
         v.use_protos(&proto.display().to_string(), w, cx);
         v.load_schema(cx);
     });
-    wait_for(vcx, "schema", |c| view.read_with(c, |v, _| v.items().len() == 5));
+    wait_for(vcx, "schema", |c| {
+        view.read_with(c, |v, _| v.items().len() == 5)
+    });
     let pane = view.read_with(vcx, |v, _| v.log_pane().clone());
     let ix = |v: &GrpcView, n: &str| v.items().iter().position(|i| i.name == n).unwrap();
 
@@ -49,7 +51,9 @@ async fn grpc_tab_loads_a_proto_and_streams(cx: &mut TestAppContext) {
         v.set_request("[{\"n\":1},{\"n\":4}]", cx);
         v.call(cx);
     });
-    wait_for(vcx, "client stream", |c| count(c, &pane, Dir::Received, "message") == 4);
+    wait_for(vcx, "client stream", |c| {
+        count(c, &pane, Dir::Received, "message") == 4
+    });
     assert!(pane.read_with(vcx, |p, _| p.log().iter().any(|l| l.body.contains("got 2"))));
 
     // A failing call shows the status as an error.
@@ -59,8 +63,12 @@ async fn grpc_tab_loads_a_proto_and_streams(cx: &mut TestAppContext) {
         v.select(i, cx);
         v.call(cx);
     });
-    wait_for(vcx, "error status", |c| count(c, &pane, Dir::Error, "status") == 1);
-    assert!(pane.read_with(vcx, |p, _| p.log().iter().any(|l| l.body.contains("NOT_FOUND"))));
+    wait_for(vcx, "error status", |c| {
+        count(c, &pane, Dir::Error, "status") == 1
+    });
+    assert!(pane.read_with(vcx, |p, _| {
+        p.log().iter().any(|l| l.body.contains("NOT_FOUND"))
+    }));
 }
 
 #[gpui::test]
@@ -71,5 +79,7 @@ async fn grpc_connect_error_is_logged(cx: &mut TestAppContext) {
         v.load_schema(cx);
     });
     let pane = view.read_with(vcx, |v, _| v.log_pane().clone());
-    wait_for(vcx, "error line", |c| count(c, &pane, Dir::Error, "error") == 1);
+    wait_for(vcx, "error line", |c| {
+        count(c, &pane, Dir::Error, "error") == 1
+    });
 }

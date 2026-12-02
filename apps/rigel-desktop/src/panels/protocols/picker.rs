@@ -211,7 +211,10 @@ impl AppView {
     pub fn render_type_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.tools.protocols.picker.as_ref()?;
         let p = pal(cx);
-        let mut cols = [div().flex().flex_col().gap(s(2.)), div().flex().flex_col().gap(s(2.))];
+        let mut cols = [
+            div().flex().flex_col().gap(s(2.)),
+            div().flex().flex_col().gap(s(2.)),
+        ];
         for (ix, c) in CHOICES.into_iter().enumerate() {
             let tint = c.tint(p);
             let row = div()
@@ -260,7 +263,11 @@ impl AppView {
                 );
             let col = if ix < 8 { 0 } else { 1 };
             let [a, b] = std::mem::replace(&mut cols, [div(), div()]);
-            cols = if col == 0 { [a.child(row), b] } else { [a, b.child(row)] };
+            cols = if col == 0 {
+                [a.child(row), b]
+            } else {
+                [a, b.child(row)]
+            };
         }
         let [a, b] = cols;
         let card = div()
@@ -313,7 +320,11 @@ mod tests {
         assert_eq!(CHOICES.len(), 15);
         let titles: std::collections::HashSet<_> = CHOICES.iter().map(|c| c.title()).collect();
         assert_eq!(titles.len(), 15);
-        assert!(CHOICES.iter().all(|c| !c.blurb().is_empty() && !c.glyph().is_empty()));
+        assert!(
+            CHOICES
+                .iter()
+                .all(|c| !c.blurb().is_empty() && !c.glyph().is_empty())
+        );
     }
 
     #[test]

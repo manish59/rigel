@@ -146,9 +146,8 @@ impl Form {
 
     /// Secret values (metadata such as tokens) to mask in the log.
     pub fn secrets(&self) -> Vec<String> {
-        let mut out = crate::panels::protocols::model::header_secrets(
-            &self.metadata().unwrap_or_default(),
-        );
+        let mut out =
+            crate::panels::protocols::model::header_secrets(&self.metadata().unwrap_or_default());
         out.retain(|s| s.len() >= 4);
         out
     }
@@ -351,8 +350,18 @@ mod tests {
         assert!(parse_requests(&it[0], "").is_err());
         assert!(parse_requests(&it[0], "{} {}").is_err());
         assert!(parse_requests(&it[0], "{bad").is_err());
-        assert_eq!(parse_requests(&it[1], "[{\"n\":1},{\"n\":2}]").unwrap().len(), 2);
-        assert_eq!(parse_requests(&it[2], "{\"n\":1}\n{\"n\":2}").unwrap().len(), 2);
+        assert_eq!(
+            parse_requests(&it[1], "[{\"n\":1},{\"n\":2}]")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            parse_requests(&it[2], "{\"n\":1}\n{\"n\":2}")
+                .unwrap()
+                .len(),
+            2
+        );
         assert!(parse_requests(&it[1], "[]").is_err());
     }
 

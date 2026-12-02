@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{Stream, StreamExt};
-use rigel_grpc::prost_reflect::{DescriptorPool, DynamicMessage, ReflectMessage, Value as PV};
+use rigel_grpc::prost_reflect::{DescriptorPool, DynamicMessage, Value as PV};
 use rigel_grpc::tonic::codegen::{Service, http};
 use rigel_grpc::tonic::server::{
     ClientStreamingService, Grpc, NamedService, ServerStreamingService, StreamingService,
@@ -195,8 +195,8 @@ pub async fn start() -> Result<(SocketAddr, PathBuf), String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let proto = dir.join("echo.proto");
     std::fs::write(&proto, PROTO).map_err(|e| e.to_string())?;
-    let schema = Schema::from_proto_files(std::slice::from_ref(&proto), &[])
-        .map_err(|e| e.to_string())?;
+    let schema =
+        Schema::from_proto_files(std::slice::from_ref(&proto), &[]).map_err(|e| e.to_string())?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| e.to_string())?;
