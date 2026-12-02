@@ -13,8 +13,8 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
 use tokio_tungstenite::tungstenite::{Message, handshake::client::Response};
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
@@ -22,6 +22,25 @@ use tokio_tungstenite::{
 
 use crate::log::{Direction, EntryKind, LogEntry, MessageLog, Payload};
 use crate::{RealtimeError, Result, tls};
+
+/// Largest WebSocket message or frame accepted from a peer.
+pub const MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// How long a single outgoing frame may take to be written before the
+/// connection is considered stalled.
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Write one message, failing if the peer stops reading for too long.
+pub(crate) async fn send_bounded<S>(sink: &mut S, m: Message) -> std::result::Result<(), String>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    match timeout(SEND_TIMEOUT, sink.send(m)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("send timed out (peer stopped reading)".to_owned()),
+    }
+}
 
 /// A connected WebSocket stream.
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -45,7 +64,7 @@ impl Default for Reconnect {
 }
 
 /// Connection options.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WsOptions {
     /// Extra handshake headers.
     pub headers: Vec<(String, String)>,
@@ -59,6 +78,19 @@ pub struct WsOptions {
     pub log_capacity: usize,
     /// Handshake deadline.
     pub connect_timeout: Duration,
+}
+
+impl std::fmt::Debug for WsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WsOptions")
+            .field("headers", &crate::redact::header_names(&self.headers))
+            .field("subprotocols", &self.subprotocols)
+            .field("insecure", &self.insecure)
+            .field("reconnect", &self.reconnect)
+            .field("log_capacity", &self.log_capacity)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 impl Default for WsOptions {
@@ -147,6 +179,9 @@ pub async fn open(
             .map_err(|e| RealtimeError::Invalid(format!("bad subprotocol: {e}")))?;
         h.insert("sec-websocket-protocol", v);
     }
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_MESSAGE_BYTES));
     let connector = if url.starts_with("wss:") {
         Some(Connector::Rustls(tls::client_config(insecure)?))
     } else {
@@ -154,7 +189,7 @@ pub async fn open(
     };
     let (stream, resp): (WsStream, Response) = timeout(
         connect_timeout,
-        connect_async_tls_with_config(req, None, false, connector),
+        connect_async_tls_with_config(req, Some(config), false, connector),
     )
     .await
     .map_err(|_| RealtimeError::Timeout(format!("connecting to {url}")))?
@@ -190,7 +225,7 @@ impl Shared {
             Message::Text(t) => self.rec(
                 Direction::Sent,
                 EntryKind::Text,
-                Payload::Text(t.to_string()),
+                Payload::text_clipped(t.as_str()),
             ),
             Message::Binary(b) => self.rec(
                 Direction::Sent,
@@ -241,7 +276,7 @@ impl WsClient {
             opts.connect_timeout,
         )
         .await?;
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(128);
         let shared = Arc::new(Shared {
             log: Arc::new(MessageLog::new(opts.log_capacity)),
             events,
@@ -422,14 +457,14 @@ async fn drive(stream: WsStream, rx: &mut mpsc::Receiver<Cmd>, sh: &Shared) -> O
         tokio::select! {
             cmd = rx.recv(), if close_deadline.is_none() => match cmd {
                 None => {
-                    let _ = sink.send(Message::Close(None)).await;
+                    let _ = send_bounded(&mut sink, Message::Close(None)).await;
                     return Outcome::Gone;
                 }
                 Some(Cmd::Send(m)) => {
                     sh.sent(&m);
-                    if let Err(e) = sink.send(m).await {
+                    if let Err(e) = send_bounded(&mut sink, m).await {
                         sh.info(format!("send failed: {e}"));
-                        return Outcome::Retry(CloseInfo { code: 1006, reason: e.to_string() });
+                        return Outcome::Retry(CloseInfo { code: 1006, reason: e });
                     }
                 }
                 Some(Cmd::Close(code, reason)) => {
@@ -438,7 +473,7 @@ async fn drive(stream: WsStream, rx: &mut mpsc::Receiver<Cmd>, sh: &Shared) -> O
                         reason: reason.clone().into(),
                     }));
                     sh.sent(&m);
-                    let _ = sink.send(m).await;
+                    let _ = send_bounded(&mut sink, m).await;
                     user_closed = Some(CloseInfo { code, reason });
                     close_deadline = Some(Instant::now() + Duration::from_secs(2));
                 }
@@ -447,7 +482,7 @@ async fn drive(stream: WsStream, rx: &mut mpsc::Receiver<Cmd>, sh: &Shared) -> O
                 return Outcome::Done(user_closed.unwrap_or(CloseInfo { code: 1006, reason: "close timeout".into() }));
             }
             frame = rd.next() => match frame {
-                Some(Ok(Message::Text(t))) => sh.rec(Direction::Received, EntryKind::Text, Payload::Text(t.to_string())),
+                Some(Ok(Message::Text(t))) => sh.rec(Direction::Received, EntryKind::Text, Payload::text_clipped(t.as_str())),
                 Some(Ok(Message::Binary(b))) => sh.rec(Direction::Received, EntryKind::Binary, Payload::Binary(b)),
                 Some(Ok(Message::Ping(b))) => sh.rec(Direction::Received, EntryKind::Ping, Payload::Binary(b)),
                 Some(Ok(Message::Pong(b))) => sh.rec(Direction::Received, EntryKind::Pong, Payload::Binary(b)),

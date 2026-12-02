@@ -6,6 +6,23 @@ use std::time::Duration;
 
 use crate::{RealtimeError, Result};
 
+/// Longest single line the parser keeps; longer lines are discarded.
+const MAX_LINE: usize = 1024 * 1024;
+
+/// Most `data:` bytes kept for one event; larger events are discarded.
+const MAX_EVENT: usize = 4 * 1024 * 1024;
+
+/// Bounds applied to a server-supplied `retry:` value.
+const MIN_RETRY: Duration = Duration::from_millis(100);
+const MAX_RETRY: Duration = Duration::from_secs(60);
+
+/// Reconnect delay: the server's `retry:` clamped to a sane range, else `default`.
+fn retry_delay(server_ms: Option<u64>, default: Duration) -> Duration {
+    server_ms.map_or(default, |ms| {
+        Duration::from_millis(ms).clamp(MIN_RETRY, MAX_RETRY)
+    })
+}
+
 /// A dispatched SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -32,6 +49,8 @@ pub enum SseItem {
 #[derive(Debug, Default)]
 pub struct SseParser {
     line: Vec<u8>,
+    skip_line: bool,
+    oversized: bool,
     last_cr: bool,
     started: bool,
     data: String,
@@ -58,6 +77,20 @@ impl SseParser {
         self.retry_ms
     }
 
+    /// Forget any partially received line or event (keeps the last event ID
+    /// and `retry:`); call when a new connection starts.
+    pub fn reset_stream(&mut self) {
+        self.line.clear();
+        self.skip_line = false;
+        self.oversized = false;
+        self.last_cr = false;
+        self.started = false;
+        self.data.clear();
+        self.has_data = false;
+        self.event.clear();
+        self.retry_in_block = None;
+    }
+
     /// Feed bytes, returning items completed by them.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<SseItem> {
         let mut out = Vec::new();
@@ -74,6 +107,11 @@ impl SseParser {
                     self.end_line(&mut out);
                 }
                 b'\n' => self.end_line(&mut out),
+                _ if self.skip_line => {}
+                _ if self.line.len() >= MAX_LINE => {
+                    self.line.clear();
+                    self.skip_line = true;
+                }
                 _ => self.line.push(b),
             }
         }
@@ -82,6 +120,9 @@ impl SseParser {
 
     fn end_line(&mut self, out: &mut Vec<SseItem>) {
         let raw = std::mem::take(&mut self.line);
+        if std::mem::take(&mut self.skip_line) {
+            return;
+        }
         let mut bytes = raw.as_slice();
         if !self.started {
             self.started = true;
@@ -107,13 +148,20 @@ impl SseParser {
         match field {
             "event" => self.event = value.to_owned(),
             "data" => {
-                if self.has_data {
-                    self.data.push('\n');
+                if self.data.len() + value.len() + 1 > MAX_EVENT {
+                    self.oversized = true;
+                    self.data = String::new();
+                } else if !self.oversized {
+                    if self.has_data {
+                        self.data.push('\n');
+                    }
+                    self.data.push_str(value);
                 }
-                self.data.push_str(value);
                 self.has_data = true;
             }
-            "id" if !value.contains('\0') => self.last_id = Some(value.to_owned()),
+            "id" if reqwest::header::HeaderValue::from_str(value).is_ok() => {
+                self.last_id = Some(value.to_owned());
+            }
             "retry" if !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()) => {
                 if let Ok(n) = value.parse::<u64>() {
                     self.retry_ms = Some(n);
@@ -131,6 +179,10 @@ impl SseParser {
             return;
         }
         self.has_data = false;
+        if std::mem::take(&mut self.oversized) {
+            self.data = String::new();
+            return;
+        }
         out.push(SseItem::Event(SseEvent {
             event: if event.is_empty() {
                 "message".into()
@@ -145,7 +197,7 @@ impl SseParser {
 }
 
 /// SSE connection options.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SseOptions {
     /// Request headers.
     pub headers: Vec<(String, String)>,
@@ -161,6 +213,20 @@ pub struct SseOptions {
     pub last_event_id: Option<String>,
     /// Connect timeout.
     pub connect_timeout: Duration,
+}
+
+impl std::fmt::Debug for SseOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SseOptions")
+            .field("headers", &crate::redact::header_names(&self.headers))
+            .field("insecure", &self.insecure)
+            .field("reconnect", &self.reconnect)
+            .field("max_retries", &self.max_retries)
+            .field("default_retry", &self.default_retry)
+            .field("last_event_id", &self.last_event_id)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 impl Default for SseOptions {
@@ -239,9 +305,9 @@ impl SseStream {
         if let Some(id) = self.parser.last_event_id() {
             rb = rb.header("Last-Event-ID", id);
         }
-        let resp = rb
-            .send()
+        let resp = tokio::time::timeout(self.opts.connect_timeout, rb.send())
             .await
+            .map_err(|_| RealtimeError::Transport("SSE connect failed: timed out".into()))?
             .map_err(|e| RealtimeError::Transport(format!("SSE connect failed: {e}")))?;
         let status = resp.status();
         if status.as_u16() == 204 {
@@ -264,6 +330,7 @@ impl SseStream {
             )));
         }
         self.resp = Some(resp);
+        self.parser.reset_stream();
         if self.ever_connected {
             self.reconnects += 1;
         }
@@ -283,10 +350,7 @@ impl SseStream {
             }
             if self.resp.is_none() {
                 if self.ever_connected || self.failures > 0 {
-                    let ms = self
-                        .parser
-                        .retry_ms()
-                        .map_or(self.opts.default_retry, Duration::from_millis);
+                    let ms = retry_delay(self.parser.retry_ms(), self.opts.default_retry);
                     tokio::time::sleep(ms).await;
                 }
                 match self.connect().await {
@@ -424,5 +488,50 @@ mod tests {
     fn one_leading_space_only() {
         let (v, _) = events(&[b"data:  two spaces\n\n"]);
         assert_eq!(v, vec![ev("message", " two spaces", None)]);
+    }
+
+    #[test]
+    fn retry_delay_is_clamped() {
+        let d = Duration::from_secs(3);
+        assert_eq!(retry_delay(None, d), d);
+        assert_eq!(retry_delay(Some(0), d), MIN_RETRY);
+        assert_eq!(retry_delay(Some(u64::MAX), d), MAX_RETRY);
+        assert_eq!(retry_delay(Some(1500), d), Duration::from_millis(1500));
+    }
+
+    #[test]
+    fn unterminated_line_is_bounded() {
+        let mut p = SseParser::new();
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..160 {
+            p.feed(&chunk); // 10 MiB, no newline
+        }
+        assert!(p.line.len() <= 2 * 1024 * 1024, "line {}", p.line.len());
+        // The parser recovers at the next line.
+        let v = p.feed(b"\ndata: ok\n\n");
+        assert_eq!(v, vec![ev("message", "ok", None)]);
+    }
+
+    #[test]
+    fn event_data_is_bounded() {
+        let mut p = SseParser::new();
+        let mut line = vec![b'd'; 64 * 1024];
+        line.splice(0..0, *b"data: ");
+        line.push(b'\n');
+        for _ in 0..200 {
+            p.feed(&line); // ~12 MiB of data lines, no blank line
+        }
+        assert!(p.data.len() <= 8 * 1024 * 1024, "data {}", p.data.len());
+        // The oversized event is dropped; the next one is delivered.
+        let v = p.feed(b"\ndata: next\n\n");
+        assert_eq!(v, vec![ev("message", "next", None)]);
+    }
+
+    #[test]
+    fn id_with_control_chars_ignored() {
+        let (_, p) = events(&[b"id: a\x01b\ndata: x\n\n"]);
+        assert_eq!(p.last_event_id(), None);
+        let (_, p) = events(&[b"id: ok id\ndata: x\n\n"]);
+        assert_eq!(p.last_event_id(), Some("ok id"));
     }
 }

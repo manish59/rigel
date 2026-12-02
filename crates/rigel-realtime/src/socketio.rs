@@ -13,7 +13,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::log::{Direction, EntryKind, MessageLog, Payload};
-use crate::ws::{WsStream, open};
+use crate::ws::{WsStream, open, send_bounded};
 use crate::{RealtimeError, Result};
 
 /// A decoded Socket.IO packet.
@@ -88,7 +88,7 @@ pub fn decode_packet(s: &str) -> Result<SioPacket> {
 }
 
 /// Socket.IO connection options.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SioOptions {
     /// Namespace to join.
     pub namespace: String,
@@ -104,6 +104,20 @@ pub struct SioOptions {
     pub connect_timeout: Duration,
     /// Log capacity.
     pub log_capacity: usize,
+}
+
+impl std::fmt::Debug for SioOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SioOptions")
+            .field("namespace", &self.namespace)
+            .field("auth", &crate::redact::secret(&self.auth))
+            .field("headers", &crate::redact::header_names(&self.headers))
+            .field("insecure", &self.insecure)
+            .field("path", &self.path)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("log_capacity", &self.log_capacity)
+            .finish()
+    }
 }
 
 impl Default for SioOptions {
@@ -137,6 +151,12 @@ pub enum SioEvent {
     Disconnected(String),
 }
 
+/// Queue depth for commands to, and events from, the driver task.
+const QUEUE: usize = 4096;
+
+/// Upper bound on the liveness window taken from the server's open packet.
+const MAX_LIVENESS_MS: u64 = 5 * 60 * 1000;
+
 enum Cmd {
     Emit {
         name: String,
@@ -149,8 +169,8 @@ enum Cmd {
 
 /// A connected Socket.IO client.
 pub struct SocketIo {
-    tx: mpsc::UnboundedSender<Cmd>,
-    events: tokio::sync::Mutex<mpsc::UnboundedReceiver<SioEvent>>,
+    tx: mpsc::Sender<Cmd>,
+    events: tokio::sync::Mutex<mpsc::Receiver<SioEvent>>,
     sid: String,
     log: Arc<MessageLog>,
 }
@@ -229,7 +249,7 @@ impl SocketIo {
                 log.push(
                     Direction::Received,
                     EntryKind::Text,
-                    Payload::Text(t.clone()),
+                    Payload::text_clipped(&t),
                 );
                 match t.as_bytes().first() {
                     Some(b'2') => {
@@ -251,7 +271,10 @@ impl SocketIo {
                                     .and_then(|d| d["sid"].as_str())
                                     .unwrap_or_default()
                                     .to_owned();
-                                return Ok::<_, RealtimeError>((sid, ping_interval + ping_timeout));
+                                let live = ping_interval
+                                    .saturating_add(ping_timeout)
+                                    .clamp(1, MAX_LIVENESS_MS);
+                                return Ok::<_, RealtimeError>((sid, live));
                             }
                             4 => {
                                 let msg = p.data.map(|d| d.to_string()).unwrap_or_default();
@@ -270,8 +293,8 @@ impl SocketIo {
             .await
             .map_err(|_| RealtimeError::Timeout("Socket.IO handshake".into()))??;
 
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (etx, erx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE);
+        let (etx, erx) = mpsc::channel(QUEUE);
         tokio::spawn(run(
             stream,
             ns,
@@ -300,13 +323,20 @@ impl SocketIo {
 
     /// Emit an event without waiting for an acknowledgement.
     pub fn emit(&self, name: &str, args: Vec<Value>) -> Result<()> {
-        self.tx
-            .send(Cmd::Emit {
-                name: name.to_owned(),
-                args,
-                ack: None,
-            })
-            .map_err(|_| RealtimeError::Closed)
+        self.queue(Cmd::Emit {
+            name: name.to_owned(),
+            args,
+            ack: None,
+        })
+    }
+
+    fn queue(&self, c: Cmd) -> Result<()> {
+        self.tx.try_send(c).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => {
+                RealtimeError::Transport("Socket.IO send queue is full".into())
+            }
+            mpsc::error::TrySendError::Closed(_) => RealtimeError::Closed,
+        })
     }
 
     /// Emit an event and wait for the server's acknowledgement arguments.
@@ -317,13 +347,11 @@ impl SocketIo {
         wait: Duration,
     ) -> Result<Vec<Value>> {
         let (otx, orx) = oneshot::channel();
-        self.tx
-            .send(Cmd::Emit {
-                name: name.to_owned(),
-                args,
-                ack: Some(otx),
-            })
-            .map_err(|_| RealtimeError::Closed)?;
+        self.queue(Cmd::Emit {
+            name: name.to_owned(),
+            args,
+            ack: Some(otx),
+        })?;
         match timeout(wait, orx).await {
             Ok(Ok(v)) => Ok(v),
             Ok(Err(_)) => Err(RealtimeError::Closed),
@@ -333,9 +361,7 @@ impl SocketIo {
 
     /// Answer a server event that carried an `ack_id`.
     pub fn ack(&self, id: u64, args: Vec<Value>) -> Result<()> {
-        self.tx
-            .send(Cmd::Ack(id, args))
-            .map_err(|_| RealtimeError::Closed)
+        self.queue(Cmd::Ack(id, args))
     }
 
     /// Next event from the server, or `None` once disconnected.
@@ -345,15 +371,15 @@ impl SocketIo {
 
     /// Disconnect from the namespace and close the socket.
     pub fn disconnect(&self) {
-        let _ = self.tx.send(Cmd::Disconnect);
+        let _ = self.tx.try_send(Cmd::Disconnect);
     }
 }
 
 async fn run(
     stream: WsStream,
     ns: String,
-    mut rx: mpsc::UnboundedReceiver<Cmd>,
-    etx: mpsc::UnboundedSender<SioEvent>,
+    mut rx: mpsc::Receiver<Cmd>,
+    etx: mpsc::Sender<SioEvent>,
     log: Arc<MessageLog>,
     liveness: Duration,
 ) {
@@ -368,11 +394,13 @@ async fn run(
                     None | Some(Cmd::Disconnect) => {
                         let t = format!("4{}", encode_packet(&SioPacket { ty: 1, ns: ns.clone(), id: None, data: None }));
                         log.push(Direction::Sent, EntryKind::Text, Payload::Text(t.clone()));
-                        let _ = sink.send(Message::text(t)).await;
-                        let _ = sink.send(Message::Close(None)).await;
+                        let _ = send_bounded(&mut sink, Message::text(t)).await;
+                        let _ = send_bounded(&mut sink, Message::Close(None)).await;
                         break "disconnected by client".to_owned();
                     }
                     Some(Cmd::Emit { name, args, ack }) => {
+                        // Forget waiters whose `emit_with_ack` already timed out.
+                        pending.retain(|_, w| !w.is_closed());
                         let id = ack.map(|a| { let id = next_id; next_id += 1; pending.insert(id, a); id });
                         let mut arr = vec![Value::String(name)];
                         arr.extend(args);
@@ -382,7 +410,7 @@ async fn run(
                 };
                 let t = format!("4{}", encode_packet(&pkt));
                 log.push(Direction::Sent, EntryKind::Text, Payload::Text(t.clone()));
-                if sink.send(Message::text(t)).await.is_err() {
+                if send_bounded(&mut sink, Message::text(t)).await.is_err() {
                     break "send failed".to_owned();
                 }
             }
@@ -395,10 +423,10 @@ async fn run(
                     Some(Err(e)) => break format!("connection error: {e}"),
                 };
                 deadline = Instant::now() + liveness;
-                log.push(Direction::Received, EntryKind::Text, Payload::Text(text.clone()));
+                log.push(Direction::Received, EntryKind::Text, Payload::text_clipped(&text));
                 match text.as_bytes().first() {
                     Some(b'2') => {
-                        if sink.send(Message::text("3")).await.is_err() {
+                        if send_bounded(&mut sink, Message::text("3")).await.is_err() {
                             break "send failed".to_owned();
                         }
                     }
@@ -417,7 +445,9 @@ async fn run(
                                         Value::String(s) => s,
                                         other => other.to_string(),
                                     };
-                                    let _ = etx.send(SioEvent::Event { name, args: a, ack_id: p.id });
+                                    if etx.try_send(SioEvent::Event { name, args: a, ack_id: p.id }).is_err() {
+                                        break "event buffer overflow (consumer too slow)".to_owned();
+                                    }
                                 }
                             }
                             3 => {
@@ -439,7 +469,7 @@ async fn run(
             }
         }
     };
-    let _ = etx.send(SioEvent::Disconnected(reason));
+    let _ = etx.try_send(SioEvent::Disconnected(reason));
 }
 
 #[cfg(test)]

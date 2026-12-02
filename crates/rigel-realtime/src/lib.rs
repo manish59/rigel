@@ -5,6 +5,7 @@ pub mod gqlws;
 pub mod handshake;
 pub mod log;
 pub mod model;
+mod redact;
 pub mod socketio;
 pub mod sse;
 pub mod tls;
