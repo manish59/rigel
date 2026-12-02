@@ -11,6 +11,11 @@ publish = false
 name = "rigel-desktop"
 path = "src/main.rs"
 
+[features]
+# Python request scripts (on by default; `--no-default-features` for a lean build).
+default = ["python"]
+python = ["rigel-script/python"]
+
 [dependencies]
 # Pinned exact: this pair builds on stable Rust (see docs/desktop.md).
 # `runtime_shaders` compiles the Metal shaders at first run, so building does

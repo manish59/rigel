@@ -12,6 +12,8 @@ name = "rigel"
 path = "src/main.rs"
 
 [features]
+# Python is on by default (user decision 2026-12-02); `--no-default-features` gives a lean build.
+default = ["python"]
 # Sandboxed Python scripts and `*_test.py` files (adds ~15.7 MB to the release binary).
 python = ["rigel-script/python"]
 

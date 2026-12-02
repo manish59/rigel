@@ -42,3 +42,8 @@ opt-in; release/desktop builds that want Python build with `--features python`.
   reacts; incremental growth is stopped.
 - The heap counter makes `rigel-script` install a global allocator; binaries
   that want their own must disable the feature or wrap it.
+
+## Update 2026-12-02: on by default
+
+The user accepted the +15.7 MB size. The `python` feature is now on by default in `rigel-cli` and
+`rigel-desktop`; build with `--no-default-features` for a lean binary without Python.
