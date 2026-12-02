@@ -112,3 +112,15 @@ Already covered or planned items are not repeated here. New lanes:
 
 Launch order: X can run any time (docs only). S and U after the current wave; T after lane P
 merges; V and W with the later batch.
+
+## Added 2026-12-02: desktop-first, lean-baseline direction
+
+| # | Lane | Features | Owns | Allowed deps |
+|---|---|---|---|---|
+| Y | Capability modules + budgets | ext.capabilities | cargo features per capability in `rigel-cli` and `rigel-desktop` (`db`, `messaging`, `queues`, `capture`, `browser`, `perf`, `server-client`); a lean default desktop build plus an "all" build; `rigel capabilities` listing; on-demand provisioning helper (download + checksum verify + cache, e.g. Playwright browsers); budgets in `ARCHITECTURE.md` (binary size, startup, idle memory) enforced by a CI job | none |
+| E+ | Workflow engine (extends lane E) | run.dag, test.debugger | `crates/rigel-flow`: DAG scheduler with bounded concurrency, per-step deadlines/retries/resource limits, checkpoint + resume, cancellation, step events; debugger protocol (breakpoints, pause/step/resume, inspect) used by the desktop flow designer and the CLI (`rigel run --debug`) | none |
+
+Server-side additions are in `wave9-server.md` (S5: artifacts, heartbeats; S4: desktop team client).
+
+Measured so far: release `rigel` grew from 31.4 MB to 34.9 MB with MQTT/AMQP/NATS. Lane Y
+moves such modules behind features so the default build stays lean.

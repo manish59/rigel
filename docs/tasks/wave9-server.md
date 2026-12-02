@@ -1,6 +1,8 @@
 # Wave 9: team server and enterprise, all open source
 
-Decided 2026-12-02: nothing is deferred. Every `srv.*` and `ent.*` feature in
+Decided 2026-12-02: nothing is deferred. The server is optional: local use never needs it, and
+the simplest architecture that meets each requirement wins (one server binary + Postgres, plus
+runner binaries; no microservices, no required broker). Every `srv.*` and `ent.*` feature in
 `docs/features.toml` is built, open source (Apache-2.0), self-hostable and able to run
 air-gapped. These lanes run alongside wave 8, within the machine's limit of about 10 builders.
 
@@ -20,8 +22,8 @@ Same rules as `wave6.md` and `wave7.md`. In addition:
 | S1 | Sign-in + invitations (resumes the paused branch `worktree-agent-ab2d4baa4c6e12f42`) | srv.signin, srv.invitations, ent.domain | `crates/rigel-server/src/{auth,oidc,providers,orgs}.rs`, migrations | none |
 | S2 | Identity | ent.saml, ent.scim, ent.groups, srv.service-accounts, ent.oidc gaps (Okta, Entra ID, Keycloak, generic) | `crates/rigel-server/src/identity/**` | a pure-Rust SAML crate if one is maintained, otherwise report |
 | S3 | Authorization + tenancy | ent.resource-perms, ent.rbac gaps, ent.tenancy | `crates/rigel-server/src/rbac/**`, a cross-tenant test suite | none |
-| S4 | Collaboration | srv.workspaces, srv.sync, srv.history, srv.review, srv.comments, srv.notify | `crates/rigel-server/src/collab/**`, desktop sync client in `crates/rigel-sync` | none (websocket via existing `tokio-tungstenite`/axum) |
-| S5 | Control plane + private runners | srv.jobs, srv.agents, srv.runner-security | `crates/rigel-server/src/jobs/**`, new `crates/rigel-runner` (binary: registers, pulls jobs over mTLS, runs them with `rigel-engine`) | none |
+| S4 | Collaboration + desktop team client | srv.workspaces, srv.sync, srv.history, srv.review, srv.comments, srv.notify, gui.team-client | `crates/rigel-server/src/collab/**`, desktop sync client in `crates/rigel-sync` | none (websocket via existing `tokio-tungstenite`/axum) |
+| S5 | Control plane + private runners | srv.jobs, srv.agents, srv.runner-security, srv.artifacts (heartbeats, deadlines, recovery, artifacts) | `crates/rigel-server/src/jobs/**`, new `crates/rigel-runner` (binary: registers, pulls jobs over mTLS, runs them with `rigel-engine`) | none |
 | S6 | Secrets | ent.vault, ent.secret-rotation, ent.crypto (BYOK, FIPS mode through aws-lc-rs FIPS) | `crates/rigel-server/src/secrets/**`, shares providers with wave-8 lane V | none |
 | S7 | Audit + compliance | ent.audit gaps, ent.siem, ent.retention, ent.secret-scan | `crates/rigel-server/src/audit/**` | none (syslog/HTTP/OTLP sinks hand-written) |
 | S8 | Governance | ent.governance, ent.policies | new `crates/rigel-policy` (shared by server, runners, CLI and MCP) | none |

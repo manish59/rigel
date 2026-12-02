@@ -25,6 +25,15 @@ Rules every feature is judged against:
   flags behind a license, no seat or workspace limits, no required account or telemetry, and
   every server-side piece self-hostable and able to run offline. This applies to the
   enterprise features too when they are built.
+- **Desktop first, lean baseline (decided 2026-12-02).** The native desktop app is the main
+  experience and works fully offline with no server, account, telemetry, background service,
+  database or container. Optional capabilities (databases, messaging, browser automation,
+  performance testing, enterprise client) are separate modules: compiled in behind cargo
+  features or loaded as plugins, and heavy runtimes (e.g. Playwright browsers) are provisioned
+  only on first use. Enterprise features activate only when an organization connects a server.
+- **Measured, not claimed.** Startup time, idle memory, memory under large runs, binary size,
+  scheduling latency and throughput have budgets in `ARCHITECTURE.md`, checked by reproducible
+  benchmarks in CI. A lane that breaks a budget is not merged.
 - **Two ways to write tests, one engine.** Visual collections and flows in the app, and
   code-first test files in the repository, both run by the same Rust engine.
 - **Server and enterprise are in scope (decided 2026-12-02).** Every `srv.*` and `ent.*` feature is

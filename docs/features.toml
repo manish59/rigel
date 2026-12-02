@@ -121,6 +121,8 @@ features = [
   { id = "test.network", area = "End-to-end testing", name = "Infrastructure checks: DNS records, TCP ports, TLS certificate expiry/chain/protocols, health endpoints", status = "todo" },
   { id = "test.auth-security", area = "End-to-end testing", name = "Auth testing: missing/expired/wrong-scope tokens, cross-user access (IDOR), JWT claim checks", status = "todo" },
   { id = "test.code-first", area = "End-to-end testing", name = "Code-first tests: JS/TS test files in the repo run by the same engine (rigel test ./tests), interchangeable with visual collections", status = "todo" },
+  { id = "run.dag", area = "End-to-end testing", name = "Workflow engine: dependency graphs, thousands of steps, bounded concurrency, resource limits, deadlines, resume after failure", status = "todo" },
+  { id = "test.debugger", area = "End-to-end testing", name = "Step-through debugging: breakpoints, pause/step/resume, inspect variables and responses mid-run", status = "todo" },
   { id = "vars.external-secrets", area = "End-to-end testing", name = "Pull secrets at run time from Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager (local, no server)", status = "todo" },
 
   # ---- Databases & plugins
@@ -135,6 +137,7 @@ features = [
   { id = "db.gui", area = "Databases & plugins", name = "Database window: connection tree, schema browser, query editor with completion, results grid, export", status = "todo" },
   { id = "db.scripts", area = "Databases & plugins", name = "pm.db.query / pm.db.find in scripts; database assertions in collection runs", status = "todo" },
   { id = "ext.plugins", area = "Databases & plugins", name = "WASM plugin system: drivers, protocols, auth, importers, codegen, script libraries; signed, permissioned", status = "todo" },
+  { id = "ext.capabilities", area = "Databases & plugins", name = "Modular capabilities: lean baseline build, optional modules (databases, messaging, browser, perf) enabled per need, on-demand provisioning of heavy runtimes, versioned compatibility", status = "todo" },
 
   # ---- Import / export / codegen
   { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman" },
@@ -272,6 +275,8 @@ features = [
   { id = "srv.service-accounts", area = "Server & web", name = "Service accounts, machine identities, session management, token revocation", status = "todo" },
   { id = "srv.jobs", area = "Server & web", name = "Control plane: authorized execution jobs, scheduling, status, cancellation, sanitized results, job history", status = "todo" },
   { id = "srv.runner-security", area = "Server & web", name = "Private runner registration and identity, mTLS to control plane, isolation, network policy, resource limits, health", status = "todo" },
+  { id = "srv.artifacts", area = "Server & web", name = "Artifact collection from runners (reports, logs, captured mail, screenshots) with retention", status = "todo" },
+  { id = "gui.team-client", area = "Server & web", name = "Desktop app as an optional client of a self-hosted server: sign in, shared workspaces, run on private runners; nothing required for local use", status = "todo" },
 
   # ---- Enterprise
   { id = "ent.oidc", area = "Enterprise", name = "SSO: OIDC", status = "done", verify = ["unit", "mock", "live", "review"], defects = 3, task = "server-foundation" },
