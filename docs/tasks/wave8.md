@@ -137,3 +137,13 @@ prompt.
 | TR | Workspace trust | sec.workspace-trust (closes the http.proxy and script.sandbox defects) | trust store in `rigel-workspace` (trusted roots, by path + git remote); restricted mode enforced in the engine (`RunOptions`/`SendOptions`: no scripts, ignore request-level network/TLS overrides, no file parts); desktop trust banner and prompt; CLI `--trust`/`RIGEL_TRUST` for CI; MCP inherits restricted mode unless configured | none |
 
 TR runs early: right after the current lanes, before more script-facing features land.
+
+## Desktop polish backlog for lane I (from wave-7 lane 6 screenshots)
+
+- Runner sheet: the "ENVIRONMENT" label wraps ("ENVIRONMEN / T"); widen the label column or
+  let it size to content.
+- Console drawer: the search placeholder is clipped ("Search cor"); give the field a minimum
+  width.
+- History is in-memory only; persist it per collection in app data.
+- Key bindings and Escape-to-close are untested in the running app (only compiled); verify them
+  with real key events.
