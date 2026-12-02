@@ -7869,6 +7869,7 @@ dependencies = [
  "rigel-messaging",
  "rigel-mock",
  "rigel-model",
+ "rigel-policy",
  "rigel-queues",
  "rigel-realtime",
  "rigel-script",
@@ -8062,6 +8063,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rigel-engine",
  "rigel-model",
+ "rigel-policy",
  "rigel-script",
  "rigel-workspace",
  "rmcp",
@@ -8119,6 +8121,22 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "rigel-policy"
+version = "0.1.0"
+dependencies = [
+ "rigel-engine",
+ "rigel-model",
+ "rigel-script",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

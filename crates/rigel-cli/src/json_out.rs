@@ -128,6 +128,13 @@ pub fn classify(err: &anyhow::Error) -> ErrorKind {
                 _ => ErrorKind::Config,
             };
         }
+        if cause
+            .downcast_ref::<crate::cmd_policy::PolicyViolation>()
+            .is_some()
+            || cause.downcast_ref::<rigel_policy::PolicyError>().is_some()
+        {
+            return ErrorKind::Config;
+        }
         if cause.downcast_ref::<rigel_import::ImportError>().is_some() {
             return ErrorKind::Config;
         }

@@ -1,0 +1,22 @@
+[package]
+name = "rigel-policy"
+publish = false
+description = "Governance policies for Rigel: versioned TOML rules, merge-only-restricts, send guard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+serde.workspace = true
+toml.workspace = true
+url.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rigel-script.workspace = true
+wiremock.workspace = true
+tokio.workspace = true
+tempfile.workspace = true

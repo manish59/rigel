@@ -23,6 +23,7 @@ rigel-grpc = { path = "crates/rigel-grpc" }
 rigel-realtime = { path = "crates/rigel-realtime" }
 rigel-codegen = { path = "crates/rigel-codegen" }
 rigel-mcp = { path = "crates/rigel-mcp" }
+rigel-policy = { path = "crates/rigel-policy" }
 rigel-stream = { path = "crates/rigel-stream" }
 rigel-capture = { path = "crates/rigel-capture" }
 rigel-messaging = { path = "crates/rigel-messaging" }
