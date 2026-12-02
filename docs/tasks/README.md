@@ -17,3 +17,5 @@ Workflow: spec (Opus) → implement in a git worktree (Sonnet) → gates
 | [gui-spike](gui-spike.md) (×3: gpui, iced, tauri) | `apps/spike-<fw>/`, `docs/spikes/<fw>.md` | batch 2 |
 | [perf-script-runtime](perf-script-runtime.md) | `crates/rigel-script/src/js.rs`, `prelude.js`, perf tests | batch 2 |
 | [workspace-fast-open](workspace-fast-open.md) | `crates/rigel-workspace/` | batch 2 |
+| [auth-batch3](auth-batch3.md) (A–E) | `auth/{oauth2,oauth2_flow,jwt,asap,pem,oauth1,hawk,akamai,ntlm}.rs`, postman importer | batch 3 |
+| [vcs-github](vcs-github.md) | `crates/rigel-vcs/`, CLI subcommands | batch 3 |
