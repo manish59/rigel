@@ -87,6 +87,30 @@ pub fn find_spans(text: &str) -> Vec<VarSpan> {
     out
 }
 
+/// How a `{{ }}` span is treated by the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpanKind {
+    /// A variable (or `$dynamic`) that resolves.
+    Variable,
+    /// A template expression that evaluates.
+    Expression,
+    /// A plain name no scope defines.
+    Unresolved,
+    /// An expression that fails to compile or run.
+    Error,
+}
+
+/// A span with its [`SpanKind`] and, for errors, the reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassifiedSpan {
+    /// The span in the text.
+    pub span: VarSpan,
+    /// Its classification.
+    pub kind: SpanKind,
+    /// Error message when `kind` is [`SpanKind::Error`].
+    pub message: Option<String>,
+}
+
 /// The result of resolving one span.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedVar {
@@ -265,12 +289,50 @@ impl VarContext {
         interpolate(text, &shadow)
     }
 
-    /// Unresolved spans in `text` (for red underlines).
+    /// Unresolved spans in `text` (for red underlines). Valid template
+    /// expressions are not unresolved; broken ones are (see [`Self::classify_spans`]).
     pub fn unresolved(&self, text: &str) -> Vec<VarSpan> {
-        self.resolve_spans(text)
+        self.classify_spans(text)
             .into_iter()
-            .filter(ResolvedVar::is_unresolved)
-            .map(|r| r.span)
+            .filter(|c| matches!(c.kind, SpanKind::Unresolved | SpanKind::Error))
+            .map(|c| c.span)
+            .collect()
+    }
+
+    /// Classify every `{{ }}` span: a resolved variable, a valid template
+    /// expression, an unresolved name, or an expression that fails to run.
+    pub fn classify_spans(&self, text: &str) -> Vec<ClassifiedSpan> {
+        find_spans(text)
+            .into_iter()
+            .map(|span| {
+                let resolved = self.resolve_span(span.clone());
+                if !resolved.is_unresolved() {
+                    return ClassifiedSpan {
+                        span,
+                        kind: SpanKind::Variable,
+                        message: None,
+                    };
+                }
+                if !rigel_engine::template::looks_like_expression(&span.name) {
+                    return ClassifiedSpan {
+                        span,
+                        kind: SpanKind::Unresolved,
+                        message: None,
+                    };
+                }
+                match rigel_engine::template::check_expression(&span.name, &self.scopes) {
+                    Ok(()) => ClassifiedSpan {
+                        span,
+                        kind: SpanKind::Expression,
+                        message: None,
+                    },
+                    Err(e) => ClassifiedSpan {
+                        span,
+                        kind: SpanKind::Error,
+                        message: Some(e.message),
+                    },
+                }
+            })
             .collect()
     }
 
@@ -341,4 +403,34 @@ pub fn completion_prefix(text: &str, cursor: usize) -> Option<(usize, &str)> {
         return None;
     }
     Some((open + 2, typed.trim_start()))
+}
+
+#[cfg(test)]
+mod template_span_tests {
+    use super::*;
+
+    #[test]
+    fn classifies_spans() {
+        let mut scopes = VariableScopes::default();
+        scopes.environment.insert("host".into(), "h".into());
+        let ctx = VarContext::new(scopes);
+        let text =
+            r#"{{host}} {{$guid}} {{missing}} {{ random.int(1,3) }} {{ nope(1) }} {{ 1 + }}"#;
+        let kinds: Vec<_> = ctx.classify_spans(text).iter().map(|c| c.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                SpanKind::Variable,
+                SpanKind::Variable,
+                SpanKind::Unresolved,
+                SpanKind::Expression,
+                SpanKind::Error,
+                SpanKind::Error
+            ]
+        );
+        let bad = ctx.classify_spans("{{ 1 + }}");
+        assert!(bad[0].message.is_some());
+        let un: Vec<_> = ctx.unresolved(text).into_iter().map(|s| s.name).collect();
+        assert_eq!(un, ["missing", "nope(1)", "1 +"]);
+    }
 }

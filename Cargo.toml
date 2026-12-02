@@ -58,6 +58,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde-saphyr = "1"
+minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
 
 [profile.release]
 lto = "thin"
