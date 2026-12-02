@@ -113,6 +113,7 @@ mod tests {
                 variables: vec![],
                 auth: Auth::Inherit,
                 scripts: Scripts::default(),
+                git: Default::default(),
             },
             root,
             environments: vec![],

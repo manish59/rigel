@@ -1,7 +1,7 @@
 //! Response section: status strip, view switcher and the views.
 //!
 //! Views: Pretty and Raw share the [`viewer::Viewer`] entity; Headers and
-//! Cookies are plain render functions; Tests is a placeholder entity. To add
+//! Cookies are plain render functions; Tests is an entity. To add
 //! a view, add a variant to [`RView`], a module here, and a match arm in
 //! [`ResponseView::body`].
 

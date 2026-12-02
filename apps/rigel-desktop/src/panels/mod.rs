@@ -10,7 +10,6 @@ pub mod git;
 pub mod github;
 pub mod history;
 pub mod import;
-pub mod placeholder;
 pub mod request;
 pub mod response;
 pub mod runner;
