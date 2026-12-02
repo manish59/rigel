@@ -1,0 +1,302 @@
+use bytes::Bytes;
+use rigel_engine::http::{HttpResponse, PreparedBody, PreparedPart, PreparedRequest, Timing};
+use rigel_import::Importer;
+use rigel_import::export;
+use rigel_import::har::HarImporter;
+use rigel_import::postman::PostmanImporter;
+use rigel_import::postman_env::PostmanEnvImporter;
+use rigel_model::*;
+use rigel_script::Header;
+use serde_json::Value;
+
+const V21: &str = include_str!("fixtures/postman/v21.json");
+const V20: &str = include_str!("fixtures/postman/v20.json");
+const AUTH_ALL: &str = include_str!("fixtures/postman/auth_all.json");
+const INS_V4: &str = include_str!("fixtures/insomnia/v4.json");
+const HAR: &str = include_str!("fixtures/har/sample.har");
+
+fn roundtrip(name: &str, src: &str) {
+    let a = PostmanImporter.import(src).unwrap().collection;
+    let exported = export::postman_with_warnings(&a);
+    let b = PostmanImporter.import(&exported.text).unwrap();
+    assert_eq!(a, b.collection, "{name}: collection changed in round trip");
+    // Exporting again is stable.
+    assert_eq!(
+        export::postman(&b.collection),
+        exported.text,
+        "{name}: export is not idempotent"
+    );
+}
+
+#[test]
+fn postman_round_trips_existing_fixtures() {
+    roundtrip("v21", V21);
+    roundtrip("v20", V20);
+    roundtrip("auth_all", AUTH_ALL);
+}
+
+#[test]
+fn postman_round_trips_other_importers_output() {
+    // Insomnia fixture exercises params, path-less urls, multipart files, graphql.
+    let a = rigel_import::insomnia::InsomniaImporter
+        .import(INS_V4)
+        .unwrap()
+        .collection;
+    let text = export::postman(&a);
+    let b = PostmanImporter.import(&text).unwrap().collection;
+    assert_eq!(a.root, b.root);
+    assert_eq!(a.meta.name, b.meta.name);
+    assert_eq!(a.meta.variables, b.meta.variables);
+
+    let har = HarImporter.import(HAR).unwrap().collection;
+    let b = PostmanImporter
+        .import(&export::postman(&har))
+        .unwrap()
+        .collection;
+    assert_eq!(har.root, b.root);
+}
+
+#[test]
+fn postman_output_is_valid_v21() {
+    let c = PostmanImporter.import(V21).unwrap().collection;
+    let v: Value = serde_json::from_str(&export::postman(&c)).unwrap();
+    assert!(
+        v["info"]["schema"]
+            .as_str()
+            .unwrap()
+            .contains("collection/v2.1.0")
+    );
+    let first = &v["item"][0];
+    assert!(first["name"].is_string());
+    // Requests carry a structured URL, not only a string.
+    fn find_req(v: &Value) -> Option<&Value> {
+        v.as_array()?.iter().find_map(|i| {
+            if i.get("request").is_some() {
+                Some(i)
+            } else {
+                find_req(&i["item"])
+            }
+        })
+    }
+    let r = find_req(&v["item"]).unwrap();
+    assert!(r["request"]["url"]["raw"].is_string());
+    assert!(r["request"]["url"]["host"].is_array());
+}
+
+#[test]
+fn postman_export_warns_about_unrepresentable_things() {
+    let mut c = PostmanImporter.import(V21).unwrap().collection;
+    let mut r = Request::new("odd", "GET", "https://x.test/a");
+    r.scripts.tests = Some(Script {
+        lang: ScriptLang::Python,
+        code: "print(1)".into(),
+    });
+    r.settings.timeout_ms = Some(500);
+    r.settings.disabled_auto_headers = vec!["Content-Type".into()];
+    r.body = Body::Raw {
+        text: "x".into(),
+        content_type: Some("application/x-custom".into()),
+    };
+    r.auth = Auth::OAuth1(OAuth1Auth {
+        placement: OAuth1Placement::Body,
+        ..Default::default()
+    });
+    c.root.items.push(Item::Request(RequestItem {
+        path: String::new(),
+        request: r,
+    }));
+    c.meta.variables.push(Variable {
+        key: "tok".into(),
+        value: "topsecret".into(),
+        secret: true,
+        enabled: true,
+    });
+    c.environments.push(Environment {
+        name: "e".into(),
+        variables: vec![],
+    });
+    let e = export::postman_with_warnings(&c);
+    for needle in [
+        "not JavaScript",
+        "timeout",
+        "disabled automatic headers",
+        "application/x-custom",
+        "body placement",
+        "\"tok\" is secret",
+        "environment(s)",
+    ] {
+        assert!(
+            e.warnings.iter().any(|w| w.contains(needle)),
+            "missing warning {needle}: {:?}",
+            e.warnings
+        );
+    }
+    assert!(!e.text.contains("topsecret"));
+}
+
+#[test]
+fn postman_environment_round_trip() {
+    let env = Environment {
+        name: "Prod".into(),
+        variables: vec![
+            Variable {
+                key: "a".into(),
+                value: "1".into(),
+                secret: false,
+                enabled: true,
+            },
+            Variable {
+                key: "b".into(),
+                value: "off".into(),
+                secret: false,
+                enabled: false,
+            },
+            Variable {
+                key: "key".into(),
+                value: "hunter2".into(),
+                secret: true,
+                enabled: true,
+            },
+        ],
+    };
+    let e = export::postman_environment_with_warnings(&env);
+    assert!(!e.text.contains("hunter2"));
+    assert_eq!(e.warnings.len(), 1);
+    let back = PostmanEnvImporter.import(&e.text).unwrap().collection;
+    let got = &back.environments[0];
+    assert_eq!(got.name, "Prod");
+    assert_eq!(got.variables[0], env.variables[0]);
+    assert_eq!(got.variables[1], env.variables[1]);
+    assert_eq!(
+        got.variables[2],
+        Variable {
+            value: String::new(),
+            ..env.variables[2].clone()
+        }
+    );
+}
+
+fn h(k: &str, v: &str) -> Header {
+    Header {
+        key: k.into(),
+        value: v.into(),
+    }
+}
+
+fn response(status: u16, body: &'static [u8]) -> HttpResponse {
+    HttpResponse {
+        status,
+        status_text: "OK".into(),
+        http_version: "HTTP/1.1".into(),
+        final_url: "https://api.example.com/x".into(),
+        headers: vec![
+            h("Content-Type", "application/json"),
+            h("Set-Cookie", "sid=1; Path=/; HttpOnly"),
+            h("Location", "https://api.example.com/y"),
+        ],
+        body: Bytes::from_static(body),
+        timing: Timing {
+            headers_ms: 30,
+            total_ms: 50,
+        },
+    }
+}
+
+#[test]
+fn har_export_structure() {
+    let get = PreparedRequest {
+        method: "GET".into(),
+        url: "https://api.example.com/users?page=2&q=a%20b".into(),
+        headers: vec![h("Accept", "*/*"), h("Cookie", "a=1; b=2")],
+        body: PreparedBody::None,
+    };
+    let post = PreparedRequest {
+        method: "POST".into(),
+        url: "https://api.example.com/login".into(),
+        headers: vec![h("Content-Type", "application/x-www-form-urlencoded")],
+        body: PreparedBody::Bytes(Bytes::from_static(b"u=ada&p=x%20y")),
+    };
+    let upload = PreparedRequest {
+        method: "PUT".into(),
+        url: "https://api.example.com/up".into(),
+        headers: vec![],
+        body: PreparedBody::Multipart(vec![
+            PreparedPart {
+                key: "t".into(),
+                value: Bytes::from_static(b"v"),
+                file_name: None,
+            },
+            PreparedPart {
+                key: "f".into(),
+                value: Bytes::from_static(b"\xff\x00"),
+                file_name: Some("a.bin".into()),
+            },
+        ]),
+    };
+    let text = export::har::har_at(
+        &[
+            (get, response(200, b"{\"ok\":true}")),
+            (post, response(201, b"\xff\xfe")),
+            (upload, response(204, b"")),
+        ],
+        1_709_164_800_123,
+    );
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let log = &v["log"];
+    assert_eq!(log["version"], "1.2");
+    assert_eq!(log["creator"]["name"], "Rigel");
+    let e = log["entries"].as_array().unwrap();
+    assert_eq!(e.len(), 3);
+    assert_eq!(e[0]["startedDateTime"], "2024-02-29T00:00:00.123Z");
+    assert_eq!(e[0]["time"], 50);
+    assert_eq!(e[0]["timings"]["wait"], 30);
+    assert_eq!(e[0]["timings"]["receive"], 20);
+    assert_eq!(e[0]["request"]["queryString"][1]["value"], "a b");
+    assert_eq!(e[0]["request"]["cookies"][1]["name"], "b");
+    assert_eq!(e[0]["response"]["status"], 200);
+    assert_eq!(e[0]["response"]["content"]["text"], "{\"ok\":true}");
+    assert_eq!(e[0]["response"]["cookies"][0]["name"], "sid");
+    assert_eq!(e[0]["response"]["redirectURL"], "https://api.example.com/y");
+    // Form body has parsed params; binary response is base64.
+    assert_eq!(e[1]["request"]["postData"]["params"][1]["value"], "x y");
+    assert_eq!(e[1]["response"]["content"]["encoding"], "base64");
+    assert_eq!(e[1]["response"]["content"]["text"], "//4=");
+    // Multipart parts: text value and a file name.
+    let params = &e[2]["request"]["postData"]["params"];
+    assert_eq!(params[0]["value"], "v");
+    assert_eq!(params[1]["fileName"], "a.bin");
+}
+
+#[test]
+fn har_export_round_trips_through_har_import() {
+    let req = PreparedRequest {
+        method: "POST".into(),
+        url: "https://api.example.com/users?page=2".into(),
+        headers: vec![h("Content-Type", "application/json"), h("X-A", "1")],
+        body: PreparedBody::Bytes(Bytes::from_static(b"{\"a\":1}")),
+    };
+    let text = export::har(&[(req, response(200, b"{}"))]);
+    let imp = HarImporter.import(&text).unwrap();
+    let r = &imp.collection.flatten()[0].1.request;
+    assert_eq!(r.method, "POST");
+    assert_eq!(r.url, "https://api.example.com/users");
+    assert_eq!(r.params, [KeyValue::new("page", "2")]);
+    assert_eq!(
+        r.body,
+        Body::Json {
+            text: "{\"a\":1}".into()
+        }
+    );
+    assert_eq!(r.headers.len(), 2);
+}
+
+#[test]
+fn har_collection_export_and_reimport() {
+    let c = PostmanImporter.import(V21).unwrap().collection;
+    let text = export::har_collection(&c);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let n = v["log"]["entries"].as_array().unwrap().len();
+    assert_eq!(n, c.flatten().len());
+    let back = HarImporter.import(&text).unwrap();
+    assert_eq!(back.collection.flatten().len(), n);
+}

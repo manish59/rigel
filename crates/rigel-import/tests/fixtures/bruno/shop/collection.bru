@@ -1,0 +1,15 @@
+headers {
+  X-Global: 1
+}
+
+auth {
+  mode: bearer
+}
+
+auth:bearer {
+  token: {{token}}
+}
+
+script:pre-request {
+  bru.setVar("a", "b");
+}

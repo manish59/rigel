@@ -1,0 +1,32 @@
+{
+  "_type": "export", "__export_format": 4, "__export_date": "2024-01-01T00:00:00.000Z", "__export_source": "insomnia.desktop.app:v8.6.0",
+  "resources": [
+    {"_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "Pet Store", "description": "Demo workspace"},
+    {"_id": "env_base", "_type": "environment", "parentId": "wrk_1", "name": "Base Environment", "data": {"base_url": "https://api.example.com", "creds": {"user": "ada", "pass": "pw"}, "ids": [1, 2]}},
+    {"_id": "env_dev", "_type": "environment", "parentId": "env_base", "name": "Dev", "data": {"base_url": "http://localhost:3000", "token": "{{ _.creds.pass }}"}},
+    {"_id": "jar_1", "_type": "cookie_jar", "parentId": "wrk_1", "cookies": []},
+    {"_id": "greq_1", "_type": "grpc_request", "parentId": "wrk_1", "name": "grpc"},
+    {"_id": "fld_1", "_type": "request_group", "parentId": "wrk_1", "name": "Pets", "metaSortKey": -200, "authentication": {"type": "bearer", "token": "{{ _.token }}"}, "environment": {"x": 1}},
+    {"_id": "req_2", "_type": "request", "parentId": "fld_1", "name": "Create pet", "method": "POST", "metaSortKey": -100,
+      "url": "{{ _.base_url }}/pets?dry=1",
+      "parameters": [{"name": "tag", "value": "a b", "disabled": false}, {"name": "off", "value": "1", "disabled": true}],
+      "headers": [{"name": "X-Id", "value": "{% uuid 'v4' %}"}, {"name": "X-Off", "value": "1", "disabled": true}],
+      "body": {"mimeType": "application/json", "text": "{\"name\": \"{{ _.creds.user }}\"}"},
+      "authentication": {"type": "basic", "username": "{{ _.creds.user }}", "password": "{{ _['creds'].pass }}"},
+      "settingFollowRedirects": "off", "description": "Creates a pet"},
+    {"_id": "req_1", "_type": "request", "parentId": "fld_1", "name": "List pets", "method": "GET", "metaSortKey": -300,
+      "url": "{{ _.base_url }}/pets", "parameters": [], "headers": [], "body": {}, "authentication": {}},
+    {"_id": "req_3", "_type": "request", "parentId": "wrk_1", "name": "Login", "method": "POST", "metaSortKey": -50,
+      "url": "{{ _.base_url }}/login",
+      "body": {"mimeType": "application/x-www-form-urlencoded", "params": [{"name": "u", "value": "ada"}, {"name": "p", "value": "pw", "disabled": true}]},
+      "authentication": {"type": "oauth2", "grantType": "client_credentials", "accessTokenUrl": "{{ _.base_url }}/token", "clientId": "cid", "clientSecret": "sec", "scope": "read"}},
+    {"_id": "req_4", "_type": "request", "parentId": "wrk_1", "name": "Upload", "method": "PUT", "metaSortKey": -40,
+      "url": "https://x.test/up",
+      "body": {"mimeType": "multipart/form-data", "params": [{"name": "t", "value": "v"}, {"name": "f", "type": "file", "fileName": "/tmp/a.bin"}]},
+      "authentication": {"type": "apikey", "key": "X-Key", "value": "k", "addTo": "queryParams"}},
+    {"_id": "req_5", "_type": "request", "parentId": "wrk_1", "name": "Gql", "method": "POST", "metaSortKey": -30,
+      "url": "https://x.test/graphql",
+      "body": {"mimeType": "application/graphql", "text": "{\"query\":\"{ me { id } }\",\"variables\":{\"a\":1}}"},
+      "authentication": {"type": "digest", "username": "u", "password": "p"}}
+  ]
+}

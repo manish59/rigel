@@ -1,0 +1,39 @@
+type: collection.insomnia.rest/5.0
+name: V5 Collection
+meta:
+  id: wrk_5
+  description: v5 description
+collection:
+  - name: Users
+    meta:
+      sortKey: -2
+    authentication:
+      type: bearer
+      token: "{{ _.token }}"
+    children:
+      - name: Get user
+        meta:
+          sortKey: -1
+        url: "{{ _.base }}/users/1"
+        method: GET
+        headers:
+          - name: Accept
+            value: application/json
+        scripts:
+          preRequest: "console.log('hi')"
+  - name: Health
+    meta:
+      sortKey: -3
+    url: "{{ _.base }}/health"
+    method: GET
+    settings:
+      followRedirects: "off"
+environments:
+  name: Base Environment
+  data:
+    base: https://v5.example.com
+    token: t0
+  subEnvironments:
+    - name: Prod
+      data:
+        base: https://prod.example.com
