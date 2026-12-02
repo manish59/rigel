@@ -51,15 +51,15 @@ features = [
   { id = "auth.oauth2-password", area = "Authorization", name = "OAuth 2.0 password grant", status = "done", verify = ["unit", "mock", "review"], task = "auth-oauth2" },
   { id = "auth.sigv4", area = "Authorization", name = "AWS Signature v4", status = "done", verify = ["unit", "vectors", "review"], task = "auth-sigv4" },
   { id = "auth.jwt", area = "Authorization", name = "JWT bearer (HS256/384/512)", status = "done", verify = ["unit", "vectors", "review"], task = "auth-jwt" },
-  { id = "auth.jwt-rs", area = "Authorization", name = "JWT RS/ES/PS algorithms", status = "todo" },
-  { id = "auth.oauth2-code", area = "Authorization", name = "OAuth 2.0 auth code + PKCE", status = "todo" },
-  { id = "auth.oauth2-implicit", area = "Authorization", name = "OAuth 2.0 implicit", status = "todo" },
-  { id = "auth.oauth2-device", area = "Authorization", name = "OAuth 2.0 device flow", status = "todo" },
-  { id = "auth.oauth1", area = "Authorization", name = "OAuth 1.0", status = "todo" },
-  { id = "auth.ntlm", area = "Authorization", name = "NTLM", status = "todo" },
-  { id = "auth.hawk", area = "Authorization", name = "Hawk", status = "todo" },
-  { id = "auth.akamai", area = "Authorization", name = "Akamai EdgeGrid", status = "todo" },
-  { id = "auth.asap", area = "Authorization", name = "ASAP (Atlassian)", status = "todo" },
+  { id = "auth.jwt-rs", area = "Authorization", name = "JWT RS/ES/PS algorithms", status = "done", verify = ["unit", "vectors"], task = "auth-asymmetric" },
+  { id = "auth.oauth2-code", area = "Authorization", name = "OAuth 2.0 auth code + PKCE", status = "done", verify = ["unit", "vectors", "mock"], task = "auth-oauth2-interactive" },
+  { id = "auth.oauth2-implicit", area = "Authorization", name = "OAuth 2.0 implicit", status = "done", verify = ["mock"], task = "auth-oauth2-interactive" },
+  { id = "auth.oauth2-device", area = "Authorization", name = "OAuth 2.0 device flow", status = "done", verify = ["mock"], task = "auth-oauth2-interactive" },
+  { id = "auth.oauth1", area = "Authorization", name = "OAuth 1.0", status = "partial", verify = ["unit", "vectors"], task = "auth-signatures" },
+  { id = "auth.ntlm", area = "Authorization", name = "NTLM", status = "done", verify = ["unit", "vectors", "mock"], task = "auth-ntlm" },
+  { id = "auth.hawk", area = "Authorization", name = "Hawk", status = "done", verify = ["unit", "vectors"], task = "auth-signatures" },
+  { id = "auth.akamai", area = "Authorization", name = "Akamai EdgeGrid", status = "done", verify = ["unit"], task = "auth-signatures" },
+  { id = "auth.asap", area = "Authorization", name = "ASAP (Atlassian)", status = "done", verify = ["unit"], task = "auth-asymmetric" },
 
   # ---- Scripting & tests
   { id = "script.pre", area = "Scripting & tests", name = "Pre-request scripts (collection/folder/request)", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
@@ -141,11 +141,11 @@ features = [
   { id = "api.examples", area = "API lifecycle", name = "Saved response examples", status = "todo" },
 
   # ---- Desktop GUI
-  { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "todo" },
-  { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "todo" },
-  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "todo" },
-  { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "todo" },
-  { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "todo" },
+  { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "done", verify = ["unit"], task = "workspace-fast-open" },
+  { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit"], task = "workspace-fast-open" },
+  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit"], task = "workspace-fast-open" },
+  { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit"], task = "workspace-fast-open" },
+  { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "partial", verify = ["bench"], task = "gui-spike-iced" },
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "todo" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "todo" },
   { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "todo" },
@@ -195,10 +195,10 @@ features = [
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "todo" },
-  { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "todo" },
-  { id = "vcs.github-repos", area = "Version control", name = "List GitHub / GHE repos with token or gh CLI", status = "todo" },
-  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "todo" },
+  { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "done", verify = ["unit", "manual"], task = "vcs-github" },
+  { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "done", verify = ["unit", "manual"], task = "vcs-github" },
+  { id = "vcs.github-repos", area = "Version control", name = "List GitHub / GHE repos with token or gh CLI", status = "done", verify = ["mock"], task = "vcs-github" },
+  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "partial", verify = ["unit"], task = "vcs-github" },
   { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "todo" },
   { id = "vcs.merge", area = "Version control", name = "Merge + conflict resolution UI", status = "todo" },
   { id = "vcs.providers", area = "Version control", name = "GitHub / GitLab / Bitbucket / Azure DevOps", status = "todo" },
@@ -320,3 +320,67 @@ tokens = 144338
 tool_calls = 53
 minutes = 20.9
 note = "iced prototype: 97 MB @200 tabs, 50 MB JSON in 250 ms, p99 frame 17.2 ms, idle 0.4% CPU, 12.9 MB binary; weak text editing"
+
+[tasks.auth-oauth2-interactive]
+model = "sonnet-5.5"
+tokens = 98072
+tool_calls = 21
+minutes = 8.1
+tests = 13
+note = "Auth code+PKCE, implicit, device code, refresh token"
+
+[tasks.auth-asymmetric]
+model = "sonnet-5.5"
+tokens = 99985
+tool_calls = 27
+minutes = 9.7
+tests = 12
+note = "JWT RS/PS/ES + ASAP; RFC 7515 vectors"
+
+[tasks.auth-signatures]
+model = "sonnet-5.5"
+tokens = 91388
+tool_calls = 24
+minutes = 8.0
+tests = 11
+note = "OAuth1 (HMAC/PLAINTEXT; RSA pending), Hawk, Akamai"
+
+[tasks.auth-ntlm]
+model = "sonnet-5.5"
+tokens = 87522
+tool_calls = 20
+minutes = 7.7
+tests = 8
+note = "NTLMv2; MS-NLMP vectors"
+
+[tasks.import-auth]
+model = "sonnet-5.5"
+tokens = 95490
+tool_calls = 32
+minutes = 9.7
+tests = 2
+note = "Postman import of every auth type"
+
+[tasks.vcs-github]
+model = "sonnet-5.5"
+tokens = 106994
+tool_calls = 31
+minutes = 10.0
+tests = 11
+note = "rigel-vcs: clone/discover/pull summary/push/repos"
+
+[tasks.workspace-fast-open]
+model = "sonnet-5.5"
+tokens = 131224
+tool_calls = 50
+minutes = 15.9
+tests = 20
+note = "App open ~3 ms (budget 150); parallel parse 140-165 ms misses 100 ms budget (macOS open() bound)"
+
+[tasks.gui-spike-tauri]
+model = "sonnet-5.5"
+tokens = 112370
+tool_calls = 50
+minutes = 34.2
+tests = 0
+note = "Tauri: 212 MB tree @200 tabs, 30 Hz-capped frames (Low Power Mode), 9.2 MB binary"
