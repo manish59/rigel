@@ -9,7 +9,7 @@ code-first files) with the same sandbox guarantees as the QuickJS engine.
 
 ## Decision
 
-- `rigel-script` gains cargo feature `python` (default on) using `rustpython-vm`
+- `rigel-script` gains cargo feature `python` (default **off**, see size below; `rigel-cli --features python` turns it on) using `rustpython-vm`
   **0.4.0** (pure Rust). 0.5/0.6 need rustc 1.95+/1.97; the workspace is on 1.93.
 - The interpreter is built without the RustPython standard library crate. The
   `pm` API is a Python prelude (`src/python/prelude.py`) over the same host
@@ -23,6 +23,12 @@ code-first files) with the same sandbox guarantees as the QuickJS engine.
   a script that swallows the exception is abandoned after a grace period. The
   heap cap uses a counting global allocator (per-thread counters, flag only).
 - Recursion limit 200; interpreter runs on its own 48 MiB-stack thread.
+
+## Binary size
+
+Release `rigel` binary (LTO): 61,329,952 bytes without, 77,070,560 with Python:
+**+15.7 MB**. That is over the 8 MB threshold for default-on, so the feature is
+opt-in; release/desktop builds that want Python build with `--features python`.
 
 ## Consequences
 

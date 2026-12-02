@@ -1,3 +1,4 @@
+#![cfg(feature = "python")]
 //! `rigel test` with Python code-first files (`*_test.py`, `test_*.py`).
 
 use std::process::Output;
