@@ -23,6 +23,9 @@ hmac = "0.13"
 sha2 = "0.11"
 md-5 = "0.11"
 hex = "0.4"
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+p256 = { version = "0.14", features = ["ecdsa", "pem"] }
+p384 = { version = "0.14", features = ["ecdsa", "pem"] }
 
 [dev-dependencies]
 wiremock.workspace = true

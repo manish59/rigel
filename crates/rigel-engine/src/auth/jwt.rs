@@ -1,4 +1,4 @@
-//! JWT bearer tokens signed per request (HS256/384/512).
+//! JWT bearer tokens signed per request (HS*, RS*, PS*, ES*).
 //!
 //! SPEC: docs/tasks/auth-jwt.md
 
@@ -10,7 +10,7 @@ use rigel_script::Header;
 use sha2::{Sha256, Sha384, Sha512};
 use url::form_urlencoded;
 
-use super::AuthError;
+use super::{AuthError, pem};
 use crate::http::PreparedRequest;
 
 /// Sign a token for `cfg` and attach it to `req` (header or query).
@@ -69,14 +69,12 @@ pub fn apply(cfg: &JwtAuth, req: &mut PreparedRequest) -> Result<(), AuthError> 
 /// Build the compact JWS `header.payload.signature` for `cfg`.
 pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
     if cfg.secret.is_empty() {
-        return Err(AuthError::Config("jwt secret is empty".into()));
+        return Err(AuthError::Config(if pem::is_asymmetric(cfg.algorithm) {
+            "jwt private key is empty".into()
+        } else {
+            "jwt secret is empty".into()
+        }));
     }
-    let alg = match cfg.algorithm {
-        JwtAlgorithm::HS256 => "HS256",
-        JwtAlgorithm::HS384 => "HS384",
-        JwtAlgorithm::HS512 => "HS512",
-        other => return Err(AuthError::Unimplemented(asymmetric_name(other))),
-    };
     let claims: serde_json::Value = if cfg.payload.trim().is_empty() {
         serde_json::Value::Object(Default::default())
     } else {
@@ -93,30 +91,63 @@ pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
     } else {
         minify(&cfg.payload)
     };
+    let header = build_header(cfg.algorithm, &cfg.header, None)?;
+    sign_compact(cfg.algorithm, &header, &payload, &cfg.secret)
+}
 
-    let header = format!(r#"{{"alg":"{alg}","typ":"JWT"}}"#);
-    let mut token = String::with_capacity(header.len() * 2 + payload.len() * 2 + 100);
+/// Serialize the JOSE header: `{"alg","typ"}` plus `extra` (a JSON object;
+/// it may override `typ` but never `alg`) and an optional `kid`.
+pub(super) fn build_header(
+    alg: JwtAlgorithm,
+    extra: &str,
+    kid: Option<&str>,
+) -> Result<Vec<u8>, AuthError> {
+    let mut map = serde_json::Map::new();
+    map.insert("alg".into(), pem::alg_name(alg).into());
+    map.insert("typ".into(), "JWT".into());
+    if let Some(kid) = kid {
+        map.insert("kid".into(), kid.into());
+    }
+    if !extra.trim().is_empty() {
+        let v: serde_json::Value = serde_json::from_str(extra)
+            .map_err(|e| AuthError::Config(format!("jwt header is not valid JSON: {e}")))?;
+        let serde_json::Value::Object(o) = v else {
+            return Err(AuthError::Config("jwt header must be a JSON object".into()));
+        };
+        for (k, v) in o {
+            if k != "alg" {
+                map.insert(k, v);
+            }
+        }
+    }
+    serde_json::to_vec(&map).map_err(|e| AuthError::Config(format!("jwt header: {e}")))
+}
+
+/// Base64url-encode `header` and `payload`, sign them, and join with dots.
+/// `key` is the HMAC secret (HS*) or the PEM private key (RS*/PS*/ES*).
+pub(super) fn sign_compact(
+    alg: JwtAlgorithm,
+    header: &[u8],
+    payload: &[u8],
+    key: &str,
+) -> Result<String, AuthError> {
+    let mut token = String::with_capacity(header.len() * 2 + payload.len() * 2 + 400);
     URL_SAFE_NO_PAD.encode_string(header, &mut token);
     token.push('.');
-    URL_SAFE_NO_PAD.encode_string(&payload, &mut token);
+    URL_SAFE_NO_PAD.encode_string(payload, &mut token);
 
-    let key = cfg.secret.as_bytes();
-    let sig = match cfg.algorithm {
-        JwtAlgorithm::HS256 => hmac_sign::<Sha256>(key, token.as_bytes()),
-        JwtAlgorithm::HS384 => hmac_sign::<Sha384>(key, token.as_bytes()),
-        JwtAlgorithm::HS512 => hmac_sign::<Sha512>(key, token.as_bytes()),
-        other => Err(AuthError::Unimplemented(asymmetric_name(other))),
-    }?;
+    let sig = match alg {
+        JwtAlgorithm::HS256 => hmac_sign::<Sha256>(key.as_bytes(), token.as_bytes())?,
+        JwtAlgorithm::HS384 => hmac_sign::<Sha384>(key.as_bytes(), token.as_bytes())?,
+        JwtAlgorithm::HS512 => hmac_sign::<Sha512>(key.as_bytes(), token.as_bytes())?,
+        _ => pem::sign(alg, key, token.as_bytes())?,
+    };
     token.push('.');
     URL_SAFE_NO_PAD.encode_string(sig, &mut token);
     Ok(token)
 }
 
 /// Remove JSON whitespace outside string literals, leaving everything else byte-exact.
-fn asymmetric_name(_alg: JwtAlgorithm) -> &'static str {
-    "JWT RS*/PS*/ES*"
-}
-
 fn minify(src: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len());
     let (mut in_str, mut esc) = (false, false);
@@ -317,5 +348,30 @@ mod tests {
         let mut r = req("http://x/p?a=1#frag");
         apply(&c, &mut r).unwrap();
         assert_eq!(r.url, format!("http://x/p?a=1&access+token={VECTOR}#frag"));
+    }
+
+    #[test]
+    fn asymmetric_encode_with_extra_header() {
+        use crate::auth::pem::testkeys::{EC256_SEC1, RSA_PKCS1};
+        let mut c = cfg(JwtAlgorithm::RS256);
+        c.secret = RSA_PKCS1.into();
+        c.header = r#"{"kid":"k1","alg":"none"}"#.into();
+        let t = encode(&c).unwrap();
+        let hdr = URL_SAFE_NO_PAD
+            .decode(t.split('.').next().unwrap())
+            .unwrap();
+        assert_eq!(hdr, br#"{"alg":"RS256","typ":"JWT","kid":"k1"}"#);
+        assert_eq!(payload_of(&t), PAYLOAD.as_bytes());
+
+        c.algorithm = JwtAlgorithm::ES256;
+        c.secret = EC256_SEC1.into();
+        let sig = URL_SAFE_NO_PAD.decode(encode(&c).unwrap().rsplit('.').next().unwrap());
+        assert_eq!(sig.unwrap().len(), 64);
+
+        c.secret = "nope".into();
+        assert!(matches!(encode(&c), Err(AuthError::Config(_))));
+        c.secret = RSA_PKCS1.into();
+        c.header = "[1]".into();
+        assert!(matches!(encode(&c), Err(AuthError::Config(_))));
     }
 }
