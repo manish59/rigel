@@ -1040,7 +1040,8 @@ impl ScriptHost for RunnerHost {
         timeout: Duration,
     ) -> Result<serde_json::Value, String> {
         let op = text_of(&arg, "op");
-        self.steps.time(
+        // Errors come back to the script (and its test result), so mask secrets there too.
+        let res = self.steps.time(
             "messages",
             &op,
             text_of(&arg, "source"),
@@ -1058,11 +1059,16 @@ impl ScriptHost for RunnerHost {
                 }
             },
             |v| match v.get("key").and_then(|k| k.as_str()) {
+                _ if op == "publish" => match (v.get("partition"), v.get("offset")) {
+                    (Some(p), Some(o)) => format!("published (partition {p}, offset {o})"),
+                    _ => "published".into(),
+                },
                 Some(k) if !k.is_empty() => format!("matched (key {k})"),
                 _ if op == "wait" => "matched".into(),
                 _ => "ok".into(),
             },
-        )
+        );
+        res.map_err(|e| self.log.scrub(&e))
     }
 
     fn sleep(&self, d: Duration) -> Result<(), String> {

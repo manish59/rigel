@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use rigel_engine::single::SendGuard;
 use rigel_messaging::Received;
 use rigel_queues::wait::BoxFuture;
 use rigel_queues::{BatchSource, Message, MessageFilter, MessageSource, wait_for_message};
@@ -49,6 +50,8 @@ pub struct MessageHub {
     handle: Handle,
     open: Mutex<SourceMap>,
     memory: std::sync::Mutex<SourceMap>,
+    sinks: std::sync::Mutex<HashMap<String, mpsc::Sender<Message>>>,
+    guard: std::sync::OnceLock<Arc<dyn SendGuard>>,
 }
 
 impl std::fmt::Debug for MessageHub {
@@ -67,7 +70,58 @@ impl MessageHub {
             handle: Handle::current(),
             open: Mutex::default(),
             memory: std::sync::Mutex::default(),
+            sinks: std::sync::Mutex::default(),
+            guard: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Check every publish's broker hosts against the run's policy.
+    pub fn set_guard(&self, guard: Arc<dyn SendGuard>) {
+        let _ = self.guard.set(guard);
+    }
+
+    /// Register an in-process publish target reachable as `mem:<name>` (tests).
+    #[cfg(test)]
+    pub fn register_memory_sink(&self, name: &str, sink: mpsc::Sender<Message>) {
+        self.sinks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_owned(), sink);
+    }
+
+    async fn publish(&self, arg: &Value, source: &str, profile: &str) -> Result<Value> {
+        let (kind, target) = source
+            .split_once(':')
+            .filter(|(k, t)| !k.is_empty() && !t.is_empty())
+            .with_context(|| {
+                format!(
+                    "source `{source}` must look like `kind:target` ({})",
+                    crate::e2e_publish::KINDS
+                )
+            })?;
+        let p = crate::e2e_publish::Publish::from_arg(arg);
+        if kind == "mem" {
+            let sink = self
+                .sinks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(target)
+                .cloned()
+                .ok_or_else(|| anyhow!("no in-process sink `{target}`"))?;
+            return crate::e2e_publish::to_sink(&sink, target, &p);
+        }
+        let profile_name = if profile.is_empty() { kind } else { profile };
+        let table = load_profile(&self.root, profile_name)?;
+        crate::e2e_publish::publish(
+            kind,
+            target,
+            &table,
+            &self.root,
+            &p,
+            self.guard.get().map(|g| g.as_ref()),
+        )
+        .await
+        .map_err(|e| anyhow!("{source}: {e:#}"))
     }
 
     /// Register an in-process source reachable as `mem:<name>` (tests).
@@ -123,6 +177,9 @@ impl MessageHub {
         let from = text("from");
         let key = format!("{source}\u{0}{profile}");
         let op = text("op");
+        if op == "publish" {
+            return self.publish(&arg, &source, &profile).await;
+        }
         let mut src = self.take(&key, &source, &profile, &from).await?;
         let out = match op.as_str() {
             "listen" => Ok(Value::Null),
@@ -210,7 +267,7 @@ fn message_json(m: &Message) -> Value {
 
 // ---------------------------------------------------------------- profiles
 
-fn load_profile(root: &Path, name: &str) -> Result<toml::Table> {
+pub(crate) fn load_profile(root: &Path, name: &str) -> Result<toml::Table> {
     if name.contains(['/', '\\']) || name.starts_with('.') {
         bail!("invalid messaging profile name `{name}`");
     }
@@ -235,11 +292,11 @@ fn load_profile(root: &Path, name: &str) -> Result<toml::Table> {
     Ok(table)
 }
 
-fn s(t: &toml::Table, k: &str) -> Option<String> {
+pub(crate) fn s(t: &toml::Table, k: &str) -> Option<String> {
     t.get(k).and_then(toml::Value::as_str).map(str::to_owned)
 }
 
-fn secret(t: &toml::Table, k: &str) -> Result<Option<String>> {
+pub(crate) fn secret(t: &toml::Table, k: &str) -> Result<Option<String>> {
     let Some(var) = s(t, &format!("{k}_env")) else {
         return Ok(None);
     };
@@ -312,8 +369,8 @@ fn received(r: Received, source: &str) -> Message {
     m
 }
 
-async fn mqtt(topic: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
-    let cfg = rigel_messaging::mqtt::MqttConfig {
+pub(crate) fn mqtt_config(t: &toml::Table) -> Result<rigel_messaging::mqtt::MqttConfig> {
+    Ok(rigel_messaging::mqtt::MqttConfig {
         host: s(t, "host").unwrap_or_else(|| "localhost".into()),
         port: port(t, 1883),
         client_id: s(t, "client_id"),
@@ -321,7 +378,11 @@ async fn mqtt(topic: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
         password: secret(t, "password")?,
         tls: tls(t),
         ..Default::default()
-    };
+    })
+}
+
+async fn mqtt(topic: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+    let cfg = mqtt_config(t)?;
     let client = Arc::new(rigel_messaging::mqtt::MqttClient::connect(&cfg).await?);
     client.subscribe(topic, 1).await?;
     let (c, src) = (client.clone(), format!("mqtt:{topic}"));
@@ -334,7 +395,7 @@ async fn mqtt(topic: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
     }))
 }
 
-async fn amqp(queue: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+pub(crate) fn amqp_config(t: &toml::Table) -> Result<rigel_messaging::amqp::AmqpConfig> {
     let mut cfg = match secret(t, "url")?.or_else(|| s(t, "url")) {
         Some(url) => rigel_messaging::amqp::AmqpConfig::from_url(&url)?,
         None => rigel_messaging::amqp::AmqpConfig {
@@ -350,6 +411,11 @@ async fn amqp(queue: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
     if let Some(p) = secret(t, "password")? {
         cfg.password = Some(p);
     }
+    Ok(cfg)
+}
+
+async fn amqp(queue: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+    let cfg = amqp_config(t)?;
     let client = Arc::new(rigel_messaging::amqp::AmqpClient::connect(&cfg).await?);
     let declare = t
         .get("declare")
@@ -380,7 +446,7 @@ async fn amqp(queue: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
     }))
 }
 
-async fn nats(subject: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+pub(crate) fn nats_config(t: &toml::Table) -> Result<rigel_messaging::nats::NatsConfig> {
     use rigel_messaging::nats::{NatsAuth, NatsConfig};
     let servers = match t.get("servers").and_then(toml::Value::as_array) {
         Some(a) => a
@@ -398,12 +464,16 @@ async fn nats(subject: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> 
         (None, Some(user), Some(password)) => NatsAuth::UserPass { user, password },
         _ => NatsAuth::None,
     };
-    let cfg = NatsConfig {
+    Ok(NatsConfig {
         servers,
         auth,
         tls: tls(t),
         ..Default::default()
-    };
+    })
+}
+
+async fn nats(subject: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+    let cfg = nats_config(t)?;
     let client = Arc::new(rigel_messaging::nats::NatsClient::connect(&cfg).await?);
     let sub = Arc::new(client.subscribe(subject, None).await?);
     let (c, src) = (sub.clone(), format!("nats:{subject}"));
@@ -416,16 +486,21 @@ async fn nats(subject: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> 
     }))
 }
 
-async fn redis(target: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
-    use rigel_queues::redis_client::{RedisClient, RedisConfig};
-    let cfg = RedisConfig {
+pub(crate) fn redis_config(t: &toml::Table) -> Result<rigel_queues::redis_client::RedisConfig> {
+    use rigel_queues::redis_client::RedisConfig;
+    Ok(RedisConfig {
         url: secret(t, "url")?
             .or_else(|| s(t, "url"))
             .unwrap_or_else(|| "redis://127.0.0.1:6379".into()),
         username: s(t, "username"),
         password: secret(t, "password")?,
         ..Default::default()
-    };
+    })
+}
+
+async fn redis(target: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+    use rigel_queues::redis_client::RedisClient;
+    let cfg = redis_config(t)?;
     let client = RedisClient::connect(&cfg).await?;
     let (mode, name) = match target.split_once(':') {
         Some(("stream", n)) => ("stream", n),
@@ -443,7 +518,7 @@ async fn redis(target: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> 
     )))
 }
 
-fn sqs(queue_url: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+pub(crate) fn aws(t: &toml::Table) -> Result<(rigel_queues::aws::AwsCredentials, String)> {
     use rigel_queues::aws::AwsCredentials;
     let creds = match (secret(t, "access_key_id")?, secret(t, "secret_access_key")?) {
         (Some(access_key), Some(secret_key)) => AwsCredentials {
@@ -456,10 +531,20 @@ fn sqs(queue_url: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
     let region = s(t, "region")
         .or_else(|| std::env::var("AWS_REGION").ok())
         .unwrap_or_else(|| "us-east-1".into());
+    Ok((creds, region))
+}
+
+pub(crate) fn sqs_client(t: &toml::Table) -> Result<rigel_queues::sqs::SqsClient> {
+    let (creds, region) = aws(t)?;
     let mut client = rigel_queues::sqs::SqsClient::new(creds, &region)?;
     if let Some(e) = s(t, "endpoint") {
         client = client.endpoint(e);
     }
+    Ok(client)
+}
+
+fn sqs(queue_url: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> {
+    let client = sqs_client(t)?;
     Ok(Box::new(BatchSource::new(
         client.consumer(queue_url),
         Duration::from_secs(1),
@@ -484,20 +569,27 @@ impl Drop for KafkaSource {
     }
 }
 
-fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dyn MessageSource>> {
+pub(crate) fn kafka_profile(
+    t: &toml::Table,
+    root: &Path,
+) -> Result<rigel_stream::config::KafkaProfile> {
     use rigel_stream::config::KafkaProfile;
-    use rigel_stream::kafka::KafkaClient;
-    use rigel_stream::{ConsumeSpec, Flow, StartPosition, StreamClient};
-    let profile = match s(t, "profile") {
-        Some(name) => KafkaProfile::resolve(&name, root)?,
+    match s(t, "profile") {
+        Some(name) => KafkaProfile::resolve(&name, root),
         None => {
             let brokers = s(t, "brokers").context("kafka profile needs `brokers` or `profile`")?;
-            KafkaProfile {
+            Ok(KafkaProfile {
                 brokers,
                 ..Default::default()
-            }
+            })
         }
-    };
+    }
+}
+
+fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dyn MessageSource>> {
+    use rigel_stream::kafka::KafkaClient;
+    use rigel_stream::{ConsumeSpec, Flow, StartPosition, StreamClient};
+    let profile = kafka_profile(t, root)?;
     let client = KafkaClient::new(&profile)?;
     let start = match from {
         "earliest" | "beginning" => StartPosition::Earliest,

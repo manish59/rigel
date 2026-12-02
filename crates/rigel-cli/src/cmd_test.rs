@@ -71,6 +71,8 @@ pub struct FilesArgs {
     trust: bool,
     #[command(flatten)]
     policy: crate::cmd_policy::PolicyOpts,
+    #[command(flatten)]
+    e2e: crate::e2e_db::E2eArgs,
 }
 
 /// Collect test files below `path` (a file is taken as is), sorted.
@@ -207,7 +209,30 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             args.policy.policy_approve,
         ));
     }
+    // `pm.db` / `pm.messages`, when the collection has `databases/` or `messaging/`.
+    let globals = VarMap::new();
+    let (db_hub, msg_hub) = match &coll_dir {
+        Some(dir) => crate::e2e_db::build_hubs(&crate::e2e_db::HubInputs {
+            dir,
+            collection: &collection,
+            environment: environment.as_ref(),
+            overrides: &overrides,
+            collection_overrides: &collection_overrides,
+            globals: &globals,
+            e2e: &args.e2e,
+            guard: policy_guard
+                .clone()
+                .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+        }),
+        None => (None, None),
+    };
     let opts = RunOptions {
+        db: db_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
+        messages: msg_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
         guard: policy_guard
             .clone()
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
@@ -253,6 +278,12 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             }
         })
         .await;
+    if let Some(h) = &db_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
     if show_cli {
         printer.summary(&summary);
     }

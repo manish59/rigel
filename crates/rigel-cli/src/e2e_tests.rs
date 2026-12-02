@@ -19,10 +19,10 @@ use wiremock::{Mock, MockServer, Request as WmRequest, Respond, ResponseTemplate
 use crate::e2e_db::DbHub;
 use crate::e2e_messages::MessageHub;
 
-const RUN_ID: &str = "r42";
+pub(crate) const RUN_ID: &str = "r42";
 const EMAIL: &str = "run-r42+signup@test.local";
 
-fn copy_dir(from: &Path, to: &Path) {
+pub(crate) fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();

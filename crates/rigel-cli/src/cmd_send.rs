@@ -68,6 +68,8 @@ pub struct SendArgs {
     trust: bool,
     #[command(flatten)]
     policy: crate::cmd_policy::PolicyOpts,
+    #[command(flatten)]
+    e2e: crate::e2e_db::E2eArgs,
 }
 
 // ---------------------------------------------------------------------------
@@ -697,6 +699,23 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
     // Secret variables holding vault://, env://, ... references resolve like `rigel run`
     // does; an untrusted collection is refused by the engine.
     let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    // `pm.db` / `pm.messages` for a request file whose collection has them.
+    let globals = VarMap::new();
+    let (db_hub, msg_hub) = match (&built.collection_dir, built.path.is_empty()) {
+        (Some(dir), false) => crate::e2e_db::build_hubs(&crate::e2e_db::HubInputs {
+            dir,
+            collection: &collection,
+            environment: environment.as_ref(),
+            overrides: &overrides,
+            collection_overrides: &collection_overrides,
+            globals: &globals,
+            e2e: &args.e2e,
+            guard: policy_guard
+                .clone()
+                .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+        }),
+        _ => (None, None),
+    };
     let opts = SendOptions {
         environment,
         environment_overrides: overrides,
@@ -723,8 +742,12 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             .clone()
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         capture: None,
-        db: None,
-        messages: None,
+        db: db_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
+        messages: msg_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
     };
     let out = send_one(
         &http,
@@ -734,7 +757,14 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         &built.request,
         &opts,
     )
-    .await?;
+    .await;
+    if let Some(h) = &db_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
+    let out = out?;
     if let Some(g) = &policy_guard {
         let denied = g.denials();
         if !denied.is_empty() {
