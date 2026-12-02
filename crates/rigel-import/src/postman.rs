@@ -612,12 +612,54 @@ impl Cx {
                 ));
             }
         }
+        let mut extra_params = Vec::new();
+        for (key, to_extra) in [("authRequestParams", true), ("tokenRequestParams", false)] {
+            let raw = take(p, key);
+            let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&raw) else {
+                continue;
+            };
+            for e in &list {
+                let k = str_of(e, "key").unwrap_or_default();
+                if k.is_empty() {
+                    continue;
+                }
+                let enabled = e.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                if to_extra && enabled {
+                    extra_params.push(KeyValue {
+                        key: k,
+                        value: str_of(e, "value").unwrap_or_default(),
+                        enabled: true,
+                        description: None,
+                    });
+                } else {
+                    let what = if to_extra {
+                        "disabled authorization"
+                    } else {
+                        "token"
+                    };
+                    self.warnings.push(format!(
+                        "{label}: OAuth 2.0 {what} request parameter \"{k}\" is not supported and was dropped"
+                    ));
+                }
+            }
+        }
+        let prefix = take(p, "headerPrefix");
+        if !prefix.is_empty() && prefix != "Bearer" {
+            self.warnings.push(format!(
+                "{label}: OAuth 2.0 headerPrefix \"{prefix}\" is not supported; Bearer is used"
+            ));
+        }
+        if take(p, "addTokenTo") == "queryParams" {
+            self.warnings.push(format!(
+                "{label}: OAuth 2.0 addTokenTo=queryParams is not supported; the token is sent in the Authorization header"
+            ));
+        }
         let (auth_url, device_auth_url) = match grant {
             OAuth2Grant::DeviceCode => (None, auth_url),
             OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit => (auth_url, None),
             _ => (None, None),
         };
-        Auth::OAuth2(OAuth2Auth {
+        let a = OAuth2Auth {
             grant,
             token_url,
             client_id: take(p, "clientId"),
@@ -636,8 +678,20 @@ impl Cx {
             redirect_uri: non_empty(Some(take(p, "redirect_uri"))),
             disable_pkce: disable_pkce && grant == OAuth2Grant::AuthorizationCode,
             refresh_token: non_empty(Some(take(p, "refreshToken"))),
-            ..Default::default()
-        })
+            extra_params,
+        };
+        // Cached token state and UI-only fields; Rigel fetches its own tokens.
+        for k in [
+            "tokenName",
+            "tokenType",
+            "accessToken",
+            "expiresIn",
+            "useBrowser",
+        ] {
+            p.remove(k);
+        }
+        self.warn_leftovers(p, label, "OAuth 2.0");
+        Auth::OAuth2(a)
     }
 
     fn auth_jwt(&mut self, p: &mut HashMap<String, String>, label: &str) -> Auth {
