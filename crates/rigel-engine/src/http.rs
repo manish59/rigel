@@ -468,12 +468,12 @@ impl HttpClient {
         *self.inner.network.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(network);
     }
 
-    async fn client(
     /// The cookie jar shared by every request this client sends.
     pub fn cookie_jar(&self) -> &Arc<reqwest::cookie::Jar> {
         &self.inner.jar
+    }
 
-    fn client(
+    async fn client(
         &self,
         follow_redirects: bool,
         verify_tls: bool,
