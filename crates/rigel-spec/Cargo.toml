@@ -1,0 +1,25 @@
+[package]
+name = "rigel-spec"
+publish = false
+description = "OpenAPI/Swagger spec model, linting, documentation generation and editor backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-script.workspace = true
+rigel-import.workspace = true
+rigel-codegen.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+serde-saphyr.workspace = true
+toml.workspace = true
+regex.workspace = true
+thiserror.workspace = true
+bytes = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

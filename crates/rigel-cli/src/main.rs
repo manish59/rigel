@@ -8,6 +8,7 @@ mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_spec;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -94,6 +95,10 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Serve a collection's saved examples as a mock HTTP server.
     Mock(cmd_mock::MockArgs),
+    /// Lint an OpenAPI/Swagger spec (human, --json or SARIF output).
+    Lint(cmd_spec::LintArgs),
+    /// Generate a static documentation site from a spec or collection.
+    Docs(cmd_spec::DocsArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
@@ -677,6 +682,8 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
+        Command::Lint(a) => cmd_spec::lint(a, json),
+        Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
         Command::Capture(a) => cmd_capture::run(a).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
@@ -713,6 +720,8 @@ fn command_name(c: &Command) -> &'static str {
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
+        Command::Lint(_) => "lint",
+        Command::Docs(_) => "docs",
         Command::Capture(_) => "capture",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",

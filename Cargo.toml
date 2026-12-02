@@ -26,6 +26,7 @@ rigel-mcp = { path = "crates/rigel-mcp" }
 rigel-stream = { path = "crates/rigel-stream" }
 rigel-capture = { path = "crates/rigel-capture" }
 rigel-messaging = { path = "crates/rigel-messaging" }
+rigel-spec = { path = "crates/rigel-spec" }
 
 anyhow = "1"
 thiserror = "2"

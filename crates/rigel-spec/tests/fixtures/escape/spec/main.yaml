@@ -1,0 +1,35 @@
+openapi: 3.0.3
+info:
+  title: Escape
+  version: 1.0.0
+paths:
+  /secret:
+    get:
+      summary: s
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '../outside.yaml#/Secret'
+  /remote:
+    get:
+      summary: r
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: 'https://example.com/schema.yaml#/Pet'
+  /abs:
+    get:
+      summary: a
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '/etc/passwd#/x'
