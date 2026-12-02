@@ -166,7 +166,7 @@ fn ro_command() -> Command {
     c
 }
 
-fn spawn_err(e: std::io::Error) -> VcsError {
+pub(crate) fn spawn_err(e: std::io::Error) -> VcsError {
     if e.kind() == std::io::ErrorKind::NotFound {
         VcsError::GitMissing
     } else {
@@ -267,7 +267,7 @@ fn validate_url(url: &str) -> Result<()> {
     Ok(())
 }
 
-fn validate_ref(what: &'static str, name: &str) -> Result<()> {
+pub(crate) fn validate_ref(what: &'static str, name: &str) -> Result<()> {
     no_dash(what, name)?;
     let bad = name.chars().any(|c| {
         c.is_whitespace() || c.is_control() || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
@@ -354,11 +354,11 @@ impl Repo {
         &self.root
     }
 
-    fn run(&self, args: &[&str]) -> Result<Output> {
+    pub(crate) fn run(&self, args: &[&str]) -> Result<Output> {
         self.exec(base_command(), args)
     }
 
-    fn run_ro(&self, args: &[&str]) -> Result<Output> {
+    pub(crate) fn run_ro(&self, args: &[&str]) -> Result<Output> {
         self.exec(ro_command(), args)
     }
 
@@ -372,13 +372,13 @@ impl Repo {
         check_output(args, out)
     }
 
-    fn text(&self, args: &[&str]) -> Result<String> {
+    pub(crate) fn text(&self, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8_lossy(&self.run_ro(args)?.stdout)
             .trim()
             .to_owned())
     }
 
-    fn try_text(&self, args: &[&str]) -> Option<String> {
+    pub(crate) fn try_text(&self, args: &[&str]) -> Option<String> {
         self.text(args).ok().filter(|s| !s.is_empty())
     }
 
@@ -489,7 +489,7 @@ impl Repo {
         None
     }
 
-    fn dirty_tracked(&self) -> Result<Vec<String>> {
+    pub(crate) fn dirty_tracked(&self) -> Result<Vec<String>> {
         let st = self.status_with(true)?;
         Ok(st
             .collections
@@ -501,7 +501,7 @@ impl Repo {
             .collect())
     }
 
-    fn rev(&self, spec: &str) -> Result<String> {
+    pub(crate) fn rev(&self, spec: &str) -> Result<String> {
         self.text(&["rev-parse", "--verify", "--end-of-options", spec])
     }
 
@@ -754,6 +754,19 @@ impl Repo {
     /// Resolve `rev` to a full object id.
     pub(crate) fn resolve(&self, rev: &str) -> Result<String> {
         self.rev(rev)
+    }
+
+    /// Request-level changes between two revisions (branches, tags or commit ids).
+    pub fn diff_revs(&self, old: &str, new: &str) -> Result<ChangeSummary> {
+        validate_ref("revision", old)?;
+        validate_ref("revision", new)?;
+        Ok(diff_trees(self, old, new))
+    }
+
+    /// URL of the `origin` remote (credentials stripped), if configured.
+    pub fn remote_url(&self) -> Option<String> {
+        self.try_text(&["remote", "get-url", "origin"])
+            .map(|u| redact(&u))
     }
 }
 

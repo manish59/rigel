@@ -5,6 +5,7 @@ mod cmd_check;
 mod cmd_codegen;
 mod cmd_db;
 mod cmd_export;
+mod cmd_git;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
@@ -141,6 +142,8 @@ enum Command {
     Test(cmd_check::TestArgs),
     /// Databases: list connections, run SQL, show the schema.
     Db(cmd_db::DbArgs),
+    /// Git: request-level diff, merge with per-field conflicts, pull request review.
+    Git(cmd_git::GitArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -984,6 +987,7 @@ async fn main() -> ExitCode {
         Command::Test(a) => cmd_check::test(a, json).await,
         Command::Send(a) => cmd_send::run(*a, json).await,
         Command::Db(a) => cmd_db::run(a, json).await,
+        Command::Git(a) => cmd_git::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -1033,5 +1037,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Test(_) => "test",
         Command::Send(_) => "send",
         Command::Db(_) => "db",
+        Command::Git(_) => "git",
     }
 }
