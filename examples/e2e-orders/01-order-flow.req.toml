@@ -1,0 +1,42 @@
+name = "Order flow: publish, poll, wait"
+method = "GET"
+url = "{{base_url}}/health"
+
+[scripts.pre_request]
+code = '''
+// Buffer the app's output before the input event is published.
+pm.test("listening for order events", async () => {
+  await pm.messages.listen("kafka:order-events");
+});
+pm.test("order.created published", async () => {
+  const id = pm.run.name("ord");
+  pm.collectionVariables.set("order_id", id);
+  const receipt = await pm.messages.publish({
+    source: "kafka:orders",
+    key: id,
+    value: { type: "order.created", order_id: id, total: 42 },
+    headers: { "x-test-run": pm.run.id },
+  });
+  pm.expect(receipt).to.be.an("object");   // Kafka: { partition, offset }
+});
+'''
+
+[scripts.tests]
+code = '''
+pm.test("order shows up in the API", async () => {
+  const url = pm.variables.replaceIn("{{base_url}}/orders/{{order_id}}");
+  const order = await pm.eventually(async () => {
+    const r = await pm.sendRequest(url);
+    pm.expect(r.code).to.equal(200);   // throws until the app has consumed the event
+    return r.json();
+  }, { timeout: 4000, interval: 100 });
+  pm.expect(order.total).to.equal(42);
+});
+pm.test("order.processed event follows", async () => {
+  const id = pm.collectionVariables.get("order_id");
+  const m = await pm.messages.waitFor(
+    { source: "kafka:order-events", match: { json: { path: "$.type", value: "order.processed" }, key: id } },
+    { timeout: 5000 });
+  pm.expect(m.json.order_id).to.equal(id);
+});
+'''

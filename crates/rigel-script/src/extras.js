@@ -366,6 +366,13 @@ module.exports = function (env) {
       const o = options || {};
       return hostCall("messages", { op: "wait", source: String(s.source || ""), profile: s.profile, match: s.match || {}, timeout_ms: o.timeout, from: s.from });
     }),
+    // Publish a message: `{source, profile, key, value, headers, partition, schema}`.
+    // `value` is a string or JSON-encoded; `schema: {subject|id}` uses the Schema Registry
+    // (Kafka). Resolves to the broker receipt (`{partition, offset}` on Kafka).
+    publish: (spec) => deliver(() => {
+      const s = spec || {};
+      return hostCall("messages", Object.assign({}, s, { op: "publish", source: String(s.source || "") }));
+    }),
     // Start buffering a source now (call before the action that publishes).
     listen: (source, options) => deliver(() => {
       const s = typeof source === "object" && source !== null ? source : { source: source };

@@ -700,6 +700,63 @@ rigel --json db query ./c local --sql "SELECT count(*) AS n FROM orders" | jq -e
 Until then, keep database assertions in the shell or CI step (as above) or in your language's test runner
 through `--json`, and keep request assertions in the collection.
 
+## Testing with message brokers: publish, then wait
+
+`pm.messages` is two-way. `waitFor` and `listen` read what the app emits; `publish` sends the event
+that starts a flow, so a test can drive an event-driven app without a helper service.
+`examples/e2e-orders` does the whole loop against Kafka: publish `order.created`, poll the API until
+the order appears, then wait for `order.processed`.
+
+```js
+await pm.messages.listen("kafka:order-events");               // buffer first
+const receipt = await pm.messages.publish({
+  source: "kafka:orders",            // kind:target, same as waitFor
+  key: "ord-1",
+  value: { type: "order.created", order_id: "ord-1", total: 42 },   // string, or JSON-encoded
+  headers: { "x-test-run": pm.run.id },
+  // partition: 0,
+  // schema: { subject: "orders-value" },   // Schema Registry wire format (or { id: 7 })
+});
+// Kafka receipt: { partition, offset }
+await pm.eventually(async () => { /* GET /orders/ord-1 must be 200 */ });
+await pm.messages.waitFor({ source: "kafka:order-events", match: { json: { path: "$.type", value: "order.processed" } } });
+```
+
+What each source accepts (connection settings come from `messaging/<kind>.toml`, secrets as `*_env` keys):
+
+| Source | Sends | Receipt | Extra options |
+|---|---|---|---|
+| `kafka:<topic>` | produce | `{partition, offset}` | `key`, `headers`, `partition`, `schema: {subject\|id, message?}` (the profile needs `[registry]`) |
+| `sqs:<queue url>` | SendMessage | `{id}` | `headers` as message attributes, `delaySeconds`, `groupId`, `dedupId` |
+| `sns:<topic arn>` | Publish | `{id}` | `headers` as attributes, `subject`, `groupId`, `dedupId` |
+| `redis:channel:<name>` | PUBLISH | `{receivers}` | |
+| `redis:stream:<name>` | XADD (an object becomes the fields, anything else one `body` field) | `{id}` | |
+| `mqtt:<topic>` | publish | `{ok}` | `qos` (default 1), `retain` |
+| `amqp:<queue>` | basic.publish | `{ok}` | `exchange`, `contentType`, `correlationId`, `messageId`, `headers` |
+| `nats:<subject>` | publish | `{ok}` | `headers`, `reply` |
+| `pubsub:<topic>` | publish (profile: `project`, optional `token_env`, `endpoint`) | `{id}` | `headers` as attributes, `orderingKey` |
+| `servicebus:<queue or topic>` | send (profile: `connection_string_env`) | `{ok}` | `contentType`, `messageId`, `sessionId`, `subject`, `headers` as properties |
+
+`pubsub` and `servicebus` can publish but not yet be waited on. Strings go out as written; anything
+else is JSON-encoded.
+
+Publishing is a side effect, so it is guarded:
+
+* Untrusted (restricted) collections run no scripts, so nothing is published; the hub refuses too.
+* Set `allow_publish = false` in a profile (for example one that points at a shared cluster) and tests
+  cannot publish through it.
+* Every broker host is checked against the policy deny list (`rigel policy`) before connecting;
+  credentials in URLs are stripped from the check and from errors.
+* Each publish is a `messages publish` step in the end-to-end timeline with its source and the
+  receipt; payloads, keys, headers and secret values are never written to reports.
+
+`rigel test` (code-first) and `rigel send` on a request file wire `pm.db` and `pm.messages` the same way
+as `rigel run`, and take `--production` / `--allow-prod-writes`.
+
+To try the example without a broker, the test suite swaps the two Kafka sources for in-process ones
+(`cargo test -p rigel-cli orders_example`). Kafka publishing against a real broker runs with
+`RIGEL_TEST_KAFKA=host:9092 cargo test -p rigel-cli kafka_publish_against`.
+
 ## Where to go next
 
 * [cli.md](cli.md): exit codes, `--json`, trust, reporters, lint, docs.

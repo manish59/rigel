@@ -287,3 +287,71 @@ fn rows_json(r: &QueryResult) -> Vec<Value> {
         })
         .collect()
 }
+
+/// What [`build_hubs`] needs to know about the run.
+pub struct HubInputs<'a> {
+    /// Collection directory.
+    pub dir: &'a std::path::Path,
+    /// The loaded collection (its variables fill connection placeholders).
+    pub collection: &'a rigel_model::Collection,
+    /// The selected environment.
+    pub environment: Option<&'a rigel_model::Environment>,
+    /// `--var` style overrides.
+    pub overrides: &'a rigel_script::VarMap,
+    /// Collection-level overrides (secrets from the process environment).
+    pub collection_overrides: &'a rigel_script::VarMap,
+    /// Global variables.
+    pub globals: &'a rigel_script::VarMap,
+    /// Production / write flags.
+    pub e2e: &'a E2eArgs,
+    /// Policy guard publishes are checked against.
+    pub guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
+}
+
+/// The `pm.db` and `pm.messages` backends, when the collection has `databases/` or
+/// `messaging/` folders. Call inside a tokio runtime.
+pub fn build_hubs(
+    i: &HubInputs<'_>,
+) -> (
+    Option<Arc<DbHub>>,
+    Option<Arc<crate::e2e_messages::MessageHub>>,
+) {
+    let mut v = VariableScopes::default();
+    for var in i.collection.meta.variables.iter().filter(|x| x.enabled) {
+        v.collection.insert(var.key.clone(), var.value.clone());
+    }
+    v.collection.extend(i.collection_overrides.clone());
+    if let Some(e) = i.environment {
+        for var in e.variables.iter().filter(|x| x.enabled) {
+            v.environment.insert(var.key.clone(), var.value.clone());
+        }
+    }
+    v.environment.extend(i.overrides.clone());
+    v.globals.extend(i.globals.clone());
+    let env_name = i.environment.map(|e| e.name.clone());
+    let production = i.e2e.production || env_is_production(env_name.as_deref());
+    let root = std::fs::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());
+    let db = root
+        .join(rigel_db::config::DATABASES_DIR)
+        .is_dir()
+        .then(|| {
+            DbHub::new(
+                root.clone(),
+                v,
+                env_name.clone(),
+                production,
+                i.e2e.allow_prod_writes,
+            )
+        });
+    let msg = root
+        .join(crate::e2e_messages::MESSAGING_DIR)
+        .is_dir()
+        .then(|| {
+            let h = crate::e2e_messages::MessageHub::new(root.clone());
+            if let Some(g) = &i.guard {
+                h.set_guard(g.clone());
+            }
+            h
+        });
+    (db, msg)
+}

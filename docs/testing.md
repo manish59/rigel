@@ -193,7 +193,7 @@ m.json; m.body; m.key; m.headers;
 ```
 
 Sources: `kafka:<topic>`, `sqs:<queue url>`, `redis:<stream>` / `redis:stream:<name>` /
-`redis:channel:<name>`, `mqtt:<topic filter>`, `amqp:<queue>`, `nats:<subject>`. Connection
+`redis:channel:<name>`, `mqtt:<topic filter>`, `amqp:<queue>`, `nats:<subject>`. `pm.messages.publish` sends to these too (see the testing guide). Connection
 settings come from `messaging/<kind>.toml` (or `messaging/<profile>.toml` with
 `{ source, profile }`); secrets are `*_env` keys naming environment variables and literal
 secrets are rejected. A source opened once keeps buffering for the rest of the run.
