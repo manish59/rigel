@@ -1,0 +1,47 @@
+{
+  "info": {
+    "name": "Legacy API",
+    "description": "Old school",
+    "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
+  },
+  "auth": {
+    "type": "basic",
+    "basic": { "username": "root", "password": "toor" }
+  },
+  "item": [
+    {
+      "name": "Legacy folder",
+      "auth": { "type": "apikey", "apikey": { "key": "X-Api", "value": "v", "in": "header" } },
+      "item": [
+        {
+          "name": "Token",
+          "request": {
+            "url": "https://legacy.test/token",
+            "method": "POST",
+            "auth": {
+              "type": "oauth2",
+              "oauth2": {
+                "grant_type": "client_credentials",
+                "accessTokenUrl": "https://legacy.test/oauth",
+                "clientId": "id",
+                "clientSecret": "sec",
+                "scope": "all"
+              }
+            },
+            "body": { "mode": "raw", "raw": "{}" }
+          }
+        },
+        {
+          "name": "Signed",
+          "request": {
+            "url": "https://legacy.test/s",
+            "auth": {
+              "type": "awsv4",
+              "awsv4": { "accessKey": "A", "secretKey": "S", "region": "eu-west-1", "service": "execute-api" }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
