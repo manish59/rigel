@@ -123,7 +123,7 @@ impl Respond for Token {
                 jsonwebtoken::encode(
                     &h,
                     &claims,
-                    &jsonwebtoken::EncodingKey::from_secret(&b.signer.n),
+                    &jsonwebtoken::EncodingKey::from_secret(&b.signer.n).unwrap(),
                 )
                 .unwrap()
             }
