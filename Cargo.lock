@@ -2005,6 +2005,7 @@ dependencies = [
  "rigel-script",
  "serde",
  "serde_json",
+ "toml",
  "url",
 ]
 
