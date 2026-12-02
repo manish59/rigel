@@ -145,7 +145,7 @@ features = [
   { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit"], task = "workspace-fast-open" },
   { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit"], task = "workspace-fast-open" },
   { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit"], task = "workspace-fast-open" },
-  { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "partial", verify = ["bench"], task = "gui-spike-iced" },
+  { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "done", verify = ["bench"], task = "gui-spike-gpui" },
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "todo" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "todo" },
   { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "todo" },
@@ -384,3 +384,10 @@ tool_calls = 50
 minutes = 34.2
 tests = 0
 note = "Tauri: 212 MB tree @200 tabs, 30 Hz-capped frames (Low Power Mode), 9.2 MB binary"
+
+[tasks.gui-spike-gpui]
+model = "sonnet-5.5"
+tokens = 193334
+tool_calls = 98
+minutes = 38.0
+note = "gpui wins: 182 ms startup, 84 MB @200 tabs, 50 MB in 114 ms, 0.01% idle; needed nightly (to fix)"

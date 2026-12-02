@@ -19,3 +19,4 @@ Workflow: spec (Opus) → implement in a git worktree (Sonnet) → gates
 | [workspace-fast-open](workspace-fast-open.md) | `crates/rigel-workspace/` | batch 2 |
 | [auth-batch3](auth-batch3.md) (A–E) | `auth/{oauth2,oauth2_flow,jwt,asap,pem,oauth1,hawk,akamai,ntlm}.rs`, postman importer | batch 3 |
 | [vcs-github](vcs-github.md) | `crates/rigel-vcs/`, CLI subcommands | batch 3 |
+| [desktop-foundation](desktop-foundation.md) | `apps/rigel-desktop/`, `docs/desktop.md` | batch 4 |
