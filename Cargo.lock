@@ -2009,6 +2009,7 @@ dependencies = [
  "ropey",
  "serde",
  "serde_json",
+ "toml",
  "unicode-segmentation",
  "url",
 ]
