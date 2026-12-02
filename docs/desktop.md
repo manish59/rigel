@@ -96,6 +96,7 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 | Window | Palette | Key | Host |
 |---|---|---|---|
 | Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread |
+| Runs (`panels/runs`) | Runs: saved runs and history | Cmd-Alt-U | sheet; left: saved `runs/*.run.toml` (new, edit, duplicate, delete, Run, Run with...); middle: history of the selection with a duration sparkline and retention; right: live run, run detail (results tree, failing-request inspector, timeline, config snapshot; Re-run, Re-run failed only, HTML report, export JUnit/JSON/HTML, copy CLI command), compare two runs, config editor. The entity lives for the session so a run continues when the sheet is closed. Every Runner panel run is recorded too, and "Save as run configuration" writes a file |
 | History (`panels/history`) | History: show sent requests | Cmd-Shift-Y | right drawer; Reopen opens a tab; Clear empties it |
 | Console (`panels/console`) | Console: show | Cmd-Alt-C | right drawer; one buffer per session |
 | Import (`panels/import`) | Import collection | Cmd-Shift-I | sheet; `Done(root)` opens the workspace |
