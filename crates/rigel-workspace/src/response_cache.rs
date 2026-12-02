@@ -84,10 +84,9 @@ fn is_hex(s: &str, len: usize) -> bool {
 impl ResponseCache {
     /// A cache in `dir` (created on first `put`) holding at most `max_bytes`.
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> Self {
-        Self {
-            dir: dir.into(),
-            max_bytes,
-        }
+        let dir = dir.into();
+        crate::util::sweep_stale_tmp(&dir, crate::util::TMP_MAX_AGE);
+        Self { dir, max_bytes }
     }
 
     fn body_path(&self, r: &ResponseRef) -> PathBuf {
@@ -138,7 +137,13 @@ impl ResponseCache {
             return None;
         }
         let meta: ResponseMeta = postcard::from_bytes(&fs::read(self.meta_path(r)).ok()?).ok()?;
-        let file = File::open(self.body_path(r)).ok()?;
+        // Write access is needed to refresh the mtime (LRU) on Windows.
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .open(self.body_path(r))
+            .or_else(|_| File::open(self.body_path(r)))
+            .ok()?;
         if file.metadata().ok()?.len() != meta.size {
             return None;
         }
