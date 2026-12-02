@@ -195,10 +195,10 @@ features = [
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github", defects = 2 },
-  { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github", defects = 2 },
+  { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github" },
+  { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github" },
   { id = "vcs.github-repos", area = "Version control", name = "List GitHub / GHE repos with token or gh CLI", status = "done", verify = ["mock", "review"], task = "vcs-github" },
-  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "partial", verify = ["unit", "review"], task = "vcs-github", defects = 3 },
+  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "partial", verify = ["unit", "review"], task = "vcs-github" },
   { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "todo" },
   { id = "vcs.merge", area = "Version control", name = "Merge + conflict resolution UI", status = "todo" },
   { id = "vcs.providers", area = "Version control", name = "GitHub / GitLab / Bitbucket / Azure DevOps", status = "todo" },
