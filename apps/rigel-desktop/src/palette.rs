@@ -62,6 +62,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_git_panel(w, cx),
     },
     Cmd {
+        title: "Cookies: manage",
+        keys: "",
+        run: |a, w, cx| a.toggle_cookies(w, cx),
+    },
+    Cmd {
+        title: "Compare: responses and requests",
+        keys: "",
+        run: |a, w, cx| a.toggle_compare(w, cx),
+    },
+    Cmd {
         title: "GitHub: sign in",
         keys: "",
         run: |a, w, cx| a.toggle_github_signin(w, cx),
