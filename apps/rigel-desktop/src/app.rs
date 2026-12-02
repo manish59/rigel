@@ -227,6 +227,8 @@ pub struct AppView {
     pub(crate) pending_open: Option<PathBuf>,
     /// Command palette.
     pub palette: Option<crate::palette::PaletteState>,
+    /// Git drawer (palette: "Git: toggle panel").
+    pub git_panel: Option<Entity<crate::panels::git::GitPanel>>,
     /// Splitter being dragged.
     pub drag: Option<DragKind>,
     pub(crate) center_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -369,6 +371,7 @@ impl AppView {
             pending_rename: None,
             pending_open: None,
             palette: None,
+            git_panel: None,
             drag: None,
             center_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
             toast: None,

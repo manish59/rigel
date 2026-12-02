@@ -52,6 +52,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.new_scratch(w, cx),
     },
     Cmd {
+        title: "Git: toggle panel",
+        keys: "",
+        run: |a, w, cx| a.toggle_git_panel(w, cx),
+    },
+    Cmd {
         title: "Send request",
         keys: "secondary-Enter",
         run: |a, w, cx| a.send(w, cx),

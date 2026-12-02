@@ -2,10 +2,11 @@
 //!
 //! See `docs/desktop.md` for the step-by-step "add a panel" guide.
 
-pub mod console;
-pub mod history;
 pub mod codegen;
+pub mod console;
 pub mod export;
+pub mod git;
+pub mod history;
 pub mod import;
 pub mod placeholder;
 pub mod request;

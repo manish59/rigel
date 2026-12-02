@@ -73,6 +73,7 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
         .collect();
     Collection {
         meta: CollectionMeta {
+            git: Default::default(),
             name: "Big API".into(),
             format: 1,
             description: None,

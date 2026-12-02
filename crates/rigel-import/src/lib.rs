@@ -79,6 +79,7 @@ pub fn empty_collection(name: impl Into<String>) -> Collection {
     let name = name.into();
     Collection {
         meta: CollectionMeta {
+            git: Default::default(),
             name: name.clone(),
             format: rigel_model::FORMAT_VERSION,
             description: None,

@@ -23,6 +23,7 @@ fn write_collection(root: &Path) {
     save_collection_meta(
         root,
         &CollectionMeta {
+            git: Default::default(),
             name: "E2E".into(),
             format: 1,
             description: None,
@@ -175,6 +176,7 @@ async fn set_next_request_and_transport_errors() {
     save_collection_meta(
         root,
         &CollectionMeta {
+            git: Default::default(),
             name: "Flow".into(),
             format: 1,
             description: None,
