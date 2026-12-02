@@ -1,4 +1,4 @@
-//! `rigel export`: write a collection as Postman v2.1, HAR or a Postman environment.
+//! `rigel export`: write a collection as Postman v2.1, HAR, OpenAPI 3.1 or a Postman environment.
 
 use std::path::PathBuf;
 
@@ -12,6 +12,8 @@ pub enum Format {
     Postman,
     /// HAR 1.2 (requests only; no responses are recorded).
     Har,
+    /// OpenAPI 3.1 (JSON).
+    Openapi,
     /// A Postman environment file (use with `--env`).
     PostmanEnv,
 }
@@ -31,7 +33,7 @@ pub struct ExportArgs {
     pub env: Option<String>,
 }
 
-pub fn run(args: ExportArgs) -> Result<()> {
+pub fn run(args: ExportArgs, json: bool) -> Result<()> {
     let collection = rigel_model::fs::load_collection(&args.collection)
         .with_context(|| format!("loading {}", args.collection.display()))?;
     let (text, warnings) = match args.format {
@@ -40,6 +42,10 @@ pub fn run(args: ExportArgs) -> Result<()> {
             (e.text, e.warnings)
         }
         Format::Har => (export::har_collection(&collection), Vec::new()),
+        Format::Openapi => {
+            let e = export::openapi_with_warnings(&collection);
+            (e.text, e.warnings)
+        }
         Format::PostmanEnv => {
             let Some(name) = &args.env else {
                 bail!("--env <name> is required with --format postman-env");
@@ -51,6 +57,23 @@ pub fn run(args: ExportArgs) -> Result<()> {
             (e.text, e.warnings)
         }
     };
+    if json {
+        let content = args.output.is_none().then_some(text.as_str());
+        if let Some(path) = &args.output {
+            std::fs::write(path, &text).with_context(|| format!("writing {}", path.display()))?;
+        }
+        crate::json_out::emit(
+            "export",
+            true,
+            &serde_json::json!({
+                "output": args.output.as_ref().map(|p| p.display().to_string()),
+                "bytes": text.len(),
+                "content": content,
+            }),
+            &warnings,
+        );
+        return Ok(());
+    }
     match &args.output {
         Some(path) => {
             std::fs::write(path, &text).with_context(|| format!("writing {}", path.display()))?;
