@@ -212,14 +212,18 @@ fn auth_params(auth: &Value, ty: &str) -> HashMap<String, String> {
     map
 }
 
-/// Split `raw` into the URL without query and the `query` key/values.
-fn split_raw(raw: &str) -> (String, Vec<KeyValue>) {
-    let Some((base, rest)) = raw.split_once('?') else {
-        return (raw.to_owned(), vec![]);
+/// Parsed URL parts: URL without query/fragment, params, dropped fragment.
+type UrlParts = (String, Vec<KeyValue>, Option<String>);
+
+/// Split `raw` into the URL without query or fragment, the `query`
+/// key/values (wire form, not decoded) and the fragment (never sent).
+fn split_raw(raw: &str) -> UrlParts {
+    let (raw, fragment) = match raw.split_once('#') {
+        Some((r, f)) => (r, Some(format!("#{f}"))),
+        None => (raw, None),
     };
-    let (query, fragment) = match rest.split_once('#') {
-        Some((q, f)) => (q, Some(f)),
-        None => (rest, None),
+    let Some((base, query)) = raw.split_once('?') else {
+        return (raw.to_owned(), vec![], fragment);
     };
     let params = query
         .split('&')
@@ -229,12 +233,7 @@ fn split_raw(raw: &str) -> (String, Vec<KeyValue>) {
             None => KeyValue::new(p, ""),
         })
         .collect();
-    let mut url = base.to_owned();
-    if let Some(f) = fragment {
-        url.push('#');
-        url.push_str(f);
-    }
-    (url, params)
+    (base.to_owned(), params, fragment)
 }
 
 fn join_segments(v: &Value, sep: &str) -> String {
@@ -252,23 +251,23 @@ fn join_segments(v: &Value, sep: &str) -> String {
     }
 }
 
-/// Returns `(url, params)` for a Postman `url` value.
-fn url_and_params(url: Option<&Value>) -> (String, Vec<KeyValue>) {
+/// Returns the URL parts for a Postman `url` value.
+fn url_and_params(url: Option<&Value>) -> UrlParts {
     match url {
         Some(Value::String(s)) => split_raw(s),
         Some(obj @ Value::Object(o)) => {
             let query = obj.get("query").filter(|q| q.is_array());
-            let (base, from_raw) = match o.get("raw").and_then(Value::as_str) {
+            let (base, from_raw, fragment) = match o.get("raw").and_then(Value::as_str) {
                 Some(raw) => split_raw(raw),
-                None => (rebuild_url(obj), vec![]),
+                None => (rebuild_url(obj), vec![], None),
             };
             let params = match query {
                 Some(q) => key_values(Some(q)),
                 None => from_raw,
             };
-            (base, params)
+            (base, params, fragment)
         }
-        _ => (String::new(), vec![]),
+        _ => (String::new(), vec![], None),
     }
 }
 
@@ -353,18 +352,22 @@ impl Cx {
             self.examples += n.len();
         }
 
-        let (method, url, params) = match req {
+        let (method, url, params, fragment) = match req {
             Value::String(s) => {
-                let (u, p) = split_raw(s);
-                ("GET".to_owned(), u, p)
+                let (u, p, f) = split_raw(s);
+                ("GET".to_owned(), u, p, f)
             }
             _ => {
                 let method = non_empty(str_of(req, "method"))
                     .map_or_else(|| "GET".to_owned(), |m| m.to_uppercase());
-                let (u, p) = url_and_params(req.get("url"));
-                (method, u, p)
+                let (u, p, f) = url_and_params(req.get("url"));
+                (method, u, p, f)
             }
         };
+        if let Some(f) = fragment {
+            self.warnings
+                .push(format!("{label}: URL fragment \"{f}\" dropped"));
+        }
         let mut r = Request::new(name, method, url);
         r.seq = seq;
         r.params = params;
@@ -503,6 +506,7 @@ impl Cx {
         };
         let mut p = auth_params(auth, ty);
         let header_prefix = p.get("headerPrefix").cloned();
+        let b64 = p.get("isSecretBase64Encoded").is_some_and(|v| v == "true");
         let mut take = |k: &str| p.remove(k).unwrap_or_default();
         match ty {
             "inherit" => Auth::Inherit,
@@ -582,6 +586,11 @@ impl Cx {
                         return Auth::None;
                     }
                 };
+                if b64 {
+                    self.warnings.push(format!(
+                        "{label}: JWT secret is base64-encoded in Postman; decode it into the secret field manually"
+                    ));
+                }
                 Auth::Jwt(JwtAuth {
                     algorithm,
                     secret: take("secret"),

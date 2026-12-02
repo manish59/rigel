@@ -230,7 +230,8 @@
           "request": { "method": "GET", "url": "http://x.test/j", "auth": { "type": "jwt", "jwt": [
             { "key": "algorithm", "value": "HS512" }, { "key": "secret", "value": "s3" },
             { "key": "payload", "value": "{\"sub\":\"1\"}" }, { "key": "addTokenTo", "value": "queryParam" },
-            { "key": "headerPrefix", "value": "Bearer" }, { "key": "queryParamKey", "value": "jwt" }
+            { "key": "headerPrefix", "value": "Bearer" }, { "key": "queryParamKey", "value": "jwt" },
+            { "key": "isSecretBase64Encoded", "value": true }
           ] } }
         },
         {
@@ -251,6 +252,8 @@
         }
       ]
     },
-    { "name": "Ping", "request": "https://plain.test/ping?x=1&y" }
+    { "name": "Ping", "request": "https://plain.test/ping?x=1&y" },
+    { "name": "Fragment", "request": { "method": "GET", "url": { "raw": "http://x.test/p?a=1#sec" } } },
+    { "name": "Fragment only", "request": "http://x.test/q#top" }
   ]
 }
