@@ -155,8 +155,8 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
     let size = resp.size;
     let body = resp.body.clone();
     let doc = if build_doc {
-        let b = resp.body.to_vec();
-        tokio::task::spawn_blocking(move || Doc::build(b, looks_json))
+        let b = resp.body.clone();
+        tokio::task::spawn_blocking(move || Doc::build_slice(&b, looks_json))
             .await
             .map_err(|e| e.to_string())?
     } else {

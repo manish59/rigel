@@ -225,7 +225,7 @@ impl ResponseView {
         }
         self.raw_building = true;
         let body = r.body.clone();
-        let job = runtime().spawn_blocking(move || Doc::build(body.to_vec(), false));
+        let job = runtime().spawn_blocking(move || Doc::build_slice(&body, false));
         cx.spawn(async move |this, cx| {
             if let Ok(doc) = job.await {
                 this.update(cx, |this, cx| {
