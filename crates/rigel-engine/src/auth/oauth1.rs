@@ -7,13 +7,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use hmac::{Hmac, KeyInit, Mac};
-use rigel_model::{OAuth1Auth, OAuth1Placement, OAuth1SignatureMethod};
+use rigel_model::{JwtAlgorithm, OAuth1Auth, OAuth1Placement, OAuth1SignatureMethod};
 use rigel_script::Header;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha512};
 use url::Url;
 
-use super::AuthError;
+use super::{AuthError, pem};
 use crate::http::{PreparedBody, PreparedRequest};
 
 /// Percent-encode per RFC 3986 (only unreserved characters are left alone).
@@ -77,10 +77,44 @@ pub fn signature(cfg: &OAuth1Auth, base: &str) -> Result<String, AuthError> {
         OAuth1SignatureMethod::HmacSha512 => {
             hmac_b64::<Hmac<Sha512>>(key.as_bytes(), base.as_bytes())
         }
-        OAuth1SignatureMethod::RsaSha1
-        | OAuth1SignatureMethod::RsaSha256
-        | OAuth1SignatureMethod::RsaSha512 => Err(AuthError::Unimplemented("OAuth 1.0 RSA")),
+        OAuth1SignatureMethod::RsaSha1 => rsa_sha1(&cfg.consumer_secret, base.as_bytes()),
+        OAuth1SignatureMethod::RsaSha256 => {
+            rsa_via_pem(JwtAlgorithm::RS256, &cfg.consumer_secret, base.as_bytes())
+        }
+        OAuth1SignatureMethod::RsaSha512 => {
+            rsa_via_pem(JwtAlgorithm::RS512, &cfg.consumer_secret, base.as_bytes())
+        }
     }
+}
+
+/// RSASSA-PKCS1-v1_5 with SHA-256/512 through the shared PEM signer (RFC 5849 §3.4.3).
+fn rsa_via_pem(alg: JwtAlgorithm, pem: &str, data: &[u8]) -> Result<String, AuthError> {
+    Ok(STANDARD.encode(pem::sign(alg, pem, data)?))
+}
+
+/// RSASSA-PKCS1-v1_5 with SHA-1 (not offered by `pem`, which serves JOSE).
+fn rsa_sha1(pem_text: &str, data: &[u8]) -> Result<String, AuthError> {
+    use rsa::pkcs1::DecodeRsaPrivateKey;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::{SignatureEncoding, Signer};
+
+    let mut text = pem_text.trim().to_owned();
+    // Variables often carry the key on one line with literal `\n` escapes.
+    if !text.contains('\n') && text.contains("\\n") {
+        text = text.replace("\\n", "\n");
+    }
+    let key = if text.contains("-----BEGIN RSA PRIVATE KEY-----") {
+        rsa::PrivateKey::from_pkcs1_pem(&text).map_err(|e| e.to_string())
+    } else if text.contains("-----BEGIN PRIVATE KEY-----") {
+        rsa::PrivateKey::from_pkcs8_pem(&text).map_err(|e| e.to_string())
+    } else {
+        Err("consumer_secret must be a PEM RSA private key".to_owned())
+    }
+    .map_err(|e| AuthError::Config(format!("OAuth 1.0 RSA: {e}")))?;
+    let sig = rsa::pkcs1v15::SigningKey::<Sha1>::new(key)
+        .try_sign(data)
+        .map_err(|e| AuthError::Config(format!("signing failed: {e}")))?;
+    Ok(STANDARD.encode(sig.to_bytes()))
 }
 
 fn method_name(m: OAuth1SignatureMethod) -> &'static str {
@@ -111,14 +145,6 @@ fn is_form(req: &PreparedRequest) -> bool {
 pub fn apply(cfg: &OAuth1Auth, req: &mut PreparedRequest) -> Result<(), AuthError> {
     if cfg.consumer_key.is_empty() {
         return Err(AuthError::Config("OAuth 1.0: consumer_key is empty".into()));
-    }
-    if matches!(
-        cfg.signature_method,
-        OAuth1SignatureMethod::RsaSha1
-            | OAuth1SignatureMethod::RsaSha256
-            | OAuth1SignatureMethod::RsaSha512
-    ) {
-        return Err(AuthError::Unimplemented("OAuth 1.0 RSA"));
     }
     let mut url = Url::parse(&req.url)
         .map_err(|e| AuthError::Config(format!("OAuth 1.0: invalid URL: {e}")))?;

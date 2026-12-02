@@ -195,15 +195,8 @@ fn oauth1_placements_realm_and_body_hash() {
 }
 
 #[test]
-fn oauth1_rsa_unimplemented_and_json_body_placement_rejected() {
+fn oauth1_json_body_placement_rejected() {
     use rigel_engine::auth::AuthError;
-    let mut cfg = simple_cfg(OAuth1Placement::Header);
-    cfg.signature_method = OAuth1SignatureMethod::RsaSha1;
-    let mut r = req("GET", "http://a.test/", vec![], PreparedBody::None);
-    assert_eq!(
-        oauth1::apply(&cfg, &mut r),
-        Err(AuthError::Unimplemented("OAuth 1.0 RSA"))
-    );
     let mut r = req(
         "POST",
         "http://a.test/",
@@ -373,4 +366,55 @@ fn edgegrid_generates_timestamp_and_nonce() {
         a.contains(";timestamp=20") && a.contains("+0000;nonce="),
         "{a}"
     );
+}
+
+#[test]
+fn oauth1_rsa_signatures_verify_with_public_key() {
+    use base64::Engine as _;
+    use rsa::pkcs8::DecodePrivateKey;
+    use rsa::signature::Verifier;
+
+    // Throwaway 2048-bit test key (generated with openssl; not a secret).
+    let pem = include_str!("fixtures/oauth1_rsa_test_key.pem").to_owned();
+    let public = rsa::PrivateKey::from_pkcs8_pem(&pem)
+        .unwrap()
+        .to_public_key();
+    let base = "POST&http%3A%2F%2Fexample.com%2Frequest&a%3D1";
+    let sig_of = |m| {
+        let mut cfg = secrets(m);
+        cfg.consumer_secret = pem.clone();
+        let sig = oauth1::signature(&cfg, base).unwrap();
+        base64::engine::general_purpose::STANDARD
+            .decode(sig)
+            .unwrap()
+    };
+
+    let s = sig_of(OAuth1SignatureMethod::RsaSha1);
+    let sig = rsa::pkcs1v15::Signature::try_from(s.as_slice()).unwrap();
+    rsa::pkcs1v15::VerifyingKey::<sha1::Sha1>::new(public.clone())
+        .verify(base.as_bytes(), &sig)
+        .unwrap();
+
+    let s = sig_of(OAuth1SignatureMethod::RsaSha256);
+    let sig = rsa::pkcs1v15::Signature::try_from(s.as_slice()).unwrap();
+    rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(public.clone())
+        .verify(base.as_bytes(), &sig)
+        .unwrap();
+
+    let s = sig_of(OAuth1SignatureMethod::RsaSha512);
+    let sig = rsa::pkcs1v15::Signature::try_from(s.as_slice()).unwrap();
+    rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha512>::new(public)
+        .verify(base.as_bytes(), &sig)
+        .unwrap();
+
+    // Full `apply` puts the signature in the header; a non-PEM key is a config error.
+    let mut cfg = simple_cfg(OAuth1Placement::Header);
+    cfg.signature_method = OAuth1SignatureMethod::RsaSha1;
+    cfg.consumer_secret = pem;
+    let mut r = req("GET", "http://a.test/", vec![], PreparedBody::None);
+    oauth1::apply(&cfg, &mut r).unwrap();
+    assert!(auth_header(&r).contains("oauth_signature_method=\"RSA-SHA1\""));
+    cfg.consumer_secret = "not a key".into();
+    let mut r = req("GET", "http://a.test/", vec![], PreparedBody::None);
+    assert!(oauth1::apply(&cfg, &mut r).is_err());
 }
