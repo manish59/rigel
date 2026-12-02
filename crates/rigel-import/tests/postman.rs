@@ -64,7 +64,7 @@ fn v21_collection_level() {
     assert_eq!(c.meta.scripts.tests, script("pm.test('root', () => {});"));
     assert_eq!(c.root.scripts, c.meta.scripts);
     assert_eq!(c.root.name, "Shop API");
-    assert_eq!(c.root.items.len(), 4);
+    assert_eq!(c.root.items.len(), 6);
 
     // one summary warning about the 2 saved examples
     assert!(
@@ -419,4 +419,33 @@ fn auto_detect() {
     assert_eq!(imp.collection.meta.name, "Shop API");
     let imp = rigel_import::import(V20, None).unwrap();
     assert_eq!(imp.collection.meta.name, "Legacy API");
+}
+
+#[test]
+fn fragments_dropped_with_warning() {
+    let imp = PostmanImporter.import(V21).unwrap();
+    let frag = req(&imp.collection, "Fragment");
+    assert_eq!(frag.url, "http://x.test/p");
+    assert_eq!(frag.params, vec![KeyValue::new("a", "1")]);
+    let only = req(&imp.collection, "Fragment only");
+    assert_eq!(only.url, "http://x.test/q");
+    assert!(only.params.is_empty());
+    let has = |n: &str| imp.warnings.iter().any(|w| w == n);
+    assert!(has("request \"Fragment\": URL fragment \"#sec\" dropped"));
+    assert!(has(
+        "request \"Fragment only\": URL fragment \"#top\" dropped"
+    ));
+}
+
+#[test]
+fn jwt_base64_secret_warns() {
+    let imp = PostmanImporter.import(V21).unwrap();
+    assert!(
+        imp.warnings
+            .iter()
+            .any(|w| w.contains("request \"JWT HS512\"")
+                && w.contains("JWT secret is base64-encoded in Postman"))
+    );
+    // the secret is kept as-is
+    assert!(matches!(req(&imp.collection, "JWT HS512").auth, Auth::Jwt(j) if j.secret == "s3"));
 }
