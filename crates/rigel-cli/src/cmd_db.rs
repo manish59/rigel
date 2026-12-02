@@ -8,6 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use rigel_db::{
+    Dialect, split_statements,
     ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, Registry,
     ResolveContext, SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
 };
@@ -85,6 +86,9 @@ struct QueryArgs {
     /// Permit writing statements even though the connection file says `allow_writes = false`.
     #[arg(long)]
     allow_writes: bool,
+    /// With several statements, print the result of every statement, not just the last.
+    #[arg(long)]
+    all_results: bool,
 }
 
 #[derive(clap::Args)]
@@ -259,13 +263,51 @@ async fn query(args: QueryArgs, json: bool) -> Result<bool> {
         timeout: Duration::from_millis(config.timeout_ms),
         max_rows: config.max_rows,
     };
-    let result = db.query(&sql, &params, Some(opts)).await;
+    // Statements run one by one so later ones see the effects of earlier ones; each is
+    // classified on its own by the database's read-only guard.
+    let statements = split_statements(&sql, Dialect::for_kind(&config.kind));
+    if statements.is_empty() {
+        let _ = db.close().await;
+        bail!("no SQL statements found");
+    }
+    if statements.len() > 1 && !params.is_empty() {
+        let _ = db.close().await;
+        bail!("--param needs a single statement (found {})", statements.len());
+    }
+    let mut results = Vec::with_capacity(statements.len());
+    let mut failure = None;
+    for (n, stmt) in statements.iter().enumerate() {
+        match db.query(stmt, &params, Some(opts)).await {
+            Ok(r) => results.push(r),
+            Err(e) => {
+                failure = Some(if statements.len() > 1 {
+                    anyhow::anyhow!("statement {} of {}: {e}", n + 1, statements.len())
+                } else {
+                    e.into()
+                });
+                break;
+            }
+        }
+    }
     let _ = db.close().await;
-    let result = result?;
-    if json {
-        crate::json_out::emit("db", true, &result_json(&result), &[]);
-    } else {
-        print_result(&result, args.common.format)?;
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    if args.all_results && results.len() > 1 {
+        if json {
+            let all: Vec<_> = results.iter().map(result_json).collect();
+            crate::json_out::emit("db", true, &all, &[]);
+        } else {
+            for r in &results {
+                print_result(r, args.common.format)?;
+            }
+        }
+    } else if let Some(result) = results.last() {
+        if json {
+            crate::json_out::emit("db", true, &result_json(result), &[]);
+        } else {
+            print_result(result, args.common.format)?;
+        }
     }
     Ok(true)
 }

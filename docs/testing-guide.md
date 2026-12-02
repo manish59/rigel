@@ -521,7 +521,7 @@ rigel check http https://example.com/health --status 200 --contains ok
 file with `rigel db` and compares.
 
 ```sh
-# Create and seed (writes need --allow-writes; one statement list per file)
+# Create and seed (writes need --allow-writes; a file may hold many statements, run one by one, each checked by the read-only guard; --all-results prints every result, default is the last)
 rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --file examples/showcase/db/schema.sql --allow-writes
 rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --file examples/showcase/db/seed.sql   --allow-writes
 

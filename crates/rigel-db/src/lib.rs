@@ -18,6 +18,7 @@ pub mod postgres;
 pub mod registry;
 pub mod schema;
 pub mod session;
+pub mod split;
 pub mod sqlite;
 pub mod tunnel;
 
@@ -27,6 +28,7 @@ mod sqlx_common;
 mod live_tests;
 
 pub use classify::{Dialect, SqlClass, classify};
+pub use split::split_statements;
 pub use config::{
     ConnectionConfig, ConnectionSpec, ResolveContext, list_connections, load_connection,
     save_connection,
