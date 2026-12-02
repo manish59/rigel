@@ -293,3 +293,10 @@ tool_calls = 26
 minutes = 5.9
 tests = 11
 note = "Fixed 8 core review findings: path traversal, secrets in reports/on disk, interpolation bomb, body copies, fs edge cases, step cap"
+
+[tasks.gui-spike-iced]
+model = "sonnet-5.5"
+tokens = 144338
+tool_calls = 53
+minutes = 20.9
+note = "iced prototype: 97 MB @200 tabs, 50 MB JSON in 250 ms, p99 frame 17.2 ms, idle 0.4% CPU, 12.9 MB binary; weak text editing"
