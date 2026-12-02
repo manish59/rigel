@@ -324,6 +324,16 @@ async fn challenge_refreshes_token() {
         interactive: false,
     };
     let c = cfg(&server);
+    // The key ends with a hash of the secret material (client_secret, password, refresh_token).
+    let secrets = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        for part in ["s3cr:et", "", ""] {
+            h.update((part.len() as u64).to_le_bytes());
+            h.update(part.as_bytes());
+        }
+        hex::encode(&h.finalize()[..8])
+    };
     let key = [
         c.token_url.as_str(),
         "my id",
@@ -331,6 +341,7 @@ async fn challenge_refreshes_token() {
         "",
         "",
         "",
+        secrets.as_str(),
     ]
     .join("\n");
     tokens.put(key.clone(), "tok-old", None);

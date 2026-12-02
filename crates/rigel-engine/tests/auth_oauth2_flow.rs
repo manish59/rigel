@@ -208,25 +208,6 @@ async fn pkce_can_be_disabled() {
 }
 
 #[tokio::test]
-async fn state_mismatch_is_rejected() {
-    install_browser();
-    let server = MockServer::start().await;
-    mount_auth(&server, Mode::Query, true).await;
-    Mock::given(method("POST"))
-        .and(path("/token"))
-        .respond_with(token_ok("never"))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let c = cfg(&server, OAuth2Grant::AuthorizationCode);
-    let err = run(&c, &TokenCache::default(), true).await.unwrap_err();
-    assert!(
-        matches!(&err, AuthError::Token(m) if m.contains("state")),
-        "{err:?}"
-    );
-}
-
-#[tokio::test]
 async fn implicit_grant_reads_fragment() {
     install_browser();
     let server = MockServer::start().await;
@@ -241,17 +222,109 @@ async fn implicit_grant_reads_fragment() {
     assert!(!q.contains_key("code_challenge"));
 }
 
+/// Wait for the login to start; return (redirect_uri, state) from the authorize request.
+async fn login_started(server: &MockServer) -> (String, String) {
+    loop {
+        let reqs = server.received_requests().await.unwrap();
+        if let Some(r) = reqs.iter().find(|r| r.url.path() == "/authorize") {
+            let q: std::collections::HashMap<_, _> = r.url.query_pairs().into_owned().collect();
+            return (q["redirect_uri"].clone(), q["state"].clone());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
-async fn implicit_state_mismatch_is_rejected() {
+async fn wrong_state_callbacks_are_ignored_and_login_continues() {
+    install_browser();
+    let server = MockServer::start().await;
+    // The fake browser redirects back with a wrong state (the "hostile page").
+    mount_auth(&server, Mode::Query, true).await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .and(body_string_contains("code=goodcode"))
+        .respond_with(token_ok("good-tok"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let c = cfg(&server, OAuth2Grant::AuthorizationCode);
+    let tokens = TokenCache::default();
+    let driver = async {
+        let (redirect, state) = login_started(&server).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let client = reqwest::Client::new();
+        // An error callback with the wrong state must not abort the login.
+        let r = client
+            .get(format!("{redirect}?error=access_denied&state=wrong"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400);
+        let r = client
+            .get(format!("{redirect}?code=goodcode&state={state}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    };
+    let (res, ()) = tokio::join!(run(&c, &tokens, true), driver);
+    assert_eq!(res.unwrap().as_deref(), Some("Bearer good-tok"));
+}
+
+#[tokio::test]
+async fn implicit_wrong_state_is_ignored_and_login_continues() {
     install_browser();
     let server = MockServer::start().await;
     mount_auth(&server, Mode::Fragment, true).await;
     let c = cfg(&server, OAuth2Grant::Implicit);
-    let err = run(&c, &TokenCache::default(), true).await.unwrap_err();
+    let tokens = TokenCache::default();
+    let driver = async {
+        let (redirect, state) = login_started(&server).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let client = reqwest::Client::new();
+        let r = client
+            .post(&redirect)
+            .body("access_token=evil&state=wrong")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 400);
+        let r = client
+            .post(&redirect)
+            .body(format!("access_token=real&token_type=bearer&state={state}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    };
+    let (res, ()) = tokio::join!(run(&c, &tokens, true), driver);
+    assert_eq!(res.unwrap().as_deref(), Some("Bearer real"));
+}
+
+#[tokio::test]
+async fn token_requests_do_not_follow_redirects() {
+    let other = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(token_ok("stolen"))
+        .expect(0)
+        .mount(&other)
+        .await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(
+            ResponseTemplate::new(307).insert_header("Location", format!("{}/steal", other.uri())),
+        )
+        .mount(&server)
+        .await;
+    let mut c = cfg(&server, OAuth2Grant::ClientCredentials);
+    c.client_secret = "s3cret".into();
+    let err = run(&c, &TokenCache::default(), false).await.unwrap_err();
     assert!(
-        matches!(&err, AuthError::Token(m) if m.contains("state")),
+        matches!(&err, AuthError::Token(m) if m.contains("307")),
         "{err:?}"
     );
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
 
 async fn mount_device(server: &MockServer) {
@@ -343,6 +416,31 @@ async fn device_flow_expired_token_fails() {
         .await;
     let c = cfg(&server, OAuth2Grant::DeviceCode);
     let err = run(&c, &TokenCache::default(), true).await.unwrap_err();
+    assert!(
+        matches!(&err, AuthError::Token(m) if m.contains("expired")),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn device_flow_huge_interval_and_expiry_do_not_hang_or_panic() {
+    fast_polling();
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/device"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "device_code": "d", "user_code": "U\u{1b}[2JCODE",
+            "verification_uri": "file:///etc/passwd",
+            "verification_uri_complete": "vscode://evil",
+            "expires_in": 0.05, "interval": 1e20
+        })))
+        .mount(&server)
+        .await;
+    let c = cfg(&server, OAuth2Grant::DeviceCode);
+    let started = Instant::now();
+    let err = run(&c, &TokenCache::default(), true).await.unwrap_err();
+    // Interval is clamped to 60s, but the sleep never outlasts the 50ms expiry.
+    assert!(started.elapsed() < Duration::from_secs(5));
     assert!(
         matches!(&err, AuthError::Token(m) if m.contains("expired")),
         "{err:?}"
