@@ -27,11 +27,18 @@ pub struct ConfirmRule {
 #[serde(deny_unknown_fields)]
 pub struct Policy {
     /// Host globs (`api.example.com`, `*.internal.dev`). Empty = any host.
+    /// An entry may pin the scheme and port: `https://api.example.com`
+    /// (default port of the scheme), `api.example.com:8443`.
     #[serde(default)]
     pub allowed_hosts: Vec<String>,
     /// Methods refused per environment name (`*` = every environment).
+    /// The environment name is chosen by the agent; prefer
+    /// `denied_methods_by_host` for anything that must hold.
     #[serde(default)]
     pub denied_methods: BTreeMap<String, Vec<String>>,
+    /// Methods refused per host glob, whatever environment is named.
+    #[serde(default)]
+    pub denied_methods_by_host: BTreeMap<String, Vec<String>>,
     /// Cap on bytes of response content returned to the model per call.
     #[serde(default)]
     pub max_response_bytes: Option<usize>,
@@ -48,6 +55,7 @@ pub struct Policy {
 pub struct EffectivePolicy {
     host_lists: Vec<Vec<String>>,
     denied: Vec<(String, Vec<String>)>,
+    denied_by_host: Vec<(String, Vec<String>)>,
     /// Smallest `max_response_bytes` across files.
     pub max_response_bytes: Option<usize>,
     /// Smallest rate limit across files.
@@ -55,6 +63,69 @@ pub struct EffectivePolicy {
     confirm: Vec<ConfirmRule>,
     /// Files that were loaded, for display.
     pub sources: Vec<String>,
+}
+
+/// Where a request goes: scheme, host and port, as far as known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origin {
+    /// Lowercase scheme (`http`, `https`).
+    pub scheme: Option<String>,
+    /// Host name or IP.
+    pub host: String,
+    /// Port, including the scheme default.
+    pub port: Option<u16>,
+}
+
+impl Origin {
+    /// Origin of an absolute URL (`None` if it has no host).
+    pub fn of_url(url: &str) -> Option<Origin> {
+        let u = url::Url::parse(url).ok()?;
+        Some(Origin {
+            scheme: Some(u.scheme().to_owned()),
+            host: u.host_str()?.to_owned(),
+            port: u.port_or_known_default(),
+        })
+    }
+
+    /// Same scheme, host and port.
+    pub fn same_origin(&self, other: &Origin) -> bool {
+        self.scheme == other.scheme
+            && self.port == other.port
+            && self.host.eq_ignore_ascii_case(&other.host)
+    }
+}
+
+/// One `allowed_hosts` entry: `[scheme://]host-glob[:port]`.
+fn entry_matches(entry: &str, o: &Origin) -> bool {
+    let (scheme, rest) = match entry.split_once("://") {
+        Some((s, r)) => (Some(s.to_ascii_lowercase()), r),
+        None => (None, entry),
+    };
+    let rest = rest.split('/').next().unwrap_or(rest);
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+            (h, p.parse::<u16>().ok())
+        }
+        _ => (rest, None),
+    };
+    if !glob_match(host, &o.host) {
+        return false;
+    }
+    if let Some(s) = &scheme
+        && o.scheme.as_deref() != Some(s.as_str())
+    {
+        return false;
+    }
+    let default_port = match scheme.as_deref() {
+        Some("https") => Some(443),
+        Some("http") => Some(80),
+        _ => None,
+    };
+    let want_port = port.or(default_port);
+    match want_port {
+        Some(p) => o.port == Some(p),
+        None => true,
+    }
 }
 
 /// What the policy says about one request.
@@ -131,6 +202,10 @@ impl EffectivePolicy {
         if !p.allowed_hosts.is_empty() {
             self.host_lists.push(p.allowed_hosts);
         }
+        for (host, methods) in p.denied_methods_by_host {
+            self.denied_by_host
+                .push((host, methods.iter().map(|m| m.to_uppercase()).collect()));
+        }
         for (env, methods) in p.denied_methods {
             self.denied.push((
                 env.to_lowercase(),
@@ -153,24 +228,68 @@ impl EffectivePolicy {
         !self.host_lists.is_empty()
     }
 
-    /// Is `host` allowed by every allow-list?
-    pub fn host_allowed(&self, host: &str) -> bool {
-        self.host_lists
-            .iter()
-            .all(|list| list.iter().any(|g| glob_match(g, host)))
+    /// True if the policy has any rule an agent-controlled script could
+    /// sidestep by changing the request (hosts, methods, confirmations).
+    pub fn is_restrictive(&self) -> bool {
+        self.restricts_hosts()
+            || !self.denied.is_empty()
+            || !self.denied_by_host.is_empty()
+            || !self.confirm.is_empty()
     }
 
-    fn denies(&self, env: Option<&str>, method: &str) -> bool {
+    /// Is `origin` allowed by every allow-list?
+    pub fn origin_allowed(&self, o: &Origin) -> bool {
+        self.host_lists
+            .iter()
+            .all(|list| list.iter().any(|g| entry_matches(g, o)))
+    }
+
+    /// Is `host` (ignoring scheme and port) allowed by every allow-list?
+    pub fn host_allowed(&self, host: &str) -> bool {
+        self.host_lists.iter().all(|list| {
+            list.iter().any(|g| {
+                let h = g.split_once("://").map_or(g.as_str(), |(_, r)| r);
+                let h = h.split(['/', ':']).next().unwrap_or(h);
+                glob_match(h, host)
+            })
+        })
+    }
+
+    fn denies(&self, env: Option<&str>, method: &str, host: Option<&str>) -> bool {
         let env = env.unwrap_or("").to_lowercase();
         let method = method.to_uppercase();
         self.denied.iter().any(|(e, methods)| {
             (e == "*" || (!env.is_empty() && *e == env)) && methods.contains(&method)
-        })
+        }) || self
+            .denied_by_host
+            .iter()
+            .any(|(g, methods)| methods.contains(&method) && host.is_none_or(|h| glob_match(g, h)))
+    }
+
+    /// Decide one request to `url`. An unparsable URL has no known origin.
+    pub fn decide_url(&self, env: Option<&str>, method: &str, url: &str) -> Decision {
+        self.decide_origin(env, method, Origin::of_url(url).as_ref())
     }
 
     /// Decide one request. `host` is `None` when it cannot be determined.
     pub fn decide(&self, env: Option<&str>, method: &str, host: Option<&str>) -> Decision {
-        if self.denies(env, method) {
+        let o = host.map(|h| Origin {
+            scheme: None,
+            host: h.to_owned(),
+            port: None,
+        });
+        self.decide_origin(env, method, o.as_ref())
+    }
+
+    /// Decide one request; `origin` is `None` when it cannot be determined.
+    pub fn decide_origin(
+        &self,
+        env: Option<&str>,
+        method: &str,
+        origin: Option<&Origin>,
+    ) -> Decision {
+        let host = origin.map(|o| o.host.as_str());
+        if self.denies(env, method, host) {
             return Decision::Deny(format!(
                 "method {} is denied in environment {:?} by agent policy",
                 method.to_uppercase(),
@@ -178,15 +297,20 @@ impl EffectivePolicy {
             ));
         }
         if self.restricts_hosts() {
-            match host {
+            match origin {
                 None => {
                     return Decision::Deny(
                         "request host could not be determined and an allowed_hosts policy is set"
                             .into(),
                     );
                 }
-                Some(h) if !self.host_allowed(h) => {
-                    return Decision::Deny(format!("host {h:?} is not in allowed_hosts"));
+                Some(o) if !self.origin_allowed(o) => {
+                    return Decision::Deny(format!(
+                        "{}://{}:{} is not in allowed_hosts",
+                        o.scheme.as_deref().unwrap_or("?"),
+                        o.host,
+                        o.port.map_or_else(|| "?".into(), |p| p.to_string())
+                    ));
                 }
                 Some(_) => {}
             }
@@ -330,6 +454,47 @@ mod tests {
             Decision::Confirm(_)
         ));
         assert_eq!(p.decide(Some("prod"), "GET", Some("h")), Decision::Allow);
+    }
+
+    #[test]
+    fn allowlist_entries_can_pin_scheme_and_port() {
+        let p = policy("allowed_hosts = [\"https://api.example.com\", \"dev.local:8080\"]");
+        let d = |u: &str| p.decide_url(None, "GET", u);
+        assert_eq!(d("https://api.example.com/x"), Decision::Allow);
+        assert_eq!(d("https://api.example.com:443/x"), Decision::Allow);
+        assert!(matches!(d("http://api.example.com/x"), Decision::Deny(_)));
+        assert!(matches!(
+            d("https://api.example.com:8443/"),
+            Decision::Deny(_)
+        ));
+        assert_eq!(d("http://dev.local:8080/"), Decision::Allow);
+        assert_eq!(d("https://dev.local:8080/"), Decision::Allow);
+        assert!(matches!(d("http://dev.local/"), Decision::Deny(_)));
+        // Host-only entries keep matching any scheme and port.
+        let p = policy("allowed_hosts = [\"api.example.com\"]");
+        assert_eq!(
+            p.decide_url(None, "GET", "http://api.example.com:81/"),
+            Decision::Allow
+        );
+    }
+
+    #[test]
+    fn denied_methods_by_host_ignores_environment_name() {
+        let p = policy("[denied_methods_by_host]\n\"*.prod.example.com\" = [\"delete\"]\n");
+        assert!(matches!(
+            p.decide(
+                Some("totally-not-prod"),
+                "DELETE",
+                Some("api.prod.example.com")
+            ),
+            Decision::Deny(_)
+        ));
+        assert_eq!(
+            p.decide(None, "DELETE", Some("api.dev.example.com")),
+            Decision::Allow
+        );
+        // Unknown host: fail closed for a listed method.
+        assert!(matches!(p.decide(None, "DELETE", None), Decision::Deny(_)));
     }
 
     #[test]
