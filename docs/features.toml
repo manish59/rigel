@@ -94,6 +94,7 @@ features = [
   { id = "run.monitors", area = "Runner & automation", name = "Scheduled monitors", status = "todo" },
   { id = "run.perf", area = "Runner & automation", name = "Performance / load testing", status = "todo" },
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "partial", verify = ["unit"], task = "wave6-action" },
+  { id = "run.bench", area = "Runner & automation", name = "Reproducible benchmarks vs Postman/Newman, Bruno, Hurl, k6 (startup, memory, throughput, import)", status = "todo" },
 
   # ---- End-to-end testing
   { id = "test.hooks", area = "End-to-end testing", name = "Setup / teardown hooks (collection, folder, run); teardown always runs", status = "todo" },
@@ -113,6 +114,11 @@ features = [
   { id = "capture.mail", area = "End-to-end testing", name = "Email capture: local SMTP catcher, inbox UI, pm.mail.waitFor, links/OTP extraction, per-run inboxes", status = "todo" },
   { id = "capture.webhook", area = "End-to-end testing", name = "Webhook catcher: local URL records incoming calls, pm.webhook.waitFor", status = "todo" },
   { id = "capture.sms", area = "End-to-end testing", name = "SMS and push capture (fake Twilio / SNS / FCM endpoints) with OTP extraction", status = "todo" },
+
+  { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "todo" },
+  { id = "test.parallel", area = "End-to-end testing", name = "Parallel collection runs (--parallel N) with deterministic report order", status = "todo" },
+  { id = "test.send", area = "End-to-end testing", name = "Run a single request from the CLI (rigel send <path>) with the same engine", status = "todo" },
+  { id = "vars.external-secrets", area = "End-to-end testing", name = "Pull secrets at run time from Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager (local, no server)", status = "todo" },
 
   # ---- Databases & plugins
   { id = "db.core", area = "Databases & plugins", name = "Database connections in collections: read-only by default, prod write confirm, timeouts, row caps, SSH tunnel, TLS", status = "todo" },
@@ -167,6 +173,7 @@ features = [
   # ---- API lifecycle
   { id = "api.spec-editor", area = "API lifecycle", name = "OpenAPI editor", status = "todo" },
   { id = "api.lint", area = "API lifecycle", name = "Spec linting / governance rules", status = "todo" },
+  { id = "api.breaking", area = "API lifecycle", name = "Spec diff and breaking-change detection (rigel spec diff), usable as a CI gate", status = "todo" },
   { id = "api.mock", area = "API lifecycle", name = "Mock servers", status = "todo" },
   { id = "api.docs", area = "API lifecycle", name = "Documentation generation + publishing", status = "todo" },
   { id = "api.flows", area = "API lifecycle", name = "Visual flows", status = "todo" },
@@ -225,6 +232,7 @@ features = [
   { id = "ai.author", area = "AI-native", name = "Agents author collections/tests as files (from OpenAPI, code, traffic); humans review in the GUI or a PR", status = "todo" },
   { id = "ai.assistant", area = "AI-native", name = "In-app assistant (opt-in, BYO key or local model): explain response, write tests, generate requests", status = "todo" },
   { id = "ai.cli-json", area = "AI-native", name = "Machine-friendly CLI: stable JSON output + exit codes for every command", status = "partial", verify = ["unit"], task = "wave7-cli" },
+  { id = "ai.mcp-tests", area = "AI-native", name = "MCP tools to validate OpenAPI specs and generate test definitions", status = "todo" },
   { id = "ai.benchmark", area = "AI-native", name = "Measured token/cost benchmark: agent tasks via raw curl vs via Rigel MCP", status = "done", verify = ["unit", "mock"], task = "mcp" },
   { id = "gui.vcs-panel", area = "Desktop GUI", name = "Git panel: clone, pull with request-level changes, commit, push, branch", status = "done", verify = ["unit"], task = "wave6-vcs-panel" },
   { id = "gui.installers", area = "Desktop GUI", name = "Signed installers (MSI, PKG, deb/rpm) + auto-update", status = "partial", task = "wave6-packaging" },
@@ -233,6 +241,7 @@ features = [
   { id = "dist.windows", area = "Desktop GUI", name = "Windows: signed MSI + winget + portable zip", status = "partial", task = "wave6-packaging" },
   { id = "dist.cli", area = "Desktop GUI", name = "CLI packages: Homebrew, apt/rpm repos, cargo install, static musl tarball, Docker image", status = "partial", task = "wave6-packaging" },
   { id = "dist.update", area = "Desktop GUI", name = "Auto-update with signature verification; enterprise can disable/pin via policy", status = "todo" },
+  { id = "dist.sbom", area = "Desktop GUI", name = "SBOM, signed release artifacts and build provenance", status = "todo" },
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
