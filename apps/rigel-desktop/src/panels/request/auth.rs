@@ -1,9 +1,34 @@
-//! Authorization panel (placeholder).
+//! Authorization panel: a type picker (Inherit, None and every
+//! `rigel_model::Auth` scheme) with one form per scheme.
+//!
+//! Form logic lives in `auth/form.rs` and inherit resolution in
+//! `auth/inherit.rs` (both unit tested); this file is the thin gpui view.
+//! Switching type keeps the previous scheme's values in memory until the tab
+//! (and so this entity) closes.
 
-use gpui::{AnyView, App, AppContext as _, Window};
+use std::collections::{HashMap, HashSet};
+
+use gpui::prelude::*;
+use gpui::{AnyView, App, Context, Entity, IntoElement, Subscription, Window, div};
+use gpui_component::input::{Input, InputEvent, InputState};
+use rigel_engine::HttpClient;
+use rigel_engine::auth::{self, AuthContext, TokenCache};
+use rigel_engine::http::{PreparedBody, PreparedRequest};
+use rigel_model::Auth;
 
 use super::{PanelCtx, PanelDef};
-use crate::panels::placeholder::Placeholder;
+use crate::exec::runtime;
+use crate::model::{Draft, DraftEvent, Segment, var_segments};
+use crate::theme::{Palette, font, pal, radius, s};
+use crate::ui::{icon_btn, label};
+
+mod form;
+mod inherit;
+
+use form::{FieldKind, FieldSpec, KINDS, Kind};
+// `chain_for` is for whoever knows the request path (wired by the lead).
+#[allow(unused_imports)]
+pub use inherit::{Ancestor, chain_for, resolve};
 
 /// Registration entry for this panel.
 pub const DEF: PanelDef = PanelDef {
@@ -15,6 +40,614 @@ pub const DEF: PanelDef = PanelDef {
     build,
 };
 
-fn build(_: &PanelCtx, _: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| Placeholder::new("Authorization", "Auth type picker and per-scheme forms (Bearer, Basic, OAuth 2.0, AWS SigV4, ...) land here. The engine already executes them.")).into()
+fn build(ctx: &PanelCtx, window: &mut Window, cx: &mut App) -> AnyView {
+    let draft = ctx.draft.clone();
+    cx.new(|cx| AuthPanel::new(draft, window, cx)).into()
+}
+
+/// State of the OAuth 2.0 "Get new token" action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TokenState {
+    Idle,
+    Fetching,
+    Done(String),
+    Failed(String),
+}
+
+struct FieldInput {
+    spec: FieldSpec,
+    input: Option<Entity<InputState>>,
+    _sub: Option<Subscription>,
+}
+
+/// The Authorization panel entity.
+pub struct AuthPanel {
+    draft: Entity<Draft>,
+    kind: Kind,
+    /// Values of schemes the user switched away from.
+    memory: HashMap<Kind, Auth>,
+    fields: Vec<FieldInput>,
+    revealed: HashSet<&'static str>,
+    chain: Vec<Ancestor>,
+    token: TokenState,
+    token_revealed: bool,
+    _sub: Subscription,
+}
+
+impl AuthPanel {
+    fn new(draft: Entity<Draft>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sub = cx.subscribe_in(
+            &draft,
+            window,
+            |this: &mut Self, _, ev: &DraftEvent, window, cx| {
+                if *ev == DraftEvent::Edited {
+                    this.resync(window, cx);
+                }
+            },
+        );
+        let kind = Kind::of(&draft.read(cx).request.auth);
+        let mut this = Self {
+            draft,
+            kind,
+            memory: HashMap::new(),
+            fields: Vec::new(),
+            revealed: HashSet::new(),
+            chain: Vec::new(),
+            token: TokenState::Idle,
+            token_revealed: false,
+            _sub: sub,
+        };
+        this.rebuild(window, cx);
+        this
+    }
+
+    /// Give the panel the request's ancestors (root first) so Inherit can show
+    /// where the auth comes from. Call from whoever knows the request path
+    /// (see [`chain_for`]).
+    #[allow(dead_code)]
+    pub fn set_inherit_chain(&mut self, chain: Vec<Ancestor>, cx: &mut Context<Self>) {
+        self.chain = chain;
+        cx.notify();
+    }
+
+    fn auth(&self, cx: &Context<Self>) -> Auth {
+        self.draft.read(cx).request.auth.clone()
+    }
+
+    /// The draft changed under us (another writer): follow it.
+    fn resync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let a = self.auth(cx);
+        let changed = Kind::of(&a) != self.kind
+            || self.fields.iter().any(|f| {
+                f.input
+                    .as_ref()
+                    .is_some_and(|i| i.read(cx).value().as_ref() != form::get(&a, f.spec.id))
+                    && f.spec.kind != FieldKind::Number
+                    && f.spec.kind != FieldKind::List
+            });
+        if changed {
+            self.kind = Kind::of(&a);
+            self.rebuild(window, cx);
+        }
+    }
+
+    /// Recreate the input entities for the current auth value.
+    fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let auth = self.auth(cx);
+        let specs = form::fields(&auth);
+        let mut out = Vec::with_capacity(specs.len());
+        for spec in specs {
+            let text_like = matches!(
+                spec.kind,
+                FieldKind::Text | FieldKind::Secret | FieldKind::Number | FieldKind::List
+            );
+            if !text_like {
+                out.push(FieldInput {
+                    spec,
+                    input: None,
+                    _sub: None,
+                });
+                continue;
+            }
+            let secret = spec.kind == FieldKind::Secret;
+            let masked = secret && !self.revealed.contains(spec.id);
+            let value = form::get(&auth, spec.id);
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(spec.hint)
+                    .masked(masked)
+            });
+            input.update(cx, |st, cx| st.set_value(value, window, cx));
+            let id = spec.id;
+            let sub = cx.subscribe(&input, move |this: &mut Self, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.commit_text(id, cx);
+                }
+            });
+            out.push(FieldInput {
+                spec,
+                input: Some(input),
+                _sub: Some(sub),
+            });
+        }
+        self.fields = out;
+        cx.notify();
+    }
+
+    fn write(&mut self, auth: Auth, cx: &mut Context<Self>) {
+        if self.draft.read(cx).request.auth == auth {
+            return;
+        }
+        self.draft.update(cx, |d, cx| {
+            d.request.auth = auth;
+            d.dirty = true;
+            cx.emit(DraftEvent::Edited);
+            cx.notify();
+        });
+    }
+
+    /// A text input changed: push it into the draft.
+    fn commit_text(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let Some(f) = self.fields.iter().find(|f| f.spec.id == id) else {
+            return;
+        };
+        let Some(input) = &f.input else { return };
+        let text = input.read(cx).value().to_string();
+        let spec = f.spec;
+        let mut auth = self.auth(cx);
+        if form::set(&mut auth, &spec, &text) {
+            self.write(auth, cx);
+        }
+    }
+
+    /// A choice or toggle changed. Choices can change which fields exist.
+    fn commit_value(
+        &mut self,
+        id: &'static str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(spec) = self.fields.iter().find(|f| f.spec.id == id).map(|f| f.spec) else {
+            return;
+        };
+        let mut auth = self.auth(cx);
+        if form::set(&mut auth, &spec, text) {
+            self.write(auth, cx);
+            self.rebuild(window, cx);
+        }
+    }
+
+    fn set_kind(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        if kind == self.kind {
+            return;
+        }
+        let current = self.auth(cx);
+        self.memory.insert(Kind::of(&current), current);
+        let next = self.memory.remove(&kind).unwrap_or_else(|| kind.blank());
+        self.kind = kind;
+        self.token = TokenState::Idle;
+        self.write(next, cx);
+        self.rebuild(window, cx);
+    }
+
+    fn toggle_reveal(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let now_revealed = if self.revealed.remove(id) {
+            false
+        } else {
+            self.revealed.insert(id);
+            true
+        };
+        if let Some(input) = self
+            .fields
+            .iter()
+            .find(|f| f.spec.id == id)
+            .and_then(|f| f.input.clone())
+        {
+            input.update(cx, |st, cx| st.set_masked(!now_revealed, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Run the OAuth 2.0 flow off the UI thread and show the token.
+    fn get_token(&mut self, cx: &mut Context<Self>) {
+        let Auth::OAuth2(cfg) = self.auth(cx) else {
+            return;
+        };
+        if self.token == TokenState::Fetching {
+            return;
+        }
+        self.token = TokenState::Fetching;
+        self.token_revealed = false;
+        // The engine's OAuth future is not `Send`, so drive it to completion on a
+        // blocking-pool thread with its own single-threaded runtime.
+        let handle = runtime().spawn_blocking(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| e.to_string())?
+                .block_on(fetch_token(cfg))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = match handle.await {
+                Ok(r) => r,
+                Err(e) => Err(e.to_string()),
+            };
+            this.update(cx, |this, cx| {
+                this.token = match res {
+                    Ok(t) => TokenState::Done(t),
+                    Err(e) => TokenState::Failed(e),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+/// Fetch (or refresh) an access token with the engine, interactively when the
+/// grant needs a browser.
+async fn fetch_token(cfg: rigel_model::OAuth2Auth) -> Result<String, String> {
+    let http = HttpClient::new(None);
+    let tokens = TokenCache::default();
+    let ctx = AuthContext {
+        http: &http,
+        tokens: &tokens,
+        interactive: true,
+    };
+    let mut req = PreparedRequest {
+        method: "GET".into(),
+        url: String::new(),
+        headers: vec![],
+        body: PreparedBody::None,
+    };
+    auth::apply(&Auth::OAuth2(cfg), &mut req, &ctx)
+        .await
+        .map_err(|e| e.to_string())?;
+    req.headers
+        .iter()
+        .find(|h| h.key.eq_ignore_ascii_case("authorization"))
+        .map(|h| {
+            h.value
+                .strip_prefix("Bearer ")
+                .unwrap_or(&h.value)
+                .to_owned()
+        })
+        .ok_or_else(|| "the provider returned no token".to_owned())
+}
+
+/// `abcdef…` for display unless revealed.
+fn shorten(token: &str, reveal: bool) -> String {
+    if reveal || token.chars().count() <= 14 {
+        return token.to_owned();
+    }
+    let head: String = token.chars().take(10).collect();
+    format!("{head}… ({} chars)", token.chars().count())
+}
+
+fn chip(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    on: bool,
+    p: Palette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .h(s(26.))
+        .px(s(10.))
+        .rounded(s(radius::M))
+        .border_1()
+        .border_color(if on { p.c(p.accent) } else { p.c(p.border) })
+        .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
+        .text_size(s(font::S))
+        .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
+        .cursor_pointer()
+        .hover(move |st| st.bg(p.c(p.raised)).text_color(p.c(p.text)))
+        .focus(move |st| st.border_color(p.c(p.accent)))
+        .tab_index(0)
+        .child(text.to_owned())
+}
+
+impl Render for AuthPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Another writer (restore, import) may have changed the scheme.
+        if Kind::of(&self.draft.read(cx).request.auth) != self.kind {
+            self.resync(window, cx);
+        }
+        let p = pal(cx);
+        let auth = self.auth(cx);
+
+        let kinds = KINDS.iter().enumerate().map(|(i, k)| {
+            let k = *k;
+            chip(("auth-kind", i), k.label(), k == self.kind, p)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_kind(k, window, cx)))
+        });
+        let kinds: Vec<_> = kinds.collect();
+
+        let mut body = div().flex().flex_col().gap(s(10.));
+        match self.kind {
+            Kind::Inherit => {
+                let r = resolve(&self.chain);
+                let text = if self.chain.is_empty() {
+                    "Uses the nearest parent folder or collection auth when sending.".to_owned()
+                } else {
+                    r.summary()
+                };
+                body = body.child(
+                    div()
+                        .text_size(s(font::M))
+                        .text_color(p.c(p.muted))
+                        .child(text),
+                );
+            }
+            Kind::None => {
+                body = body.child(
+                    div()
+                        .text_size(s(font::M))
+                        .text_color(p.c(p.muted))
+                        .child("No authorization is sent, even if a parent sets one."),
+                );
+            }
+            _ => {
+                if form::secrets_blank(&auth) {
+                    body = body.child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.warn))
+                            .child("Secret fields are empty."),
+                    );
+                }
+                for (i, f) in self.fields.iter().enumerate() {
+                    body = body.child(self.render_field(i, f, &auth, p, cx));
+                }
+                if let Auth::OAuth2(_) = auth {
+                    body = body.child(self.render_oauth(p, cx));
+                }
+            }
+        }
+
+        div()
+            .id("auth-panel")
+            .flex()
+            .flex_col()
+            .size_full()
+            .p(s(14.))
+            .gap(s(10.))
+            .overflow_y_scroll()
+            .child(label("Type", p))
+            .child(div().flex().flex_wrap().gap(s(6.)).children(kinds))
+            .child(body)
+    }
+}
+
+impl AuthPanel {
+    fn render_field(
+        &self,
+        i: usize,
+        f: &FieldInput,
+        auth: &Auth,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let spec = f.spec;
+        let head = div()
+            .text_size(s(font::XS))
+            .text_color(p.c(p.faint))
+            .child(spec.label);
+        match spec.kind {
+            FieldKind::Choice(choices) => {
+                let cur = form::get(auth, spec.id);
+                let chips = choices.iter().enumerate().map(|(j, (val, lab))| {
+                    let val = *val;
+                    chip(("auth-choice", i * 100 + j), lab, val == cur, p).on_click(cx.listener(
+                        move |this, _, window, cx| this.commit_value(spec.id, val, window, cx),
+                    ))
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(4.))
+                    .child(head)
+                    .child(div().flex().flex_wrap().gap(s(6.)).children(chips))
+                    .into_any_element()
+            }
+            FieldKind::Bool => {
+                let on = form::get(auth, spec.id) == "true";
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        div()
+                            .id(("auth-bool", i))
+                            .size(s(16.))
+                            .flex_none()
+                            .rounded(s(4.))
+                            .border_1()
+                            .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
+                            .when(on, |d| d.bg(p.c(p.accent)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(s(10.))
+                            .text_color(p.c(p.on_accent))
+                            .tab_index(0)
+                            .focus(move |st| st.border_color(p.c(p.text)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.commit_value(
+                                    spec.id,
+                                    if on { "false" } else { "true" },
+                                    window,
+                                    cx,
+                                )
+                            }))
+                            .child(if on { "✓" } else { "" }),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child(spec.label),
+                    )
+                    .into_any_element()
+            }
+            _ => {
+                let Some(input) = &f.input else {
+                    return div().into_any_element();
+                };
+                let secret = spec.kind == FieldKind::Secret;
+                let shown = self.revealed.contains(spec.id);
+                let text = input.read(cx).value().to_string();
+                let vars: Vec<String> = var_segments(&text)
+                    .into_iter()
+                    .filter_map(|sg| match sg {
+                        Segment::Var(_, n) => Some(n),
+                        Segment::Text(_) => None,
+                    })
+                    .collect();
+                let cell = div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(s(30.))
+                    .px(s(8.))
+                    .rounded(s(radius::M))
+                    .bg(p.c(p.panel))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .font_family(font::MONO)
+                    .text_size(s(font::S + 0.5))
+                    .child(
+                        Input::new(input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false),
+                    );
+                let mut row = div().flex().items_center().gap(s(6.)).child(cell);
+                if secret {
+                    row = row.child(
+                        icon_btn(
+                            ("auth-reveal", i),
+                            if shown { "Hide" } else { "Show" },
+                            if shown { "Hide value" } else { "Reveal value" },
+                            p,
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.toggle_reveal(spec.id, window, cx),
+                        )),
+                    );
+                }
+                let mut col = div().flex().flex_col().gap(s(4.)).child(head).child(row);
+                if !vars.is_empty() {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(s(6.))
+                            .font_family(font::MONO)
+                            .text_size(s(font::XS))
+                            .children(vars.into_iter().map(move |n| {
+                                div()
+                                    .text_color(p.c(p.accent))
+                                    .child(format!("{{{{{n}}}}}"))
+                            })),
+                    );
+                }
+                col.into_any_element()
+            }
+        }
+    }
+
+    fn render_oauth(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let fetching = self.token == TokenState::Fetching;
+        let button = div()
+            .id("auth-get-token")
+            .flex()
+            .items_center()
+            .h(s(28.))
+            .px(s(12.))
+            .rounded(s(radius::M))
+            .bg(p.c(p.accent))
+            .text_color(p.c(p.on_accent))
+            .text_size(s(font::S))
+            .tab_index(0)
+            .when(fetching, |d| d.opacity(0.6))
+            .when(!fetching, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.get_token(cx)))
+            })
+            .child(if fetching {
+                "Waiting for token…"
+            } else {
+                "Get new token"
+            });
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(s(6.))
+            .child(div().child(button));
+        match &self.token {
+            TokenState::Idle | TokenState::Fetching => {}
+            TokenState::Failed(e) => {
+                col = col.child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.err))
+                        .child(e.clone()),
+                );
+            }
+            TokenState::Done(t) => {
+                let shown = self.token_revealed;
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(
+                            div()
+                                .font_family(font::MONO)
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.ok))
+                                .child(shorten(t, shown)),
+                        )
+                        .child(
+                            icon_btn(
+                                "auth-token-reveal",
+                                if shown { "Hide" } else { "Show" },
+                                "Reveal token",
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.token_revealed = !this.token_revealed;
+                                cx.notify();
+                            })),
+                        ),
+                );
+                col = col.child(
+                    div()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child("Token fetched with the settings above (not stored)."),
+                );
+            }
+        }
+        col.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten;
+
+    #[test]
+    fn token_display_is_shortened_until_revealed() {
+        let t = "abcdefghijklmnopqrstuvwxyz";
+        assert_eq!(shorten(t, true), t);
+        assert_eq!(shorten(t, false), "abcdefghij… (26 chars)");
+        assert_eq!(shorten("short", false), "short");
+    }
 }
