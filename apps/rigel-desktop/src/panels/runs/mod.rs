@@ -5,6 +5,7 @@
 //! Right: the live run, a stored run's detail, a comparison of two runs, or the
 //! configuration editor. State and logic live here; rendering is in `view.rs`.
 
+mod demo;
 pub mod exec;
 pub mod model;
 mod view;
@@ -250,6 +251,9 @@ impl RunsView {
             self.run_with = None;
         }
         self.reload(cx);
+        if changed {
+            self.play_scene(cx);
+        }
     }
 
     /// Re-read configurations, the collection and the history in the background.

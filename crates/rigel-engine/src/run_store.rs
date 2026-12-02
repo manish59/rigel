@@ -432,7 +432,12 @@ impl RunWriter {
             success: s.success(),
             source: info.source.clone(),
             requests: s.stats.requests,
-            requests_failed: s.stats.requests_failed,
+            // Requests with a transport error or a failed assertion.
+            requests_failed: s
+                .results
+                .iter()
+                .filter(|r| r.failed() && !r.quarantined)
+                .count(),
             tests_passed: s.stats.tests_passed,
             tests_failed: s.stats.tests_failed,
             flaky: s.stats.requests_flaky,
