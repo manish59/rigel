@@ -41,6 +41,8 @@ impl Modify for Security {
         orgs::list_workspaces, orgs::create_workspace, orgs::get_workspace, orgs::update_workspace, orgs::delete_workspace,
         orgs::grant_workspace_user, orgs::revoke_workspace_user, orgs::grant_workspace_team, orgs::revoke_workspace_team,
         orgs::list_audit, orgs::verify_audit, orgs::export_audit,
+        rbac::grants::list_resource_grants, rbac::grants::put_resource_grant, rbac::grants::delete_resource_grant,
+        rbac::grants::list_runner_grants, rbac::grants::put_runner_grant, rbac::grants::delete_runner_grant,
     ),
     components(schemas(
         auth::SignupReq, auth::UserOut, auth::LoginReq, auth::LoginResp, auth::MeResp, auth::MyOrg,
@@ -48,7 +50,7 @@ impl Modify for Security {
         providers::ProvidersOut, providers::ConnectOut, providers::IdentityOut, providers::GithubTokenReq, providers::RuleOut, providers::RuleReq, providers::SyncOut, oidc::PutOidcReq, oidc::OidcOut, oidc::ConnectOut, orgs::InviteOut, orgs::MyInvitation, orgs::AcceptReq, orgs::DomainOut, orgs::AddDomainReq,
         orgs::OrgOut, orgs::CreateOrgReq, orgs::UpdateOrgReq, orgs::MemberOut, orgs::AddMemberReq, orgs::SetRoleReq,
         orgs::TeamOut, orgs::NameReq, orgs::WorkspaceOut, orgs::CreateWorkspaceReq, orgs::UpdateWorkspaceReq, orgs::GrantReq,
-        audit::AuditRecord, audit::VerifyResult, rbac::OrgRole, rbac::WsRole, rbac::Scope,
+        audit::AuditRecord, audit::VerifyResult, rbac::OrgRole, rbac::WsRole, rbac::Scope, rbac::grants::GrantOut, rbac::grants::GranteeKind, rbac::grants::ResourceGrantReq,
     )),
     modifiers(&Security)
 )]

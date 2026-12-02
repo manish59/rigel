@@ -45,6 +45,7 @@ impl EnvColor {
     }
 
     /// Parse a stored name (case-insensitive).
+    #[allow(dead_code)] // for the model to store colors
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL
             .into_iter()

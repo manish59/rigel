@@ -5,7 +5,7 @@
 //! calls it whenever a new response arrives. [`TestsModel`] is the pure state.
 
 use gpui::prelude::*;
-use gpui::{AnyView, App, Context, Entity, FontWeight, IntoElement, Window, div};
+use gpui::{App, Context, Entity, FontWeight, IntoElement, Window, div};
 use rigel_script::{TestResult, TestStatus};
 
 use crate::theme::{Palette, font, pal, radius, s};
@@ -73,7 +73,6 @@ pub struct TestsModel {
 
 impl TestsModel {
     /// Replace the results (the filter is kept).
-    #[allow(dead_code)] // reached through `TestsView::set_results`, wired by the lead
     pub fn set(&mut self, results: &[TestResult]) {
         self.results = results.to_vec();
     }
@@ -115,11 +114,6 @@ impl TestsModel {
     }
 }
 
-/// Build the entity (kept for the registration point in `response/mod.rs`).
-pub fn build(cx: &mut App) -> AnyView {
-    build_entity(cx).into()
-}
-
 /// Build the view entity so the owner can call `set_results` on it.
 pub fn build_entity(cx: &mut App) -> Entity<TestsView> {
     cx.new(|_| TestsView::default())
@@ -133,7 +127,6 @@ pub struct TestsView {
 
 impl TestsView {
     /// Show these results (the chosen filter is kept).
-    #[allow(dead_code)] // the lead wires `Resp.tests` into this after merge
     pub fn set_results(&mut self, results: &[TestResult], cx: &mut Context<Self>) {
         self.model.set(results);
         cx.notify();

@@ -27,7 +27,6 @@ mod inherit;
 
 use form::{FieldKind, FieldSpec, KINDS, Kind};
 // `chain_for` is for whoever knows the request path (wired by the lead).
-#[allow(unused_imports)]
 pub use inherit::{Ancestor, chain_for, resolve};
 
 /// Registration entry for this panel.
@@ -42,7 +41,13 @@ pub const DEF: PanelDef = PanelDef {
 
 fn build(ctx: &PanelCtx, window: &mut Window, cx: &mut App) -> AnyView {
     let draft = ctx.draft.clone();
-    cx.new(|cx| AuthPanel::new(draft, window, cx)).into()
+    let (root, src) = (ctx.root.clone(), ctx.src.clone());
+    cx.new(|cx| {
+        let mut panel = AuthPanel::new(draft, window, cx);
+        panel.load_inherit_chain(root, src, cx);
+        panel
+    })
+    .into()
 }
 
 /// State of the OAuth 2.0 "Get new token" action.
@@ -101,10 +106,32 @@ impl AuthPanel {
         this
     }
 
+    /// Read the request's ancestors (collection and folders) off the UI thread
+    /// and show where an inherited auth comes from.
+    fn load_inherit_chain(
+        &mut self,
+        root: Option<std::path::PathBuf>,
+        src: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(root), Some(src)) = (root, src) else {
+            return;
+        };
+        let job = crate::exec::runtime().spawn_blocking(move || {
+            let c = crate::exec::skeleton(&root, Some(&src));
+            chain_for(&c, &src)
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(chain) = job.await {
+                this.update(cx, |this, cx| this.set_inherit_chain(chain, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
     /// Give the panel the request's ancestors (root first) so Inherit can show
-    /// where the auth comes from. Call from whoever knows the request path
-    /// (see [`chain_for`]).
-    #[allow(dead_code)]
+    /// where the auth comes from (see [`chain_for`]).
     pub fn set_inherit_chain(&mut self, chain: Vec<Ancestor>, cx: &mut Context<Self>) {
         self.chain = chain;
         cx.notify();

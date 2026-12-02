@@ -3,9 +3,6 @@
 //! Construct with [`RunnerView::new`] and the loaded collection; the lead
 //! opens it from a palette command.
 
-// Not wired into AppView yet (the lead does that); drop this when it is.
-#![allow(dead_code)]
-
 pub mod model;
 
 use std::path::PathBuf;
@@ -79,6 +76,7 @@ impl RunnerView {
     }
 
     /// Pre-select a folder or request path to run.
+    #[allow(dead_code)] // for a sidebar 'run this folder' entry
     pub fn select_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.config.only = path;
         cx.notify();

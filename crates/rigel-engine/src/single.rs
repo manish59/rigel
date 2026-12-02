@@ -27,6 +27,22 @@ use crate::http::{
 };
 use crate::runner::RequestResult;
 
+/// How much the collection being run is trusted.
+///
+/// `Restricted` runs no scripts, ignores request-level proxy/TLS overrides and
+/// refuses file reads from the collection (file body parts, binary bodies).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trust {
+    /// The collection is trusted (the default for library callers).
+    #[default]
+    Full,
+    /// The collection is untrusted: see the type docs.
+    Restricted,
+}
+
+/// Warning recorded when scripts are not run in restricted mode.
+pub const SCRIPTS_SKIPPED: &str = "scripts skipped: workspace not trusted";
+
 /// Options for sending one request outside a collection run.
 #[derive(Debug, Clone)]
 pub struct SendOptions {
@@ -58,6 +74,8 @@ pub struct SendOptions {
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
     /// Resolves external secret references in secret variables (see [`crate::secret_refs`]).
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
+    /// Trust level of the collection (default [`Trust::Full`]).
+    pub trust: Trust,
 }
 
 impl Default for SendOptions {
@@ -72,6 +90,7 @@ impl Default for SendOptions {
             script_limits: Limits::default(),
             interactive: false,
             run_scripts: true,
+            trust: Trust::Full,
             network: None,
             tokens: None,
             guard: None,
@@ -156,6 +175,8 @@ pub struct RunRuntime {
     pub wire_headers: Vec<Header>,
     /// Requests as sent (bodies omitted), capped at [`WIRE_CAP`] entries.
     pub wire: Vec<PreparedRequest>,
+    /// Restricted-mode notices (skipped scripts, ignored network overrides).
+    pub warnings: Vec<String>,
 }
 
 /// Most wire requests kept per run (headers are always kept, deduplicated).
@@ -167,9 +188,16 @@ pub(crate) struct RuntimeLog {
     secrets: Mutex<BTreeSet<String>>,
     headers: Mutex<BTreeSet<(String, String)>>,
     wire: Mutex<Vec<PreparedRequest>>,
+    warnings: Mutex<BTreeSet<String>>,
 }
 
 impl RuntimeLog {
+    /// Record a deduplicated restricted-mode warning.
+    pub(crate) fn warn(&self, msg: &str) {
+        let mut w = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+        w.insert(msg.to_owned());
+    }
+
     fn record_wire(&self, method: &str, url: &str, headers: &[Header]) {
         let mut h = self.headers.lock().unwrap_or_else(|e| e.into_inner());
         for x in headers {
@@ -238,7 +266,27 @@ impl RuntimeLog {
                 })
                 .collect(),
             wire: std::mem::take(&mut *self.wire.lock().unwrap_or_else(|e| e.into_inner())),
+            warnings: self
+                .warnings
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned()
+                .collect(),
         }
+    }
+}
+
+/// Describe the first file read a body would make, if any.
+pub fn restricted_file_use(body: &rigel_model::Body) -> Option<&'static str> {
+    match body {
+        rigel_model::Body::Binary { .. } => Some("binary file body"),
+        rigel_model::Body::Multipart { parts }
+            if parts.iter().any(|p| p.enabled && p.file.is_some()) =>
+        {
+            Some("file body part")
+        }
+        _ => None,
     }
 }
 
@@ -287,6 +335,7 @@ pub(crate) struct ExecParams<'a> {
     pub allow_outside_files: bool,
     pub interactive: bool,
     pub run_scripts: bool,
+    pub trust: Trust,
     pub environment_name: Option<String>,
     pub iteration: u32,
     pub iteration_count: u32,
@@ -412,16 +461,23 @@ pub async fn send_one(
     let log = Arc::new(RuntimeLog::default());
     if let Some(resolver) = &opts.secret_resolver {
         let keys = secret_keys(collection, opts.environment.as_ref());
-        crate::secret_refs::resolve_in_scopes(&mut vars, &keys, resolver.as_ref(), &log)
-            .await
-            .map_err(anyhow::Error::msg)?;
+        crate::secret_refs::resolve_in_scopes(
+            &mut vars,
+            &keys,
+            resolver.as_ref(),
+            &log,
+            opts.trust,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
     }
     let params = ExecParams {
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,
         allow_outside_files: opts.allow_outside_files,
         interactive: opts.interactive,
-        run_scripts: opts.run_scripts,
+        run_scripts: opts.run_scripts && opts.trust == Trust::Full,
+        trust: opts.trust,
         environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
         iteration: 0,
         iteration_count: 1,
@@ -497,6 +553,41 @@ pub(crate) async fn execute_request(
         }
     };
 
+    // ---- restricted mode: no network overrides, no file reads, no scripts
+    let restricted_settings;
+    let settings: &RequestSettings = if p.trust == Trust::Restricted {
+        let s = &req.settings;
+        if s.network.is_some() || !s.verify_tls {
+            p.log.warn(
+                "request-level proxy/TLS overrides ignored: workspace not trusted \
+                 (only app/CLI network settings apply)",
+            );
+        }
+        restricted_settings = RequestSettings {
+            network: None,
+            verify_tls: true,
+            ..s.clone()
+        };
+        if let Some(what) = restricted_file_use(&req.body) {
+            return fail(
+                result,
+                next,
+                format!("{what} refused: workspace not trusted (run `rigel trust <dir>`)"),
+            );
+        }
+        let has_scripts = ancestors
+            .iter()
+            .any(|f| f.scripts.pre_request.is_some() || f.scripts.tests.is_some())
+            || req.scripts.pre_request.is_some()
+            || req.scripts.tests.is_some();
+        if has_scripts {
+            p.log.warn(SCRIPTS_SKIPPED);
+        }
+        &restricted_settings
+    } else {
+        &req.settings
+    };
+
     // ---- pre-request scripts: collection -> folders -> request
     let mut view = script_view(req);
     if p.run_scripts {
@@ -513,7 +604,7 @@ pub(crate) async fn execute_request(
                 response: None,
                 info: p.run.info_for(&info),
             });
-            match run_script(http, engines, script, input, p, &req.settings).await {
+            match run_script(http, engines, script, input, p, settings).await {
                 Ok(out) => {
                     *vars = out.variables;
                     p.log.note_secrets(&p.secret_keys, vars);
@@ -579,15 +670,15 @@ pub(crate) async fn execute_request(
     // Report the URL as it was before credentials were added to the query.
     result.url = display_url;
 
-    let mut response =
-        match guarded_send(http, &prepared, &req.settings, p.guard.as_ref(), &p.log).await {
-            Ok(r) => r,
-            Err(e) => return fail(result, next, e.to_string()),
-        };
+    let mut response = match guarded_send(http, &prepared, settings, p.guard.as_ref(), &p.log).await
+    {
+        Ok(r) => r,
+        Err(e) => return fail(result, next, e.to_string()),
+    };
     if response.status == 401 {
         match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
             Ok(Some(retry)) => {
-                match guarded_send(http, &retry, &req.settings, p.guard.as_ref(), &p.log).await {
+                match guarded_send(http, &retry, settings, p.guard.as_ref(), &p.log).await {
                     Ok(r) => {
                         response = r;
                         prepared = retry;
@@ -636,7 +727,7 @@ pub(crate) async fn execute_request(
             let i = Arc::make_mut(&mut input);
             i.variables = vars.clone();
             i.info = p.run.info_for(&info);
-            match run_script(http, engines, script, input.clone(), p, &req.settings).await {
+            match run_script(http, engines, script, input.clone(), p, settings).await {
                 Ok(out) => {
                     *vars = out.variables;
                     p.log.note_secrets(&p.secret_keys, vars);
@@ -763,6 +854,15 @@ impl ScriptHost for RunnerHost {
             response_time_ms: res.timing.total_ms,
             size: res.body.len() as u64,
         })
+    }
+
+    fn probe(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        self.handle
+            .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
     }
 
     fn capture(

@@ -101,6 +101,7 @@ async fn run_resolves_and_masks_console_and_reports() {
             s("run"),
             dir.path().display().to_string(),
             s("--no-interactive"),
+            s("--trust"),
             s("-r"),
             s("cli"),
             s("-r"),
@@ -218,4 +219,33 @@ async fn secrets_get_masks_and_check_verifies() {
     let bad = rigel(vec![s("secrets"), s("check"), dir_s], vec![]).await;
     let t = String::from_utf8_lossy(&bad.stdout);
     assert!(!bad.status.success() && t.contains("FAIL"), "{t}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn untrusted_run_refuses_references() {
+    let dir = tempfile::tempdir().unwrap();
+    collection(
+        dir.path(),
+        "http://127.0.0.1:1",
+        "env://RIGEL_CLI_TEST_TOKEN",
+    );
+    let out = rigel(
+        vec![
+            s("run"),
+            dir.path().display().to_string(),
+            s("--no-interactive"),
+        ],
+        vec![
+            ("RIGEL_CLI_TEST_TOKEN", VALUE),
+            ("RIGEL_TRUST_FILE", "/nonexistent/rigel-trust"),
+        ],
+    )
+    .await;
+    assert!(!out.status.success());
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(all.contains("not trusted") && !all.contains(VALUE), "{all}");
 }

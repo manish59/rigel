@@ -2,6 +2,7 @@
 //! collection runner. Shared by the CLI, desktop app and runner agents.
 
 pub mod auth;
+pub mod checks;
 pub mod fixtures;
 pub mod graphql;
 pub mod history;
@@ -11,6 +12,7 @@ pub mod net;
 pub mod runner;
 pub mod secret_refs;
 pub mod single;
+pub mod soap;
 pub mod template;
 pub mod vars;
 
@@ -18,5 +20,7 @@ pub use hooks::{HookKind, HookResult};
 pub use http::{HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};
 pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner};
 pub use secret_refs::{ResolveFuture, SecretResolver, is_reference};
-pub use single::{FullResponse, SendOptions, SendOutcome, send_one};
+pub use single::{
+    FullResponse, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use, send_one,
+};
 pub use vars::interpolate;

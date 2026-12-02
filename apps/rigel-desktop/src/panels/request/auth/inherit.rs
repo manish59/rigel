@@ -52,7 +52,6 @@ pub fn resolve(chain: &[Ancestor]) -> Inherited {
 
 /// Ancestors of the request stored at `request_path` (collection-relative,
 /// `/`-separated, e.g. `users/list.req.toml`), root first.
-#[allow(dead_code)]
 pub fn chain_for(collection: &Collection, request_path: &str) -> Vec<Ancestor> {
     let mut out = vec![Ancestor {
         label: format!("collection \"{}\"", collection.meta.name),

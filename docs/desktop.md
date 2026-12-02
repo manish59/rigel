@@ -85,12 +85,32 @@ cached response mapped from the response cache); welcome screen (open, clone via
 Scripts run on Send: the app calls `rigel_engine::send_one` (the same per-request pipeline
 as `Runner::run`), so inherited auth, collection/folder/request pre-request and test
 scripts, the 401 challenge retry and `pm.visualizer` all work. `exec::Resp` carries `tests`,
-`console` and `visualizer` for the Tests, Console and Visualizer views, which are not wired
-to the UI yet. `exec::skeleton` builds the folder chain (auth and scripts) from a few small
-files, so a send never loads the whole collection.
+`console` and `visualizer`. After each send `ResponseView::set_state` feeds `Resp.tests`
+into the Tests view, and `AppView::after_send` logs the request, the script `console.*`
+lines and the response (or error) to the Console and appends a history entry.
+`exec::skeleton` builds the folder chain (auth and scripts) from a few small files, so a
+send never loads the whole collection.
 
-Placeholder: Authorization, Headers, Body (read-only summary), Scripts, Settings, Docs
-panels; response Tests view.
+Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette command each):
+
+| Window | Palette | Key | Host |
+|---|---|---|---|
+| Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread |
+| History (`panels/history`) | History: show sent requests | Cmd-Shift-Y | right drawer; Reopen opens a tab; Clear empties it |
+| Console (`panels/console`) | Console: show | Cmd-Alt-C | right drawer; one buffer per session |
+| Import (`panels/import`) | Import collection | Cmd-Shift-I | sheet; `Done(root)` opens the workspace |
+| Export (`panels/export`) | Export collection | Cmd-Shift-E | sheet |
+| Codegen (`panels/codegen`) | Generate code for this request | Cmd-Shift-C | sheet; follows the active draft live |
+
+The environment editor opens from the palette or "Edit environments..." in the
+environment popover. Secret values load from the OS keychain (`rigel_secrets::KeychainStore`)
+after a workspace opens; tests use `MemoryStore`. The Auth panel reads the request's
+ancestors (`exec::skeleton` + `chain_for`) so Inherit shows where the auth comes from.
+
+Placeholder / not yet wired: Body is real (CodeEditor); the Scripts panel still uses
+gpui-component's `Input` (the swap to `widgets::editor::CodeEditor` needs a caret API on
+`CodeEditor`); `pm.visualizer` output is carried on `Resp` but has no view; history is
+in memory (not persisted across launches).
 
 ## Benchmark
 

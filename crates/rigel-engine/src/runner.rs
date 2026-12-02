@@ -19,8 +19,8 @@ use crate::fixtures::Fixtures;
 use crate::hooks::{HookKind, HookResult, run_hook};
 use crate::http::HttpClient;
 use crate::single::{
-    ExecParams, Flow, RunRuntime, RunScope, RuntimeLog, SendGuard, execute_request, initial_scopes,
-    secret_keys,
+    ExecParams, Flow, RunRuntime, RunScope, RuntimeLog, SendGuard, Trust, execute_request,
+    initial_scopes, secret_keys,
 };
 use crate::template::{RunContext, TemplateCtx, scope_run};
 
@@ -88,6 +88,8 @@ pub struct RunOptions {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Resolves external secret references in secret variables, once per run.
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
+    /// Trust level of the collection (default [`Trust::Full`]).
+    pub trust: Trust,
 }
 
 impl Default for RunOptions {
@@ -120,6 +122,7 @@ impl Default for RunOptions {
             fixture_data: BTreeMap::new(),
             cancel: None,
             secret_resolver: None,
+            trust: Trust::Full,
         }
     }
 }
@@ -334,7 +337,8 @@ impl Runner {
             base_dir: &opts.base_dir,
             allow_outside_files: opts.allow_outside_files,
             interactive: opts.interactive,
-            run_scripts: true,
+            run_scripts: opts.trust == Trust::Full,
+            trust: opts.trust,
             environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
             iteration,
             iteration_count: iterations,
@@ -363,8 +367,14 @@ impl Runner {
         // ---- external secret references resolve once, before anything runs
         if let Some(resolver) = &opts.secret_resolver {
             let sk = secret_keys(collection, opts.environment.as_ref());
-            if let Err(e) =
-                crate::secret_refs::resolve_in_scopes(&mut vars, &sk, resolver.as_ref(), &log).await
+            if let Err(e) = crate::secret_refs::resolve_in_scopes(
+                &mut vars,
+                &sk,
+                resolver.as_ref(),
+                &log,
+                opts.trust,
+            )
+            .await
             {
                 aborted = true;
                 hooks.push(HookResult {

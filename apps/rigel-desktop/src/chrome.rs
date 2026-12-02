@@ -328,7 +328,26 @@ impl AppView {
                         .p(s(6.))
                         .border_r_1()
                         .border_color(p.c(p.border))
-                        .children(rows),
+                        .children(rows)
+                        .child(div().h(px(1.)).my(s(4.)).bg(p.c(p.border)))
+                        .child(
+                            div()
+                                .id("env-edit")
+                                .flex()
+                                .items_center()
+                                .h(s(28.))
+                                .px(s(10.))
+                                .rounded(s(6.))
+                                .cursor_pointer()
+                                .text_size(s(font::M))
+                                .text_color(p.c(p.accent))
+                                .hover(move |h| h.bg(p.c(p.raised)))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.env_open = false;
+                                    this.open_env_editor(w, cx);
+                                }))
+                                .child("Edit environments…"),
+                        ),
                 )
                 .child(
                     div()

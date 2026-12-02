@@ -341,5 +341,65 @@ module.exports = function (env) {
   const webhook = captureApi("webhook");
   const sms = captureApi("sms");
 
-  return { urlObject, sendRequest, cookies, mail, webhook, sms, eventually, otp, fixtures, makeFaker };
+  // ------------------------------------------------ infrastructure probes
+  // pm.dns.resolve / pm.tcp.check / pm.tls.inspect: results are plain objects
+  // for Chai (`pm.expect(cert.days_left).to.be.above(14)`).
+  const probe = (arg) => hostCall("probe", arg);
+  const dns = {
+    resolve: (name, type, options) => deliver(() => {
+      const o = typeof type === "object" && type !== null ? type : (options || {});
+      const t = typeof type === "string" ? type : (o.type || "A");
+      return probe({ op: "dns", name: String(name), type: t, resolver: o.resolver, timeout_ms: o.timeout });
+    }),
+  };
+  const tcp = {
+    check: (host, port, options) => deliver(() => {
+      const o = options || {};
+      return probe({ op: "tcp", host: String(host), port: Number(port), timeout_ms: o.timeout });
+    }),
+  };
+  const tls = {
+    inspect: (host, port, options) => deliver(() => {
+      const o = typeof port === "object" && port !== null ? port : (options || {});
+      const p = typeof port === "number" || typeof port === "string" ? Number(port) : (o.port || 443);
+      const r = probe({ op: "tls", host: String(host), port: p, sni: o.sni, timeout_ms: o.timeout });
+      r.leaf = r.chain[0];
+      return r;
+    }),
+  };
+
+  // ------------------------------------------------------------- pm.jwt
+  function b64urlDecode(s) {
+    s = String(s).replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    const bin = atob(s);
+    let out = "";
+    for (let i = 0; i < bin.length; i++) out += "%" + ("00" + bin.charCodeAt(i).toString(16)).slice(-2);
+    try { return decodeURIComponent(out); } catch (_) { return bin; }
+  }
+  const jwtDecode = (token) => {
+    let t = String(token).trim();
+    if (/^bearer\s/i.test(t)) t = t.replace(/^bearer\s+/i, "");
+    const parts = t.split(".");
+    if (parts.length !== 3) throw new Error("not a JWT (expected three dot-separated segments)");
+    let header, payload;
+    try { header = jsonParse(b64urlDecode(parts[0])); payload = jsonParse(b64urlDecode(parts[1])); }
+    catch (e) { throw new Error("not a JWT: " + (e && e.message ? e.message : e)); }
+    return { header: header, payload: payload, signature: parts[2] };
+  };
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const jwt = {
+    decode: jwtDecode,
+    claims: (token) => jwtDecode(token).payload,
+    isExpired: (token, skew) => {
+      const exp = jwtDecode(token).payload.exp;
+      return typeof exp === "number" && exp <= nowSec() - (skew || 0);
+    },
+    expiresIn: (token) => {
+      const exp = jwtDecode(token).payload.exp;
+      return typeof exp === "number" ? exp - nowSec() : null;
+    },
+  };
+
+  return { urlObject, sendRequest, cookies, mail, webhook, sms, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

@@ -1,0 +1,21 @@
+openapi: 3.0.3
+info:
+  title: Refs
+  version: 1.0.0
+paths:
+  /pets:
+    get:
+      summary: List
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: 'schemas/pet.yaml#/Pet'
+        '404':
+          description: missing
+          content:
+            application/json:
+              schema:
+                $ref: 'schemas/pet.yaml#/Nope'

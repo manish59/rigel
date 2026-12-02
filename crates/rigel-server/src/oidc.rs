@@ -41,7 +41,7 @@ use crate::app::{AuditSlot, ClientIp, Shared};
 use crate::auth::{self, AuthCtx, build_cookie, cookie_value};
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 const BINDING_COOKIE: &str = "rigel_oidc";
 const FLOW_TTL_SECS: f64 = 600.0;
@@ -885,7 +885,7 @@ pub async fn get_config(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     Ok(Json(out(&st, &load_cfg(&st, org).await?)))
 }
 
@@ -901,7 +901,7 @@ pub async fn put_config(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     if !issuer_ok_with(
         &req.issuer,
         st.cfg.allow_insecure_idp,
@@ -957,7 +957,7 @@ pub async fn delete_config(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OidcManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::OidcManage, &ResourceRef::org(org)).await?;
     let mut tx = st.db.begin().await?;
     sqlx::query("UPDATE orgs SET enforce_sso = false WHERE id = $1")
         .bind(org)

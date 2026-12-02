@@ -3,9 +3,6 @@
 //! The lead wires it after merge: call [`ConsoleView::set_script_lines`] with
 //! `&resp.console` (C1) and the `push_*` helpers around a send.
 
-// Not wired into AppView yet (the lead does that); drop this when it is.
-#![allow(dead_code)]
-
 pub mod model;
 
 use gpui::prelude::*;
@@ -60,6 +57,7 @@ impl ConsoleView {
     }
 
     /// Replace the buffer with the script console of the latest send (C1).
+    #[allow(dead_code)] // replaces the whole buffer; the app appends instead
     pub fn set_script_lines(&mut self, lines: &[ConsoleLine], cx: &mut Context<Self>) {
         self.console.set_script_lines(lines);
         self.refresh(cx);

@@ -592,3 +592,83 @@ async fn http_transport_requires_bearer_token() {
     assert!(ok.status().is_success(), "{}", ok.status());
     ct.cancel();
 }
+
+#[tokio::test]
+async fn untrusted_collection_runs_restricted_by_default() {
+    let f = Fixture::new().await;
+    let mut s = f.connect_untrusted(no()).await;
+    let v = s
+        .call_json("run_collection", json!({"folder": "checks", "env": "dev"}))
+        .await;
+    // The request is sent, but its test script never runs.
+    assert_eq!(v["requests"], 1, "{v}");
+    assert_eq!(v["tests"]["passed"], 0, "{v}");
+    assert_eq!(v["tests"]["failed"], 0, "{v}");
+    assert_eq!(v["incomplete"], true, "{v}");
+    assert!(v["warnings"].to_string().contains("workspace not trusted"));
+}
+
+fn ref_env(f: &Fixture) {
+    let env = rigel_model::Environment {
+        color: Default::default(),
+        name: "refs".into(),
+        variables: vec![rigel_model::Variable {
+            description: Default::default(),
+            key: "api_token".into(),
+            value: "env://RIGEL_MCP_REF_VALUE".into(),
+            secret: true,
+            enabled: true,
+        }],
+    };
+    // References are not secret values, so saving keeps them.
+    rigel_model::fs::save_environment(&f.root, &env).unwrap();
+}
+
+#[tokio::test]
+async fn resolved_secret_reference_is_sent_but_masked_in_output() {
+    let f = Fixture::new().await;
+    ref_env(&f);
+    // SAFETY: set before any other thread in this test reads it.
+    unsafe { std::env::set_var("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373") };
+    let mut s = f.connect(no()).await;
+    let v = s
+        .call_json(
+            "run_request",
+            json!({"path": "auth/me.req.toml", "env": "refs"}),
+        )
+        .await;
+    let id = v["response_id"].as_str().unwrap();
+    s.call("get_response", json!({"response_id": id, "grep": "echo"}))
+        .await;
+    let reqs = f.api.received_requests().await.unwrap();
+    assert!(
+        reqs.iter().any(|r| r
+            .headers
+            .get("authorization")
+            .is_some_and(|h| h.to_str().unwrap().contains("from-ref-VALUE-737373"))),
+        "the resolved secret must be sent to the API"
+    );
+    for o in &s.outputs {
+        assert!(!o.contains("from-ref-VALUE"), "{o}");
+    }
+}
+
+#[tokio::test]
+async fn untrusted_collection_refuses_secret_references() {
+    let f = Fixture::new().await;
+    ref_env(&f);
+    unsafe { std::env::set_var("RIGEL_MCP_REF_VALUE", "from-ref-VALUE-737373") };
+    let mut s = f.connect_untrusted(no()).await;
+    let (text, err) = s
+        .call(
+            "run_request",
+            json!({"path": "auth/me.req.toml", "env": "refs"}),
+        )
+        .await;
+    assert!(err, "{text}");
+    assert!(
+        text.contains("not trusted") && !text.contains("from-ref-VALUE"),
+        "{text}"
+    );
+    assert_eq!(received(&f).await, 0, "nothing may be sent");
+}

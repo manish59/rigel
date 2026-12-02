@@ -411,6 +411,37 @@ const finish = (function () {
         return parsed;
       },
       reason: () => r.status,
+      // SOAP 1.1/1.2 envelope -> { fault, body } (namespace prefixes stripped).
+      soap: () => {
+        let root;
+        const strip = (n) => String(n).replace(/^.*:/, "");
+        requireLib("xml2js").parseString(r.body, { explicitArray: false, async: false, trim: true, tagNameProcessors: [strip], attrNameProcessors: [(n) => (/^xmlns(:|$)/.test(n) ? n : strip(n))] }, (err, res) => { if (err) throw err; root = res; });
+        const clean = (v) => {
+          if (v === null || typeof v !== "object") return v;
+          if (isArray(v)) return v.map(clean);
+          const o = {};
+          for (const k of objectKeys(v)) {
+            if (k !== "$") { o[k] = clean(v[k]); continue; }
+            for (const a of objectKeys(v.$)) if (!/^xmlns(:|$)/.test(a)) o["@" + a] = v.$[a];
+          }
+          const ks = objectKeys(o);
+          return ks.length === 1 && ks[0] === "_" ? o._ : o;
+        };
+        root = clean(root);
+        const env = root && root.Envelope;
+        if (!env || env.Body === undefined) throw new Error("response is not a SOAP envelope");
+        const body = env.Body === "" ? {} : env.Body;
+        const txt = (v) => (v !== null && typeof v === "object" ? (v._ !== undefined ? v._ : "") : v === undefined ? "" : v);
+        let fault = null;
+        const f = body.Fault;
+        if (f !== undefined) {
+          const v12 = f.Code !== undefined || f.Reason !== undefined;
+          fault = v12
+            ? { faultcode: txt(f.Code && f.Code.Value), faultstring: txt(f.Reason && f.Reason.Text), faultactor: f.Role === undefined ? null : txt(f.Role), detail: f.Detail === undefined ? null : f.Detail }
+            : { faultcode: txt(f.faultcode), faultstring: txt(f.faultstring), faultactor: f.faultactor === undefined ? null : txt(f.faultactor), detail: f.detail === undefined ? null : f.detail };
+        }
+        return { fault: fault, body: body };
+      },
       to: {
         have: {
           status: (s) => {
@@ -580,6 +611,10 @@ const finish = (function () {
     get cookies() { return extras().cookies; },
     sendRequest: (r, cb) => extras().sendRequest(r, cb),
     get mail() { return extras().mail; },
+    get dns() { return extras().dns; },
+    get tcp() { return extras().tcp; },
+    get tls() { return extras().tls; },
+    get jwt() { return extras().jwt; },
     get webhook() { return extras().webhook; },
     get sms() { return extras().sms; },
     eventually: (fn, o) => extras().eventually(fn, o),

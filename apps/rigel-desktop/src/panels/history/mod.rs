@@ -4,9 +4,6 @@
 //! changes, and handle [`HistoryEvent`] (open a tab for `Reopen`, empty the
 //! store for `Clear`).
 
-// Not wired into AppView yet (the lead does that); drop this when it is.
-#![allow(dead_code)]
-
 pub mod model;
 
 use gpui::prelude::*;

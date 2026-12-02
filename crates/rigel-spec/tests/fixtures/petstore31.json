@@ -1,0 +1,44 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Petstore 3.1",
+    "version": "1.0.0",
+    "description": "A sample pet store API.",
+    "contact": { "name": "Pet Store Team" }
+  },
+  "servers": [{ "url": "https://petstore.example.com/v1" }],
+  "tags": [{ "name": "pets" }],
+  "paths": {
+    "/pets": {
+      "get": {
+        "tags": ["pets"],
+        "summary": "List pets",
+        "description": "Returns all pets.",
+        "operationId": "listPets",
+        "responses": {
+          "200": {
+            "description": "A list of pets.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Pet" } }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Pet": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "integer" },
+          "tag": { "type": ["string", "null"] }
+        },
+        "examples": [{ "id": 1, "tag": null }]
+      }
+    }
+  }
+}

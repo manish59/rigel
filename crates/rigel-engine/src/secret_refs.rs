@@ -10,18 +10,9 @@ use std::pin::Pin;
 
 use rigel_script::VariableScopes;
 
-use crate::single::RuntimeLog;
+use crate::single::{RuntimeLog, Trust};
 
-/// URL schemes that mark a value as an external secret reference.
-pub const SCHEMES: &[&str] = &["vault", "aws-sm", "azure-kv", "gcp-sm", "keychain", "env"];
-
-/// True when `value` is exactly one external secret reference (`scheme://…`).
-pub fn is_reference(value: &str) -> bool {
-    let v = value.trim();
-    v.split_once("://").is_some_and(|(scheme, rest)| {
-        !rest.is_empty() && !v.contains(char::is_whitespace) && SCHEMES.contains(&scheme)
-    })
-}
+pub use rigel_model::{SECRET_REF_SCHEMES as SCHEMES, is_reference};
 
 /// Boxed future returned by [`SecretResolver::resolve`].
 pub type ResolveFuture<'a> = Pin<Box<dyn Future<Output = Result<String, String>> + Send + 'a>>;
@@ -35,11 +26,13 @@ pub trait SecretResolver: Send + Sync + std::fmt::Debug {
 /// Replace reference values of the `keys` secret variables in `vars` with their
 /// resolved values (each distinct reference is fetched once) and register the
 /// values with `log` for masking. The error names the variable and reference only.
+/// In [`Trust::Restricted`] mode no reference is fetched: the run is refused instead.
 pub(crate) async fn resolve_in_scopes(
     vars: &mut VariableScopes,
     keys: &BTreeSet<String>,
     resolver: &dyn SecretResolver,
     log: &RuntimeLog,
+    trust: Trust,
 ) -> Result<(), String> {
     let mut done: HashMap<String, String> = HashMap::new();
     for scope in [
@@ -53,6 +46,13 @@ pub(crate) async fn resolve_in_scopes(
                 continue;
             }
             let reference = raw.trim().to_owned();
+            if trust == Trust::Restricted {
+                return Err(format!(
+                    "secret variable `{key}`: `{reference}` is an external secret reference and \
+                     is not resolved while the workspace is not trusted (run `rigel trust <dir>`, \
+                     or pass --trust for this run only)"
+                ));
+            }
             let value = match done.get(&reference) {
                 Some(v) => v.clone(),
                 None => {
@@ -68,33 +68,4 @@ pub(crate) async fn resolve_in_scopes(
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognises_references() {
-        for ok in [
-            "vault://secret/data/app#k",
-            "aws-sm://prod/db?region=us-east-1#password",
-            "azure-kv://v/n",
-            "gcp-sm://projects/p/secrets/s/versions/latest",
-            "keychain://svc/acct",
-            "env://HOME",
-        ] {
-            assert!(is_reference(ok), "{ok}");
-        }
-        for no in [
-            "https://example.com",
-            "env://",
-            "plain",
-            "vault://a b",
-            "",
-            "xvault://a",
-        ] {
-            assert!(!is_reference(no), "{no}");
-        }
-    }
 }

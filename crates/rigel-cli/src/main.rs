@@ -1,15 +1,20 @@
 //! `rigel` — run API collections from the terminal and CI.
 
 mod cmd_capture;
+mod cmd_check;
 mod cmd_codegen;
+mod cmd_db;
 mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_policy;
 mod cmd_queues;
 mod cmd_secrets;
+mod cmd_spec;
+mod cmd_trust;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -55,6 +60,8 @@ struct Cli {
 enum Command {
     /// Run a collection (or one folder/request of it).
     Run(Box<RunArgs>),
+    /// Trust a collection directory so its scripts and network settings are honored.
+    Trust(cmd_trust::TrustArgs),
     /// Import a Postman collection, cURL command, … into a new collection directory.
     Import {
         /// File to import (`-` for stdin), or a Bruno collection directory.
@@ -94,8 +101,14 @@ enum Command {
     Codegen(cmd_codegen::CodegenArgs),
     /// Serve collections to AI agents over MCP (stdio, or --http).
     Mcp(cmd_mcp::McpArgs),
+    /// Validate governance policy files and explain what they would block.
+    Policy(cmd_policy::PolicyArgs),
     /// Serve a collection's saved examples as a mock HTTP server.
     Mock(cmd_mock::MockArgs),
+    /// Lint an OpenAPI/Swagger spec (human, --json or SARIF output).
+    Lint(cmd_spec::LintArgs),
+    /// Generate a static documentation site from a spec or collection.
+    Docs(cmd_spec::DocsArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
@@ -118,6 +131,12 @@ enum Command {
     Servicebus(Box<cmd_queues::ServicebusArgs>),
     /// Resolve and verify external secret references (Vault, AWS, Azure, GCP, keychain).
     Secrets(cmd_secrets::SecretsArgs),
+    /// Infrastructure checks: DNS, TCP, TLS certificates, HTTP health.
+    Check(cmd_check::CheckArgs),
+    /// Generated tests, e.g. `rigel test auth` (negative authentication variants).
+    Test(cmd_check::TestArgs),
+    /// Databases: list connections, run SQL, show the schema.
+    Db(cmd_db::DbArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -184,6 +203,10 @@ struct RunArgs {
     /// otherwise upload files such as ~/.ssh/id_rsa.
     #[arg(long = "allow-files-outside-collection")]
     allow_files_outside_collection: bool,
+    /// Trust this collection for this run only (also: RIGEL_TRUST=1). Untrusted
+    /// collections run without scripts, request-level proxy/TLS overrides or file reads.
+    #[arg(long)]
+    trust: bool,
     /// Allow auth flows that need a person (OAuth 2.0 browser login,
     /// device code). Default: on when stdin is a terminal.
     #[arg(long, overrides_with = "no_interactive")]
@@ -228,6 +251,8 @@ struct RunArgs {
     /// (automatic once that directory exists).
     #[arg(long)]
     history: bool,
+    #[command(flatten)]
+    policy: cmd_policy::PolicyOpts,
 }
 
 fn load_hook(path: &Option<PathBuf>) -> Result<Option<rigel_model::Script>> {
@@ -388,6 +413,46 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
 
     // Secret variables holding vault://, aws-sm://, ... references resolve once per run.
     let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    let trust = cmd_trust::decide(&args.collection, args.trust);
+    let mut notices: Vec<String> = Vec::new();
+    if trust == rigel_engine::Trust::Restricted {
+        let n = cmd_trust::notice(&args.collection);
+        if !json {
+            eprintln!("warning: {n}");
+        }
+        notices.push(n);
+    }
+    // Governance: refuse the whole run up front when a policy forbids it, then
+    // enforce the policy on every send (redirect hops included).
+    let collection_name = collection.meta.name.clone();
+    let env_name = environment.as_ref().map(|e| e.name.clone());
+    let policy = cmd_policy::load(&args.policy, &args.collection)?.map(std::sync::Arc::new);
+    let mut policy_guard = None;
+    let mut limits = rigel_policy::Limits::default();
+    if let Some(p) = &policy {
+        let mut known: std::collections::BTreeMap<String, String> = globals
+            .iter()
+            .chain(overrides.iter())
+            .filter(|(k, _)| !secret_keys.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        known.retain(|k, _| !secret_keys.contains(k));
+        let ctx = rigel_policy::RunContext {
+            environment: env_name.as_deref(),
+            collection: Some(&collection_name),
+            location: rigel_policy::Location::Local,
+            requests: cmd_policy::run_facts(&collection, environment.as_ref(), &known),
+        };
+        cmd_policy::preflight(p, &ctx, args.policy.policy_approve)?;
+        limits = p.limits(env_name.as_deref(), Some(&collection_name));
+        policy_guard = Some(cmd_policy::guard(
+            p,
+            env_name.as_deref(),
+            &collection_name,
+            args.policy.policy_approve,
+        ));
+    }
+
     let opts = RunOptions {
         secret_resolver: secret_resolver
             .clone()
@@ -417,7 +482,9 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         collection_overrides,
         max_steps_per_iteration: 10_000,
         network: None,
-        guard: None,
+        guard: policy_guard
+            .clone()
+            .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         seed: match args.seed {
             Some(n) if n > rigel_engine::runner::MAX_SEED => {
                 bail!("--seed must be at most {}", rigel_engine::runner::MAX_SEED)
@@ -429,6 +496,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         quarantine: !args.no_quarantine,
         before_all: load_hook(&args.before_all)?,
         after_all: load_hook(&args.after_all)?,
+        trust,
         ..RunOptions::default()
     };
 
@@ -445,10 +513,15 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         );
     }
 
-    let runner = Runner::new(
-        HttpClient::new(args.timeout_request.map(Duration::from_millis)),
-        Engines::default(),
-    );
+    let timeout = match (args.timeout_request, limits.max_timeout_ms) {
+        (Some(t), Some(m)) => Some(t.min(m)),
+        (t, m) => t.or(m),
+    };
+    let http = HttpClient::new(timeout.map(Duration::from_millis));
+    if let Some(b) = limits.max_response_bytes {
+        http.set_max_response_bytes(b);
+    }
+    let runner = Runner::new(http, Engines::default());
     let (mut summary, runtime) = runner
         .run_full(&collection, &opts, |r| {
             if show_cli {
@@ -465,6 +538,31 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
     if let Some(res) = &secret_resolver {
         // Resolved values must not reach the console summary, reports or history.
         cmd_secrets::mask_summary(&mut summary, &cmd_secrets::redactor(res, &runtime.secrets));
+    }
+
+    // Scripts that never ran mean the results are partial, not clean.
+    let incomplete = runtime
+        .warnings
+        .iter()
+        .any(|w| w == rigel_engine::SCRIPTS_SKIPPED);
+    for w in &runtime.warnings {
+        if !json {
+            eprintln!("warning: {w}");
+        }
+        notices.push(w.clone());
+    }
+    let mut summary_json = serde_json::to_value(&summary)?;
+    if let Some(o) = summary_json.as_object_mut() {
+        o.insert(
+            "trust".into(),
+            if trust == rigel_engine::Trust::Full {
+                "full"
+            } else {
+                "restricted"
+            }
+            .into(),
+        );
+        o.insert("incomplete".into(), incomplete.into());
     }
 
     let history_dir = args.collection.join(".rigel").join("history");
@@ -484,8 +582,11 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         }
     }
     if args.reporters.contains(&Reporter::Json) {
-        std::fs::write(&args.report_json, serde_json::to_string_pretty(&summary)?)
-            .with_context(|| format!("writing {}", args.report_json.display()))?;
+        std::fs::write(
+            &args.report_json,
+            serde_json::to_string_pretty(&summary_json)?,
+        )
+        .with_context(|| format!("writing {}", args.report_json.display()))?;
     }
     if args.reporters.contains(&Reporter::Junit) {
         std::fs::write(&args.report_junit, report::junit(&summary)?)
@@ -527,10 +628,26 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
-    if json {
-        json_out::emit("run", summary.success(), &summary, &[]);
+    let mut ok = summary.success();
+    if let Some(g) = &policy_guard {
+        let denied = g.denials();
+        if !denied.is_empty() {
+            ok = false;
+            eprintln!("policy: {} send(s) refused", denied.len());
+            for d in &denied {
+                eprintln!(
+                    "  {} {}: {}",
+                    d.method,
+                    d.url,
+                    d.reason.as_deref().unwrap_or(&d.decision)
+                );
+            }
+        }
     }
-    Ok(summary.success())
+    if json {
+        json_out::emit("run", ok, &summary_json, &notices);
+    }
+    Ok(ok)
 }
 
 fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
@@ -608,6 +725,7 @@ pm.test("server received our JSON", () => {
             }],
         },
     )?;
+    cmd_trust::trust_new(path);
     if json {
         json_out::emit(
             "new",
@@ -646,6 +764,22 @@ fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Impor
     };
     if is_openapi && input != Path::new("-") {
         return Ok(OpenApiImporter.import_file(input)?);
+    }
+    if input != Path::new("-") {
+        // WSDL and RAML follow local schema/`!include` files next to the input.
+        let id = match format {
+            Some(f) => Some(f),
+            None => ["wsdl", "raml"].into_iter().find(|id| {
+                rigel_import::importers()
+                    .iter()
+                    .any(|i| i.id() == *id && i.detect(&text))
+            }),
+        };
+        match id {
+            Some("wsdl") => return Ok(rigel_import::wsdl::WsdlImporter.import_file(input)?),
+            Some("raml") => return Ok(rigel_import::raml::RamlImporter.import_file(input)?),
+            _ => {}
+        }
     }
     Ok(rigel_import::import(&text, format)?)
 }
@@ -690,6 +824,7 @@ async fn main() -> ExitCode {
     let name = command_name(&cli.command);
     let result = match cli.command {
         Command::Run(args) => run(*args, json).await,
+        Command::Trust(a) => cmd_trust::run(a, json),
         Command::New { path, name } => new_collection(&path, name, json).map(|()| true),
         Command::Import { input, out, format } => {
             import(&input, &out, format.as_deref(), json).map(|()| true)
@@ -705,7 +840,10 @@ async fn main() -> ExitCode {
         Command::Sse(a) => cmd_ws::sse(a).await,
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
+        Command::Policy(a) => cmd_policy::run(a, json),
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
+        Command::Lint(a) => cmd_spec::lint(a, json),
+        Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
         Command::Capture(a) => cmd_capture::run(a).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
@@ -717,6 +855,9 @@ async fn main() -> ExitCode {
         Command::Pubsub(a) => cmd_queues::pubsub(*a, json).await,
         Command::Servicebus(a) => cmd_queues::servicebus(*a, json).await,
         Command::Secrets(a) => cmd_secrets::run(a, json).await,
+        Command::Check(a) => cmd_check::run(a, json).await,
+        Command::Test(a) => cmd_check::test(a, json).await,
+        Command::Db(a) => cmd_db::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -733,6 +874,7 @@ async fn main() -> ExitCode {
 fn command_name(c: &Command) -> &'static str {
     match c {
         Command::Run(_) => "run",
+        Command::Trust(_) => "trust",
         Command::Import { .. } => "import",
         Command::Export(_) => "export",
         Command::New { .. } => "new",
@@ -748,6 +890,9 @@ fn command_name(c: &Command) -> &'static str {
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
+        Command::Policy(_) => "policy",
+        Command::Lint(_) => "lint",
+        Command::Docs(_) => "docs",
         Command::Capture(_) => "capture",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",
@@ -758,5 +903,8 @@ fn command_name(c: &Command) -> &'static str {
         Command::Pubsub(_) => "pubsub",
         Command::Servicebus(_) => "servicebus",
         Command::Secrets(_) => "secrets",
+        Command::Check(_) => "check",
+        Command::Test(_) => "test",
+        Command::Db(_) => "db",
     }
 }

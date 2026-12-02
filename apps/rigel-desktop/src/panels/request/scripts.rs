@@ -1,22 +1,22 @@
 //! Scripts panel: Pre-request and Post-response editors with `pm.*`
 //! completion and a snippets sidebar.
 //!
-//! The editor is gpui-component's code-editor `Input` (the lead swaps it for
-//! the shared `CodeEditor` later). Completion and snippet logic is pure and
-//! lives in [`api`] and [`snippets`]; this file is the thin view.
+//! The editor is the shared [`CodeEditor`] widget. Completion and snippet
+//! logic is pure and lives in [`api`] and [`snippets`]; this file is the thin
+//! view.
 
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Context, Entity, EntityInputHandler as _, FontWeight, IntoElement, KeyDownEvent,
-    Subscription, Window, div,
+    AnyView, App, Context, Entity, FontWeight, IntoElement, KeyDownEvent, Subscription, Window, div,
 };
-use gpui_component::input::{Input, InputEvent, InputState};
+use rigel_app_core::editor::Language;
 use rigel_model::{Request, Script, ScriptLang};
 
 use super::{PanelCtx, PanelDef};
 use crate::model::{Draft, DraftEvent};
 use crate::theme::{font, pal, radius, s};
 use crate::ui::label;
+use crate::widgets::editor::{CodeEditor, Edited};
 
 pub mod api;
 pub mod snippets;
@@ -72,8 +72,8 @@ struct Popup {
 pub struct ScriptsPanel {
     draft: Entity<Draft>,
     which: Which,
-    pre: Entity<InputState>,
-    post: Entity<InputState>,
+    pre: Entity<CodeEditor>,
+    post: Entity<CodeEditor>,
     popup: Option<Popup>,
     snippets_open: bool,
     _subs: [Subscription; 2],
@@ -88,38 +88,17 @@ impl ScriptsPanel {
                 sc.tests.as_ref().map(|x| x.code.clone()),
             )
         };
-        let mk = |text: Option<String>, ph: &'static str, window: &mut Window, cx: &mut App| {
-            let input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .code_editor("javascript")
-                    .placeholder(ph)
-            });
-            if let Some(t) = text {
-                input.update(cx, |s, cx| s.set_value(t, window, cx));
-            }
-            input
+        let mk = |text: Option<String>, cx: &mut App| {
+            let text = text.unwrap_or_default();
+            cx.new(|cx| CodeEditor::new(&text, Language::JavaScript, cx))
         };
-        let pre = mk(
-            pre_text,
-            "// Runs before the request is sent. Try pm.environment.set(...)",
-            window,
-            cx,
-        );
-        let post = mk(
-            post_text,
-            "// Runs after the response arrives. Try pm.test(...)",
-            window,
-            cx,
-        );
-        let subscribe = |which: Which, input: &Entity<InputState>, cx: &mut Context<Self>| {
+        let pre = mk(pre_text, cx);
+        let post = mk(post_text, cx);
+        let subscribe = |which: Which, input: &Entity<CodeEditor>, cx: &mut Context<Self>| {
             cx.subscribe_in(
                 input,
                 window,
-                move |this: &mut Self, _, ev: &InputEvent, _, cx| {
-                    if matches!(ev, InputEvent::Change) {
-                        this.changed(which, cx);
-                    }
-                },
+                move |this: &mut Self, _, _: &Edited, _, cx| this.changed(which, cx),
             )
         };
         let subs = [
@@ -137,7 +116,7 @@ impl ScriptsPanel {
         }
     }
 
-    fn input(&self, which: Which) -> &Entity<InputState> {
+    fn input(&self, which: Which) -> &Entity<CodeEditor> {
         match which {
             Which::Pre => &self.pre,
             Which::Post => &self.post,
@@ -153,8 +132,8 @@ impl ScriptsPanel {
 
     /// Push both editors' text into the draft (empty text clears the script).
     fn commit(&mut self, cx: &mut Context<Self>) {
-        let pre = self.pre.read(cx).value().to_string();
-        let post = self.post.read(cx).value().to_string();
+        let pre = self.pre.read(cx).text();
+        let post = self.post.read(cx).text();
         let to_script = |code: String| {
             (!code.trim().is_empty()).then_some(Script {
                 lang: ScriptLang::Js,
@@ -175,9 +154,9 @@ impl ScriptsPanel {
     }
 
     fn refresh_popup(&mut self, cx: &mut Context<Self>) {
-        let state = self.input(self.which).read(cx);
-        let text = state.value();
-        let cursor = state.cursor();
+        let ed = self.input(self.which).read(cx);
+        let text = ed.text();
+        let cursor = ed.caret_byte().min(text.len());
         let (start, word) = api::word_at(&text, cursor);
         let items = api::suggest(word, MAX_SUGGESTIONS);
         self.popup = (!items.is_empty()).then_some(Popup {
@@ -203,28 +182,23 @@ impl ScriptsPanel {
             return;
         };
         let input = self.input(self.which).clone();
-        input.update(cx, |st, cx| {
-            let text = st.value();
-            let start = api::utf16_offset(&text, popup.start);
-            let end = api::utf16_offset(&text, popup.cursor);
-            st.replace_text_in_range(Some(start..end), item.insert, window, cx);
-            st.focus(window, cx);
+        input.update(cx, |ed, cx| {
+            ed.replace_bytes(popup.start..popup.cursor, item.insert, cx);
+            ed.focus(window);
         });
         cx.notify();
     }
 
     fn insert_snippet(&mut self, code: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.input(self.which).clone();
-        input.update(cx, |st, cx| {
-            let text = st.value();
-            let cursor = st.cursor().min(text.len());
-            let ins = snippets::prepare(&text[..cursor], code);
-            st.insert(ins, window, cx);
-            st.focus(window, cx);
+        input.update(cx, |ed, cx| {
+            let text = ed.text();
+            let caret = ed.caret_byte().min(text.len());
+            let ins = snippet_insert(&text, caret, code);
+            ed.replace_bytes(caret..caret, &ins, cx);
+            ed.focus(window);
         });
         self.popup = None;
-        // `insert` does not emit Change.
-        self.commit(cx);
         cx.notify();
     }
 
@@ -263,8 +237,8 @@ impl Render for ScriptsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let has = |w: Which| match w {
-            Which::Pre => !self.pre.read(cx).value().trim().is_empty(),
-            Which::Post => !self.post.read(cx).value().trim().is_empty(),
+            Which::Pre => !self.pre.read(cx).text().trim().is_empty(),
+            Which::Post => !self.post.read(cx).text().trim().is_empty(),
         };
         let tab = |id: &'static str, text: &'static str, w: Which| {
             let on = self.which == w;
@@ -341,13 +315,7 @@ impl Render for ScriptsPanel {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.on_key(ev, window, cx);
             }))
-            .child(
-                Input::new(self.input(self.which))
-                    .appearance(false)
-                    .bordered(false)
-                    .focus_bordered(false)
-                    .h_full(),
-            )
+            .child(self.input(self.which).clone())
             .children(self.popup.as_ref().map(|popup| {
                 let rows = popup.items.iter().enumerate().map(|(i, item)| {
                     let on = i == popup.selected;
@@ -453,5 +421,68 @@ impl Render for ScriptsPanel {
                     .child(editor)
                     .children(sidebar),
             )
+    }
+}
+
+/// Text to insert for a snippet at byte offset `caret` of `text`.
+fn snippet_insert(text: &str, caret: usize, code: &str) -> String {
+    let caret = caret.min(text.len());
+    let caret = (0..=caret)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    snippets::prepare(&text[..caret], code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Apply a byte-range replacement the way `CodeEditor::replace_bytes` does.
+    fn splice(text: &str, range: std::ops::Range<usize>, new: &str) -> String {
+        format!("{}{}{}", &text[..range.start], new, &text[range.end..])
+    }
+
+    #[test]
+    fn completion_replaces_the_word_before_the_caret() {
+        let text = "let x = pm.environment.se";
+        let cursor = text.len();
+        let (start, word) = api::word_at(text, cursor);
+        let items = api::suggest(word, 8);
+        let item = items
+            .iter()
+            .find(|i| i.insert.ends_with("set("))
+            .or(items.first());
+        let item = item.expect("a suggestion for pm.environment.se");
+        let out = splice(text, start..cursor, item.insert);
+        assert!(out.starts_with("let x = "));
+        assert!(out.ends_with(item.insert));
+        assert!(!out.contains("se pm"));
+    }
+
+    #[test]
+    fn completion_in_the_middle_keeps_the_tail() {
+        let text = "pm.res\nfoo();";
+        let cursor = 6;
+        let (start, _) = api::word_at(text, cursor);
+        let out = splice(text, start..cursor, "pm.response.json()");
+        assert_eq!(out, "pm.response.json()\nfoo();");
+    }
+
+    #[test]
+    fn snippet_insert_is_separated_from_existing_code() {
+        let ins = snippet_insert(
+            "const a = 1;",
+            "const a = 1;".len(),
+            "pm.test('x', () => {});",
+        );
+        assert!(ins.starts_with('\n'));
+        assert!(ins.contains("pm.test"));
+        assert_eq!(
+            snippet_insert("", 0, "pm.test('x', () => {});").trim(),
+            "pm.test('x', () => {});"
+        );
+        // A caret inside a multi-byte character falls back to a boundary.
+        let _ = snippet_insert("é", 1, "x");
     }
 }

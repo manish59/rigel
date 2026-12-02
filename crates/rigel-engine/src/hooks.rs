@@ -100,6 +100,10 @@ pub(crate) async fn run_hook(
         tests: vec![],
         console: vec![],
     };
+    if !p.run_scripts {
+        p.log.warn(crate::single::SCRIPTS_SKIPPED);
+        return out;
+    }
     match run_script(http, engines, script, input, p, &RequestSettings::default()).await {
         Ok(o) => {
             *vars = o.variables;

@@ -1,5 +1,4 @@
 //! Export dialog: Postman v2.1 or HAR, saved through the native file dialog.
-#![allow(dead_code)] // Hosted by the lead after merge (palette command).
 
 use gpui::prelude::*;
 use gpui::{Context, EventEmitter, FontWeight, IntoElement, Window, div};

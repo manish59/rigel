@@ -1,7 +1,5 @@
 //! Environments and variables: editor, diff, usages, hover, prod guard.
 
-#![allow(dead_code)]
-
 pub mod bulk;
 pub mod color;
 pub mod diff;

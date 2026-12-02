@@ -10,7 +10,7 @@ use rigel_engine::auth::{self, AuthContext, TokenCache};
 use rigel_engine::http::{prepare, script_view};
 use rigel_engine::single::SendGuard;
 use rigel_engine::{
-    HttpClient, HttpResponse, PreparedBody, PreparedRequest, RunOptions, Runner, interpolate,
+    HttpClient, HttpResponse, PreparedBody, PreparedRequest, RunOptions, Runner, Trust, interpolate,
 };
 use rigel_model::fs::{FsError, load_collection};
 use rigel_model::{Auth, Body, Collection, Environment, Folder, Item, Request, RequestSettings};
@@ -62,6 +62,9 @@ pub struct McpConfig {
     pub request_timeout: Duration,
     /// Response cache size bound.
     pub max_cache_bytes: u64,
+    /// Collection roots (or ancestors) trusted to run scripts, request-level
+    /// proxy/TLS overrides and file reads. Anything else runs restricted.
+    pub trusted_roots: Vec<PathBuf>,
 }
 
 impl McpConfig {
@@ -85,6 +88,22 @@ impl McpConfig {
                 .map(|b| b.home_dir().join(".config/rigel/agent-policy.toml")),
             request_timeout: Duration::from_secs(30),
             max_cache_bytes: 512 * 1024 * 1024,
+            trusted_roots: Vec::new(),
+        }
+    }
+
+    /// Trust level for the collection at `root`: `Full` only when it is, or
+    /// sits under, a configured trusted root.
+    pub fn trust_for(&self, root: &Path) -> Trust {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let trusted = self.trusted_roots.iter().any(|t| {
+            let t = std::fs::canonicalize(t).unwrap_or_else(|_| t.clone());
+            root.starts_with(t)
+        });
+        if trusted {
+            Trust::Full
+        } else {
+            Trust::Restricted
         }
     }
 }
@@ -636,6 +655,81 @@ fn build_scopes(
         collection_overrides,
         redactor,
     })
+}
+
+/// Resolve external secret references (`vault://...`) held by secret variables, putting
+/// the values into the scopes, the run overrides and the redactor. Refused outright for
+/// an untrusted collection. Returns the resolver when there was something to resolve.
+async fn resolve_refs(
+    scopes: &mut Scopes,
+    c: &Collection,
+    trust: Trust,
+) -> Result<Option<Arc<rigel_secrets::SecretsResolver>>, String> {
+    let secret_keys = |vars: &[rigel_model::Variable]| -> Vec<String> {
+        vars.iter()
+            .filter(|v| v.secret && v.enabled)
+            .map(|v| v.key.clone())
+            .collect()
+    };
+    let col_keys = secret_keys(&c.meta.variables);
+    let env_keys = scopes
+        .env
+        .as_ref()
+        .map(|e| secret_keys(&e.variables))
+        .unwrap_or_default();
+    // Only the saved value counts: an agent-supplied variable is never a reference.
+    let pending = |keys: &[String], saved: &VarMap, now: &VarMap| -> Vec<(String, String)> {
+        keys.iter()
+            .filter_map(|k| {
+                let v = saved.get(k)?;
+                (rigel_model::is_reference(v) && now.get(k) == Some(v))
+                    .then(|| (k.clone(), v.trim().to_owned()))
+            })
+            .collect()
+    };
+    let col = pending(
+        &col_keys,
+        &scopes.saved_vars.collection,
+        &scopes.vars.collection,
+    );
+    let env = pending(
+        &env_keys,
+        &scopes.saved_vars.environment,
+        &scopes.vars.environment,
+    );
+    if col.is_empty() && env.is_empty() {
+        return Ok(None);
+    }
+    if trust == Trust::Restricted {
+        return Err(
+            "external secret references are not resolved: collection root is not trusted".into(),
+        );
+    }
+    let resolver = Arc::new(
+        rigel_secrets::SecretsResolver::new(rigel_secrets::Config::from_env())
+            .map_err(|e| e.to_string())?,
+    );
+    for (key, reference) in &col {
+        let v = resolver
+            .get(reference)
+            .await
+            .map_err(|e| format!("secret variable `{key}`: cannot resolve `{reference}`: {e}"))?;
+        scopes.redactor.add(&v);
+        scopes.vars.collection.insert(key.clone(), v.clone());
+        scopes.saved_vars.collection.insert(key.clone(), v.clone());
+        scopes.collection_overrides.insert(key.clone(), v);
+    }
+    for (key, reference) in &env {
+        let v = resolver
+            .get(reference)
+            .await
+            .map_err(|e| format!("secret variable `{key}`: cannot resolve `{reference}`: {e}"))?;
+        scopes.redactor.add(&v);
+        scopes.vars.environment.insert(key.clone(), v.clone());
+        scopes.saved_vars.environment.insert(key.clone(), v.clone());
+        scopes.env_overrides.insert(key.clone(), v);
+    }
+    Ok(Some(resolver))
 }
 
 /// Run a (possibly non-`Send`) future on a blocking-pool thread.
@@ -1331,7 +1425,8 @@ impl RigelMcp {
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let mut scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let _resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
         call.request = Some(item.path.clone());
@@ -1378,6 +1473,14 @@ impl RigelMcp {
         call.redactor
             .extend(auth_secrets(&resolved).iter().map(String::as_str));
         let mut settings = req.settings.clone();
+        if self.inner.cfg.trust_for(&root) == Trust::Restricted {
+            // Untrusted collection: its own proxy/TLS overrides do not apply.
+            settings.network = None;
+            settings.verify_tls = true;
+            if let Some(what) = rigel_engine::restricted_file_use(&req.body) {
+                return Err(format!("{what} refused: collection root is not trusted"));
+            }
+        }
         if let Some(t) = a.timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
         }
@@ -1546,7 +1649,8 @@ impl RigelMcp {
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let mut scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
         let iterations = a.iterations.unwrap_or(1).clamp(1, 1000);
@@ -1635,6 +1739,8 @@ impl RigelMcp {
             only: a.folder.clone(),
             base_dir: root.clone(),
             interactive: false,
+            trust: self.inner.cfg.trust_for(&root),
+            secret_resolver: resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
@@ -1702,7 +1808,8 @@ impl RigelMcp {
             })
             .collect();
         let s = &summary.stats;
-        Ok(json!({
+        let restricted_notes = runtime.warnings.clone();
+        let mut out = json!({
             "collection": summary.collection,
             "environment": summary.environment,
             "ok": summary.success(),
@@ -1715,7 +1822,13 @@ impl RigelMcp {
             "failures_total": all_failed.len(),
             "failures_truncated": all_failed.len() > failures.len(),
             "policy_denials": denials.iter().take(10).collect::<Vec<_>>(),
-        }))
+        });
+        if !restricted_notes.is_empty() {
+            // Untrusted collection: say what was not done instead of passing silently.
+            out["incomplete"] = json!(true);
+            out["warnings"] = json!(restricted_notes);
+        }
+        Ok(out)
     }
 }
 

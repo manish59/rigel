@@ -9,11 +9,16 @@ use gpui_component::PixelsExt as _;
 
 use crate::actions::*;
 use crate::app::{AppView, DragKind, RENDERS};
+use crate::panels::host::Tool;
 use crate::theme::{font, pal, s};
 use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_tool(cx) {
+            window.focus(&self.focus);
+            return;
+        }
         if self.close_env_editor(cx) {
             return;
         }
@@ -155,6 +160,7 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hook_startup(window);
+        self.demo_open_tool(window, cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
         }
@@ -267,6 +273,18 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.open_palette(w, cx)))
             .on_action(cx.listener(|this, _: &FindInResponse, w, cx| this.find_in_response(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.escape(w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleRunner, w, cx| t.toggle_tool(Tool::Runner, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleHistory, w, cx| t.toggle_tool(Tool::History, w, cx)),
+            )
+            .on_action(
+                cx.listener(|t, _: &ToggleConsole, w, cx| t.toggle_tool(Tool::Console, w, cx)),
+            )
+            .on_action(cx.listener(|t, _: &ToggleImport, w, cx| t.toggle_tool(Tool::Import, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleExport, w, cx| t.toggle_tool(Tool::Export, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
@@ -334,6 +352,64 @@ impl Render for AppView {
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))
             .children(self.render_github_sheets(cx))
+            .children(self.render_tool_window(cx))
             .children(env_overlays)
+    }
+}
+
+impl AppView {
+    /// Demo/screenshot runs only: `RIGEL_OPEN_TOOL=<runner|history|console|import|export|codegen>`
+    /// sends the active request once (`RIGEL_SEND=1`) and opens that tool window
+    /// when the first request tab is ready.
+    fn demo_open_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::{AtomicU8, Ordering};
+        static STEP: AtomicU8 = AtomicU8::new(0);
+        if !self.ephemeral || self.ws.is_none() {
+            return;
+        }
+        let Ok(name) = std::env::var("RIGEL_OPEN_TOOL") else {
+            return;
+        };
+        if self.tabs.is_empty() {
+            let first = self
+                .rows
+                .iter()
+                .find(|r| matches!(r.kind, crate::app::RowKind::Req { .. }))
+                .map(|r| r.path.clone());
+            if let Some(path) = first {
+                self.open_request(&path, window, cx);
+            }
+            // The window may be idle: poke it until the tab is open.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(400))
+                    .await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+            .detach();
+            return;
+        }
+        if STEP.fetch_add(1, Ordering::Relaxed) != 0 {
+            return;
+        }
+        if std::env::var("RIGEL_SEND").is_ok() {
+            self.send(window, cx);
+        }
+        let tool = match name.as_str() {
+            "runner" => Tool::Runner,
+            "history" => Tool::History,
+            "console" => Tool::Console,
+            "import" => Tool::Import,
+            "export" => Tool::Export,
+            _ => Tool::Codegen,
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(2500))
+                .await;
+            this.update_in(cx, |this, window, cx| this.toggle_tool(tool, window, cx))
+                .ok();
+        })
+        .detach();
     }
 }

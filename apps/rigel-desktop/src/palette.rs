@@ -8,6 +8,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 
 use crate::app::AppView;
 use crate::model::fuzzy;
+use crate::panels::host::Tool;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::kbd;
 
@@ -55,6 +56,36 @@ pub const COMMANDS: &[Cmd] = &[
         title: "New scratch request tab",
         keys: "secondary-T",
         run: |a, w, cx| a.new_scratch(w, cx),
+    },
+    Cmd {
+        title: "Runner: run collection…",
+        keys: "secondary-alt-R",
+        run: |a, w, cx| a.toggle_tool(Tool::Runner, w, cx),
+    },
+    Cmd {
+        title: "History: show sent requests",
+        keys: "secondary-shift-Y",
+        run: |a, w, cx| a.toggle_tool(Tool::History, w, cx),
+    },
+    Cmd {
+        title: "Console: show",
+        keys: "secondary-alt-C",
+        run: |a, w, cx| a.toggle_tool(Tool::Console, w, cx),
+    },
+    Cmd {
+        title: "Import collection…",
+        keys: "secondary-shift-I",
+        run: |a, w, cx| a.toggle_tool(Tool::Import, w, cx),
+    },
+    Cmd {
+        title: "Export collection…",
+        keys: "secondary-shift-E",
+        run: |a, w, cx| a.toggle_tool(Tool::Export, w, cx),
+    },
+    Cmd {
+        title: "Generate code for this request…",
+        keys: "secondary-shift-C",
+        run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
     },
     Cmd {
         title: "Git: toggle panel",

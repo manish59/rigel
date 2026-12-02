@@ -3,7 +3,6 @@
 //! folder. The host (an `AppView` sheet) subscribes to [`ImportEvent`].
 //!
 //! Logic lives in [`logic`] and is unit tested; this view is thin.
-#![allow(dead_code)] // Hosted by the lead after merge (palette command).
 
 use std::path::PathBuf;
 

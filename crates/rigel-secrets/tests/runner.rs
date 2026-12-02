@@ -194,3 +194,51 @@ async fn send_one_resolves_too() {
         Some("vault://secret/data/app#ignored")
     );
 }
+
+#[tokio::test]
+async fn restricted_trust_never_fetches_references() {
+    let vault = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&vault)
+        .await;
+    let api = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    write_collection(dir.path(), &api.uri());
+    let collection = load(dir.path());
+    let opts = RunOptions {
+        base_dir: dir.path().to_owned(),
+        trust: rigel_engine::Trust::Restricted,
+        secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
+        ..Default::default()
+    };
+    let runner = Runner::new(HttpClient::new(None), Engines::default());
+    let summary = runner.run(&collection, &opts, |_| {}).await;
+    assert!(!summary.success() && summary.results.is_empty());
+    let err = summary.hooks[0].error.clone().unwrap();
+    assert!(
+        err.contains("not trusted") && err.contains("vault://"),
+        "{err}"
+    );
+    assert!(api.received_requests().await.unwrap().is_empty());
+
+    let item = collection.flatten().into_iter().next().unwrap().1.clone();
+    let e = rigel_engine::send_one(
+        &HttpClient::new(None),
+        &Arc::new(Engines::default()),
+        &collection,
+        &item.path,
+        &item.request,
+        &SendOptions {
+            base_dir: dir.path().to_owned(),
+            trust: rigel_engine::Trust::Restricted,
+            secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
+            ..Default::default()
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(e.to_string().contains("not trusted"), "{e}");
+}

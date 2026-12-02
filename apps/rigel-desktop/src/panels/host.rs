@@ -1,0 +1,469 @@
+//! Tool windows: Runner, History, Console, Import, Export and Codegen.
+//!
+//! Each opens from a palette command (and a key binding) as a modal sheet or a
+//! right-side drawer over the main layout, one at a time. The state lives in
+//! one [`Tools`] field on `AppView`; everything else is `impl AppView` here.
+
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Entity, Subscription, Window, deferred, div};
+use rigel_app_core::state::history::{History, ResponseMeta, Source};
+use rigel_model::{Collection, Request};
+
+use super::codegen::{CodegenEvent, CodegenView};
+use super::console::ConsoleView;
+use super::export::{ExportEvent, ExportView};
+use super::history::{HistoryEvent, HistoryView};
+use super::import::{ImportEvent, ImportView};
+use super::runner::RunnerView;
+use crate::app::AppView;
+use crate::exec::{self, RespState, runtime};
+use crate::theme::{font, pal, radius, s};
+use crate::ui::{icon_btn, kbd};
+
+/// Entries kept in the in-memory history.
+const HISTORY_CAP: usize = 1000;
+
+/// Which tool window is open.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    /// Collection runner (sheet).
+    Runner,
+    /// Sent-request history (drawer).
+    History,
+    /// Console (drawer).
+    Console,
+    /// Import dialog (sheet).
+    Import,
+    /// Export dialog (sheet).
+    Export,
+    /// Code generation (sheet).
+    Codegen,
+}
+
+impl Tool {
+    fn title(self) -> &'static str {
+        match self {
+            Tool::Runner => "Collection runner",
+            Tool::History => "History",
+            Tool::Console => "Console",
+            Tool::Import => "Import",
+            Tool::Export => "Export",
+            Tool::Codegen => "Generate code",
+        }
+    }
+
+    /// Sheets are centered and modal; drawers hug the right edge.
+    fn is_sheet(self) -> bool {
+        !matches!(self, Tool::History | Tool::Console)
+    }
+
+    /// Width in px and optional height as a fraction of the window.
+    fn size(self) -> (f32, Option<f32>) {
+        match self {
+            Tool::Runner => (980.0, Some(0.86)),
+            Tool::Import => (620.0, None),
+            Tool::Export => (460.0, None),
+            Tool::Codegen => (760.0, Some(0.8)),
+            Tool::History => (400.0, None),
+            Tool::Console => (480.0, None),
+        }
+    }
+}
+
+/// Tool-window state kept on `AppView`.
+pub struct Tools {
+    /// The open window, if any.
+    pub open: Option<Tool>,
+    /// Console buffer; lives for the whole session so it collects every send.
+    pub console: Entity<ConsoleView>,
+    runner: Option<Entity<RunnerView>>,
+    history_view: Option<Entity<HistoryView>>,
+    import: Option<Entity<ImportView>>,
+    export: Option<Entity<ExportView>>,
+    codegen: Option<Entity<CodegenView>>,
+    sub: Option<Subscription>,
+    /// A load is in flight (ignore repeated key presses).
+    loading: bool,
+}
+
+impl Tools {
+    /// Create the host state (and the session console).
+    pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        Self {
+            open: None,
+            console: cx.new(|cx| ConsoleView::new(window, cx)),
+            runner: None,
+            history_view: None,
+            import: None,
+            export: None,
+            codegen: None,
+            sub: None,
+            loading: false,
+        }
+    }
+}
+
+/// An empty history with the app's capacity.
+pub fn new_history() -> History {
+    History::new(HISTORY_CAP)
+}
+
+/// Local UTC offset in minutes (0 where unknown).
+fn tz_offset_min() -> i32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: `localtime_r` writes only into the zeroed `tm` we pass.
+        unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            if !libc::localtime_r(&now, &mut tm).is_null() {
+                return (tm.tm_gmtoff / 60) as i32;
+            }
+        }
+    }
+    0
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+impl AppView {
+    // ---- open / close --------------------------------------------------------
+
+    /// Close the open tool window. True if one was open (Escape handling).
+    pub fn close_tool(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.tools.open.take().is_some();
+        self.tools.runner = None;
+        self.tools.history_view = None;
+        self.tools.import = None;
+        self.tools.export = None;
+        self.tools.codegen = None;
+        self.tools.sub = None;
+        if was {
+            cx.notify();
+        }
+        was
+    }
+
+    /// Toggle `tool`: close it if open, else open it (closing any other).
+    pub fn toggle_tool(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.open == Some(tool) {
+            self.close_tool(cx);
+            return;
+        }
+        let needs_ws = matches!(tool, Tool::Runner | Tool::Export | Tool::Codegen);
+        if needs_ws && self.ws.is_none() {
+            self.toast("Open a collection first", cx);
+            return;
+        }
+        if tool == Tool::Codegen && self.active_live().is_none() {
+            self.toast("Open a request first", cx);
+            return;
+        }
+        if self.tools.loading {
+            return;
+        }
+        self.close_tool(cx);
+        self.git_panel = None;
+        match tool {
+            Tool::Console => self.tools.open = Some(Tool::Console),
+            Tool::History => self.open_history(window, cx),
+            Tool::Import => self.open_import(window, cx),
+            Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
+            Tool::Codegen => self.open_codegen(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.new(|cx| HistoryView::new(tz_offset_min(), window, cx));
+        let h = self.history.clone();
+        view.update(cx, |v, cx| v.set_history(h, now_ms(), cx));
+        self.tools.sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            |this: &mut Self, view, ev: &HistoryEvent, window, cx| match ev {
+                HistoryEvent::Reopen(entry) => {
+                    let req = entry.request.clone();
+                    this.close_tool(cx);
+                    let ix = this.tabs.len();
+                    this.open_new_tab(req);
+                    this.activate(ix, window, cx);
+                }
+                HistoryEvent::Clear => {
+                    this.history = new_history();
+                    let h = this.history.clone();
+                    view.update(cx, |v, cx| v.set_history(h, now_ms(), cx));
+                    this.toast("History cleared", cx);
+                }
+            },
+        ));
+        self.tools.history_view = Some(view);
+        self.tools.open = Some(Tool::History);
+    }
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self
+            .ws
+            .as_ref()
+            .and_then(|w| w.root.parent().map(|p| p.to_owned()))
+            .or_else(|| directories::UserDirs::new().map(|d| d.home_dir().to_owned()))
+            .unwrap_or_else(std::env::temp_dir);
+        let view = cx.new(|cx| ImportView::new(target, window, cx));
+        self.tools.sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            |this: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
+                ImportEvent::Done(root) => {
+                    let root = root.clone();
+                    this.close_tool(cx);
+                    this.open_workspace(root, window, cx);
+                }
+                ImportEvent::Close => {
+                    this.close_tool(cx);
+                }
+            },
+        ));
+        self.tools.import = Some(view);
+        self.tools.open = Some(Tool::Import);
+    }
+
+    /// Runner and Export need the whole collection: load it off the UI thread.
+    fn open_with_collection(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let env_name = self
+            .ws
+            .as_ref()
+            .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
+            .map(|e| e.name.clone());
+        let allow = self.settings.allow_outside_files;
+        self.tools.loading = true;
+        let r2 = root.clone();
+        let job = runtime().spawn_blocking(move || rigel_model::fs::load_collection(&r2));
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.to_string()));
+            this.update_in(cx, |this, window, cx| {
+                this.tools.loading = false;
+                let c: Collection = match res {
+                    Ok(c) => c,
+                    Err(e) => {
+                        this.toast(format!("Cannot load the collection: {e}"), cx);
+                        return;
+                    }
+                };
+                this.close_tool(cx);
+                if tool == Tool::Runner {
+                    let c = Arc::new(c);
+                    this.tools.runner = Some(cx.new(|_| RunnerView::new(c, root, allow, env_name)));
+                } else {
+                    let view = cx.new(|_| ExportView::new(c));
+                    this.tools.sub = Some(cx.subscribe_in(
+                        &view,
+                        window,
+                        |this: &mut Self, _, _: &ExportEvent, _, cx| {
+                            this.close_tool(cx);
+                        },
+                    ));
+                    this.tools.export = Some(view);
+                }
+                this.tools.open = Some(tool);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_codegen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(live), Some(ws)) = (self.active_live(), self.ws.as_ref()) else {
+            return;
+        };
+        let request = live.draft.read(cx).request.clone();
+        let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
+        let root = ws.root.clone();
+        let mut vars = self.scopes();
+        self.tools.loading = true;
+        let r2 = root.clone();
+        let job = runtime().spawn_blocking(move || exec::read_context(&r2, src.as_deref()));
+        cx.spawn_in(window, async move |this, cx| {
+            let ctx = job.await.ok();
+            this.update_in(cx, |this, window, cx| {
+                this.tools.loading = false;
+                let Some(ctx) = ctx else { return };
+                for v in ctx.variables.iter().filter(|v| v.enabled) {
+                    vars.collection
+                        .entry(v.key.clone())
+                        .or_insert_with(|| v.value.clone());
+                }
+                this.close_tool(cx);
+                let view = cx.new(|cx| CodegenView::new(request, ctx.auth, vars, root, cx));
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, _: &CodegenEvent, _, cx| {
+                        this.close_tool(cx);
+                    },
+                ));
+                this.tools.codegen = Some(view);
+                this.tools.open = Some(Tool::Codegen);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- feeding ---------------------------------------------------------------
+
+    /// After a send finished: console lines and a history entry.
+    pub fn after_send(&mut self, req: Request, state: &RespState, cx: &mut Context<Self>) {
+        let url = req.url.clone();
+        let (meta, error) = match state {
+            RespState::Done(r) => {
+                let (status, text, ms, size) = (r.status, r.status_text.clone(), r.time_ms, r.size);
+                let (lines, status_text) = (r.console.clone(), text.clone());
+                self.tools.console.update(cx, |c, cx| {
+                    c.append_script_lines(&lines, cx);
+                    c.log_response(status, &status_text, ms, size, cx);
+                });
+                (
+                    Some(ResponseMeta {
+                        status,
+                        status_text: text,
+                        size_bytes: size,
+                        time_ms: ms,
+                    }),
+                    None,
+                )
+            }
+            RespState::Error(e) => {
+                let e = e.clone();
+                self.tools.console.update(cx, |c, cx| c.log_error(&e, cx));
+                (None, Some(e))
+            }
+            _ => return,
+        };
+        self.history
+            .push(now_ms(), Source::User, req, url, meta, error);
+        if let Some(v) = self.tools.history_view.clone() {
+            let h = self.history.clone();
+            v.update(cx, |v, cx| v.set_history(h, now_ms(), cx));
+        }
+    }
+
+    /// Keep the open Codegen window in step with the active draft.
+    fn sync_codegen(&mut self, cx: &mut Context<Self>) {
+        let Some(cg) = self.tools.codegen.clone() else {
+            return;
+        };
+        if let Some(live) = self.active_live() {
+            let req = live.draft.read(cx).request.clone();
+            cg.update(cx, |c, cx| c.set_request(req, cx));
+        }
+    }
+
+    // ---- rendering -------------------------------------------------------------
+
+    /// The open tool window (with a scrim for sheets).
+    pub fn render_tool_window(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let tool = self.tools.open?;
+        self.sync_codegen(cx);
+        let p = pal(cx);
+        let body: AnyElement = match tool {
+            Tool::Runner => self.tools.runner.clone()?.into_any_element(),
+            Tool::History => self.tools.history_view.clone()?.into_any_element(),
+            Tool::Console => self.tools.console.clone().into_any_element(),
+            Tool::Import => self.tools.import.clone()?.into_any_element(),
+            Tool::Export => self.tools.export.clone()?.into_any_element(),
+            Tool::Codegen => self.tools.codegen.clone()?.into_any_element(),
+        };
+        // Import, Export and Codegen carry their own Close button.
+        let own_close = matches!(tool, Tool::Import | Tool::Export | Tool::Codegen);
+        let bar = (!own_close).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .flex_none()
+                .h(s(34.))
+                .px(s(12.))
+                .gap(s(8.))
+                .border_b_1()
+                .border_color(p.c(p.border))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(s(font::M))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(tool.title()),
+                )
+                .child(kbd("Esc", p))
+                .child(
+                    icon_btn("tool-close", "Close", "Close (Esc)", p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.close_tool(cx);
+                        },
+                    )),
+                )
+        });
+        let panel = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(p.c(p.panel))
+            .border_1()
+            .border_color(p.c(p.border))
+            .shadow_lg()
+            .children(bar)
+            .child(div().flex_1().min_h_0().child(body));
+        let (w, h) = tool.size();
+        let el = if tool.is_sheet() {
+            div()
+                .id("tool-scrim")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .occlude()
+                .bg(gpui::black().opacity(0.4))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.close_tool(cx);
+                }))
+                .child(
+                    panel
+                        .id("tool-sheet")
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .rounded(s(radius::L))
+                        .w(s(w))
+                        .max_w(gpui::relative(0.96))
+                        .when_some(h, |d, h| d.h(gpui::relative(h)))
+                        .max_h(gpui::relative(0.92)),
+                )
+                .into_any_element()
+        } else {
+            panel
+                .id("tool-drawer")
+                .absolute()
+                .top(s(40.))
+                .right_0()
+                .bottom(s(26.))
+                .w(s(w))
+                .occlude()
+                .into_any_element()
+        };
+        Some(deferred(el).into_any_element())
+    }
+}
