@@ -150,6 +150,10 @@ features = [
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "todo" },
   { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "todo" },
   { id = "gui.environments", area = "Desktop GUI", name = "Environment & variable editor", status = "todo" },
+  { id = "gui.env-color", area = "Desktop GUI", name = "Color-coded environments (prod = red accent bar, confirm before send)", status = "todo" },
+  { id = "gui.env-diff", area = "Desktop GUI", name = "Environment diff (dev vs prod: missing/different variables)", status = "todo" },
+  { id = "gui.var-usages", area = "Desktop GUI", name = "Find all usages of a variable across the collection", status = "todo" },
+  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service)", status = "todo" },
   { id = "gui.history", area = "Desktop GUI", name = "History", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.cookies", area = "Desktop GUI", name = "Cookie manager", status = "todo" },
   { id = "gui.console", area = "Desktop GUI", name = "Console (network + script logs)", status = "todo" },
@@ -192,6 +196,11 @@ features = [
   { id = "ai.benchmark", area = "AI-native", name = "Measured token/cost benchmark: agent tasks via raw curl vs via Rigel MCP", status = "todo" },
   { id = "gui.vcs-panel", area = "Desktop GUI", name = "Git panel: clone, pull with request-level changes, commit, push, branch", status = "todo" },
   { id = "gui.installers", area = "Desktop GUI", name = "Signed installers (MSI, PKG, deb/rpm) + auto-update", status = "todo" },
+  { id = "dist.linux", area = "Desktop GUI", name = "Linux packages: .deb, .rpm, .tar.gz, AppImage, Flatpak; x86_64 + arm64", status = "todo" },
+  { id = "dist.macos", area = "Desktop GUI", name = "macOS: signed + notarized .dmg (universal), Homebrew cask", status = "todo" },
+  { id = "dist.windows", area = "Desktop GUI", name = "Windows: signed MSI + winget + portable zip", status = "todo" },
+  { id = "dist.cli", area = "Desktop GUI", name = "CLI packages: Homebrew, apt/rpm repos, cargo install, static musl tarball, Docker image", status = "todo" },
+  { id = "dist.update", area = "Desktop GUI", name = "Auto-update with signature verification; enterprise can disable/pin via policy", status = "todo" },
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
