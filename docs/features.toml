@@ -217,7 +217,7 @@ features = [
   { id = "gui.zoom", area = "Desktop GUI", name = "Zoom: UI scale + editor font zoom (Cmd/Ctrl +, -, 0) with toolbar buttons, persisted", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.diff", area = "Desktop GUI", name = "Compare responses / requests side by side", status = "todo" },
   { id = "gui.trace", area = "Desktop GUI", name = "OpenTelemetry: inject traceparent, link to trace in Jaeger/Tempo/Honeycomb", status = "todo" },
-  { id = "ai.mcp", area = "AI-native", name = "MCP server (rigel mcp, stdio + HTTP): list/run requests and collections, read history", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "mcp" },
+  { id = "ai.mcp", area = "AI-native", name = "MCP server (rigel mcp, stdio + HTTP): list/run requests and collections, read history", status = "done", verify = ["unit", "mock", "review"], task = "mcp" },
   { id = "ai.compact", area = "AI-native", name = "Token-saving responses: status + schema/shape summary + handle; agent queries fields with JSONPath/jq instead of reading full bodies", status = "done", verify = ["unit", "mock", "review"], task = "mcp" },
   { id = "ai.secrets", area = "AI-native", name = "Secret-blind agents: auth injected by Rigel, tokens never enter the model context or transcript", status = "done", verify = ["unit", "mock", "review"], task = "mcp" },
   { id = "ai.policy", area = "AI-native", name = "Agent guardrails: host allow-lists, method/environment rules (e.g. no DELETE on prod), approval prompts, rate limits", status = "done", verify = ["unit", "mock", "review"], defects = 2, task = "mcp" },
