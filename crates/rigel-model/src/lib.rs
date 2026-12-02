@@ -265,6 +265,7 @@ pub enum Body {
     Json {
         text: String,
     },
+    /// Fields hold **decoded** values; the engine percent-encodes them.
     FormUrlencoded {
         #[serde(default)]
         fields: Vec<KeyValue>,
@@ -328,7 +329,11 @@ pub struct Request {
     #[serde(default)]
     pub seq: u32,
     pub method: String,
+    /// URL without the query string (and never with a `#fragment`).
     pub url: String,
+    /// Query parameters in **wire form**: keys and values exactly as they
+    /// appear in a URL (already percent-encoded). The engine appends them
+    /// verbatim after `{{variable}}` interpolation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<KeyValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
