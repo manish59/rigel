@@ -39,6 +39,11 @@ postcard = { version = "1", features = ["use-std"] }
 memmap2 = "0.9"
 blake3 = "1"
 directories = "6"
+ropey = { version = "1", default-features = false, features = ["simd"] }
+regex = "1"
+quick-xml = "0.41"
+unicode-segmentation = "1"
+memchr = "2"
 
 [profile.release]
 lto = "thin"
