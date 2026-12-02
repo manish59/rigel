@@ -62,7 +62,7 @@ pub struct ResponseView {
     pretty: Option<Entity<Viewer>>,
     raw: Option<Entity<Viewer>>,
     raw_building: bool,
-    tests: Option<AnyView>,
+    tests: Option<Entity<tests::TestsView>>,
     preview: Option<AnyView>,
     /// Transient message ("Copied", "Saved to ...").
     note: Option<String>,
@@ -93,9 +93,23 @@ impl ResponseView {
             let doc = r.doc.clone();
             self.pretty = Some(cx.new(|cx| Viewer::new(doc, cx)));
         }
+        // Feed the Tests view (it keeps its filter across sends).
+        if let RespState::Done(r) = &state {
+            let results = r.tests.clone();
+            self.tests_view(cx)
+                .update(cx, |t, cx| t.set_results(&results, cx));
+        } else if let Some(t) = &self.tests {
+            t.update(cx, |t, cx| t.set_results(&[], cx));
+        }
         self.state = state;
         self.note = None;
         cx.notify();
+    }
+
+    fn tests_view(&mut self, cx: &mut Context<Self>) -> Entity<tests::TestsView> {
+        self.tests
+            .get_or_insert_with(|| tests::build_entity(cx))
+            .clone()
     }
 
     /// Current state.
@@ -238,11 +252,7 @@ impl ResponseView {
             },
             RView::Headers => headers::view(&r.headers, p).into_any_element(),
             RView::Cookies => cookies::view(&r.headers, p),
-            RView::Tests => self
-                .tests
-                .get_or_insert_with(|| tests::build(cx))
-                .clone()
-                .into_any_element(),
+            RView::Tests => self.tests_view(cx).into_any_element(),
             RView::Preview => match preview::kind_of(r) {
                 Some(kind) => self
                     .preview

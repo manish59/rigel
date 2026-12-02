@@ -9,11 +9,16 @@ use gpui_component::PixelsExt as _;
 
 use crate::actions::*;
 use crate::app::{AppView, DragKind, RENDERS};
+use crate::panels::host::Tool;
 use crate::theme::{font, pal, s};
 use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_tool(cx) {
+            window.focus(&self.focus);
+            return;
+        }
         if self.close_env_editor(cx) {
             return;
         }
@@ -266,6 +271,18 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.open_palette(w, cx)))
             .on_action(cx.listener(|this, _: &FindInResponse, w, cx| this.find_in_response(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.escape(w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleRunner, w, cx| t.toggle_tool(Tool::Runner, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleHistory, w, cx| t.toggle_tool(Tool::History, w, cx)),
+            )
+            .on_action(
+                cx.listener(|t, _: &ToggleConsole, w, cx| t.toggle_tool(Tool::Console, w, cx)),
+            )
+            .on_action(cx.listener(|t, _: &ToggleImport, w, cx| t.toggle_tool(Tool::Import, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleExport, w, cx| t.toggle_tool(Tool::Export, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
@@ -331,6 +348,7 @@ impl Render for AppView {
             .children(palette)
             .children(self.render_git_drawer(cx))
             .children(self.render_github_sheets(cx))
+            .children(self.render_tool_window(cx))
             .children(env_overlays)
     }
 }

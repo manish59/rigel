@@ -29,6 +29,8 @@ pub struct PanelCtx {
     pub draft: Entity<Draft>,
     /// Collection root (file parts resolve against it).
     pub root: Option<std::path::PathBuf>,
+    /// Request path in the collection (`None` for scratch requests).
+    pub src: Option<String>,
 }
 
 /// Static description of one request-section panel.

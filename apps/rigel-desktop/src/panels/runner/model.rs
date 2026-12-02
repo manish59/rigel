@@ -312,6 +312,7 @@ impl RunState {
     }
 
     /// Results to display, honouring the failed-only filter.
+    #[allow(dead_code)] // used by tests
     pub fn visible(&self) -> Vec<&RequestResult> {
         self.results
             .iter()

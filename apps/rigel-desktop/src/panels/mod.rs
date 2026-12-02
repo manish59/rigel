@@ -9,6 +9,7 @@ pub mod export;
 pub mod git;
 pub mod github;
 pub mod history;
+pub mod host;
 pub mod import;
 pub mod request;
 pub mod response;

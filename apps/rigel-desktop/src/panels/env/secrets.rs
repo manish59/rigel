@@ -1,89 +1,40 @@
-//! Secret storage seam (contract C4).
+//! Secret helpers for the environment editor, over `rigel_secrets`.
 //!
-//! Mirrors the trait lane 7 ships in `rigel-secrets`; the lead swaps this
-//! module's items for that crate's at merge. Secret variable values never go
-//! to the collection files (`rigel_model::fs` blanks them); they live here.
+//! Secret variable values never go to the collection files (`rigel_model::fs`
+//! blanks them); they live in the OS keychain ([`KeychainStore`] in the app,
+//! [`MemoryStore`] in tests).
 
-use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use rigel_model::Variable;
 
-/// Identifies one secret.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct SecretKey {
-    /// Collection id or root-path hash.
-    pub scope: String,
-    /// Environment name; `None` for collection variables.
-    pub environment: Option<String>,
-    /// Variable name.
-    pub name: String,
-}
+#[cfg(test)]
+pub use rigel_secrets::MemoryStore;
+pub use rigel_secrets::{SecretKey, SecretStore};
 
-/// A place to keep secret values (OS keychain in production).
-pub trait SecretStore: Send + Sync {
-    /// Read a secret.
-    fn get(&self, key: &SecretKey) -> Result<Option<String>>;
-    /// Write a secret.
-    fn set(&self, key: &SecretKey, value: &str) -> Result<()>;
-    /// Remove a secret (absent is fine).
-    fn delete(&self, key: &SecretKey) -> Result<()>;
-}
-
-/// In-memory store (tests, and the fallback until the keychain store lands).
-#[derive(Default)]
-pub struct MemoryStore {
-    map: Mutex<HashMap<SecretKey, String>>,
-}
-
-impl MemoryStore {
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, HashMap<SecretKey, String>>> {
-        self.map
-            .lock()
-            .map_err(|_| anyhow::anyhow!("secret store poisoned"))
-    }
-}
-
-impl SecretStore for MemoryStore {
-    fn get(&self, key: &SecretKey) -> Result<Option<String>> {
-        Ok(self.lock()?.get(key).cloned())
-    }
-    fn set(&self, key: &SecretKey, value: &str) -> Result<()> {
-        self.lock()?.insert(key.clone(), value.to_owned());
-        Ok(())
-    }
-    fn delete(&self, key: &SecretKey) -> Result<()> {
-        self.lock()?.remove(key);
-        Ok(())
-    }
-}
-
-/// The process-wide store the editor uses.
+/// The process-wide store: the OS keychain (an in-memory store under test).
 pub fn default_store() -> Arc<dyn SecretStore> {
-    static STORE: OnceLock<Arc<MemoryStore>> = OnceLock::new();
+    static STORE: OnceLock<Arc<dyn SecretStore>> = OnceLock::new();
     STORE
-        .get_or_init(|| Arc::new(MemoryStore::default()))
+        .get_or_init(|| {
+            #[cfg(test)]
+            let store: Arc<dyn SecretStore> = Arc::new(rigel_secrets::MemoryStore::new());
+            #[cfg(not(test))]
+            let store: Arc<dyn SecretStore> = Arc::new(rigel_secrets::KeychainStore::new());
+            store
+        })
         .clone()
 }
 
-/// A stable scope id for a collection root (FNV-1a of the path).
+/// A stable scope id for a collection root.
 pub fn scope_id(root: &Path) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for b in root.to_string_lossy().as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    format!("{h:016x}")
+    rigel_secrets::scope_for_root(root)
 }
 
 fn key(scope: &str, env: Option<&str>, name: &str) -> SecretKey {
-    SecretKey {
-        scope: scope.to_owned(),
-        environment: env.map(str::to_owned),
-        name: name.to_owned(),
-    }
+    SecretKey::new(scope, env, name)
 }
 
 /// Fill blank secret variables from the store. Returns how many were filled.
@@ -174,7 +125,7 @@ mod tests {
 
     #[test]
     fn persist_then_fill_round_trip() {
-        let st = MemoryStore::default();
+        let st = MemoryStore::new();
         let vars = vec![var("token", "abc", true), var("host", "x", false)];
         persist_secrets(&st, "s", Some("prod"), &vars, &[]).unwrap();
         let mut blank = vec![var("token", "", true), var("host", "x", false)];
@@ -188,7 +139,7 @@ mod tests {
 
     #[test]
     fn blank_value_and_unsecret_delete() {
-        let st = MemoryStore::default();
+        let st = MemoryStore::new();
         let a = vec![var("a", "1", true), var("b", "2", true)];
         persist_secrets(&st, "s", None, &a, &[]).unwrap();
         let b = vec![var("a", "", true), var("b", "2", false)];
@@ -199,7 +150,7 @@ mod tests {
 
     #[test]
     fn rename_moves_and_purge_removes() {
-        let st = MemoryStore::default();
+        let st = MemoryStore::new();
         let v = vec![var("t", "z", true)];
         persist_secrets(&st, "s", Some("a"), &v, &[]).unwrap();
         move_env_secrets(&st, "s", "a", "b", &v).unwrap();

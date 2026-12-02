@@ -40,6 +40,21 @@ impl EnvHost {
     }
 }
 
+/// Fill blank secret values of the collection and every environment from the
+/// store. Blocking (keychain): call off the UI thread.
+pub fn fill_workspace_secrets(
+    root: &std::path::Path,
+    envs: &mut [rigel_model::Environment],
+    vars: &mut [Variable],
+) {
+    let store = super::secrets::default_store();
+    let scope = super::secrets::scope_id(root);
+    super::secrets::fill_secrets(&*store, &scope, None, vars);
+    for e in envs {
+        super::secrets::fill_secrets(&*store, &scope, Some(&e.name), &mut e.variables);
+    }
+}
+
 impl AppView {
     /// Name and color of the active environment.
     pub fn active_env_color(&self) -> Option<(String, Option<EnvColor>)> {

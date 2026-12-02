@@ -253,6 +253,10 @@ pub struct AppView {
     pub(crate) reveal_tab: bool,
     /// Environment editor, color bar and production guard.
     pub env_panel: crate::panels::env::EnvHost,
+    /// Tool windows (runner, history, console, import, export, codegen).
+    pub tools: crate::panels::host::Tools,
+    /// Sent-request history (in memory, this session).
+    pub history: rigel_app_core::state::history::History,
     _subs: Vec<Subscription>,
 }
 
@@ -393,6 +397,8 @@ impl AppView {
             ephemeral,
             reveal_tab: false,
             env_panel: Default::default(),
+            tools: crate::panels::host::Tools::new(window, cx),
+            history: crate::panels::host::new_history(),
             _subs: subs,
         };
         this.apply_theme(window, cx);
@@ -479,12 +485,14 @@ impl AppView {
         let job = runtime().spawn_blocking(move || {
             let idx = WorkspaceIndex::open(&r2, &cache_dir);
             let session = rigel_workspace::load_session(&session_path);
-            let envs = load_envs(&r2);
+            let mut envs = load_envs(&r2);
             let ctx = exec::read_context(&r2, None);
+            let mut vars = ctx.variables;
+            crate::panels::env::host::fill_workspace_secrets(&r2, &mut envs, &mut vars);
             let branch = rigel_vcs::Repo::open(&r2)
                 .ok()
                 .and_then(|r| r.current_branch());
-            (idx, session, envs, ctx.variables, branch)
+            (idx, session, envs, vars, branch)
         });
         self.welcome.message = Some(format!("Opening {}…", root.display()));
         cx.notify();
@@ -987,6 +995,7 @@ impl AppView {
     /// Build the active panel entity of the active tab if it does not exist.
     pub fn ensure_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.ws.as_ref().map(|w| w.root.clone());
+        let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
         let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut()) else {
             return;
         };
@@ -995,6 +1004,7 @@ impl AppView {
             let ctx = PanelCtx {
                 draft: live.draft.clone(),
                 root,
+                src,
             };
             live.panels[ix] = Some((PANELS[ix].build)(&ctx, window, cx));
         }
@@ -1031,8 +1041,11 @@ impl AppView {
             return;
         }
         let req = live.draft.read(cx).request.clone();
+        let sent = req.clone();
         let view = live.resp.clone();
         view.update(cx, |v, cx| v.set_state(RespState::Loading, cx));
+        let console = self.tools.console.clone();
+        console.update(cx, |c, cx| c.log_request(&req.method, &req.url, cx));
         let (handle, cancel) = exec::spawn(
             move || {
                 let ctxinfo = exec::read_context(&root, src.as_deref());
@@ -1071,6 +1084,7 @@ impl AppView {
                 if let RespState::Done(r) = &state {
                     this.cache_response(id, r.clone(), cx);
                 }
+                this.after_send(sent, &state, cx);
                 if let Some(t) = this.tabs.iter_mut().find(|t| t.id == id)
                     && let Some(live) = t.live.as_mut()
                 {
