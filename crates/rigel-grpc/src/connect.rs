@@ -66,6 +66,7 @@ pub async fn connect(addr: &str, opts: &ConnectOptions) -> Result<Channel, GrpcE
         ep = ep.connect_timeout(t);
     }
     if tls {
+        ensure_crypto_provider();
         let mut cfg = ClientTlsConfig::new();
         if !opts.insecure {
             cfg = cfg.with_native_roots().with_webpki_roots();
@@ -157,4 +158,12 @@ impl ServerCertVerifier for NoVerify {
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
     }
+}
+
+/// Install the `aws-lc-rs` rustls provider as the process default if none is
+/// set. The workspace links both `ring` and `aws-lc-rs`, so tonic cannot pick
+/// one from crate features; `aws-lc-rs` matches the HTTP engine and keeps the
+/// post-quantum hybrid key exchange.
+pub fn ensure_crypto_provider() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

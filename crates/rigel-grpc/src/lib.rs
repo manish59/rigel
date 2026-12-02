@@ -11,7 +11,7 @@ mod status;
 
 pub use call::{CallOptions, CallOutput, call, call_with};
 pub use codec::DynCodec;
-pub use connect::{ConnectOptions, connect};
+pub use connect::{ConnectOptions, connect, ensure_crypto_provider};
 pub use example::example_json;
 pub use schema::{MethodInfo, Schema, ServiceInfo, describe_message};
 pub use status::{StatusDetail, StatusInfo};
