@@ -14,6 +14,11 @@ const MAX_DEPTH: usize = 10;
 /// Each call has a budget ([`MAX_SUBSTITUTIONS`], [`MAX_OUTPUT_BYTES`]); once
 /// exhausted, remaining `{{…}}` tokens are left literal.
 pub fn interpolate(text: &str, vars: &VariableScopes) -> String {
+    if text.contains("{%")
+        && let Some(out) = crate::template::render_blocks(text, vars)
+    {
+        return out;
+    }
     if !text.contains("{{") {
         return text.to_owned();
     }
@@ -99,7 +104,9 @@ fn lookup(name: &str, vars: &VariableScopes) -> Option<String> {
     if let Some(dynamic) = name.strip_prefix('$') {
         return dynamic_var(dynamic);
     }
-    vars.resolve(name).map(str::to_owned)
+    vars.resolve(name)
+        .map(str::to_owned)
+        .or_else(|| crate::template::eval_expression(name, vars))
 }
 
 fn random_u128() -> u128 {

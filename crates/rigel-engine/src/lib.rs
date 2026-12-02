@@ -6,6 +6,7 @@ pub mod http;
 pub mod net;
 pub mod runner;
 pub mod single;
+pub mod template;
 pub mod vars;
 
 pub use http::{HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};

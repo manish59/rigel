@@ -60,6 +60,7 @@ rustls-native-certs = "0.8"
 serde-saphyr = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 rigel-secrets = { path = "crates/rigel-secrets" }
+minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
 
 [profile.release]
 lto = "thin"
