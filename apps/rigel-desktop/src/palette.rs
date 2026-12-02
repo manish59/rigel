@@ -87,6 +87,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.save(w, cx),
     },
     Cmd {
+        title: "Save request as…",
+        keys: "secondary-shift-S",
+        run: |a, w, cx| a.start_save_as(w, cx),
+    },
+    Cmd {
         title: "Close tab",
         keys: "secondary-W",
         run: |a, w, cx| {

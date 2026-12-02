@@ -218,7 +218,8 @@ impl Render for AppView {
             .text_color(p.c(p.text))
             .font_family(".SystemUIFont")
             .text_size(s(font::M))
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_quit(cx)))
+            .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
             .on_action(cx.listener(|this, _: &NewRequest, w, cx| {
                 if this.ws.is_some() {

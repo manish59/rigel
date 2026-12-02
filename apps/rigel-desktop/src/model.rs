@@ -307,6 +307,101 @@ pub fn short_method(m: &str) -> &str {
     }
 }
 
+// ---- tab bookkeeping ---------------------------------------------------------
+
+/// Rewrite a tab's collection path after `from` (a request or folder) moved
+/// to `to`. `None` when the tab is unaffected.
+pub fn remap_path(src: &str, from: &str, to: &str) -> Option<String> {
+    if src == from {
+        return Some(to.to_owned());
+    }
+    let rest = src.strip_prefix(from)?.strip_prefix('/')?;
+    Some(format!("{to}/{rest}"))
+}
+
+/// Which of the `removed` index paths really are gone: a request that merely
+/// fails to parse (mid-edit in an external editor) still exists on disk and
+/// must not turn its tab into a scratch.
+pub fn confirmed_removed(root: &Path, removed: Vec<String>) -> Vec<String> {
+    removed
+        .into_iter()
+        .filter(|p| !root.join(p).exists())
+        .collect()
+}
+
+/// Directory file parts resolve against. Without a collection this is an
+/// empty private directory, never the process working directory (which is `/`
+/// when launched from Finder).
+pub fn base_dir_for(root: Option<&Path>, cache_dir: &Path) -> PathBuf {
+    match root {
+        Some(r) => r.to_owned(),
+        None => cache_dir.join("no-workspace"),
+    }
+}
+
+/// Split a "Save as" entry (`folder/sub/name`) into folder names and the
+/// request name. `None` for an empty name or a path that tries to escape.
+pub fn split_save_as(text: &str) -> Option<(Vec<String>, String)> {
+    if text.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<String> = text
+        .split('/')
+        .map(|p| p.trim().to_owned())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.iter().any(|p| p == ".." || p == ".") {
+        return None;
+    }
+    let name = parts.pop()?;
+    Some((parts, name))
+}
+
+/// The in-flight request of one tab. Every send gets a generation so a stale
+/// completion (or cancel) can never touch a newer send.
+pub struct Inflight<C> {
+    generation: u64,
+    cancel: Option<C>,
+}
+
+impl<C> Default for Inflight<C> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            cancel: None,
+        }
+    }
+}
+
+impl<C> Inflight<C> {
+    /// Start a send; returns its generation.
+    pub fn begin(&mut self, cancel: C) -> u64 {
+        self.generation += 1;
+        self.cancel = Some(cancel);
+        self.generation
+    }
+
+    /// A send is running.
+    pub fn is_active(&self) -> bool {
+        self.cancel.is_some()
+    }
+
+    /// Cancel the running send (its completion becomes stale).
+    pub fn cancel(&mut self) -> Option<C> {
+        self.generation += 1;
+        self.cancel.take()
+    }
+
+    /// A send completed. `true` when it is still the current one (and clears it).
+    pub fn finish(&mut self, generation: u64) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.cancel = None;
+        true
+    }
+}
+
 // ---- draft ----------------------------------------------------------------
 
 /// Events a [`Draft`] emits.
@@ -374,6 +469,68 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remap_follows_moved_requests_and_folders() {
+        assert_eq!(
+            remap_path("a/r.toml", "a/r.toml", "b/r.toml").unwrap(),
+            "b/r.toml"
+        );
+        assert_eq!(
+            remap_path("a/x/r.toml", "a/x", "b/x").unwrap(),
+            "b/x/r.toml"
+        );
+        assert_eq!(remap_path("a/xy/r.toml", "a/x", "b/x"), None);
+        assert_eq!(remap_path("c.toml", "a", "b"), None);
+    }
+
+    #[test]
+    fn parse_errors_are_not_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("broken.toml"), "not = [valid").unwrap();
+        let gone = confirmed_removed(
+            dir.path(),
+            vec!["broken.toml".into(), "deleted.toml".into()],
+        );
+        assert_eq!(gone, vec!["deleted.toml".to_owned()]);
+    }
+
+    #[test]
+    fn save_as_splits_folder_and_name() {
+        assert_eq!(
+            split_save_as(" users / admin /Get user "),
+            Some((vec!["users".into(), "admin".into()], "Get user".into()))
+        );
+        assert_eq!(
+            split_save_as("Just a name"),
+            Some((vec![], "Just a name".into()))
+        );
+        assert_eq!(split_save_as("../evil"), None);
+        assert_eq!(split_save_as("a\\b"), None);
+        assert_eq!(split_save_as("  / "), None);
+    }
+
+    #[test]
+    fn no_workspace_never_resolves_against_cwd() {
+        let cache = Path::new("/cache");
+        let b = base_dir_for(None, cache);
+        assert_ne!(b, Path::new("."));
+        assert!(b.starts_with(cache));
+        assert_eq!(base_dir_for(Some(Path::new("/w")), cache), Path::new("/w"));
+    }
+
+    #[test]
+    fn stale_completion_never_clears_a_newer_send() {
+        let mut f: Inflight<u8> = Inflight::default();
+        let first = f.begin(1);
+        assert!(f.cancel().is_some());
+        let second = f.begin(2);
+        // The first send's completion arrives late.
+        assert!(!f.finish(first));
+        assert!(f.is_active(), "second send still in flight");
+        assert!(f.finish(second));
+        assert!(!f.is_active());
+    }
 
     #[test]
     fn url_roundtrip() {
