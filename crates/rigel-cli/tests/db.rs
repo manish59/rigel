@@ -122,3 +122,46 @@ fn secrets_in_connection_files_are_rejected() {
     assert!(err.contains("never stored"), "{err}");
     assert!(!err.contains("hunter2"), "{err}");
 }
+
+#[test]
+fn multi_statement_file_runs_one_by_one_and_each_is_guarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = setup(dir.path());
+    let file = dir.path().join("seed.sql");
+    std::fs::write(
+        &file,
+        "-- schema + seed\nCREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT);\n\
+         INSERT INTO t (n) VALUES ('a;b'), ('c');\n\
+         CREATE TRIGGER trg AFTER INSERT ON t BEGIN UPDATE t SET n = upper(n) WHERE id = new.id; END;\n\
+         INSERT INTO t (n) VALUES ('d');\n\
+         SELECT id, n FROM t ORDER BY id;\n",
+    )
+    .unwrap();
+    let f = file.to_string_lossy().into_owned();
+
+    // Without --allow-writes the guard refuses.
+    let o = rigel(&["db", "query", &c, "local", "--file", &f]);
+    assert!(!o.status.success());
+
+    let o = rigel(&["db", "query", &c, "local", "--file", &f, "--allow-writes"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let text = out(&o);
+    assert!(
+        text.contains("a;b") && text.contains("| c") && text.contains("| D"),
+        "{text}"
+    );
+
+    let o = rigel(&[
+        "db",
+        "query",
+        &c,
+        "local",
+        "--sql",
+        "SELECT count(*) AS n FROM t; SELECT 'x' AS y",
+        "--all-results",
+        "--format",
+        "csv",
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out(&o), "n\n3\ny\nx\n");
+}

@@ -304,6 +304,10 @@ pm.run.name("tenant");        // tenant-<id>
 the data is identical, a different seed gives different data (the Rust test asserts both). Put the run id
 in everything you create, so parallel CI runs never collide and a crashed run's leftovers are easy to find.
 
+A pre-request script can rewrite what is sent: `pm.request.body.update(text)` (or `pm.request.body.raw = text`)
+replaces the body, and `pm.request.headers.add/upsert/remove` and `pm.request.url = ...` change headers and URL.
+The faker request builds its whole JSON body this way.
+
 ## 06 Resilience: eventually, retries, quarantine
 
 **`pm.eventually`: wait for something that becomes true later** (queues, search indexes, async jobs).
@@ -517,7 +521,7 @@ rigel check http https://example.com/health --status 200 --contains ok
 file with `rigel db` and compares.
 
 ```sh
-# Create and seed (writes need --allow-writes; one statement list per file)
+# Create and seed (writes need --allow-writes; a file may hold many statements, run one by one, each checked by the read-only guard; --all-results prints every result, default is the last)
 rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --file examples/showcase/db/schema.sql --allow-writes
 rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --file examples/showcase/db/seed.sql   --allow-writes
 

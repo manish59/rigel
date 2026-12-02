@@ -16,7 +16,7 @@ use rigel_script::{Engines, Limits, TestStatus, VarMap};
 use serde::Serialize;
 
 use crate::cmd_check::{fill_secrets, pick_env, secret_env_name};
-use crate::{cmd_policy, cmd_trust, json_out};
+use crate::{cmd_policy, cmd_secrets, cmd_trust, json_out};
 
 /// Arguments of `rigel send`.
 #[derive(Args)]
@@ -694,6 +694,9 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         http.set_max_response_bytes(b);
     }
     let engines = Arc::new(Engines::default());
+    // Secret variables holding vault://, env://, ... references resolve like `rigel run`
+    // does; an untrusted collection is refused by the engine.
+    let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
     let opts = SendOptions {
         environment,
         environment_overrides: overrides,
@@ -711,8 +714,9 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         interactive: std::io::stdin().is_terminal(),
         run_scripts: !args.no_scripts,
         trust,
-        // TODO(lane V follow-up): resolve vault:// etc. references and mask output.
-        secret_resolver: None,
+        secret_resolver: secret_resolver
+            .clone()
+            .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
         network: None,
         tokens: None,
         guard: policy_guard
@@ -766,23 +770,49 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
     let tests = out.result.tests.clone();
     let ok =
         expectations.iter().all(|e| e.ok) && tests.iter().all(|t| t.status != TestStatus::Failed);
-    let body_text = String::from_utf8_lossy(&res.body).into_owned();
+    // Resolved secret values never reach the output.
+    let red = secret_resolver
+        .as_ref()
+        .map(|r| cmd_secrets::redactor(r, &out.runtime.secrets));
+    let mask = |s: &str| -> String {
+        match &red {
+            Some(r) => r.mask(s).into_owned(),
+            None => s.to_owned(),
+        }
+    };
+    let body_text = mask(&String::from_utf8_lossy(&res.body));
+    let res_headers: Vec<(String, String)> = res
+        .headers
+        .iter()
+        .map(|h| (h.key.clone(), mask(&h.value)))
+        .collect();
+    let expectations: Vec<ExpectOutcome> = expectations
+        .into_iter()
+        .map(|e| ExpectOutcome {
+            message: e.message.map(|m| mask(&m)),
+            ..e
+        })
+        .collect();
+    let tests: Vec<rigel_script::TestResult> = tests
+        .into_iter()
+        .map(|mut t| {
+            t.name = mask(&t.name);
+            t.error = t.error.map(|e| mask(&e));
+            t
+        })
+        .collect();
 
     if json {
         let data = SendOut {
             ok,
             method: out.result.method.clone(),
-            url: res.final_url.clone(),
+            url: mask(&res.final_url),
             status: res.status,
             status_text: res.status_text.clone(),
             time_ms: res.time_ms,
             size: res.size,
-            headers: res
-                .headers
-                .iter()
-                .map(|h| (h.key.clone(), h.value.clone()))
-                .collect(),
-            json: serde_json::from_slice(&res.body).ok(),
+            headers: res_headers,
+            json: serde_json::from_str(&body_text).ok(),
             body: body_text,
             tests,
             expectations,
@@ -807,8 +837,8 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         eprintln!("{line}");
     }
     if args.verbose {
-        for h in &res.headers {
-            let l = format!("{}: {}", h.key, h.value);
+        for (k, v) in &res_headers {
+            let l = format!("{k}: {v}");
             if tty {
                 println!("{l}");
             } else {
