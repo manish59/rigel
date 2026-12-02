@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use rigel_stream::config::{KafkaProfile, SaslConfig, TlsConfig};
+use rigel_stream::config::{KafkaProfile, ProfileTrust, SaslConfig, TlsConfig};
 use rigel_stream::filter::{JsonPathFilter, MessageFilter};
 use rigel_stream::kafka::{KafkaClient, NewTopicSpec};
 use rigel_stream::pipeline::Pipeline;
 use rigel_stream::registry::RegistryConfig;
-use rigel_stream::{ConsumeSpec, ProduceSpec, StartPosition, StreamClient};
+use rigel_stream::{ConsumeSpec, Flow, ProduceSpec, ProduceSummary, StartPosition, StreamClient};
 
 #[derive(clap::Args)]
 pub struct KafkaArgs {
@@ -22,7 +22,7 @@ pub struct KafkaArgs {
 }
 
 /// Connection options shared by every subcommand.
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 pub struct ConnArgs {
     /// Saved profile: a path, or a name under `<dir>/kafka/<name>.kafka.toml`.
     #[arg(long, global = true)]
@@ -57,6 +57,9 @@ pub struct ConnArgs {
     /// Do not verify the broker certificate (insecure).
     #[arg(long, global = true)]
     pub insecure: bool,
+    /// Let the profile run its `oauth_token_command` shell command (also RIGEL_KAFKA_ALLOW_COMMAND=1).
+    #[arg(long, global = true)]
+    pub allow_token_command: bool,
     /// Schema Registry URL.
     #[arg(long, global = true)]
     pub registry_url: Option<String>,
@@ -233,6 +236,9 @@ fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
     } else if let (Some(e), Some(s)) = (&c.sasl_password_env, p.sasl.as_mut()) {
         s.password_env = Some(e.clone());
     }
+    if c.sasl_password_env.is_some() && p.sasl.as_ref().is_none_or(|s| s.mechanism.is_none()) {
+        bail!("--sasl-password-env has no effect without SASL: pass --sasl <mechanism>");
+    }
     if c.tls || c.ca_file.is_some() || c.insecure {
         let t = p.tls.get_or_insert_with(TlsConfig::default);
         t.enabled = true;
@@ -244,6 +250,15 @@ fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
     if let Some(url) = &c.registry_url {
         let r = p.registry.get_or_insert_with(RegistryConfig::default);
         r.url = url.clone();
+    }
+    if c.registry_user.is_some()
+        || c.registry_password_env.is_some()
+        || c.registry_token_env.is_some()
+    {
+        let r = p.registry.as_mut().context(
+            "--registry-user/--registry-password-env/--registry-token-env need --registry-url \
+             (or a profile with a [registry])",
+        )?;
         if let Some(u) = &c.registry_user {
             r.username = Some(u.clone());
         }
@@ -260,6 +275,15 @@ fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
     Ok(p)
 }
 
+/// What the command line lets a profile do (token commands, weakened TLS).
+fn trust_from(c: &ConnArgs) -> ProfileTrust {
+    let env = std::env::var("RIGEL_KAFKA_ALLOW_COMMAND").is_ok_and(|v| v == "1");
+    ProfileTrust {
+        allow_token_command: c.allow_token_command || env,
+        allow_insecure_properties: c.insecure,
+    }
+}
+
 fn print_json<T: serde::Serialize>(v: &T) -> Result<()> {
     println!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
@@ -274,7 +298,10 @@ fn split_kv(s: &str, what: &str) -> Result<(String, String)> {
 /// Entry point for `rigel kafka`.
 pub async fn run(args: KafkaArgs) -> Result<()> {
     let profile = profile_from(&args.conn)?;
-    let client = KafkaClient::new(&profile)?;
+    for w in profile.warnings() {
+        eprintln!("warning: {w}");
+    }
+    let client = KafkaClient::with_trust(&profile, trust_from(&args.conn))?;
     match args.command {
         KafkaCommand::Topics => print_json(&client.cluster().await?),
         KafkaCommand::Describe { topic } => print_json(&client.describe_topic(&topic).await?),
@@ -354,9 +381,11 @@ async fn consume(client: &KafkaClient, a: ConsumeArgs) -> Result<()> {
         limit: a.max_messages,
         sink: Box::new(move |v| {
             let mut w = out.lock();
-            // A closed pipe (e.g. `| head`) ends the run quietly.
+            // A closed pipe (e.g. `| head`) ends the run quietly, still committing offsets.
             if writeln!(w, "{v}").and_then(|()| w.flush()).is_err() {
-                std::process::exit(0);
+                Flow::Stop
+            } else {
+                Flow::Continue
             }
         }),
     };
@@ -390,6 +419,23 @@ fn parse_start(s: &str) -> Result<StartPosition> {
     }
 }
 
+/// Parses a non-empty run of ASCII digits.
+fn digits(v: &str) -> Option<i64> {
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    v.parse().ok()
+}
+
+fn days_in_month(y: i64, m: i64) -> i64 {
+    match m {
+        2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// Epoch milliseconds, or an RFC 3339 time such as `2024-05-01T12:00:00Z` / `+02:00`.
 pub fn parse_timestamp(s: &str) -> Result<i64> {
     if let Ok(ms) = s.parse::<i64>() {
@@ -399,45 +445,52 @@ pub fn parse_timestamp(s: &str) -> Result<i64> {
     let (date, rest) = s.split_once(['T', 't', ' ']).ok_or_else(bad)?;
     let mut d = date.split('-');
     let (y, m, day) = (
-        d.next()
-            .and_then(|v| v.parse::<i64>().ok())
-            .ok_or_else(bad)?,
-        d.next()
-            .and_then(|v| v.parse::<i64>().ok())
-            .ok_or_else(bad)?,
-        d.next()
-            .and_then(|v| v.parse::<i64>().ok())
-            .ok_or_else(bad)?,
+        d.next().and_then(digits).ok_or_else(bad)?,
+        d.next().and_then(digits).ok_or_else(bad)?,
+        d.next().and_then(digits).ok_or_else(bad)?,
     );
+    if d.next().is_some() || !(0..=9999).contains(&y) || !(1..=12).contains(&m) {
+        return Err(bad());
+    }
+    if !(1..=days_in_month(y, m)).contains(&day) {
+        return Err(bad());
+    }
     let (time, offset_secs) = if let Some(t) = rest.strip_suffix(['Z', 'z']) {
         (t, 0)
     } else if let Some(i) = rest.rfind(['+', '-']) {
         let (t, off) = rest.split_at(i);
         let sign = if off.starts_with('-') { -1 } else { 1 };
         let (oh, om) = off[1..].split_once(':').ok_or_else(bad)?;
-        let secs = oh.parse::<i64>().map_err(|_| bad())? * 3600
-            + om.parse::<i64>().map_err(|_| bad())? * 60;
-        (t, sign * secs)
+        let (oh, om) = (digits(oh).ok_or_else(bad)?, digits(om).ok_or_else(bad)?);
+        if oh > 23 || om > 59 {
+            return Err(bad());
+        }
+        (t, sign * (oh * 3600 + om * 60))
     } else {
         (rest, 0)
     };
     let (hms, frac) = time.split_once('.').unwrap_or((time, ""));
     let mut t = hms.split(':');
-    let h = t
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .ok_or_else(bad)?;
-    let mi = t
-        .next()
-        .and_then(|v| v.parse::<i64>().ok())
-        .ok_or_else(bad)?;
-    let se = t.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+    let h = t.next().and_then(digits).ok_or_else(bad)?;
+    let mi = t.next().and_then(digits).ok_or_else(bad)?;
+    let se = match t.next() {
+        Some(v) => digits(v).ok_or_else(bad)?,
+        None => 0,
+    };
+    if t.next().is_some() || h > 23 || mi > 59 || se > 60 {
+        return Err(bad());
+    }
     let millis = if frac.is_empty() {
         0
+    } else if frac.bytes().all(|b| b.is_ascii_digit()) {
+        // ASCII digits only, so byte slicing below is on character boundaries.
+        let mut f = String::from(&frac[..frac.len().min(3)]);
+        while f.len() < 3 {
+            f.push('0');
+        }
+        f.parse::<i64>().map_err(|_| bad())?
     } else {
-        format!("{frac:0<3}")[..3]
-            .parse::<i64>()
-            .map_err(|_| bad())?
+        return Err(bad());
     };
     // days from civil (Howard Hinnant).
     let y2 = if m <= 2 { y - 1 } else { y };
@@ -446,7 +499,11 @@ pub fn parse_timestamp(s: &str) -> Result<i64> {
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
-    Ok(((days * 86_400 + h * 3600 + mi * 60 + se - offset_secs) * 1000) + millis)
+    days.checked_mul(86_400)
+        .and_then(|v| v.checked_add(h * 3600 + mi * 60 + se - offset_secs))
+        .and_then(|v| v.checked_mul(1000))
+        .and_then(|v| v.checked_add(millis))
+        .ok_or_else(bad)
 }
 
 async fn produce(client: &KafkaClient, a: ProduceArgs) -> Result<()> {
@@ -460,13 +517,13 @@ async fn produce(client: &KafkaClient, a: ProduceArgs) -> Result<()> {
         (None, Some(f)) => tokio::fs::read(f)
             .await
             .with_context(|| format!("reading {}", f.display()))?,
-        (None, None) => {
+        (None, None) => tokio::task::spawn_blocking(|| {
             let mut buf = Vec::new();
-            std::io::stdin()
-                .read_to_end(&mut buf)
-                .context("reading stdin")?;
-            buf
-        }
+            std::io::stdin().read_to_end(&mut buf).map(|_| buf)
+        })
+        .await
+        .context("stdin reader panicked")?
+        .context("reading stdin")?,
     };
     let values: Vec<Vec<u8>> = if a.lines {
         raw.split(|&b| b == b'\n')
@@ -476,16 +533,14 @@ async fn produce(client: &KafkaClient, a: ProduceArgs) -> Result<()> {
             .collect()
     } else {
         // Drop one trailing newline from piped/file input (text editors add it).
-        let v = if a.value.is_none() {
-            raw.strip_suffix(b"\n").map_or(raw.clone(), <[u8]>::to_vec)
-        } else {
-            raw
-        };
+        let mut v = raw;
+        if a.value.is_none() && v.last() == Some(&b'\n') {
+            v.pop();
+        }
         vec![v]
     };
     let registry: Option<Arc<_>> = client.registry.clone();
-    let started = Instant::now();
-    let mut total = 0usize;
+    let mut specs = Vec::with_capacity(values.len());
     for v in values {
         let value = if a.schema_subject.is_some() || a.schema_id.is_some() {
             let reg = registry
@@ -504,25 +559,29 @@ async fn produce(client: &KafkaClient, a: ProduceArgs) -> Result<()> {
         } else {
             Some(v)
         };
-        let reports = client
-            .produce(ProduceSpec {
-                destination: a.topic.clone(),
-                key: a.key.clone().map(String::into_bytes),
-                value,
-                headers: headers.clone(),
-                partition: a.partition,
-                count: a.count,
-            })
-            .await?;
-        total += reports.len();
-        if reports.len() <= 20 {
-            for r in &reports {
+        specs.push(ProduceSpec {
+            destination: a.topic.clone(),
+            key: a.key.clone().map(String::into_bytes),
+            value,
+            headers: headers.clone(),
+            partition: a.partition,
+            count: a.count,
+        });
+    }
+    // One producer for every line, not one per line.
+    let started = Instant::now();
+    let summaries = client.produce_specs(specs).await?;
+    let mut total = 0u64;
+    for s in &summaries {
+        total += s.count;
+        if s.count <= ProduceSummary::SAMPLE as u64 {
+            for r in &s.sample {
                 println!("{}", serde_json::to_string(r)?);
             }
-        } else if let (Some(first), Some(last)) = (reports.first(), reports.last()) {
+        } else {
             println!(
                 "{}",
-                serde_json::json!({"produced": reports.len(), "first": first, "last": last})
+                serde_json::json!({"produced": s.count, "first": s.first, "last": s.last})
             );
         }
     }
@@ -551,6 +610,64 @@ mod tests {
             1_440_938_160_250
         );
         assert!(parse_timestamp("yesterday").is_err());
+    }
+
+    #[test]
+    fn rejects_malformed_times_without_panicking() {
+        // Non-ASCII fraction used to panic on a byte slice inside a character.
+        assert!(parse_timestamp("2015-08-30T12:36:00.aa\u{e9}Z").is_err());
+        for bad in [
+            "2015-13-01T00:00:00Z",
+            "2015-02-30T00:00:00Z",
+            "2015-01-01T24:00:00Z",
+            "2015-01-01T00:61:00Z",
+            "99999999999999999999-01-01T00:00:00Z",
+            "9999-01-01T00:00:00+99:99",
+            "2015-01-01T+1:00:00Z",
+        ] {
+            assert!(parse_timestamp(bad).is_err(), "{bad}");
+        }
+        assert!(parse_timestamp("2016-02-29T00:00:00Z").is_ok());
+    }
+
+    #[test]
+    fn ignored_flags_are_errors() {
+        let base = || ConnArgs {
+            brokers: Some("b:9092".into()),
+            ..Default::default()
+        };
+        let mut c = base();
+        c.registry_user = Some("u".into());
+        assert!(profile_from(&c).is_err());
+        let mut c = base();
+        c.registry_token_env = Some("T".into());
+        assert!(profile_from(&c).is_err());
+        let mut c = base();
+        c.sasl_password_env = Some("P".into());
+        assert!(profile_from(&c).is_err());
+        let mut c = base();
+        c.registry_url = Some("https://r".into());
+        c.registry_user = Some("u".into());
+        assert!(profile_from(&c).is_ok());
+        let mut c = base();
+        c.sasl = Some("PLAIN".into());
+        c.sasl_username = Some("u".into());
+        c.sasl_password_env = Some("P".into());
+        assert!(profile_from(&c).is_ok());
+    }
+
+    #[test]
+    fn token_command_needs_the_flag() {
+        let mut c = ConnArgs::default();
+        assert!(
+            !trust_from(&c).allow_token_command
+                || std::env::var("RIGEL_KAFKA_ALLOW_COMMAND").is_ok()
+        );
+        c.allow_token_command = true;
+        assert!(trust_from(&c).allow_token_command);
+        assert!(!trust_from(&c).allow_insecure_properties);
+        c.insecure = true;
+        assert!(trust_from(&c).allow_insecure_properties);
     }
 
     #[test]

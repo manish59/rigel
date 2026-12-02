@@ -4,7 +4,8 @@
 //! Protobuf payloads additionally carry a zigzag-varint message-index path.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::reader::datum::GenericDatumReader;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Connection details for a Schema Registry.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct RegistryConfig {
     /// Base URL, e.g. `http://localhost:8081`.
     pub url: String,
@@ -34,7 +35,34 @@ pub struct RegistryConfig {
     /// Environment variable holding the bearer token.
     #[serde(default)]
     pub bearer_token_env: Option<String>,
+    /// Whole-request timeout in milliseconds (default 10000).
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
+
+impl std::fmt::Debug for RegistryConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RegistryConfig")
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &crate::config::redact(&self.password))
+            .field("password_env", &self.password_env)
+            .field("bearer_token", &crate::config::redact(&self.bearer_token))
+            .field("bearer_token_env", &self.bearer_token_env)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
+}
+
+/// Largest registry response body we accept.
+const MAX_BODY: usize = 4 * 1024 * 1024;
+/// Most schema files fetched while resolving one Protobuf schema's references.
+const MAX_REFS: usize = 64;
+/// How long a failed lookup is remembered, so hostile ids cannot flood the registry.
+const NEGATIVE_TTL: Duration = Duration::from_secs(30);
+const NEGATIVE_MAX: usize = 1024;
+/// Cap on a single Avro allocation while decoding (library default is 512 MB).
+const AVRO_MAX_ALLOC: usize = 16 * 1024 * 1024;
 
 /// A parsed, ready-to-use schema.
 pub enum SchemaKind {
@@ -84,7 +112,10 @@ pub struct Decoded {
 /// Registry client with an id and subject cache.
 pub struct SchemaRegistry {
     cfg: RegistryConfig,
+    bearer: Option<String>,
+    password: Option<String>,
     http: reqwest::Client,
+    failed: Mutex<HashMap<i32, (Instant, String)>>,
     by_id: Mutex<HashMap<i32, Arc<RegisteredSchema>>>,
     by_subject: Mutex<HashMap<String, Arc<RegisteredSchema>>>,
 }
@@ -110,12 +141,26 @@ struct Reference {
 impl SchemaRegistry {
     /// Builds a client; secrets are resolved from the `*_env` fields when set.
     pub fn new(cfg: RegistryConfig) -> Result<Self> {
+        static AVRO_LIMIT: Once = Once::new();
+        AVRO_LIMIT.call_once(|| {
+            apache_avro::util::max_allocation_bytes(AVRO_MAX_ALLOC);
+        });
+        let bearer = env_secret(&cfg.bearer_token, &cfg.bearer_token_env, "bearer_token_env")?;
+        let password = env_secret(&cfg.password, &cfg.password_env, "password_env")?;
         let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(
+                cfg.timeout_ms
+                    .map_or(Duration::from_secs(10), Duration::from_millis),
+            )
             .build()
             .context("building registry HTTP client")?;
         Ok(Self {
             cfg,
+            bearer,
+            password,
             http,
+            failed: Mutex::default(),
             by_id: Mutex::default(),
             by_subject: Mutex::default(),
         })
@@ -127,23 +172,11 @@ impl SchemaRegistry {
             .http
             .get(url)
             .header("Accept", "application/vnd.schemaregistry.v1+json");
-        let bearer = self.cfg.bearer_token.clone().or_else(|| {
-            self.cfg
-                .bearer_token_env
-                .as_ref()
-                .and_then(|e| std::env::var(e).ok())
-        });
-        if let Some(t) = bearer {
+        if let Some(t) = &self.bearer {
             return rb.bearer_auth(t);
         }
         if let Some(user) = &self.cfg.username {
-            let pw = self.cfg.password.clone().or_else(|| {
-                self.cfg
-                    .password_env
-                    .as_ref()
-                    .and_then(|e| std::env::var(e).ok())
-            });
-            rb = rb.basic_auth(user, pw);
+            rb = rb.basic_auth(user, self.password.as_deref());
         }
         rb
     }
@@ -156,10 +189,15 @@ impl SchemaRegistry {
             .with_context(|| format!("schema registry request {path}"))?;
         let status = resp.status();
         if !status.is_success() {
-            let body = resp.text().await.unwrap_or_default();
-            bail!("schema registry {path}: HTTP {status}: {body}");
+            // Only a short prefix of the error body is kept (it ends up in every decode error).
+            let body = read_capped(resp, 512).await.unwrap_or_default();
+            let text = String::from_utf8_lossy(&body);
+            let text: String = text.chars().take(200).collect();
+            bail!("schema registry {path}: HTTP {status}: {text}");
         }
-        let body = resp.bytes().await.context("reading registry response")?;
+        let body = read_capped(resp, MAX_BODY)
+            .await
+            .context("reading registry response")?;
         serde_json::from_slice(&body).context("decoding registry response")
     }
 
@@ -168,10 +206,34 @@ impl SchemaRegistry {
         if let Some(s) = lock(&self.by_id).get(&id) {
             return Ok(s.clone());
         }
-        let resp = self.fetch_json(&format!("/schemas/ids/{id}")).await?;
-        let schema = Arc::new(self.build(id, resp).await?);
-        lock(&self.by_id).insert(id, schema.clone());
-        Ok(schema)
+        if let Some((at, msg)) = lock(&self.failed).get(&id)
+            && at.elapsed() < NEGATIVE_TTL
+        {
+            bail!("{msg}");
+        }
+        let fetched = async {
+            let resp = self.fetch_json(&format!("/schemas/ids/{id}")).await?;
+            self.build(id, resp).await
+        }
+        .await;
+        match fetched {
+            Ok(schema) => {
+                let schema = Arc::new(schema);
+                lock(&self.by_id).insert(id, schema.clone());
+                Ok(schema)
+            }
+            Err(e) => {
+                let mut failed = lock(&self.failed);
+                if failed.len() >= NEGATIVE_MAX {
+                    failed.retain(|_, (at, _)| at.elapsed() < NEGATIVE_TTL);
+                    if failed.len() >= NEGATIVE_MAX {
+                        failed.clear();
+                    }
+                }
+                failed.insert(id, (Instant::now(), format!("{e:#}")));
+                Err(e)
+            }
+        }
     }
 
     /// Fetches (and caches) the latest schema registered under `subject`.
@@ -180,7 +242,10 @@ impl SchemaRegistry {
             return Ok(s.clone());
         }
         let resp = self
-            .fetch_json(&format!("/subjects/{subject}/versions/latest"))
+            .fetch_json(&format!(
+                "/subjects/{}/versions/latest",
+                encode_segment(subject)?
+            ))
             .await?;
         let id = resp
             .id
@@ -217,12 +282,20 @@ impl SchemaRegistry {
             .iter()
             .map(|r| (r.name.clone(), r.subject.clone(), r.version))
             .collect();
+        let mut fetched = 0usize;
         while let Some((name, subject, version)) = stack.pop() {
             if files.contains_key(&name) {
                 continue;
             }
+            if fetched >= MAX_REFS {
+                bail!("schema has more than {MAX_REFS} references");
+            }
+            fetched += 1;
             let r = self
-                .fetch_json(&format!("/subjects/{subject}/versions/{version}"))
+                .fetch_json(&format!(
+                    "/subjects/{}/versions/{version}",
+                    encode_segment(&subject)?
+                ))
                 .await?;
             stack.extend(
                 r.references
@@ -268,6 +341,53 @@ impl SchemaRegistry {
         let schema = self.schema_by_id(id).await?;
         encode_with(&schema, json, message)
     }
+}
+
+/// Resolves a secret from its literal value or environment variable; a named but
+/// unset variable is an error rather than silently dropping authentication.
+fn env_secret(value: &Option<String>, env: &Option<String>, field: &str) -> Result<Option<String>> {
+    if let Some(v) = value {
+        return Ok(Some(v.clone()));
+    }
+    match env {
+        Some(name) => match std::env::var(name) {
+            Ok(v) => Ok(Some(v)),
+            Err(_) => bail!("registry {field} names environment variable {name}, which is not set"),
+        },
+        None => Ok(None),
+    }
+}
+
+/// Reads a response body, failing once it exceeds `cap` bytes.
+async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<Vec<u8>> {
+    if resp.content_length().is_some_and(|l| l > cap as u64) {
+        bail!("registry response larger than {cap} bytes");
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len() + chunk.len() > cap {
+            bail!("registry response larger than {cap} bytes");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// Percent-encodes one URL path segment (so a subject cannot add `/` or `..`).
+fn encode_segment(s: &str) -> Result<String> {
+    // URL parsers resolve `.` / `..` (even as %2E) as path navigation: refuse them.
+    if s.is_empty() || s.bytes().all(|b| b == b'.') {
+        bail!("invalid subject name `{s}`");
+    }
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Ok(out)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -364,6 +484,9 @@ fn write_varint(mut v: u64, out: &mut Vec<u8>) {
     out.push(v as u8);
 }
 
+/// Deepest nested-message path accepted from the wire.
+const MAX_INDEX_DEPTH: u64 = 64;
+
 fn read_message_indexes(body: &[u8]) -> Result<(Vec<usize>, &[u8])> {
     let mut rest = body;
     let count = zigzag_decode(read_varint(&mut rest)?);
@@ -373,10 +496,17 @@ fn read_message_indexes(body: &[u8]) -> Result<(Vec<usize>, &[u8])> {
     if count == 0 {
         return Ok((vec![0], rest));
     }
-    let mut path = Vec::with_capacity(count as usize);
+    // Every index takes at least one byte; the count is untrusted, so never allocate from it.
+    if count as u64 > MAX_INDEX_DEPTH || count as u64 > rest.len() as u64 {
+        bail!("invalid Protobuf message index count {count}");
+    }
+    let mut path = Vec::new();
     for _ in 0..count {
         let i = zigzag_decode(read_varint(&mut rest)?);
-        path.push(usize::try_from(i).map_err(|_| anyhow!("negative message index"))?);
+        if !(0..=i64::from(u32::MAX)).contains(&i) {
+            bail!("message index {i} out of range");
+        }
+        path.push(i as usize);
     }
     Ok((path, rest))
 }
@@ -676,6 +806,156 @@ mod tests {
         let json = serde_json::json!({"inner": {"v": "hi"}});
         let bytes = r.encode_with_id(9, &json, None).await.unwrap();
         assert_eq!(r.decode(&bytes).await.unwrap().json, json);
+    }
+
+    #[test]
+    fn hostile_message_index_count_is_rejected() {
+        // zigzag count 2^46 with almost no bytes after it.
+        let bad = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20];
+        assert!(read_message_indexes(&bad).is_err());
+        // count 3 but only one index byte present.
+        assert!(read_message_indexes(&[6, 2]).is_err());
+        // index beyond u32.
+        assert!(read_message_indexes(&[2, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x1f]).is_err());
+    }
+
+    #[tokio::test]
+    async fn decode_survives_hostile_protobuf_header() {
+        let s = server().await;
+        let r = reg(&s.uri());
+        let mut bytes = vec![0, 0, 0, 0, 2];
+        bytes.extend_from_slice(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20]);
+        assert!(r.decode(&bytes).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn slow_registry_times_out() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/schemas/ids/1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"schema": AVRO}))
+                    .set_delay(Duration::from_secs(20)),
+            )
+            .mount(&s)
+            .await;
+        let r = SchemaRegistry::new(RegistryConfig {
+            url: s.uri(),
+            timeout_ms: Some(200),
+            ..Default::default()
+        })
+        .unwrap();
+        let t = Instant::now();
+        assert!(r.schema_by_id(1).await.is_err());
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn failed_lookups_are_cached() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("x".repeat(100_000)))
+            .mount(&s)
+            .await;
+        let r = reg(&s.uri());
+        let e1 = r.decode(&[0, 0, 0, 0, 77, 1]).await.unwrap_err();
+        let e2 = r.decode(&[0, 0, 0, 0, 77, 1]).await.unwrap_err();
+        assert_eq!(s.received_requests().await.unwrap().len(), 1);
+        assert!(
+            format!("{e1:#}").len() < 400,
+            "error text must be truncated"
+        );
+        assert!(format!("{e2:#}").contains("404"));
+    }
+
+    #[tokio::test]
+    async fn oversized_registry_body_is_rejected() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(
+                serde_json::json!({"schema": AVRO, "pad": "y".repeat(MAX_BODY + 1)}),
+            ))
+            .mount(&s)
+            .await;
+        assert!(reg(&s.uri()).schema_by_id(1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn endless_reference_chain_is_bounded() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/schemas/ids/5"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "schemaType":"PROTOBUF","schema":"syntax = \"proto3\";",
+                "references":[{"name":"f0.proto","subject":"s0","version":1}]
+            })))
+            .mount(&s)
+            .await;
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path_regex(
+                r"^/subjects/s\d+/versions/1$",
+            ))
+            .respond_with(|req: &wiremock::Request| {
+                let n: u32 = req.url.path()[11..]
+                    .split('/')
+                    .next()
+                    .and_then(|x| x.parse().ok())
+                    .unwrap_or(0);
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "schemaType":"PROTOBUF","schema":"syntax = \"proto3\";",
+                    "references":[{"name":format!("f{}.proto", n + 1),
+                                   "subject":format!("s{}", n + 1),"version":1}]
+                }))
+            })
+            .mount(&s)
+            .await;
+        assert!(reg(&s.uri()).schema_by_id(5).await.is_err());
+        assert!(s.received_requests().await.unwrap().len() <= MAX_REFS + 2);
+    }
+
+    #[test]
+    fn unset_secret_env_is_an_error() {
+        let e = SchemaRegistry::new(RegistryConfig {
+            url: "http://r".into(),
+            username: Some("u".into()),
+            password_env: Some("RIGEL_TEST_DEFINITELY_UNSET_VAR".into()),
+            ..Default::default()
+        });
+        assert!(e.is_err());
+        let e = SchemaRegistry::new(RegistryConfig {
+            url: "http://r".into(),
+            bearer_token_env: Some("RIGEL_TEST_DEFINITELY_UNSET_VAR".into()),
+            ..Default::default()
+        });
+        assert!(e.is_err());
+    }
+
+    #[tokio::test]
+    async fn subject_is_percent_encoded() {
+        let s = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&s)
+            .await;
+        let r = reg(&s.uri());
+        let _ = r.latest_for_subject("a/b").await;
+        assert!(r.latest_for_subject("..").await.is_err());
+        let reqs = s.received_requests().await.unwrap();
+        assert_eq!(reqs[0].url.path(), "/subjects/a%2Fb/versions/latest");
+        assert_eq!(reqs.len(), 1, "`..` must not reach the registry");
+    }
+
+    #[test]
+    fn debug_hides_registry_secrets() {
+        let c = RegistryConfig {
+            url: "http://r".into(),
+            password: Some("hunter2".into()),
+            bearer_token: Some("tok-secret".into()),
+            ..Default::default()
+        };
+        let d = format!("{c:?}");
+        assert!(!d.contains("hunter2") && !d.contains("tok-secret"));
     }
 
     #[test]

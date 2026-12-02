@@ -72,13 +72,18 @@ impl MessageFilter {
             }
         }
         if let Some(sub) = &self.contains {
-            let hit = match decoded {
-                Some(v) => v.to_string().contains(sub.as_str()),
-                None => msg
-                    .value
-                    .as_deref()
-                    .is_some_and(|b| memfind(b, sub.as_bytes())),
-            };
+            // The raw bytes first (what the user sees on the wire), then the decoded value:
+            // a string's inner text, not its JSON-escaped form.
+            let raw_hit = msg
+                .value
+                .as_deref()
+                .is_some_and(|b| memfind(b, sub.as_bytes()));
+            let hit = raw_hit
+                || match decoded {
+                    Some(Value::String(s)) => s.contains(sub.as_str()),
+                    Some(v) => v.to_string().contains(sub.as_str()),
+                    None => false,
+                };
             if !hit {
                 return false;
             }
@@ -159,6 +164,17 @@ mod tests {
         assert!(f.matches(&msg(None, "hay needle hay", &[]), None));
         assert!(!f.matches(&msg(None, "hay", &[]), None));
         let decoded = serde_json::json!({"a": "needle"});
+        assert!(f.matches(&msg(None, "\u{1}binary", &[]), Some(&decoded)));
+    }
+
+    #[test]
+    fn contains_matches_string_text_not_json_escapes() {
+        let f = MessageFilter {
+            contains: Some("say \"hi\"\n".into()),
+            ..Default::default()
+        };
+        let decoded = serde_json::Value::String("say \"hi\"\nbye".into());
+        // The raw bytes differ from the decoded text (e.g. Avro/Protobuf string payloads).
         assert!(f.matches(&msg(None, "\u{1}binary", &[]), Some(&decoded)));
     }
 
