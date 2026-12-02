@@ -21,6 +21,12 @@ Rules every feature is judged against:
 - **Safe by default.** Credentials only in the keychain or secret variables; database
   connections read-only unless enabled; production environments confirm writes; capture
   servers bind to loopback.
+- **Fully open source.** Apache-2.0 (includes a patent grant). No paid edition, no feature
+  flags behind a license, no seat or workspace limits, no required account or telemetry, and
+  every server-side piece self-hostable and able to run offline. This applies to the
+  enterprise features too when they are built.
+- **Two ways to write tests, one engine.** Visual collections and flows in the app, and
+  code-first test files in the repository, both run by the same Rust engine.
 - **Out of scope for now:** the team server and enterprise features (`srv.*`, `ent.*`) wait
   for a separate discussion.
 

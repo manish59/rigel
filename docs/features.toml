@@ -118,6 +118,9 @@ features = [
   { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "todo" },
   { id = "test.parallel", area = "End-to-end testing", name = "Parallel collection runs (--parallel N) with deterministic report order", status = "todo" },
   { id = "test.send", area = "End-to-end testing", name = "Run a single request from the CLI (rigel send <path>) with the same engine", status = "todo" },
+  { id = "test.network", area = "End-to-end testing", name = "Infrastructure checks: DNS records, TCP ports, TLS certificate expiry/chain/protocols, health endpoints", status = "todo" },
+  { id = "test.auth-security", area = "End-to-end testing", name = "Auth testing: missing/expired/wrong-scope tokens, cross-user access (IDOR), JWT claim checks", status = "todo" },
+  { id = "test.code-first", area = "End-to-end testing", name = "Code-first tests: JS/TS test files in the repo run by the same engine (rigel test ./tests), interchangeable with visual collections", status = "todo" },
   { id = "vars.external-secrets", area = "End-to-end testing", name = "Pull secrets at run time from Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager (local, no server)", status = "todo" },
 
   # ---- Databases & plugins

@@ -96,3 +96,20 @@ Rigel's product focus is now end-to-end testing (see `REQUIREMENTS.md`). Three m
 5. **O plugin system**.
 6. **I desktop polish**, **G engine partials**, **H scripting**, **M distribution**, **C SOAP/imports**, **F perf/monitors**, **K VCS**.
 7. Last: **D API design**, **E visual flows**, **J interceptor**, **L AI assistant**, Python scripting.
+
+## Added 2026-12-02: gaps found in the master requirements
+
+The user's master requirements (full-stack testing platform) were compared with the catalog.
+Already covered or planned items are not repeated here. New lanes:
+
+| # | Lane | Features | Owns | Allowed deps |
+|---|---|---|---|---|
+| S | Test generation + spec diff | test.generate, api.breaking, ai.mcp-tests | `crates/rigel-spec` (shared with lane D: coordinate; S owns `generate/` and `diff/`), CLI `rigel generate`, `rigel spec diff`, MCP tools | none |
+| T | Runner scale + CLI | test.parallel, test.send, test.code-first | `crates/rigel-engine/src/runner.rs` (after lane P), `crates/rigel-cli` (`send`, `test`), code-first loader in `rigel-script` | none (TypeScript via a strip-types transform written in Rust, or esbuild if installed; report) |
+| U | Infra + auth testing | test.network, test.auth-security | `crates/rigel-engine/src/checks/**`, `pm.dns`, `pm.tcp`, `pm.tls` script APIs, CLI `rigel check` | `hickory-resolver` (DNS lookups) |
+| V | External secrets | vars.external-secrets | `crates/rigel-secrets` providers: Vault (HTTP), AWS SM (SigV4), Azure KV (OAuth2), GCP SM (JWT) | none |
+| W | Benchmarks + supply chain | run.bench, dist.sbom | `benches/**`, `scripts/bench/**`, release workflow SBOM (cargo-cyclonedx in CI only), signing with sigstore/cosign in CI | none in the product |
+| X | Project docs (Opus) | — | `docs/PROJECT_AUDIT.md`, `docs/COMPETITIVE_ANALYSIS.md` (Postman, Bruno, Insomnia, Hoppscotch, Yaak, HTTPie, Hurl, Schemathesis, k6, Playwright, Mailpit), threat model in `SECURITY.md`, `docs/decisions/` ADRs for past decisions (gpui over Tauri/iced, TOML format, QuickJS, Apache-2.0, e2e focus), `docs/TESTING_STRATEGY.md` | none |
+
+Launch order: X can run any time (docs only). S and U after the current wave; T after lane P
+merges; V and W with the later batch.
