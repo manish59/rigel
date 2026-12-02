@@ -96,8 +96,45 @@ async fn send_request_feeds_the_main_request_and_shares_cookies() {
     }
 }
 
+/// The per-script `pm.sendRequest` cap. Uses a generous script timeout so a slow or loaded
+/// machine cannot trip the deadline and add denials of its own: only the limit is counted.
 #[tokio::test]
-async fn send_limit_and_deadline_apply() {
+async fn send_limit_applies() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let mut limited = Request::new("Limited", "GET", format!("{}/ok", server.uri()));
+    limited.scripts.tests = js(&format!(
+        r#"
+        let denied = 0;
+        for (let i = 0; i < 22; i++) pm.sendRequest("{base}/ok", (e) => {{
+            if (e && /limit exceeded/.test(e.message)) denied++;
+        }});
+        pm.test("limit", async () => {{ await null; await null; pm.expect(denied).to.equal(2); }});
+        "#,
+        base = server.uri()
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let col = collection(dir.path(), vec![limited]);
+    let opts = RunOptions {
+        script_limits: Limits {
+            timeout: std::time::Duration::from_secs(60),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let summary = Runner::default().run(&col, &opts, |_| {}).await;
+    let limited = &summary.results[0];
+    assert_eq!(limited.error, None);
+    assert_eq!(limited.tests[0].status, TestStatus::Passed, "{limited:#?}");
+}
+
+/// A slow `pm.sendRequest` is cut off by the script deadline instead of hanging the run.
+#[tokio::test]
+async fn send_deadline_applies() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/slow"))
@@ -109,23 +146,13 @@ async fn send_limit_and_deadline_apply() {
         .mount(&server)
         .await;
 
-    let mut limited = Request::new("Limited", "GET", format!("{}/ok", server.uri()));
-    limited.scripts.tests = js(&format!(
-        r#"
-        let denied = 0;
-        for (let i = 0; i < 22; i++) pm.sendRequest("{base}/ok", (e) => {{ if (e) denied++; }});
-        pm.test("limit", async () => {{ await null; await null; pm.expect(denied).to.equal(2); }});
-        "#,
-        base = server.uri()
-    ));
     let mut slow = Request::new("Slow", "GET", format!("{}/ok", server.uri()));
     slow.scripts.tests = js(&format!(
         r#"pm.sendRequest("{}/slow", (e) => pm.test("timed out", () => pm.expect(e).to.be.ok));"#,
         server.uri()
     ));
-
     let dir = tempfile::tempdir().unwrap();
-    let col = collection(dir.path(), vec![limited, slow]);
+    let col = collection(dir.path(), vec![slow]);
     let opts = RunOptions {
         script_limits: Limits {
             timeout: std::time::Duration::from_millis(500),
@@ -136,10 +163,7 @@ async fn send_limit_and_deadline_apply() {
     let start = std::time::Instant::now();
     let summary = Runner::default().run(&col, &opts, |_| {}).await;
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
-    let limited = &summary.results[0];
-    assert_eq!(limited.error, None);
-    assert_eq!(limited.tests[0].status, TestStatus::Passed, "{limited:#?}");
-    let slow = &summary.results[1];
+    let slow = &summary.results[0];
     assert_eq!(slow.error, None, "{slow:#?}");
     assert_eq!(slow.tests[0].status, TestStatus::Passed, "{slow:#?}");
 }

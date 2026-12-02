@@ -170,3 +170,8 @@ TR runs early: right after the current lanes, before more script-facing features
   statements are prepared before the first runs. Execute statements one by one.
 - `rigel send` does not resolve `vault://`-style secret references yet (TODO in `cmd_send.rs`).
 - `send_limit_and_deadline_apply` (engine `tests/script_host.rs`) is flaky on loaded machines.
+
+All four fixed: `pm.request.body.update/raw` now change the sent body (also when the request has no body);
+`rigel db query --file` splits statements (dialect-aware) and runs them one by one (`--all-results`);
+`rigel send` resolves and masks secret references; `send_limit_applies` / `send_deadline_applies` replace the
+flaky combined test (the 500 ms script deadline had denied extra sends under load).

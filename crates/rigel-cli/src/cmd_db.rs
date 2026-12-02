@@ -8,9 +8,9 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use rigel_db::{
-    Dialect, split_statements,
-    ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, Registry,
+    ConfirmHook, ConnectionConfig, Database, DbValue, Dialect, QueryOptions, QueryResult, Registry,
     ResolveContext, SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
+    split_statements,
 };
 use rigel_model::fs::{load_collection, load_environment};
 use rigel_script::VariableScopes;
@@ -272,7 +272,10 @@ async fn query(args: QueryArgs, json: bool) -> Result<bool> {
     }
     if statements.len() > 1 && !params.is_empty() {
         let _ = db.close().await;
-        bail!("--param needs a single statement (found {})", statements.len());
+        bail!(
+            "--param needs a single statement (found {})",
+            statements.len()
+        );
     }
     let mut results = Vec::with_capacity(statements.len());
     let mut failure = None;

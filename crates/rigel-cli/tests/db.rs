@@ -146,7 +146,10 @@ fn multi_statement_file_runs_one_by_one_and_each_is_guarded() {
     let o = rigel(&["db", "query", &c, "local", "--file", &f, "--allow-writes"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let text = out(&o);
-    assert!(text.contains("a;b") && text.contains("| c") && text.contains("| D"), "{text}");
+    assert!(
+        text.contains("a;b") && text.contains("| c") && text.contains("| D"),
+        "{text}"
+    );
 
     let o = rigel(&[
         "db",

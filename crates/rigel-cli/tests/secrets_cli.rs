@@ -313,11 +313,7 @@ async fn send_resolves_references_masks_output_and_refuses_untrusted() {
     assert!(all.contains("x-echo"), "{all}");
 
     // Untrusted collection: references are not fetched; the send is refused.
-    let out = rigel(
-        vec![s("send"), f, s("--no-interactive")],
-        env,
-    )
-    .await;
+    let out = rigel(vec![s("send"), f, s("--no-interactive")], env).await;
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains(VALUE));
 }
