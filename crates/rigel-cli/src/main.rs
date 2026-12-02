@@ -2,6 +2,7 @@
 
 mod cmd_grpc;
 mod cmd_ws;
+mod cmd_export;
 mod report;
 mod vcs;
 
@@ -47,6 +48,8 @@ enum Command {
         #[arg(long)]
         format: Option<String>,
     },
+    /// Export a collection as Postman v2.1, HAR or a Postman environment.
+    Export(cmd_export::ExportArgs),
     /// Create a new example collection.
     New {
         /// Directory to create.
@@ -462,6 +465,7 @@ async fn main() -> ExitCode {
         Command::Import { input, out, format } => {
             import(&input, &out, format.as_deref()).map(|()| true)
         }
+        Command::Export(a) => cmd_export::run(a).map(|()| true),
         Command::Clone(a) => vcs::clone(a).await.map(|()| true),
         Command::Pull(a) => vcs::pull(a).await,
         Command::Status(a) => vcs::status(a).await.map(|()| true),

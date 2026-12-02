@@ -1,0 +1,39 @@
+meta {
+  name: Get user
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{base}}/users/:id?verbose=true&x=1
+  body: none
+  auth: inherit
+}
+
+params:query {
+  verbose: true
+  ~x: 1
+}
+
+params:path {
+  id: 42
+}
+
+headers {
+  Accept: application/json
+  ~X-Off: 1
+}
+
+assert {
+  res.status: eq 200
+}
+
+tests {
+  test("ok", function() {
+    expect(res.status).to.equal(200);
+  });
+}
+
+docs {
+  Fetch one user.
+}

@@ -4,9 +4,14 @@
 //! Importers are pure (string in, collection out) — writing to disk is
 //! [`rigel_model::fs::save_collection`]'s job.
 
+pub mod bruno;
 pub mod curl;
 pub mod openapi;
+pub mod export;
+pub mod har;
+pub mod insomnia;
 pub mod postman;
+pub mod postman_env;
 
 use rigel_model::{Auth, Collection, CollectionMeta, Folder, Scripts};
 use thiserror::Error;
@@ -44,6 +49,10 @@ pub fn importers() -> Vec<Box<dyn Importer>> {
     vec![
         Box::new(postman::PostmanImporter),
         Box::new(openapi::OpenApiImporter),
+        Box::new(har::HarImporter),
+        Box::new(insomnia::InsomniaImporter),
+        Box::new(postman_env::PostmanEnvImporter),
+        Box::new(bruno::BrunoImporter),
         Box::new(curl::CurlImporter),
     ]
 }

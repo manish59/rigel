@@ -2109,12 +2109,17 @@ dependencies = [
 name = "rigel-import"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "rigel-engine",
  "rigel-model",
+ "rigel-script",
  "serde",
  "serde-saphyr",
  "serde_json",
  "tempfile",
  "thiserror",
+ "url",
 ]
 
 [[package]]
