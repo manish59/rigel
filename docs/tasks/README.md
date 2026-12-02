@@ -14,3 +14,5 @@ Workflow: spec (Opus) → implement in a git worktree (Sonnet) → gates
 | [auth-jwt](auth-jwt.md) | `crates/rigel-engine/src/auth/jwt.rs` | ✅ merged |
 | [import-postman](import-postman.md) | `crates/rigel-import/src/postman.rs`, `crates/rigel-import/tests/postman*` | ✅ merged |
 | [import-curl](import-curl.md) | `crates/rigel-import/src/curl.rs`, `crates/rigel-import/tests/curl*` | ✅ merged |
+| [gui-spike](gui-spike.md) (×3: gpui, iced, tauri) | `apps/spike-<fw>/`, `docs/spikes/<fw>.md` | batch 2 |
+| [perf-script-runtime](perf-script-runtime.md) | `crates/rigel-script/src/js.rs`, `prelude.js`, perf tests | batch 2 |
