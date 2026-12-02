@@ -3,6 +3,7 @@
 mod cmd_capture;
 mod cmd_check;
 mod cmd_codegen;
+mod cmd_db;
 mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
@@ -120,6 +121,8 @@ enum Command {
     Check(cmd_check::CheckArgs),
     /// Generated tests, e.g. `rigel test auth` (negative authentication variants).
     Test(cmd_check::TestArgs),
+    /// Databases: list connections, run SQL, show the schema.
+    Db(cmd_db::DbArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -721,6 +724,7 @@ async fn main() -> ExitCode {
         Command::Servicebus(a) => cmd_queues::servicebus(*a, json).await,
         Command::Check(a) => cmd_check::run(a, json).await,
         Command::Test(a) => cmd_check::test(a, json).await,
+        Command::Db(a) => cmd_db::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -763,5 +767,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Servicebus(_) => "servicebus",
         Command::Check(_) => "check",
         Command::Test(_) => "test",
+        Command::Db(_) => "db",
     }
 }
