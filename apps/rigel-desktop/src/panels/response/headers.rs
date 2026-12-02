@@ -15,9 +15,13 @@ pub fn view(headers: &[(String, String)], p: Palette) -> impl IntoElement {
         .min_h_0()
         .overflow_y_scroll()
         .py(s(6.))
-        .children(headers.iter().map(|(k, v)| {
+        .children(headers.iter().enumerate().map(|(ix, (k, v))| {
+            let copy_text = format!("{k}: {v}");
             div()
+                .id(("hdr-row", ix))
+                .group("hdr-row")
                 .flex()
+                .items_start()
                 .gap(s(16.))
                 .px(s(16.))
                 .py(s(5.))
@@ -38,6 +42,28 @@ pub fn view(headers: &[(String, String)], p: Palette) -> impl IntoElement {
                         .font_family(font::MONO)
                         .text_color(p.c(p.text))
                         .child(v.clone()),
+                )
+                .child(
+                    div()
+                        .id(("hdr-copy", ix))
+                        .flex_none()
+                        .px(s(6.))
+                        .h(s(18.))
+                        .flex()
+                        .items_center()
+                        .rounded(s(4.))
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.muted))
+                        .bg(p.c(p.raised))
+                        .cursor_pointer()
+                        .invisible()
+                        .group_hover("hdr-row", |g| g.visible())
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                copy_text.clone(),
+                            ))
+                        })
+                        .child("Copy"),
                 )
         }))
 }

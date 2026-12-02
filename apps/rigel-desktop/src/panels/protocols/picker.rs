@@ -264,9 +264,6 @@ impl AppView {
         let [a, b] = cols;
         let card = div()
             .id("type-picker")
-            .absolute()
-            .top(s(72.))
-            .left(s(12.))
             .occlude()
             .flex()
             .flex_col()
@@ -293,6 +290,11 @@ impl AppView {
             .size_full()
             .top_0()
             .left_0()
+            // Centered modal over a dimmed window.
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::hsla(0., 0., 0., 0.35))
             .occlude()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.tools.protocols.picker = None;

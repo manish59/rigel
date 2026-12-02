@@ -18,6 +18,17 @@ pub struct Doc {
     lower: OnceLock<String>,
 }
 
+/// Options for [`Doc::find_opts`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FindOpts {
+    /// Case sensitive.
+    pub match_case: bool,
+    /// Treat the query as a regular expression.
+    pub regex: bool,
+    /// Match whole words only.
+    pub whole_word: bool,
+}
+
 /// How [`Doc::build_mode`] treats the body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -218,6 +229,64 @@ impl Doc {
             }
         }
         out
+    }
+
+    /// Matches of `needle` under `opts` (capped), as `(line, col, len)`; a
+    /// matching run past the end of its line is cut there. Plain case-insensitive
+    /// search takes the fast memchr path; the rest uses a compiled regex.
+    pub fn find_opts(
+        &self,
+        needle: &str,
+        opts: FindOpts,
+        cap: usize,
+    ) -> Result<Vec<(usize, usize, usize)>, String> {
+        if needle.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !opts.match_case && !opts.regex && !opts.whole_word {
+            return Ok(self.find_all(needle, cap));
+        }
+        let mut src = if opts.regex {
+            needle.to_owned()
+        } else {
+            regex::escape(needle)
+        };
+        if opts.whole_word {
+            src = format!(r"\b(?:{src})\b");
+        }
+        let re = regex::RegexBuilder::new(&src)
+            .case_insensitive(!opts.match_case)
+            .multi_line(opts.regex)
+            .size_limit(32 * 1024 * 1024)
+            .build()
+            .map_err(|e| {
+                let m = e.to_string();
+                m.lines()
+                    .last()
+                    .unwrap_or("invalid regex")
+                    .trim()
+                    .to_owned()
+            })?;
+        let mut out = Vec::new();
+        for m in re.find_iter(&self.text) {
+            if m.start() == m.end() {
+                continue;
+            }
+            let line = self.line_of(m.start());
+            let ls = self.starts[line] as usize;
+            let seg = &self.text[m.start()..m.end()];
+            let seg = seg.split('\n').next().unwrap_or(seg);
+            let col = if self.is_ascii {
+                m.start() - ls
+            } else {
+                self.text[ls..m.start()].chars().count()
+            };
+            out.push((line, col, seg.chars().count().max(1)));
+            if out.len() >= cap {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     pub fn line_count(&self) -> usize {
@@ -568,6 +637,49 @@ pub fn generate(target: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn find_opts_case_word_regex() {
+        let d = Doc::build(b"Foo foo FOOD food\nfoo.bar".to_vec(), false);
+        let o = FindOpts::default();
+        assert_eq!(d.find_opts("foo", o, 99).unwrap().len(), 5);
+        let case = FindOpts {
+            match_case: true,
+            ..o
+        };
+        assert_eq!(d.find_opts("foo", case, 99).unwrap().len(), 3);
+        let word = FindOpts {
+            whole_word: true,
+            ..o
+        };
+        assert_eq!(d.find_opts("foo", word, 99).unwrap().len(), 3);
+        let re = FindOpts { regex: true, ..o };
+        let m = d.find_opts(r"fo+d?\b", re, 99).unwrap();
+        assert!(m.contains(&(0, 4, 3)));
+        assert!(d.find_opts("(", re, 99).is_err());
+        assert_eq!(d.find_opts("foo", o, 2).unwrap().len(), 2);
+        // Second line column.
+        assert_eq!(d.find_opts("bar", o, 9).unwrap(), vec![(1, 4, 3)]);
+    }
+
+    #[test]
+    fn find_opts_is_fast_on_large_documents() {
+        let d = Doc::build(generate(8 << 20).into_bytes(), true);
+        let t = std::time::Instant::now();
+        let n = d
+            .find_opts(
+                "e",
+                FindOpts {
+                    regex: true,
+                    ..Default::default()
+                },
+                50_000,
+            )
+            .unwrap()
+            .len();
+        assert!(n > 0);
+        assert!(t.elapsed().as_secs() < 5);
+    }
+
     use super::*;
 
     #[test]

@@ -22,6 +22,7 @@ use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
 use super::protocols::Protocols;
 use super::runner::RunnerView;
+use super::runs::{RunsContext, RunsView};
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
 use crate::theme::{font, pal, radius, s};
@@ -35,6 +36,8 @@ const HISTORY_CAP: usize = 1000;
 pub enum Tool {
     /// Collection runner (sheet).
     Runner,
+    /// Saved run configurations, run history and comparison (sheet).
+    Runs,
     /// Sent-request history (drawer).
     History,
     /// Console (drawer).
@@ -53,6 +56,8 @@ pub enum Tool {
     Settings,
     /// Database window: connections, schema, SQL, results (sheet).
     Database,
+    /// App settings: appearance, proxy, TLS, certificates, defaults (sheet).
+    AppSettings,
     /// Realtime: WebSocket, Socket.IO, SSE, GraphQL subscriptions (sheet).
     Realtime,
     /// gRPC client (sheet).
@@ -67,6 +72,7 @@ impl Tool {
     fn title(self) -> &'static str {
         match self {
             Tool::Runner => "Collection runner",
+            Tool::Runs => "Runs",
             Tool::History => "History",
             Tool::Console => "Console",
             Tool::Import => "Import",
@@ -75,6 +81,7 @@ impl Tool {
             Tool::Inbox => "Capture inbox",
             Tool::Examples => "Saved examples",
             Tool::Settings => "Settings",
+            Tool::AppSettings => "App settings",
             Tool::Database => "Database",
             Tool::Realtime => "Realtime",
             Tool::Grpc => "gRPC",
@@ -92,6 +99,7 @@ impl Tool {
     fn size(self) -> (f32, Option<f32>) {
         match self {
             Tool::Runner => (980.0, Some(0.86)),
+            Tool::Runs => (1320.0, Some(0.9)),
             Tool::Import => (620.0, None),
             Tool::Export => (460.0, None),
             Tool::Codegen => (760.0, Some(0.8)),
@@ -100,6 +108,7 @@ impl Tool {
             Tool::Inbox => (980.0, Some(0.8)),
             Tool::Examples => (560.0, None),
             Tool::Settings => (820.0, Some(0.8)),
+            Tool::AppSettings => (720.0, Some(0.86)),
             Tool::Database => (1240.0, Some(0.9)),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
         }
@@ -119,13 +128,16 @@ pub struct Tools {
     codegen: Option<Entity<CodegenView>>,
     examples: Option<Entity<ExamplesView>>,
     coll_settings: Option<Entity<CollSettingsView>>,
+    pub(crate) app_settings: Option<Entity<super::app_settings::AppSettingsView>>,
     /// Capture inbox; lives for the whole session so the servers keep running.
     pub inbox: Entity<InboxView>,
     /// Database window; lives for the whole session so connections stay open.
     pub database: Entity<DatabaseView>,
+    /// Runs window; lives for the whole session so a run keeps going when it is closed.
+    pub runs: Entity<RunsView>,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
-    sub: Option<Subscription>,
+    pub(crate) sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
 }
@@ -143,8 +155,10 @@ impl Tools {
             codegen: None,
             examples: None,
             coll_settings: None,
+            app_settings: None,
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
+            runs: cx.new(|cx| RunsView::new(window, cx)),
             protocols: Protocols::default(),
             sub: None,
             loading: false,
@@ -193,6 +207,7 @@ impl AppView {
         self.tools.codegen = None;
         self.tools.examples = None;
         self.tools.coll_settings = None;
+        self.tools.app_settings = None;
         self.tools.sub = None;
         if was {
             cx.notify();
@@ -208,7 +223,12 @@ impl AppView {
         }
         let needs_ws = matches!(
             tool,
-            Tool::Runner | Tool::Export | Tool::Codegen | Tool::Settings | Tool::Database
+            Tool::Runner
+                | Tool::Runs
+                | Tool::Export
+                | Tool::Codegen
+                | Tool::Settings
+                | Tool::Database
         );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
@@ -228,16 +248,34 @@ impl AppView {
             Tool::History => self.open_history(window, cx),
             Tool::Import => self.open_import(window, cx),
             Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
+            Tool::Runs => self.open_runs(cx),
             Tool::Codegen => self.open_codegen(window, cx),
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
+            Tool::AppSettings => self.open_app_settings(window, cx),
             Tool::Database => self.open_database(cx),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.open_protocol(tool, window, cx)
             }
         }
         cx.notify();
+    }
+
+    /// Open the Runs window on the active collection.
+    fn open_runs(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.ws.as_ref() else { return };
+        let ctx = RunsContext {
+            root: ws.root.clone(),
+            allow_outside: self.settings.allow_outside_files,
+            trust: ws.trust.level(),
+            env_name: ws
+                .active_env
+                .and_then(|i| ws.envs.get(i))
+                .map(|e| e.name.clone()),
+        };
+        self.tools.runs.update(cx, |v, cx| v.set_context(ctx, cx));
+        self.tools.open = Some(Tool::Runs);
     }
 
     /// Open the Database window on the active collection and environment.
@@ -620,6 +658,7 @@ impl AppView {
         let p = pal(cx);
         let body: AnyElement = match tool {
             Tool::Runner => self.tools.runner.clone()?.into_any_element(),
+            Tool::Runs => self.tools.runs.clone().into_any_element(),
             Tool::History => self.tools.history_view.clone()?.into_any_element(),
             Tool::Console => self.tools.console.clone().into_any_element(),
             Tool::Import => self.tools.import.clone()?.into_any_element(),
@@ -628,6 +667,7 @@ impl AppView {
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
+            Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
             Tool::Database => self.tools.database.clone().into_any_element(),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.protocol_body(tool)?
@@ -636,7 +676,7 @@ impl AppView {
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
             tool,
-            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings
+            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings | Tool::AppSettings
         );
         let bar = (!own_close).then(|| {
             div()

@@ -452,9 +452,16 @@ impl DatabaseView {
 
     // ---- running ---------------------------------------------------------------------
 
-    /// Statements to run: all of them, or the one under the caret.
+    /// Statements to run: all of them, the selection when there is one, or
+    /// the one under the caret.
     fn statements(&self, all: bool, cx: &Context<Self>) -> Vec<String> {
         let ed = self.editor.read(cx);
+        if !all && let Some(sel) = ed.selected_text().filter(|s| !s.trim().is_empty()) {
+            return model::split_statements(&sel)
+                .into_iter()
+                .map(|s| s.text)
+                .collect();
+        }
         let text = ed.text();
         let stmts = model::split_statements(&text);
         if all {
@@ -465,7 +472,7 @@ impl DatabaseView {
             .unwrap_or_default()
     }
 
-    /// Run the statement at the caret (or every statement).
+    /// Run the selection or the statement at the caret (or every statement).
     pub fn run(&mut self, all: bool, cx: &mut Context<Self>) {
         let stmts = self.statements(all, cx);
         self.run_stmts(stmts, cx);
@@ -1121,7 +1128,7 @@ impl DatabaseView {
                 Self::btn(
                     "db-run",
                     "Run",
-                    "Run the statement at the cursor (Cmd+Enter)",
+                    "Run the selection, or the statement at the cursor (Cmd+Enter)",
                     true,
                     p,
                 )

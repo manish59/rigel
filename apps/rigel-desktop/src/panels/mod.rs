@@ -2,6 +2,7 @@
 //!
 //! See `docs/desktop.md` for the step-by-step "add a panel" guide.
 
+pub mod app_settings;
 pub mod codegen;
 pub mod coll_settings;
 pub mod compare;
@@ -21,3 +22,4 @@ pub mod protocols;
 pub mod request;
 pub mod response;
 pub mod runner;
+pub mod runs;

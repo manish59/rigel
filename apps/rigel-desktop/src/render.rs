@@ -16,6 +16,10 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.protocols.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.close_tool(cx) {
             window.focus(&self.focus);
             return;
@@ -349,7 +353,12 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.open_palette(w, cx)))
             .on_action(cx.listener(|this, _: &FindInResponse, w, cx| this.find_in_response(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.escape(w, cx)))
+            .on_action(|_: &ZoomWindow, w: &mut Window, _: &mut gpui::App| w.zoom_window())
+            .on_action(|_: &ToggleFullScreen, w: &mut Window, _: &mut gpui::App| {
+                w.toggle_fullscreen()
+            })
             .on_action(cx.listener(|t, _: &ToggleRunner, w, cx| t.toggle_tool(Tool::Runner, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleRuns, w, cx| t.toggle_tool(Tool::Runs, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleHistory, w, cx| t.toggle_tool(Tool::History, w, cx)),
             )
@@ -379,6 +388,12 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &SaveExample, _, cx| this.save_response_as_example(cx)),
             )
+            .on_action(
+                cx.listener(|t, _: &OpenAppSettings, w, cx| {
+                    t.toggle_tool(Tool::AppSettings, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CopyAsCurl, _, cx| this.copy_active_as_curl(cx)))
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
@@ -486,8 +501,28 @@ impl AppView {
         if STEP.fetch_add(1, Ordering::Relaxed) != 0 {
             return;
         }
+        // Screenshot runs: `RIGEL_DEMO_AUTH=<scheme label>` sets the auth scheme and
+        // `RIGEL_DEMO_PANEL=<n>` opens that request panel (1 = Authorization).
+        if let Ok(kind) = std::env::var("RIGEL_DEMO_AUTH")
+            && let Some(k) = crate::panels::request::auth::form::KINDS
+                .iter()
+                .find(|k| k.label().eq_ignore_ascii_case(&kind))
+            && let Some(live) = self.active_live()
+        {
+            let blank = k.blank();
+            live.draft.update(cx, |d, _| d.request.auth = blank);
+        }
+        if let Some(ix) = std::env::var("RIGEL_DEMO_PANEL")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            self.set_panel(ix, window, cx);
+        }
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
+        }
+        if name == "none" {
+            return;
         }
         if name == "picker" {
             cx.spawn_in(window, async move |this, cx| {
@@ -502,6 +537,7 @@ impl AppView {
         }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
+            "runs" => Tool::Runs,
             "history" => Tool::History,
             "console" => Tool::Console,
             "import" => Tool::Import,
@@ -509,6 +545,7 @@ impl AppView {
             "inbox" => Tool::Inbox,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
+            "app-settings" => Tool::AppSettings,
             "database" => Tool::Database,
             "realtime" => Tool::Realtime,
             "grpc" => Tool::Grpc,

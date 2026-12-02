@@ -343,3 +343,28 @@ async fn window_opens_and_lists_connections(cx: &mut TestAppContext) {
         assert!(m.starts_with("Refused"), "{m}");
     });
 }
+
+#[gpui::test]
+async fn run_uses_the_selection_when_there_is_one(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::set_dark(cx, true);
+    });
+    let (view, vcx) = cx.add_window_view(DatabaseView::new);
+    let sql = "SELECT 1;\nSELECT 2;\nSELECT 3;";
+    view.update(vcx, |v, cx| {
+        v.editor.update(cx, |e, cx| {
+            e.set_text(sql, cx);
+            // Caret in the first statement: only that one runs.
+            e.select_bytes(2..2, cx);
+        });
+        assert_eq!(v.statements(false, cx), ["SELECT 1"]);
+        // Select the last two statements: both run, in order.
+        v.editor
+            .update(cx, |e, cx| e.select_bytes(10..sql.len(), cx));
+        assert_eq!(v.statements(false, cx).len(), 2);
+        assert!(v.statements(false, cx)[1].contains("SELECT 3"));
+        // Run all ignores the selection.
+        assert_eq!(v.statements(true, cx).len(), 3);
+    });
+}

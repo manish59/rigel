@@ -64,6 +64,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Runner, w, cx),
     },
     Cmd {
+        title: "Runs: saved runs and history",
+        keys: "secondary-alt-U",
+        run: |a, w, cx| a.toggle_tool(Tool::Runs, w, cx),
+    },
+    Cmd {
         title: "History: show sent requests",
         keys: "secondary-shift-Y",
         run: |a, w, cx| a.toggle_tool(Tool::History, w, cx),
@@ -102,6 +107,16 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Generate code for this request…",
         keys: "secondary-shift-C",
         run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
+    },
+    Cmd {
+        title: "Settings…",
+        keys: "secondary-,",
+        run: |a, w, cx| a.toggle_tool(Tool::AppSettings, w, cx),
+    },
+    Cmd {
+        title: "Copy request as cURL",
+        keys: "",
+        run: |a, _, cx| a.copy_active_as_curl(cx),
     },
     Cmd {
         title: "Git: toggle panel",
