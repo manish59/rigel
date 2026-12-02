@@ -190,7 +190,6 @@ impl Service<http::Request<rigel_grpc::tonic::body::Body>> for EchoServer {
     }
 }
 
-
 /// A running gRPC server.
 pub struct GrpcServer {
     _server: Serve,
@@ -212,7 +211,9 @@ impl GrpcServer {
         compiler.include_imports(true).include_source_info(true);
         compiler.open_file("echo.proto").expect("open");
         let fds = compiler.encode_file_descriptor_set();
-        let svc = EchoServer { pool: schema.pool().clone() };
+        let svc = EchoServer {
+            pool: schema.pool().clone(),
+        };
         let server = crate::spawn_listener(move |listener| async move {
             let incoming = TcpIncoming::from(listener);
             let router = rigel_grpc::tonic::transport::Server::builder().add_service(svc);
@@ -226,7 +227,12 @@ impl GrpcServer {
                 let _ = router.serve_with_incoming(incoming).await;
             }
         });
-        Self { addr: server.addr, _server: server, proto, _dir: dir }
+        Self {
+            addr: server.addr,
+            _server: server,
+            proto,
+            _dir: dir,
+        }
     }
     /// `http://host:port`.
     pub fn url(&self) -> String {

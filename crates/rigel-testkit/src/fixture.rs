@@ -102,7 +102,8 @@ fn sha256hex(b: &[u8]) -> String {
 }
 
 fn unauthorized(why: &str) -> Resp {
-    Resp::json_status(401, &json!({"error": why})).header("WWW-Authenticate", "Basic realm=\"rigel\"")
+    Resp::json_status(401, &json!({"error": why}))
+        .header("WWW-Authenticate", "Basic realm=\"rigel\"")
 }
 
 fn route(r: &Req, st: &Arc<Mutex<State>>) -> Resp {
@@ -126,7 +127,10 @@ fn route(r: &Req, st: &Arc<Mutex<State>>) -> Resp {
     }
     if let Some(rest) = p.strip_prefix("/bytes/") {
         let n: usize = rest.parse().unwrap_or(0);
-        return Resp::ok("application/octet-stream", (0..n).map(|i| (i % 256) as u8).collect::<Vec<u8>>());
+        return Resp::ok(
+            "application/octet-stream",
+            (0..n).map(|i| (i % 256) as u8).collect::<Vec<u8>>(),
+        );
     }
     match p {
         "/hang" => Resp::status(200).delayed(Duration::from_secs(120)),
@@ -144,12 +148,21 @@ fn route(r: &Req, st: &Arc<Mutex<State>>) -> Resp {
             }
             resp
         }
-        "/gzip" => Resp::ok("application/json", gzip(br#"{"compressed":"gzip","ok":true}"#))
-            .header("Content-Encoding", "gzip"),
-        "/deflate" => Resp::ok("application/json", zlib(br#"{"compressed":"deflate","ok":true}"#))
-            .header("Content-Encoding", "deflate"),
-        "/br" => Resp::ok("application/json", brotli_stored(br#"{"compressed":"br","ok":true}"#))
-            .header("Content-Encoding", "br"),
+        "/gzip" => Resp::ok(
+            "application/json",
+            gzip(br#"{"compressed":"gzip","ok":true}"#),
+        )
+        .header("Content-Encoding", "gzip"),
+        "/deflate" => Resp::ok(
+            "application/json",
+            zlib(br#"{"compressed":"deflate","ok":true}"#),
+        )
+        .header("Content-Encoding", "deflate"),
+        "/br" => Resp::ok(
+            "application/json",
+            brotli_stored(br#"{"compressed":"br","ok":true}"#),
+        )
+        .header("Content-Encoding", "br"),
         "/cookies/set" => {
             let mut resp = Resp::status(302).header("Location", "/cookies");
             for (k, v) in r.query_pairs() {
@@ -164,7 +177,10 @@ fn route(r: &Req, st: &Arc<Mutex<State>>) -> Resp {
             .header("Set-Cookie", "httponly=4; Path=/; HttpOnly"),
         "/cookies/clear" => Resp::json(&json!({"cleared": true}))
             .header("Set-Cookie", "a=; Path=/; Max-Age=0")
-            .header("Set-Cookie", "b=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+            .header(
+                "Set-Cookie",
+                "b=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+            ),
         "/cookies" => {
             let raw = r.header("cookie").unwrap_or("").to_owned();
             let mut m = serde_json::Map::new();
@@ -199,12 +215,21 @@ fn route(r: &Req, st: &Arc<Mutex<State>>) -> Resp {
         "/tls-info" => Resp::json(&json!({"tls": r.tls, "client_cert": r.client_cert})),
         "/auth/basic" => auth_basic(r),
         "/auth/bearer" => match r.header("authorization") {
-            Some(h) if h == format!("Bearer {BEARER}") => Resp::json(&json!({"authenticated": true})),
+            Some(h) if h == format!("Bearer {BEARER}") => {
+                Resp::json(&json!({"authenticated": true}))
+            }
             _ => unauthorized("bad bearer"),
         },
         "/auth/apikey" => {
-            let got = r.header("x-api-key").map(str::to_owned).or_else(|| r.q("api_key"));
-            let via = if r.header("x-api-key").is_some() { "header" } else { "query" };
+            let got = r
+                .header("x-api-key")
+                .map(str::to_owned)
+                .or_else(|| r.q("api_key"));
+            let via = if r.header("x-api-key").is_some() {
+                "header"
+            } else {
+                "query"
+            };
             if got.as_deref() == Some(API_KEY) {
                 Resp::json(&json!({"authenticated": true, "via": via}))
             } else {
@@ -238,12 +263,18 @@ fn graphql(r: &Req) -> Resp {
             "operationName": v.get("operationName").cloned().unwrap_or(Value::Null),
             "contentType": r.header("content-type"),
         }})),
-        _ => Resp::json_status(400, &json!({"errors": [{"message": "body is not a GraphQL request"}]})),
+        _ => Resp::json_status(
+            400,
+            &json!({"errors": [{"message": "body is not a GraphQL request"}]}),
+        ),
     }
 }
 
 fn auth_basic(r: &Req) -> Resp {
-    let want = format!("Basic {}", STANDARD.encode(format!("{BASIC_USER}:{BASIC_PASS}")));
+    let want = format!(
+        "Basic {}",
+        STANDARD.encode(format!("{BASIC_USER}:{BASIC_PASS}"))
+    );
     match r.header("authorization") {
         Some(h) if h == want => Resp::json(&json!({"authenticated": true, "user": BASIC_USER})),
         _ => unauthorized("bad basic credentials"),
@@ -301,7 +332,14 @@ fn boundary(ct: &str) -> Option<String> {
         return None;
     }
     let i = ct.to_ascii_lowercase().find("boundary=")?;
-    Some(ct[i + 9..].split(';').next()?.trim().trim_matches('"').to_owned())
+    Some(
+        ct[i + 9..]
+            .split(';')
+            .next()?
+            .trim()
+            .trim_matches('"')
+            .to_owned(),
+    )
 }
 
 fn find(hay: &[u8], needle: &[u8], from: usize) -> Option<usize> {
@@ -363,7 +401,10 @@ fn params(h: &str) -> HashMap<String, String> {
     let rest = h.split_once(' ').map_or("", |(_, r)| r);
     for part in rest.split(',') {
         if let Some((k, v)) = part.trim().split_once('=') {
-            m.insert(k.trim().to_ascii_lowercase(), v.trim().trim_matches('"').to_owned());
+            m.insert(
+                k.trim().to_ascii_lowercase(),
+                v.trim().trim_matches('"').to_owned(),
+            );
         }
     }
     m
@@ -384,12 +425,19 @@ fn digest(r: &Req, sha256: bool) -> Resp {
             &format!("Digest realm=\"rigel\", nonce=\"dcd98b7102dd2f0e8b11d0f600bfb0c093\", qop=\"auth\", algorithm={algo}, opaque=\"5ccc069c403ebaf9f0171e9517f40e41\""),
         )
     };
-    let Some(h) = r.header("authorization").filter(|h| h.starts_with("Digest ")) else {
+    let Some(h) = r
+        .header("authorization")
+        .filter(|h| h.starts_with("Digest "))
+    else {
         return challenge();
     };
     let p = params(h);
     let get = |k: &str| p.get(k).map_or("", String::as_str);
-    let ha1 = hash(&format!("{}:{}:{DIGEST_PASS}", get("username"), get("realm")));
+    let ha1 = hash(&format!(
+        "{}:{}:{DIGEST_PASS}",
+        get("username"),
+        get("realm")
+    ));
     let ha2 = hash(&format!("{}:{}", r.method, get("uri")));
     let want = if get("qop").is_empty() {
         hash(&format!("{ha1}:{}:{ha2}", get("nonce")))
@@ -403,19 +451,22 @@ fn digest(r: &Req, sha256: bool) -> Resp {
         ))
     };
     if get("username") == DIGEST_USER && get("response") == want {
-        Resp::json(&json!({"authenticated": true, "user": DIGEST_USER, "algorithm": algo, "qop": get("qop"), "nc": get("nc")}))
+        Resp::json(
+            &json!({"authenticated": true, "user": DIGEST_USER, "algorithm": algo, "qop": get("qop"), "nc": get("nc")}),
+        )
     } else {
         challenge()
     }
 }
 
 fn oauth_token(r: &Req, st: &Arc<Mutex<State>>) -> Resp {
-    let form: HashMap<String, String> = url::form_urlencoded::parse(&r.body)
-        .into_owned()
-        .collect();
+    let form: HashMap<String, String> = url::form_urlencoded::parse(&r.body).into_owned().collect();
     let bad = |e: &str| Resp::json_status(400, &json!({"error": e}));
     // Client authentication: Basic header or body.
-    let (id, secret, how) = match r.header("authorization").and_then(|h| h.strip_prefix("Basic ")) {
+    let (id, secret, how) = match r
+        .header("authorization")
+        .and_then(|h| h.strip_prefix("Basic "))
+    {
         Some(b) => {
             let d = String::from_utf8(STANDARD.decode(b).unwrap_or_default()).unwrap_or_default();
             let (i, s) = d.split_once(':').unwrap_or(("", ""));
@@ -463,8 +514,12 @@ fn hmac256(key: &[u8], data: &str) -> Vec<u8> {
 }
 
 fn sigv4(r: &Req) -> Resp {
-    let fail = |why: &str, extra: Value| Resp::json_status(403, &json!({"error": why, "detail": extra}));
-    let Some(h) = r.header("authorization").and_then(|h| h.strip_prefix("AWS4-HMAC-SHA256 ")) else {
+    let fail =
+        |why: &str, extra: Value| Resp::json_status(403, &json!({"error": why, "detail": extra}));
+    let Some(h) = r
+        .header("authorization")
+        .and_then(|h| h.strip_prefix("AWS4-HMAC-SHA256 "))
+    else {
         return fail("missing AWS4-HMAC-SHA256 authorization", Value::Null);
     };
     let mut kv = HashMap::new();
@@ -485,7 +540,10 @@ fn sigv4(r: &Req) -> Resp {
     let mut chead = String::new();
     for name in signed.split(';') {
         let v = r.header(name).unwrap_or("");
-        chead.push_str(&format!("{name}:{}\n", v.split_whitespace().collect::<Vec<_>>().join(" ")));
+        chead.push_str(&format!(
+            "{name}:{}\n",
+            v.split_whitespace().collect::<Vec<_>>().join(" ")
+        ));
     }
     let payload = r
         .header("x-amz-content-sha256")
@@ -494,7 +552,10 @@ fn sigv4(r: &Req) -> Resp {
     q.sort_unstable();
     let ckey = hmac256(
         &hmac256(
-            &hmac256(&hmac256(format!("AWS4{AWS_SECRET}").as_bytes(), date), region),
+            &hmac256(
+                &hmac256(format!("AWS4{AWS_SECRET}").as_bytes(), date),
+                region,
+            ),
             service,
         ),
         "aws4_request",
@@ -504,20 +565,28 @@ fn sigv4(r: &Req) -> Resp {
         .path
         .bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect();
     let mut tried = Vec::new();
     for uri in [r.path.clone(), enc_twice] {
-        let canon = format!("{}\n{uri}\n{}\n{chead}\n{signed}\n{payload}", r.method, q.join("&"));
+        let canon = format!(
+            "{}\n{uri}\n{}\n{chead}\n{signed}\n{payload}",
+            r.method,
+            q.join("&")
+        );
         let sts = format!(
             "AWS4-HMAC-SHA256\n{amz_date}\n{date}/{region}/{service}/aws4_request\n{}",
             sha256hex(canon.as_bytes())
         );
         let want = hex::encode(hmac256(&ckey, &sts));
         if want == sig {
-            return Resp::json(&json!({"authenticated": true, "access_key": AWS_KEY, "region": region, "service": service, "signed_headers": signed, "payload_hash": payload}));
+            return Resp::json(
+                &json!({"authenticated": true, "access_key": AWS_KEY, "region": region, "service": service, "signed_headers": signed, "payload_hash": payload}),
+            );
         }
         tried.push(canon);
     }
@@ -559,7 +628,6 @@ fn jwt(r: &Req) -> Resp {
     }
 }
 
-
 // ---------------------------------------------------------------------------
 // Compression encoders (stored blocks: valid streams without a compressor).
 // ---------------------------------------------------------------------------
@@ -577,7 +645,11 @@ fn crc32(data: &[u8]) -> u32 {
 
 fn stored_deflate(data: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    let chunks: Vec<&[u8]> = if data.is_empty() { vec![&[][..]] } else { data.chunks(65535).collect() };
+    let chunks: Vec<&[u8]> = if data.is_empty() {
+        vec![&[][..]]
+    } else {
+        data.chunks(65535).collect()
+    };
     for (i, c) in chunks.iter().enumerate() {
         out.push(u8::from(i + 1 == chunks.len()));
         out.extend_from_slice(&(c.len() as u16).to_le_bytes());

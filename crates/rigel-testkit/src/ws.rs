@@ -71,7 +71,11 @@ fn capture(hs: &Arc<Mutex<Vec<Handshake>>>, req: &Request) -> Vec<String> {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_str().unwrap_or("").to_owned()))
         .collect();
-    let target = req.uri().path_and_query().map(ToString::to_string).unwrap_or_default();
+    let target = req
+        .uri()
+        .path_and_query()
+        .map(ToString::to_string)
+        .unwrap_or_default();
     hs.lock().unwrap().push(Handshake { target, headers });
     req.headers()
         .get("sec-websocket-protocol")
@@ -115,7 +119,11 @@ where
             f(ws, (hs, rx), offered).await;
         }
     });
-    WsServer { server, handshakes: hs, received: rx }
+    WsServer {
+        server,
+        handshakes: hs,
+        received: rx,
+    }
 }
 
 /// WebSocket echo: sends `{"type":"welcome"}` on connect, echoes text and
@@ -183,14 +191,27 @@ pub fn socketio() -> WsServer {
                     None if rest.starts_with('/') => (rest.to_owned(), String::new()),
                     None => (String::new(), rest.to_owned()),
                 };
-                let prefix = if ns.is_empty() { String::new() } else { format!("{ns},") };
+                let prefix = if ns.is_empty() {
+                    String::new()
+                } else {
+                    format!("{ns},")
+                };
                 if auth.contains("\"deny\":true") {
-                    let _ = tx.send(Message::text(format!("44{prefix}{{\"message\":\"denied\"}}"))).await;
+                    let _ = tx
+                        .send(Message::text(format!(
+                            "44{prefix}{{\"message\":\"denied\"}}"
+                        )))
+                        .await;
                     continue;
                 }
-                let _ = tx.send(Message::text(format!("40{prefix}{{\"sid\":\"sio1\"}}"))).await;
                 let _ = tx
-                    .send(Message::text(format!("42{prefix}[\"welcome\",{{\"auth\":{}}}]", if auth.is_empty() { "null" } else { &auth })))
+                    .send(Message::text(format!("40{prefix}{{\"sid\":\"sio1\"}}")))
+                    .await;
+                let _ = tx
+                    .send(Message::text(format!(
+                        "42{prefix}[\"welcome\",{{\"auth\":{}}}]",
+                        if auth.is_empty() { "null" } else { &auth }
+                    )))
                     .await;
             } else if let Some(rest) = t.strip_prefix("42") {
                 // 42[/ns,][id]["event", ...args]
@@ -201,10 +222,14 @@ pub fn socketio() -> WsServer {
                 let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
                 let body = &rest[digits.len()..];
                 if let Ok(Value::Array(a)) = serde_json::from_str::<Value>(body) {
-                    let _ = tx.send(Message::text(format!("42{ns}{}", Value::Array(a.clone())))).await;
+                    let _ = tx
+                        .send(Message::text(format!("42{ns}{}", Value::Array(a.clone()))))
+                        .await;
                     if !digits.is_empty() {
                         let args = Value::Array(a.into_iter().skip(1).collect());
-                        let _ = tx.send(Message::text(format!("43{ns}{digits}{args}"))).await;
+                        let _ = tx
+                            .send(Message::text(format!("43{ns}{digits}{args}")))
+                            .await;
                     }
                 }
             } else if t.starts_with("41") {
@@ -227,7 +252,9 @@ pub fn graphql_ws() -> WsServer {
         while let Some(Ok(m)) = r.next().await {
             let Message::Text(t) = m else { continue };
             rx.lock().unwrap().push(t.as_str().to_owned());
-            let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(t.as_str()) else {
+                continue;
+            };
             match v["type"].as_str() {
                 Some("connection_init") => {
                     let _ = tx.send(Message::text(r#"{"type":"connection_ack"}"#)).await;
@@ -240,7 +267,10 @@ pub fn graphql_ws() -> WsServer {
                     let q = v["payload"]["query"].as_str().unwrap_or("");
                     if q.contains("fail") {
                         let _ = tx
-                            .send(Message::text(json!({"type":"error","id":id,"payload":[{"message":"boom"}]}).to_string()))
+                            .send(Message::text(
+                                json!({"type":"error","id":id,"payload":[{"message":"boom"}]})
+                                    .to_string(),
+                            ))
                             .await;
                         continue;
                     }
@@ -252,7 +282,11 @@ pub fn graphql_ws() -> WsServer {
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;
                     }
-                    let _ = tx.send(Message::text(json!({"type":"complete","id":id}).to_string())).await;
+                    let _ = tx
+                        .send(Message::text(
+                            json!({"type":"complete","id":id}).to_string(),
+                        ))
+                        .await;
                 }
                 _ => {}
             }
@@ -282,14 +316,19 @@ pub fn sse() -> WsServer {
             let num = |k: &str, d: u64| req.q(k).and_then(|v| v.parse().ok()).unwrap_or(d);
             let status = num("status", 200);
             let ct = req.q("ct").unwrap_or_else(|| "text/event-stream".into());
-            let head = format!("HTTP/1.1 {status} Status\r\nContent-Type: {ct}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+            let head = format!(
+                "HTTP/1.1 {status} Status\r\nContent-Type: {ct}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+            );
             if sock.write_all(head.as_bytes()).await.is_err() {
                 return;
             }
             if status != 200 {
                 return;
             }
-            let last: u64 = req.header("last-event-id").and_then(|v| v.parse().ok()).unwrap_or(0);
+            let last: u64 = req
+                .header("last-event-id")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0);
             let (count, every, drop) = (num("count", 3), num("every_ms", 20), num("drop", 0));
             let _ = sock.write_all(b": hello\nretry: 50\n\n").await;
             let mut sent = 0;
@@ -311,5 +350,9 @@ pub fn sse() -> WsServer {
             }
         }
     });
-    WsServer { server, handshakes: hs, received: Arc::default() }
+    WsServer {
+        server,
+        handshakes: hs,
+        received: Arc::default(),
+    }
 }

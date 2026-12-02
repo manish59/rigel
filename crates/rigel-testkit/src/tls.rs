@@ -72,7 +72,11 @@ fn self_signed_leaf(cn: &str) -> Leaf {
     to_leaf(&cert, &key)
 }
 
-fn config(leaf: &Leaf, client_ca: Option<&Ca>, versions: &[&'static rustls::SupportedProtocolVersion]) -> rustls::ServerConfig {
+fn config(
+    leaf: &Leaf,
+    client_ca: Option<&Ca>,
+    versions: &[&'static rustls::SupportedProtocolVersion],
+) -> rustls::ServerConfig {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(versions)
@@ -125,7 +129,12 @@ impl Pki {
         w("stranger.pem", &stranger.cert_pem);
         w("stranger.key", &stranger.key_pem);
         w("other-ca.pem", &other.pem);
-        Self { dir, ca, server, self_signed }
+        Self {
+            dir,
+            ca,
+            server,
+            self_signed,
+        }
     }
 
     /// Directory with the PEM files.
@@ -144,15 +153,27 @@ impl Pki {
     }
     /// TLS 1.2 + 1.3, self-signed certificate (not trusted by anything).
     pub fn acceptor_self_signed(&self) -> TlsAcceptor {
-        TlsAcceptor::from(Arc::new(config(&self.self_signed, None, rustls::ALL_VERSIONS)))
+        TlsAcceptor::from(Arc::new(config(
+            &self.self_signed,
+            None,
+            rustls::ALL_VERSIONS,
+        )))
     }
     /// Requires a client certificate signed by this CA.
     pub fn acceptor_mtls(&self) -> TlsAcceptor {
-        TlsAcceptor::from(Arc::new(config(&self.server, Some(&self.ca), rustls::ALL_VERSIONS)))
+        TlsAcceptor::from(Arc::new(config(
+            &self.server,
+            Some(&self.ca),
+            rustls::ALL_VERSIONS,
+        )))
     }
     /// TLS 1.2 only (to test a TLS 1.3 minimum).
     pub fn acceptor_tls12_only(&self) -> TlsAcceptor {
-        TlsAcceptor::from(Arc::new(config(&self.server, None, &[&rustls::version::TLS12])))
+        TlsAcceptor::from(Arc::new(config(
+            &self.server,
+            None,
+            &[&rustls::version::TLS12],
+        )))
     }
 }
 

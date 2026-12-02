@@ -95,10 +95,19 @@ pm.test('intentionally failing equality', () => { pm.expect(j.items).to.eql([9, 
     run.assert_failed("intentionally failing equality");
     let all = run.tests();
     assert_eq!(all.len(), 10);
-    assert_eq!(all.iter().filter(|(_, ok)| *ok).count(), 9, "only the deliberate failure fails: {all:?}");
+    assert_eq!(
+        all.iter().filter(|(_, ok)| *ok).count(),
+        9,
+        "only the deliberate failure fails: {all:?}"
+    );
     // The failure message is in the report.
     let report = serde_json::to_string(&run.report).unwrap();
-    assert!(report.contains("expected") && report.contains("[ 9, 9 ]") || report.contains("9,9") || report.contains("9, 9"), "{report}");
+    assert!(
+        report.contains("expected") && report.contains("[ 9, 9 ]")
+            || report.contains("9,9")
+            || report.contains("9, 9"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -146,8 +155,24 @@ fn collection_setup_and_teardown_hooks_run_around_the_requests() {
         "\n[scripts.setup]\ncode = '''\npm.sendRequest({url: pm.environment.get('base') + '/echo?hook=setup', method: 'GET'});\n'''\n\
          [scripts.teardown]\ncode = '''\npm.sendRequest({url: pm.environment.get('base') + '/echo?hook=teardown', method: 'GET'});\n'''\n",
     );
-    c.req("one", &request("GET", "/echo?n=1", "", "pm.test('ok', () => pm.response.to.have.status(200));"));
-    c.req("two", &request("GET", "/echo?n=2", "", "pm.test('ok', () => pm.response.to.have.status(200));"));
+    c.req(
+        "one",
+        &request(
+            "GET",
+            "/echo?n=1",
+            "",
+            "pm.test('ok', () => pm.response.to.have.status(200));",
+        ),
+    );
+    c.req(
+        "two",
+        &request(
+            "GET",
+            "/echo?n=2",
+            "",
+            "pm.test('ok', () => pm.response.to.have.status(200));",
+        ),
+    );
     c.run_at(&app.url(), &[]).assert_green();
     let order: Vec<String> = app.requests().iter().map(|r| r.query.clone()).collect();
     assert_eq!(order, ["hook=setup", "n=1", "n=2", "hook=teardown"]);
@@ -156,26 +181,73 @@ fn collection_setup_and_teardown_hooks_run_around_the_requests() {
 #[test]
 fn teardown_still_runs_after_a_failure_with_bail() {
     let app = Fixture::start();
-    let c = Coll::with_meta("\n[scripts.teardown]\ncode = '''\npm.sendRequest({url: pm.environment.get('base') + '/echo?hook=teardown', method: 'GET'});\n'''\n");
-    c.req("fails", &request("GET", "/status/500", "", "pm.test('boom', () => pm.response.to.have.status(200));"));
-    c.req("skipped", &request("GET", "/echo?skipped=1", "", "pm.test('x', () => pm.response.to.have.status(200));"));
+    let c = Coll::with_meta(
+        "\n[scripts.teardown]\ncode = '''\npm.sendRequest({url: pm.environment.get('base') + '/echo?hook=teardown', method: 'GET'});\n'''\n",
+    );
+    c.req(
+        "fails",
+        &request(
+            "GET",
+            "/status/500",
+            "",
+            "pm.test('boom', () => pm.response.to.have.status(200));",
+        ),
+    );
+    c.req(
+        "skipped",
+        &request(
+            "GET",
+            "/echo?skipped=1",
+            "",
+            "pm.test('x', () => pm.response.to.have.status(200));",
+        ),
+    );
     let run = c.run_at(&app.url(), &["--bail"]);
     assert_eq!(run.code(), 1);
     let q: Vec<String> = app.requests().iter().map(|r| r.query.clone()).collect();
-    assert!(!q.contains(&"skipped=1".to_string()), "--bail stops at the first failure: {q:?}");
-    assert!(q.contains(&"hook=teardown".to_string()), "teardown runs even after a failure: {q:?}");
+    assert!(
+        !q.contains(&"skipped=1".to_string()),
+        "--bail stops at the first failure: {q:?}"
+    );
+    assert!(
+        q.contains(&"hook=teardown".to_string()),
+        "teardown runs even after a failure: {q:?}"
+    );
 }
 
 #[test]
 fn a_script_that_throws_fails_that_request_without_stopping_the_run() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("throws", &request("GET", "/echo", "[scripts.pre_request]\ncode = 'throw new Error(\"kaboom\");'\n", "pm.test('unreachable', () => {});"));
-    c.req("after", &request("GET", "/echo?after=1", "", "pm.test('ran after the failure', () => pm.response.to.have.status(200));"));
+    c.req(
+        "throws",
+        &request(
+            "GET",
+            "/echo",
+            "[scripts.pre_request]\ncode = 'throw new Error(\"kaboom\");'\n",
+            "pm.test('unreachable', () => {});",
+        ),
+    );
+    c.req(
+        "after",
+        &request(
+            "GET",
+            "/echo?after=1",
+            "",
+            "pm.test('ran after the failure', () => pm.response.to.have.status(200));",
+        ),
+    );
     let run = c.run_at(&app.url(), &[]);
     assert_eq!(run.code(), 1, "{}", run.text());
-    assert!(serde_json::to_string(&run.report).unwrap().contains("kaboom"));
-    assert!(app.requests().iter().any(|r| r.query == "after=1"), "the next request still ran");
+    assert!(
+        serde_json::to_string(&run.report)
+            .unwrap()
+            .contains("kaboom")
+    );
+    assert!(
+        app.requests().iter().any(|r| r.query == "after=1"),
+        "the next request still ran"
+    );
 }
 
 #[test]
@@ -190,11 +262,26 @@ fn pm_cookies_and_the_jar_are_visible_to_scripts() {
 fn restricted_trust_skips_scripts_and_marks_the_run_incomplete() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("scripted", &request("GET", "/echo", "", "pm.test('would pass', () => pm.response.to.have.status(200));"));
+    c.req(
+        "scripted",
+        &request(
+            "GET",
+            "/echo",
+            "",
+            "pm.test('would pass', () => pm.response.to.have.status(200));",
+        ),
+    );
     let store = c.path().join("none-trusted.toml");
     // No --trust: rigel run directly.
     let o = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"))
-        .args(["run", c.path().to_str().unwrap(), "--no-interactive", "--json", "--env-var", &format!("base={}", app.url())])
+        .args([
+            "run",
+            c.path().to_str().unwrap(),
+            "--no-interactive",
+            "--json",
+            "--env-var",
+            &format!("base={}", app.url()),
+        ])
         .env("RIGEL_TRUST_FILE", &store)
         .env_remove("RIGEL_TRUST")
         .output()
@@ -210,7 +297,15 @@ fn restricted_trust_skips_scripts_and_marks_the_run_incomplete() {
 fn script_timeout_aborts_an_infinite_loop() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("spin", &request("GET", "/echo", "[scripts.pre_request]\ncode = 'while (true) {}'\n", "pm.test('x', () => {});"));
+    c.req(
+        "spin",
+        &request(
+            "GET",
+            "/echo",
+            "[scripts.pre_request]\ncode = 'while (true) {}'\n",
+            "pm.test('x', () => {});",
+        ),
+    );
     let run = c.run_at(&app.url(), &["--timeout-script", "300"]);
     assert_eq!(run.code(), 1, "{}", run.text());
 }

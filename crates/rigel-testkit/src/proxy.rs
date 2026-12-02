@@ -22,7 +22,10 @@ impl Proxy {
         let log: Arc<Mutex<Vec<Req>>> = Arc::default();
         let l2 = log.clone();
         let want = credentials.map(|c| {
-            format!("Basic {}", base64::Engine::encode(&base64::engine::general_purpose::STANDARD, c))
+            format!(
+                "Basic {}",
+                base64::Engine::encode(&base64::engine::general_purpose::STANDARD, c)
+            )
         });
         let server = crate::spawn_accept(move |sock| {
             let log = l2.clone();
@@ -59,7 +62,9 @@ async fn handle(mut c: TcpStream, log: Arc<Mutex<Vec<Req>>>, want: Option<String
             let _ = write_response(&mut c, &Resp::status(502), false).await;
             return;
         };
-        let _ = c.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await;
+        let _ = c
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .await;
         if !buf.is_empty() {
             let _ = up.write_all(&buf).await;
         }

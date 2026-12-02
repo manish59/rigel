@@ -3,6 +3,8 @@
 //! Construct with [`RunnerView::new`] and the loaded collection; the lead
 //! opens it from a palette command.
 
+#[cfg(test)]
+mod e2e_hooks;
 pub mod model;
 
 use std::path::PathBuf;

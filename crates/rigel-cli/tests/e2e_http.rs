@@ -23,11 +23,24 @@ fn every_http_method_reaches_the_server_with_its_verb() {
         c.req(&format!("{m} verb"), &request(m, "/echo", "", &tests));
     }
     // A custom verb.
-    c.req("PURGE verb", &request("PURGE", "/echo", "", "pm.test('PURGE status', () => pm.response.to.have.status(200));"));
+    c.req(
+        "PURGE verb",
+        &request(
+            "PURGE",
+            "/echo",
+            "",
+            "pm.test('PURGE status', () => pm.response.to.have.status(200));",
+        ),
+    );
     let run = c.run_at(&app.url(), &[]);
     run.assert_green();
     let seen: Vec<String> = app.requests().iter().map(|r| r.method.clone()).collect();
-    assert_eq!(seen, ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "PURGE"]);
+    assert_eq!(
+        seen,
+        [
+            "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "PURGE"
+        ]
+    );
     assert_eq!(run.results().len(), 8);
 }
 
@@ -49,8 +62,16 @@ fn json_body_is_sent_verbatim_with_a_json_content_type() {
     c.run_at(&app.url(), &[]).assert_green();
     let req = app.last();
     assert_eq!(req.method, "POST");
-    assert!(req.text().starts_with("{\"name\": \"Ada\""), "{}", req.text());
-    assert!(req.header("content-type").unwrap().starts_with("application/json"));
+    assert!(
+        req.text().starts_with("{\"name\": \"Ada\""),
+        "{}",
+        req.text()
+    );
+    assert!(
+        req.header("content-type")
+            .unwrap()
+            .starts_with("application/json")
+    );
 }
 
 #[test]
@@ -66,7 +87,9 @@ fn raw_bodies_keep_their_content_type_and_bytes() {
         ("default", "no explicit type", None),
     ];
     for (name, text, ct) in cases {
-        let ct_line = ct.map(|c| format!("content_type = \"{c}\"\n")).unwrap_or_default();
+        let ct_line = ct
+            .map(|c| format!("content_type = \"{c}\"\n"))
+            .unwrap_or_default();
         let expect = ct.unwrap_or("");
         c.req(
             name,
@@ -82,7 +105,10 @@ fn raw_bodies_keep_their_content_type_and_bytes() {
     let reqs = app.requests();
     assert_eq!(reqs.len(), 6);
     assert_eq!(reqs[0].body, b"plain words\nline two");
-    assert_eq!(reqs[4].header("content-type"), Some("application/vnd.rigel+custom"));
+    assert_eq!(
+        reqs[4].header("content-type"),
+        Some("application/vnd.rigel+custom")
+    );
 }
 
 #[test]
@@ -126,7 +152,11 @@ value = ""
     );
     c.run_at(&app.url(), &[]).assert_green();
     let req = app.last();
-    assert!(req.header("content-type").unwrap().starts_with("application/x-www-form-urlencoded"));
+    assert!(
+        req.header("content-type")
+            .unwrap()
+            .starts_with("application/x-www-form-urlencoded")
+    );
     let body = req.text();
     assert!(!body.contains(' ') && !body.contains("must not"), "{body}");
     assert!(body.contains("%26") && body.contains("%3D"), "{body}");
@@ -187,15 +217,30 @@ value = "quoted key"
     );
     c.run_at(&app.url(), &[]).assert_green();
     let req = app.last();
-    assert!(req.header("content-type").unwrap().starts_with("multipart/form-data; boundary="));
+    assert!(
+        req.header("content-type")
+            .unwrap()
+            .starts_with("multipart/form-data; boundary=")
+    );
     let parts = rigel_testkit::fixture::multipart(
         &req.body,
-        req.header("content-type").unwrap().split("boundary=").nth(1).unwrap(),
+        req.header("content-type")
+            .unwrap()
+            .split("boundary=")
+            .nth(1)
+            .unwrap(),
     );
     let blob = parts.iter().find(|p| p["name"] == "blob").unwrap();
-    assert_eq!(blob["b64"], b64(&all_bytes), "binary file bytes must round-trip exactly");
+    assert_eq!(
+        blob["b64"],
+        b64(&all_bytes),
+        "binary file bytes must round-trip exactly"
+    );
     let notes = parts.iter().find(|p| p["name"] == "notes").unwrap();
-    assert_eq!(notes["b64"], b64("line one\r\nline two\nunicode: é☃\n".as_bytes()));
+    assert_eq!(
+        notes["b64"],
+        b64("line one\r\nline two\nunicode: é☃\n".as_bytes())
+    );
 }
 
 #[test]
@@ -210,13 +255,21 @@ fn multipart_file_outside_the_collection_is_refused_by_default() {
         &request(
             "POST",
             "/echo",
-            &format!("[body]\ntype = \"multipart\"\n[[body.parts]]\nkey = \"f\"\nfile = \"{}\"\n", secret.display()),
+            &format!(
+                "[body]\ntype = \"multipart\"\n[[body.parts]]\nkey = \"f\"\nfile = \"{}\"\n",
+                secret.display()
+            ),
             "pm.test('sent', () => pm.response.to.have.status(200));",
         ),
     );
     let run = c.run_at(&app.url(), &[]);
     assert_ne!(run.code(), 0, "{}", run.text());
-    assert!(app.requests().iter().all(|r| !r.text().contains("TOP SECRET")), "the file must never leave the machine");
+    assert!(
+        app.requests()
+            .iter()
+            .all(|r| !r.text().contains("TOP SECRET")),
+        "the file must never leave the machine"
+    );
     // The explicit opt-in lets it through.
     let run = c.run_at(&app.url(), &["--allow-files-outside-collection"]);
     run.assert_green();
@@ -350,7 +403,10 @@ fn variables_in_url_headers_and_body_come_from_every_scope() {
     let c = Coll::with_meta(
         "\n[[variables]]\nkey = \"coll_var\"\nvalue = \"from-collection\"\n[[variables]]\nkey = \"shadow\"\nvalue = \"collection\"\n",
     );
-    c.env("dev", &[("env_var", "from-environment"), ("shadow", "environment")]);
+    c.env(
+        "dev",
+        &[("env_var", "from-environment"), ("shadow", "environment")],
+    );
     c.req(
         "scopes",
         &request(
@@ -369,7 +425,14 @@ fn variables_in_url_headers_and_body_come_from_every_scope() {
     );
     let run = c.run_at(
         &app.url(),
-        &["-e", "dev", "--global-var", "global_var=from-global", "--env-var", "override_var=from-cli"],
+        &[
+            "-e",
+            "dev",
+            "--global-var",
+            "global_var=from-global",
+            "--env-var",
+            "override_var=from-cli",
+        ],
     );
     run.assert_green();
 }
@@ -404,7 +467,12 @@ fn status_codes_and_response_assertions() {
     for code in [200, 201, 204, 400, 401, 403, 404, 429, 500, 503] {
         c.req(
             &format!("status {code}"),
-            &request("GET", &format!("/status/{code}"), "", &format!("pm.test('is {code}', () => pm.response.to.have.status({code}));")),
+            &request(
+                "GET",
+                &format!("/status/{code}"),
+                "",
+                &format!("pm.test('is {code}', () => pm.response.to.have.status({code}));"),
+            ),
         );
     }
     let run = c.run_at(&app.url(), &[]);
@@ -419,7 +487,12 @@ fn a_failing_assertion_fails_the_run_and_is_reported_by_name() {
     c.req("wrong status", &request("GET", "/status/500", "", "pm.test('expected ok', () => pm.response.to.have.status(200));\npm.test('this one passes', () => pm.expect(1).to.equal(1));"));
     let run = c.run_at(&app.url(), &[]);
     run.assert_failed("expected ok");
-    assert!(run.tests().iter().any(|(n, ok)| n == "this one passes" && *ok), "passing tests are still reported");
+    assert!(
+        run.tests()
+            .iter()
+            .any(|(n, ok)| n == "this one passes" && *ok),
+        "passing tests are still reported"
+    );
 }
 
 #[test]
@@ -445,12 +518,29 @@ fn redirects_are_followed_by_default_and_can_be_switched_off() {
     c.run_at(&app.url(), &[]).assert_green();
     let reqs = app.requests();
     // 3 hops + final for "follow", 1 for "no follow".
-    assert_eq!(reqs.iter().filter(|r| r.path.starts_with("/redirect/")).count(), 3 + 1);
+    assert_eq!(
+        reqs.iter()
+            .filter(|r| r.path.starts_with("/redirect/"))
+            .count(),
+        3 + 1
+    );
     // 307/308 keep the method and body; 301/303 turn the POST into a GET.
-    let after: Vec<(String, String)> = reqs.iter().filter(|r| r.path == "/echo" && r.query.is_empty()).map(|r| (r.method.clone(), r.text())).collect();
+    let after: Vec<(String, String)> = reqs
+        .iter()
+        .filter(|r| r.path == "/echo" && r.query.is_empty())
+        .map(|r| (r.method.clone(), r.text()))
+        .collect();
     assert_eq!(after.len(), 4);
-    assert_eq!(after[2], ("POST".into(), "payload".into()), "307 keeps method and body");
-    assert_eq!(after[3], ("POST".into(), "payload".into()), "308 keeps method and body");
+    assert_eq!(
+        after[2],
+        ("POST".into(), "payload".into()),
+        "307 keeps method and body"
+    );
+    assert_eq!(
+        after[3],
+        ("POST".into(), "payload".into()),
+        "308 keeps method and body"
+    );
     assert_eq!(after[1].0, "GET", "303 becomes GET");
 }
 
@@ -460,9 +550,25 @@ fn cookies_persist_across_requests_within_a_run() {
     let c = Coll::new();
     c.req("set cookies", &request("GET", "/cookies/set?session=abc123&theme=dark", "", "pm.test('redirect to /cookies saw the cookies', () => pm.expect(pm.response.json().cookies).to.eql({session: 'abc123', theme: 'dark'}));"));
     c.req("cookie sent later", &request("GET", "/cookies", "", "pm.test('jar persisted', () => pm.expect(pm.response.json().cookies.session).to.equal('abc123'));"));
-    c.req("scoped cookie rules", &request("GET", "/cookies/attrs", "", "pm.test('ok', () => pm.response.to.have.status(200));"));
+    c.req(
+        "scoped cookie rules",
+        &request(
+            "GET",
+            "/cookies/attrs",
+            "",
+            "pm.test('ok', () => pm.response.to.have.status(200));",
+        ),
+    );
     c.req("jar after attrs", &request("GET", "/cookies", "", "const k = pm.response.json().cookies; pm.test('plain cookie', () => pm.expect(k.plain).to.equal('1')); pm.test('path-scoped cookie sent to its path', () => pm.expect(k.scoped).to.equal('2'));"));
-    c.req("clear cookies", &request("GET", "/cookies/clear", "", "pm.test('ok', () => pm.response.to.have.status(200));"));
+    c.req(
+        "clear cookies",
+        &request(
+            "GET",
+            "/cookies/clear",
+            "",
+            "pm.test('ok', () => pm.response.to.have.status(200));",
+        ),
+    );
     c.run_at(&app.url(), &[]).assert_green();
     // The Cookie header on the first redirect hop carried both cookies.
     let hop = app.requests_to("/cookies");
@@ -500,7 +606,11 @@ fn pm_send_request_from_a_script_reaches_the_server() {
         ),
     );
     c.run_at(&app.url(), &[]).assert_green();
-    let sub = app.requests().into_iter().find(|r| r.query == "from=script").expect("sub request");
+    let sub = app
+        .requests()
+        .into_iter()
+        .find(|r| r.query == "from=script")
+        .expect("sub request");
     assert_eq!(sub.method, "POST");
     assert_eq!(sub.header("x-from"), Some("pre"));
     assert_eq!(sub.text(), "hello from script");

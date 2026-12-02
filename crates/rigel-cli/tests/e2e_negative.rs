@@ -115,14 +115,20 @@ pair!(auth_aws_sigv4_passes, auth_aws_sigv4_fails_correctly, "GET",
     bad: ("/auth/sigv4", "[auth]\ntype = \"aws_sigv4\"\naccess_key = \"AKIDEXAMPLE\"\nsecret_key = \"wrong\"\nregion = \"us-east-1\"\nservice = \"s3\"\n", STATUS_200), msg: "but got 403");
 
 fn oauth(secret: &str, app: &Fixture) -> String {
-    format!("[auth]\ntype = \"oauth2\"\ngrant = \"client_credentials\"\ntoken_url = \"{}/oauth/token\"\nclient_id = \"cid\"\nclient_secret = \"{secret}\"\n", app.url())
+    format!(
+        "[auth]\ntype = \"oauth2\"\ngrant = \"client_credentials\"\ntoken_url = \"{}/oauth/token\"\nclient_id = \"cid\"\nclient_secret = \"{secret}\"\n",
+        app.url()
+    )
 }
 
 #[test]
 fn auth_oauth2_passes() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/auth/oauth2", &oauth("csecret", &app), STATUS_200));
+    c.req(
+        "t",
+        &request("GET", "/auth/oauth2", &oauth("csecret", &app), STATUS_200),
+    );
     c.run_at(&app.url(), &[]).assert_green();
 }
 
@@ -132,14 +138,25 @@ fn auth_oauth2_fails_correctly() {
     // before it is sent and the run exits 1 with a message that names the token error.
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/auth/oauth2", &oauth("WRONG", &app), STATUS_200));
+    c.req(
+        "t",
+        &request("GET", "/auth/oauth2", &oauth("WRONG", &app), STATUS_200),
+    );
     let (run, xml, html) = c.run_reports(&app.url(), &[]);
     assert_eq!(run.code(), 1, "{}", run.text());
     let r = run.result("t");
     let err = r["error"].as_str().unwrap_or_default();
-    assert!(err.contains("401") || err.to_lowercase().contains("invalid_client") || err.to_lowercase().contains("token"), "{err}");
+    assert!(
+        err.contains("401")
+            || err.to_lowercase().contains("invalid_client")
+            || err.to_lowercase().contains("token"),
+        "{err}"
+    );
     assert_eq!(run.report["stats"]["requests_failed"], 1);
-    assert!(xml.contains("<error") || xml.contains("<failure"), "JUnit must record the failed request: {xml}");
+    assert!(
+        xml.contains("<error") || xml.contains("<failure"),
+        "JUnit must record the failed request: {xml}"
+    );
     assert!(html.contains("t"), "html report written");
 }
 
@@ -149,7 +166,15 @@ fn auth_oauth2_fails_correctly() {
 fn http_timeout_passes() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/delay/50", "[settings]\ntimeout_ms = 5000\n", STATUS_200));
+    c.req(
+        "t",
+        &request(
+            "GET",
+            "/delay/50",
+            "[settings]\ntimeout_ms = 5000\n",
+            STATUS_200,
+        ),
+    );
     c.run_at(&app.url(), &[]).assert_green();
 }
 
@@ -157,13 +182,30 @@ fn http_timeout_passes() {
 fn http_timeout_fails_correctly() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/delay/3000", "[settings]\ntimeout_ms = 300\n", STATUS_200));
+    c.req(
+        "t",
+        &request(
+            "GET",
+            "/delay/3000",
+            "[settings]\ntimeout_ms = 300\n",
+            STATUS_200,
+        ),
+    );
     let (run, xml, html) = c.run_reports(&app.url(), &[]);
     assert_eq!(run.code(), 1);
-    assert!(run.result("t")["error"].as_str().unwrap().to_lowercase().contains("time"));
+    assert!(
+        run.result("t")["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("time")
+    );
     assert_eq!(run.report["stats"]["requests_failed"], 1);
     assert!(xml.contains("<error") || xml.contains("<failure"), "{xml}");
-    assert!(html.to_lowercase().contains("time"), "HTML shows the timeout");
+    assert!(
+        html.to_lowercase().contains("time"),
+        "HTML shows the timeout"
+    );
 }
 
 #[test]
@@ -172,7 +214,13 @@ fn http_connection_refused_fails_correctly() {
     c.req("t", &request("GET", "/x", "", STATUS_200));
     let (run, xml, _) = c.run_reports("http://127.0.0.1:1", &[]);
     assert_eq!(run.code(), 1);
-    assert!(run.result("t")["error"].as_str().unwrap().to_lowercase().contains("connect"));
+    assert!(
+        run.result("t")["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("connect")
+    );
     assert!(xml.contains("<error") || xml.contains("<failure"));
 }
 
@@ -206,11 +254,26 @@ fn script_python_fails_correctly() {
 fn script_error_fails_correctly() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/json", "[scripts.pre_request]\ncode = 'throw new Error(\"kaboom\")'\n", STATUS_200));
+    c.req(
+        "t",
+        &request(
+            "GET",
+            "/json",
+            "[scripts.pre_request]\ncode = 'throw new Error(\"kaboom\")'\n",
+            STATUS_200,
+        ),
+    );
     let (run, xml, _) = c.run_reports(&app.url(), &[]);
     assert_eq!(run.code(), 1);
-    assert!(serde_json::to_string(&run.report).unwrap().contains("kaboom"));
-    assert!(xml.contains("kaboom"), "JUnit carries the script error: {xml}");
+    assert!(
+        serde_json::to_string(&run.report)
+            .unwrap()
+            .contains("kaboom")
+    );
+    assert!(
+        xml.contains("kaboom"),
+        "JUnit carries the script error: {xml}"
+    );
 }
 
 // ------------------------------------------------------------------ runner
@@ -260,7 +323,8 @@ fn runner_data_file_passes() {
     c.file("d.csv", "code\n200\n201\n");
     c.req("t", &request("GET", "/status/{{code}}", "", "pm.test('check', () => pm.expect(pm.response.code).to.equal(Number(pm.iterationData.get('code'))));"));
     let d = c.path().join("d.csv");
-    c.run_at(&app.url(), &["-d", d.to_str().unwrap()]).assert_green();
+    c.run_at(&app.url(), &["-d", d.to_str().unwrap()])
+        .assert_green();
 }
 
 #[test]
@@ -271,7 +335,12 @@ fn runner_data_file_fails_correctly() {
     c.file("d.csv", "code,want\n200,200\n500,200\n");
     c.req("t", &request("GET", "/status/{{code}}", "", "pm.test('check', () => pm.expect(pm.response.code).to.equal(Number(pm.iterationData.get('want'))));"));
     let d = c.path().join("d.csv");
-    let run = c.assert_fails_correctly(&app.url(), &["-d", d.to_str().unwrap()], "check", "expected");
+    let run = c.assert_fails_correctly(
+        &app.url(),
+        &["-d", d.to_str().unwrap()],
+        "check",
+        "expected",
+    );
     assert_eq!(run.report["stats"]["tests_passed"], 1);
     assert_eq!(run.report["stats"]["tests_failed"], 1);
 }
@@ -280,15 +349,35 @@ fn runner_data_file_fails_correctly() {
 fn runner_quarantine_passes() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/status/500", "[scripts]\ntags = [\"quarantine\"]\n", STATUS_200));
-    assert_eq!(c.run_at(&app.url(), &[]).code(), 0, "quarantined failures do not fail the run");
+    c.req(
+        "t",
+        &request(
+            "GET",
+            "/status/500",
+            "[scripts]\ntags = [\"quarantine\"]\n",
+            STATUS_200,
+        ),
+    );
+    assert_eq!(
+        c.run_at(&app.url(), &[]).code(),
+        0,
+        "quarantined failures do not fail the run"
+    );
 }
 
 #[test]
 fn runner_quarantine_fails_correctly() {
     let app = Fixture::start();
     let c = Coll::new();
-    c.req("t", &request("GET", "/status/500", "[scripts]\ntags = [\"quarantine\"]\n", STATUS_200));
+    c.req(
+        "t",
+        &request(
+            "GET",
+            "/status/500",
+            "[scripts]\ntags = [\"quarantine\"]\n",
+            STATUS_200,
+        ),
+    );
     c.assert_fails_correctly(&app.url(), &["--no-quarantine"], "check", "but got 500");
 }
 
@@ -303,12 +392,30 @@ fn exit_codes_are_0_for_green_1_for_a_failed_test_2_for_usage_4_for_config() {
     let red = Coll::new();
     red.req("t", &request("GET", "/status/404", "", STATUS_200));
     assert_eq!(red.run_at(&app.url(), &[]).code(), 1);
-    assert_eq!(common::rigel(&["run", "--no-such-flag"]).status.code(), Some(2), "unknown flag");
-    assert_eq!(green.run_at(&app.url(), &["--shard", "9/3"]).code(), 2, "invalid shard");
-    assert_eq!(common::rigel(&["run", "/definitely/not/here"]).status.code(), Some(4), "missing collection");
+    assert_eq!(
+        common::rigel(&["run", "--no-such-flag"]).status.code(),
+        Some(2),
+        "unknown flag"
+    );
+    assert_eq!(
+        green.run_at(&app.url(), &["--shard", "9/3"]).code(),
+        2,
+        "invalid shard"
+    );
+    assert_eq!(
+        common::rigel(&["run", "/definitely/not/here"])
+            .status
+            .code(),
+        Some(4),
+        "missing collection"
+    );
     let broken = Coll::new();
     broken.file("bad.req.toml", "this is = not [valid");
-    assert_eq!(broken.run_at(&app.url(), &[]).code(), 4, "unparseable request file");
+    assert_eq!(
+        broken.run_at(&app.url(), &[]).code(),
+        4,
+        "unparseable request file"
+    );
 }
 
 // ------------------------------------------------------------------ realtime and gRPC (CLI)
@@ -316,7 +423,15 @@ fn exit_codes_are_0_for_green_1_for_a_failed_test_2_for_usage_4_for_config() {
 #[test]
 fn websocket_echo_passes() {
     let srv = rigel_testkit::ws::ws_echo();
-    let o = common::rigel(&["ws", &srv.ws_url(), "--send", "hi", "--duration", "2", "--json"]);
+    let o = common::rigel(&[
+        "ws",
+        &srv.ws_url(),
+        "--send",
+        "hi",
+        "--duration",
+        "2",
+        "--json",
+    ]);
     assert_eq!(o.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&o.stdout).contains("\"data\":\"hi\""));
 }
@@ -325,20 +440,35 @@ fn websocket_echo_passes() {
 fn websocket_connect_fails_correctly() {
     let o = common::rigel(&["ws", "ws://127.0.0.1:1", "--duration", "2"]);
     assert_ne!(o.status.code(), Some(0));
-    assert!(!o.stderr.is_empty(), "a connection error is explained on stderr");
+    assert!(
+        !o.stderr.is_empty(),
+        "a connection error is explained on stderr"
+    );
 }
 
 #[test]
 fn sse_stream_passes() {
     let srv = rigel_testkit::ws::sse();
-    let o = common::rigel(&["sse", &format!("{}/?count=2&every_ms=5", srv.http_url()), "-n", "2", "--json"]);
+    let o = common::rigel(&[
+        "sse",
+        &format!("{}/?count=2&every_ms=5", srv.http_url()),
+        "-n",
+        "2",
+        "--json",
+    ]);
     assert_eq!(o.status.code(), Some(0));
 }
 
 #[test]
 fn sse_stream_fails_correctly() {
     let srv = rigel_testkit::ws::sse();
-    let o = common::rigel(&["sse", &format!("{}/?status=503", srv.http_url()), "--no-reconnect", "--duration", "3"]);
+    let o = common::rigel(&[
+        "sse",
+        &format!("{}/?status=503", srv.http_url()),
+        "--no-reconnect",
+        "--duration",
+        "3",
+    ]);
     assert_ne!(o.status.code(), Some(0));
     assert!(!o.stderr.is_empty());
 }
@@ -361,15 +491,40 @@ fn graphql_subscription_fails_correctly() {
 #[test]
 fn grpc_unary_passes() {
     let g = rigel_testkit::grpc::GrpcServer::start(false);
-    let o = common::rigel(&["grpc", "call", &g.addr.to_string(), "test.Echo/Unary", "--plaintext", "--proto", g.proto.to_str().unwrap(), "-d", "{\"name\": \"bob\", \"n\": 3}"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &g.addr.to_string(),
+        "test.Echo/Unary",
+        "--plaintext",
+        "--proto",
+        g.proto.to_str().unwrap(),
+        "-d",
+        "{\"name\": \"bob\", \"n\": 3}",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert!(String::from_utf8_lossy(&o.stdout).contains("hello bob"));
 }
 
 #[test]
 fn grpc_unary_fails_correctly() {
     let g = rigel_testkit::grpc::GrpcServer::start(false);
-    let o = common::rigel(&["grpc", "call", &g.addr.to_string(), "test.Echo/Fail", "--plaintext", "--proto", g.proto.to_str().unwrap(), "-d", "{}"]);
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &g.addr.to_string(),
+        "test.Echo/Fail",
+        "--plaintext",
+        "--proto",
+        g.proto.to_str().unwrap(),
+        "-d",
+        "{}",
+    ]);
     assert_eq!(o.status.code(), Some(1));
     let e = String::from_utf8_lossy(&o.stderr);
     assert!(e.contains("NOT_FOUND") && e.contains("no such user"), "{e}");
@@ -378,8 +533,21 @@ fn grpc_unary_fails_correctly() {
 #[test]
 fn grpc_server_stream_passes() {
     let g = rigel_testkit::grpc::GrpcServer::start(true);
-    let o = common::rigel(&["grpc", "call", &g.addr.to_string(), "test.Echo/ServerStream", "--plaintext", "-d", "{\"name\": \"s\", \"n\": 3}"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &g.addr.to_string(),
+        "test.Echo/ServerStream",
+        "--plaintext",
+        "-d",
+        "{\"name\": \"s\", \"n\": 3}",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let out = String::from_utf8_lossy(&o.stdout);
     for i in 0..3 {
         assert!(out.contains(&format!("s-{i}")), "{out}");
@@ -390,7 +558,17 @@ fn grpc_server_stream_passes() {
 fn grpc_server_stream_fails_correctly() {
     // A deadline shorter than the stream: DeadlineExceeded, exit 1.
     let g = rigel_testkit::grpc::GrpcServer::start(true);
-    let o = common::rigel(&["grpc", "call", &g.addr.to_string(), "test.Echo/ServerStream", "--plaintext", "--timeout", "0.2", "-d", "{\"name\": \"s\", \"n\": 200}"]);
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &g.addr.to_string(),
+        "test.Echo/ServerStream",
+        "--plaintext",
+        "--timeout",
+        "0.2",
+        "-d",
+        "{\"name\": \"s\", \"n\": 200}",
+    ]);
     assert_ne!(o.status.code(), Some(0));
 }
 
@@ -399,14 +577,46 @@ fn grpc_client_stream_and_bidi_pass() {
     let g = rigel_testkit::grpc::GrpcServer::start(false);
     let p = g.proto.to_str().unwrap();
     let a = g.addr.to_string();
-    let o = common::rigel(&["grpc", "call", &a, "test.Echo/ClientStream", "--plaintext", "--proto", p, "-d", "{\"name\": \"a\", \"n\": 2}", "-d", "{\"name\": \"b\", \"n\": 5}"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &a,
+        "test.Echo/ClientStream",
+        "--plaintext",
+        "--proto",
+        p,
+        "-d",
+        "{\"name\": \"a\", \"n\": 2}",
+        "-d",
+        "{\"name\": \"b\", \"n\": 5}",
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("got 2") && out.contains("\"n\": 7"), "{out}");
-    let o = common::rigel(&["grpc", "call", &a, "test.Echo/Bidi", "--plaintext", "--proto", p, "-d", "{\"name\": \"x\", \"n\": 4}", "-d", "{\"name\": \"y\", \"n\": 1}"]);
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &a,
+        "test.Echo/Bidi",
+        "--plaintext",
+        "--proto",
+        p,
+        "-d",
+        "{\"name\": \"x\", \"n\": 4}",
+        "-d",
+        "{\"name\": \"y\", \"n\": 1}",
+    ]);
     assert_eq!(o.status.code(), Some(0));
     let out = String::from_utf8_lossy(&o.stdout);
-    assert!(out.contains("echo x") && out.contains("echo y") && out.contains("\"n\": 8"), "{out}");
+    assert!(
+        out.contains("echo x") && out.contains("echo y") && out.contains("\"n\": 8"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -414,9 +624,24 @@ fn grpc_metadata_and_reflection_pass() {
     let g = rigel_testkit::grpc::GrpcServer::start(true);
     let a = g.addr.to_string();
     let o = common::rigel(&["grpc", "list", &a, "--plaintext"]);
-    assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     assert!(String::from_utf8_lossy(&o.stdout).contains("test.Echo/Unary"));
-    let o = common::rigel(&["grpc", "call", &a, "test.Echo/Unary", "--plaintext", "-H", "x-token: abc", "-d", "{\"name\": \"m\"}"]);
+    let o = common::rigel(&[
+        "grpc",
+        "call",
+        &a,
+        "test.Echo/Unary",
+        "--plaintext",
+        "-H",
+        "x-token: abc",
+        "-d",
+        "{\"name\": \"m\"}",
+    ]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("x-echo: abc"));
 }
 
@@ -430,7 +655,10 @@ fn grpc_unreachable_server_fails_correctly() {
 
 fn redis_collection(redis: &FakeRedis) -> Coll {
     let c = Coll::new();
-    c.file("messaging/redis.toml", format!("url = \"{}\"\n", redis.url()));
+    c.file(
+        "messaging/redis.toml",
+        format!("url = \"{}\"\n", redis.url()),
+    );
     c
 }
 
@@ -446,9 +674,17 @@ fn redis_publish_and_wait_passes() {
     let app = Fixture::start();
     let redis = FakeRedis::start();
     let c = redis_collection(&redis);
-    c.req("t", &request("GET", "/echo", "", &REDIS_JS.replace("WANT", "hello")));
+    c.req(
+        "t",
+        &request("GET", "/echo", "", &REDIS_JS.replace("WANT", "hello")),
+    );
     c.run_at(&app.url(), &[]).assert_green();
-    assert!(redis.commands().iter().any(|c| c[0].eq_ignore_ascii_case("PUBLISH") && c[2] == "hello rigel"));
+    assert!(
+        redis
+            .commands()
+            .iter()
+            .any(|c| c[0].eq_ignore_ascii_case("PUBLISH") && c[2] == "hello rigel")
+    );
 }
 
 #[test]
@@ -456,7 +692,10 @@ fn redis_wait_for_a_missing_message_fails_correctly() {
     let app = Fixture::start();
     let redis = FakeRedis::start();
     let c = redis_collection(&redis);
-    c.req("t", &request("GET", "/echo", "", &REDIS_JS.replace("WANT", "never-sent")));
+    c.req(
+        "t",
+        &request("GET", "/echo", "", &REDIS_JS.replace("WANT", "never-sent")),
+    );
     c.assert_fails_correctly(&app.url(), &[], "check", "");
 }
 
@@ -465,7 +704,10 @@ fn nats_publish_and_wait_passes() {
     let app = Fixture::start();
     let nats = rigel_testkit::nats::FakeNats::start();
     let c = Coll::new();
-    c.file("messaging/nats.toml", format!("url = \"{}\"\n", nats.addr()));
+    c.file(
+        "messaging/nats.toml",
+        format!("url = \"{}\"\n", nats.addr()),
+    );
     let js = "pm.test('check', async () => {
   await pm.messages.listen('nats:orders.>');
   await pm.messages.publish({source: 'nats:orders.new', value: {id: 7}});
@@ -481,7 +723,10 @@ fn nats_wait_for_a_wrong_value_fails_correctly() {
     let app = Fixture::start();
     let nats = rigel_testkit::nats::FakeNats::start();
     let c = Coll::new();
-    c.file("messaging/nats.toml", format!("url = \"{}\"\n", nats.addr()));
+    c.file(
+        "messaging/nats.toml",
+        format!("url = \"{}\"\n", nats.addr()),
+    );
     let js = "pm.test('check', async () => {
   await pm.messages.listen('nats:orders.>');
   await pm.messages.publish({source: 'nats:orders.new', value: {id: 7}});
@@ -496,17 +741,39 @@ fn db_collection(writes: bool) -> Coll {
     let db = c.path().join("app.db");
     c.file(
         "databases/app.toml",
-        format!("kind = \"sqlite\"\ndatabase = \"{}\"\n{}", db.display(), if writes { "allow_writes = true\n" } else { "" }),
+        format!(
+            "kind = \"sqlite\"\ndatabase = \"{}\"\n{}",
+            db.display(),
+            if writes { "allow_writes = true\n" } else { "" }
+        ),
     );
-    let o = common::rigel(&["db", "query", c.path().to_str().unwrap(), "app", "--sql", "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT)", "--allow-writes"]);
+    let o = common::rigel(&[
+        "db",
+        "query",
+        c.path().to_str().unwrap(),
+        "app",
+        "--sql",
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT)",
+        "--allow-writes",
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    let o = common::rigel(&["db", "query", c.path().to_str().unwrap(), "app", "--sql", "INSERT INTO t (n) VALUES ('alpha'), ('beta')", "--allow-writes"]);
+    let o = common::rigel(&[
+        "db",
+        "query",
+        c.path().to_str().unwrap(),
+        "app",
+        "--sql",
+        "INSERT INTO t (n) VALUES ('alpha'), ('beta')",
+        "--allow-writes",
+    ]);
     assert!(o.status.success());
     c
 }
 
 fn db_js(expected: &str) -> String {
-    format!("pm.test('check', async () => {{ const r = await pm.db.one('app', 'SELECT n FROM t WHERE id = ?', [2]); pm.expect(r.n).to.equal('{expected}'); const all = await pm.db.query('app', 'SELECT * FROM t'); pm.expect(all.length).to.equal(2); }});")
+    format!(
+        "pm.test('check', async () => {{ const r = await pm.db.one('app', 'SELECT n FROM t WHERE id = ?', [2]); pm.expect(r.n).to.equal('{expected}'); const all = await pm.db.query('app', 'SELECT * FROM t'); pm.expect(all.length).to.equal(2); }});"
+    )
 }
 
 #[test]
@@ -543,5 +810,11 @@ fn db_read_only_guard_fails_correctly() {
     c.req("t", &request("GET", "/echo", "", js));
     let run = c.assert_fails_correctly(&app.url(), &[], "check", "");
     let msg = serde_json::to_string(&run.report).unwrap().to_lowercase();
-    assert!(msg.contains("read-only") || msg.contains("read only") || msg.contains("allow_writes") || msg.contains("write"), "{msg}");
+    assert!(
+        msg.contains("read-only")
+            || msg.contains("read only")
+            || msg.contains("allow_writes")
+            || msg.contains("write"),
+        "{msg}"
+    );
 }

@@ -50,7 +50,9 @@ impl FakeRedis {
     }
 }
 
-async fn read_cmd<R: AsyncBufReadExt + AsyncReadExt + Unpin>(r: &mut R) -> std::io::Result<Option<Vec<Vec<u8>>>> {
+async fn read_cmd<R: AsyncBufReadExt + AsyncReadExt + Unpin>(
+    r: &mut R,
+) -> std::io::Result<Option<Vec<Vec<u8>>>> {
     let mut line = String::new();
     if r.read_line(&mut line).await? == 0 {
         return Ok(None);
@@ -58,7 +60,11 @@ async fn read_cmd<R: AsyncBufReadExt + AsyncReadExt + Unpin>(r: &mut R) -> std::
     let line = line.trim_end();
     let Some(n) = line.strip_prefix('*').and_then(|n| n.parse::<usize>().ok()) else {
         // Inline command.
-        return Ok(Some(line.split_whitespace().map(|s| s.as_bytes().to_vec()).collect()));
+        return Ok(Some(
+            line.split_whitespace()
+                .map(|s| s.as_bytes().to_vec())
+                .collect(),
+        ));
     };
     let mut out = Vec::with_capacity(n);
     for _ in 0..n {

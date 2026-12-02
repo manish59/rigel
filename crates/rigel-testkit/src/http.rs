@@ -94,7 +94,9 @@ impl Resp {
     }
     /// 200 with a body and content type.
     pub fn ok(content_type: &str, body: impl Into<Vec<u8>>) -> Self {
-        Self::status(200).header("Content-Type", content_type).body(body)
+        Self::status(200)
+            .header("Content-Type", content_type)
+            .body(body)
     }
     /// 200 with a JSON body.
     pub fn json(v: &serde_json::Value) -> Self {
@@ -161,7 +163,11 @@ impl HttpServer {
                 }
             }
         });
-        Self { server, log, scheme }
+        Self {
+            server,
+            log,
+            scheme,
+        }
     }
 
     /// `http://127.0.0.1:port` (or `https://`).
@@ -182,11 +188,16 @@ impl HttpServer {
     }
     /// Requests whose path equals `path`.
     pub fn requests_to(&self, path: &str) -> Vec<Req> {
-        self.requests().into_iter().filter(|r| r.path == path).collect()
+        self.requests()
+            .into_iter()
+            .filter(|r| r.path == path)
+            .collect()
     }
     /// The last request received. Panics when none arrived.
     pub fn last(&self) -> Req {
-        self.requests().pop().expect("the server received no request")
+        self.requests()
+            .pop()
+            .expect("the server received no request")
     }
     /// Forget the log.
     pub fn clear(&self) {
@@ -286,7 +297,11 @@ pub async fn read_request<S: AsyncRead + Unpin>(s: &mut S, buf: &mut Vec<u8>) ->
 }
 
 /// Write `resp` to `s`.
-pub async fn write_response<S: AsyncWrite + Unpin>(s: &mut S, resp: &Resp, head_only: bool) -> bool {
+pub async fn write_response<S: AsyncWrite + Unpin>(
+    s: &mut S,
+    resp: &Resp,
+    head_only: bool,
+) -> bool {
     let mut out = format!("HTTP/1.1 {} {}\r\n", resp.status, reason(resp.status)).into_bytes();
     for (k, v) in &resp.headers {
         out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
@@ -316,7 +331,10 @@ async fn serve_conn<S: AsyncRead + AsyncWrite + Unpin>(
         req.client_cert = client_cert;
         log.lock().unwrap().push(req.clone());
         let mut resp = handler(&req);
-        if req.header("connection").is_some_and(|v| v.eq_ignore_ascii_case("close")) {
+        if req
+            .header("connection")
+            .is_some_and(|v| v.eq_ignore_ascii_case("close"))
+        {
             resp.close = true;
         }
         if !resp.delay.is_zero() {
