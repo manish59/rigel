@@ -2,7 +2,8 @@
 //!
 //! Two layers: (1) exact secret values (resolved secret variables, auth
 //! credentials, tokens added to the outgoing request) in raw, JSON-escaped
-//! and percent-encoded forms; (2) pattern defence-in-depth for
+//! (`\"`, `\/`, `\uXXXX`) and percent-encoded (`%2f`, `+`) forms, matched
+//! ASCII case-insensitively; (2) pattern defence-in-depth for
 //! `Authorization`-style values.
 
 use std::borrow::Cow;
@@ -37,15 +38,19 @@ pub fn is_sensitive_header(name: &str) -> bool {
 /// Masks a set of secret values wherever they occur.
 #[derive(Debug, Clone, Default)]
 pub struct Redactor {
-    /// Every textual form of every secret, longest first.
+    /// Every textual form of every secret, ASCII-lowercased, longest first.
+    /// Matching is ASCII case-insensitive, so one lowercase form covers
+    /// upper/lower hex digits and servers that change the case of an echo.
     needles: Vec<String>,
 }
 
-fn pct_encode(s: &str) -> String {
+fn pct_encode(s: &str, space_as_plus: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
+        } else if b == b' ' && space_as_plus {
+            out.push('+');
         } else {
             out.push_str(&format!("%{b:02X}"));
         }
@@ -58,6 +63,28 @@ fn json_escape(s: &str) -> String {
     q.get(1..q.len().saturating_sub(1))
         .unwrap_or_default()
         .to_owned()
+}
+
+/// `\uXXXX` escapes. `only_non_ascii` keeps ASCII as is (Python's
+/// `ensure_ascii`); otherwise every non-alphanumeric char is escaped.
+fn u_escape(s: &str, only_non_ascii: bool) -> String {
+    let mut out = String::with_capacity(s.len() * 3);
+    for c in s.chars() {
+        let keep = if only_non_ascii {
+            c.is_ascii()
+        } else {
+            c.is_ascii_alphanumeric()
+        };
+        if keep {
+            out.push(c);
+        } else {
+            let mut buf = [0u16; 2];
+            for u in c.encode_utf16(&mut buf) {
+                out.push_str(&format!("\\u{u:04x}"));
+            }
+        }
+    }
+    out
 }
 
 fn auth_pattern() -> &'static Regex {
@@ -81,11 +108,30 @@ impl Redactor {
         if secret.len() < MIN_SECRET_LEN {
             return;
         }
-        for form in [secret.to_owned(), json_escape(secret), pct_encode(secret)] {
+        let json = json_escape(secret);
+        // JSON with non-ASCII as \uXXXX (Python `ensure_ascii`, Java, ...).
+        let json_ascii = u_escape(&json, true);
+        let forms = [
+            json_ascii.replace('/', "\\/"),
+            json_ascii,
+            secret.to_owned(),
+            json.replace('/', "\\/"),
+            json,
+            pct_encode(secret, false),
+            pct_encode(secret, true),
+            u_escape(secret, false),
+            u_escape(secret, true),
+        ];
+        for form in forms {
+            let form = form.to_ascii_lowercase();
             if form.len() >= MIN_SECRET_LEN && !self.needles.contains(&form) {
                 self.needles.push(form);
             }
         }
+        self.sort();
+    }
+
+    fn sort(&mut self) {
         self.needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
     }
 
@@ -103,7 +149,7 @@ impl Redactor {
                 self.needles.push(n.clone());
             }
         }
-        self.needles.sort_by_key(|n| std::cmp::Reverse(n.len()));
+        self.sort();
     }
 
     /// Number of registered needles (for tests).
@@ -116,14 +162,53 @@ impl Redactor {
         self.needles.is_empty()
     }
 
-    /// Mask secrets in text.
-    pub fn mask<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        let mut out: Cow<'a, str> = Cow::Borrowed(text);
+    /// Merged byte ranges of `data` that hold any secret form.
+    fn spans(&self, data: &[u8]) -> Vec<(usize, usize)> {
+        if self.needles.is_empty() {
+            return vec![];
+        }
+        let lower = data.to_ascii_lowercase();
+        let mut spans: Vec<(usize, usize)> = vec![];
         for n in &self.needles {
-            if out.contains(n.as_str()) {
-                out = Cow::Owned(out.replace(n.as_str(), MASK));
+            let nb = n.as_bytes();
+            let mut i = 0;
+            while i + nb.len() <= lower.len() {
+                match find(&lower[i..], nb) {
+                    Some(p) => {
+                        spans.push((i + p, i + p + nb.len()));
+                        i += p + 1;
+                    }
+                    None => break,
+                }
             }
         }
+        spans.sort_unstable();
+        let mut merged: Vec<(usize, usize)> = vec![];
+        for (a, b) in spans {
+            match merged.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => merged.push((a, b)),
+            }
+        }
+        merged
+    }
+
+    /// Mask secrets in text.
+    pub fn mask<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        let spans = self.spans(text.as_bytes());
+        let mut out: Cow<'a, str> = if spans.is_empty() {
+            Cow::Borrowed(text)
+        } else {
+            let mut s = String::with_capacity(text.len());
+            let mut at = 0;
+            for (a, b) in spans {
+                s.push_str(&text[at..a]);
+                s.push_str(MASK);
+                at = b;
+            }
+            s.push_str(&text[at..]);
+            Cow::Owned(s)
+        };
         let re = auth_pattern();
         if re.is_match(&out) {
             out = Cow::Owned(re.replace_all(&out, format!("$1 {MASK}")).into_owned());
@@ -134,22 +219,15 @@ impl Redactor {
     /// Mask secrets in bytes, keeping the length (so byte ranges stay
     /// valid). Borrows when nothing matched.
     pub fn mask_bytes<'a>(&self, data: &'a [u8]) -> Cow<'a, [u8]> {
-        let mut out: Cow<'a, [u8]> = Cow::Borrowed(data);
-        for n in &self.needles {
-            let nb = n.as_bytes();
-            let mut i = 0;
-            while i + nb.len() <= out.len() {
-                match find(&out[i..], nb) {
-                    Some(p) => {
-                        let start = i + p;
-                        out.to_mut()[start..start + nb.len()].fill(b'*');
-                        i = start + nb.len();
-                    }
-                    None => break,
-                }
-            }
+        let spans = self.spans(data);
+        if spans.is_empty() {
+            return Cow::Borrowed(data);
         }
-        out
+        let mut out = data.to_vec();
+        for (a, b) in spans {
+            out[a..b].fill(b'*');
+        }
+        Cow::Owned(out)
     }
 }
 
@@ -181,6 +259,33 @@ mod tests {
         let text = r#"a s3cr"et/value b s3cr\"et/value c s3cr%22et%2Fvalue"#;
         let out = r.mask(text);
         assert!(!out.contains("s3cr"), "{out}");
+    }
+
+    #[test]
+    fn masks_every_encoding_a_server_might_echo() {
+        let mut r = Redactor::new();
+        r.add("ab/c d+e\"f\u{e9}");
+        for form in [
+            "ab/c d+e\"f\u{e9}",
+            "ab\\/c d+e\\\"f\u{e9}",
+            "ab%2fc%20d%2be%22f%c3%a9",
+            "ab%2Fc+d%2Be%22f%C3%A9",
+            "ab\\u002fc\\u0020d\\u002be\\u0022f\\u00e9",
+            "AB\\u002FC\\u0020D\\u002BE\\u0022F\\u00E9",
+            "ab/c d+e\\\"f\\u00e9",
+        ] {
+            let text = format!("x {form} y");
+            assert_eq!(r.mask(&text), format!("x {MASK} y"), "form {form:?}");
+        }
+    }
+
+    #[test]
+    fn matching_is_case_insensitive_and_overlap_safe() {
+        let mut r = Redactor::new();
+        r.add("Secret-Value-1");
+        r.add("secret-value-1-plus");
+        assert_eq!(r.mask("a SECRET-VALUE-1-PLUS b"), format!("a {MASK} b"));
+        assert_eq!(&*r.mask_bytes(b"xx sEcReT-vAlUe-1"), b"xx **************");
     }
 
     #[test]

@@ -5,6 +5,12 @@ use serde_json::{Map, Value, json};
 
 /// Budget for a JSON shape summary, in serialized bytes.
 pub const SHAPE_BUDGET: usize = 1024;
+/// Longest object key shown in a shape summary.
+const MAX_KEY_LEN: usize = 48;
+/// Longest `<title>` shown in an HTML summary.
+const MAX_TITLE_LEN: usize = 200;
+/// Cap on intermediate JSONPath matches (guards `..a..a..a` blow-ups).
+const MAX_INTERMEDIATE: usize = 100_000;
 
 fn scalar(v: &Value) -> Option<&'static str> {
     Some(match v {
@@ -42,7 +48,10 @@ fn shape_at(v: &Value, depth: usize, max_keys: usize) -> Value {
             }
             let mut m = Map::new();
             for (k, val) in o.iter().take(max_keys) {
-                m.insert(k.clone(), shape_at(val, depth - 1, max_keys));
+                m.insert(
+                    clip(k, MAX_KEY_LEN).to_owned(),
+                    shape_at(val, depth - 1, max_keys),
+                );
             }
             if o.len() > max_keys {
                 m.insert(
@@ -57,7 +66,8 @@ fn shape_at(v: &Value, depth: usize, max_keys: usize) -> Value {
 }
 
 /// Summarise `v`: keys, types, array lengths and one example per array.
-/// The result is shrunk (depth, then keys) until it fits [`SHAPE_BUDGET`].
+/// The result is shrunk (depth, then keys) until it fits [`SHAPE_BUDGET`]
+/// (keys are clipped, so the smallest form is always small).
 pub fn json_shape(v: &Value) -> Value {
     let mut depth = 6;
     let mut keys = 24;
@@ -99,7 +109,7 @@ pub fn html_summary(html: &str, max: usize) -> (Option<String>, String) {
     let title = lower.find("<title").and_then(|s| {
         let after = lower[s..].find('>')? + s + 1;
         let end = lower[after..].find("</title")? + after;
-        Some(html[after..end].trim().to_owned())
+        Some(clip(html[after..end].trim(), MAX_TITLE_LEN).to_owned())
     });
     // Drop <script>/<style> blocks, then tags, then collapse whitespace.
     let mut text = String::new();
@@ -238,6 +248,9 @@ fn parse_path(path: &str) -> Result<Vec<Seg>, String> {
 }
 
 fn descend<'a>(v: &'a Value, name: &str, out: &mut Vec<&'a Value>) {
+    if out.len() > MAX_INTERMEDIATE {
+        return;
+    }
     match v {
         Value::Object(o) => {
             if let Some(x) = o.get(name) {
@@ -270,8 +283,15 @@ pub fn jsonpath<'a>(
                 }
                 Seg::Index(n) => {
                     if let Value::Array(a) = v {
-                        let idx = if *n < 0 { a.len() as i64 + n } else { *n };
-                        if let Some(x) = usize::try_from(idx).ok().and_then(|i| a.get(i)) {
+                        let idx = if *n < 0 {
+                            (a.len() as i64).checked_add(*n)
+                        } else {
+                            Some(*n)
+                        };
+                        if let Some(x) = idx
+                            .and_then(|i| usize::try_from(i).ok())
+                            .and_then(|i| a.get(i))
+                        {
                             next.push(x);
                         }
                     }
@@ -284,7 +304,13 @@ pub fn jsonpath<'a>(
                 Seg::Slice(a, b) => {
                     if let Value::Array(arr) = v {
                         let len = arr.len() as i64;
-                        let norm = |x: i64| if x < 0 { (len + x).max(0) } else { x.min(len) };
+                        let norm = |x: i64| {
+                            if x < 0 {
+                                len.saturating_add(x).max(0)
+                            } else {
+                                x.min(len)
+                            }
+                        };
                         let s = norm(a.unwrap_or(0)) as usize;
                         let e = norm(b.unwrap_or(len)) as usize;
                         if s < e {
@@ -293,6 +319,11 @@ pub fn jsonpath<'a>(
                     }
                 }
                 Seg::Descend(name) => descend(v, name, &mut next),
+            }
+            if next.len() > MAX_INTERMEDIATE {
+                return Err(format!(
+                    "path matches too many nodes (over {MAX_INTERMEDIATE}); narrow it"
+                ));
             }
         }
         cur = next;
@@ -343,6 +374,33 @@ mod tests {
         assert_eq!(get("$.a[0:2].id").0, vec![json!(1), json!(2)]);
         assert_eq!(get("a[0].id").0, vec![json!(1)]);
         assert!(jsonpath(&v, "$.a[?(@.id)]", 5).is_err());
+    }
+
+    #[test]
+    fn jsonpath_blowups_and_overflows_are_errors_or_empty() {
+        // Nested objects each holding key "a": `..a..a..a..a` explodes.
+        let mut v = json!({"a": 1});
+        for _ in 0..60 {
+            v = json!({"a": v, "b": 1});
+        }
+        let r = jsonpath(&v, "$..a..a..a..a..a..a..a..a", 10);
+        assert!(r.is_err() || r.unwrap().1 <= MAX_INTERMEDIATE);
+        let arr = json!([1, 2, 3]);
+        assert_eq!(jsonpath(&arr, "$[-9223372036854775808]", 5).unwrap().1, 0);
+        let s = format!("$[-9223372036854775808:{}]", i64::MAX);
+        assert_eq!(jsonpath(&arr, &s, 5).unwrap().1, 3);
+    }
+
+    #[test]
+    fn shape_clips_keys_and_html_titles() {
+        let mut m = Map::new();
+        for i in 0..30 {
+            m.insert(format!("{}{i}", "k".repeat(5000)), json!(1));
+        }
+        let s = json_shape(&Value::Object(m)).to_string();
+        assert!(s.len() <= SHAPE_BUDGET * 2, "{}", s.len());
+        let html = format!("<title>{}</title>", "t".repeat(100_000));
+        assert!(html_summary(&html, 100).0.unwrap().len() <= MAX_TITLE_LEN);
     }
 
     #[test]

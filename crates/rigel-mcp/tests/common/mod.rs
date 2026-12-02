@@ -92,6 +92,13 @@ pub fn big_items() -> Value {
 
 impl Fixture {
     pub async fn new() -> Self {
+        // The fixture's secret variable is blanked on disk; supply the value
+        // the way real users do, so environment auth really carries it.
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: runs once, before any fixture reads the environment.
+            unsafe { std::env::set_var("RIGEL_SECRET_API_TOKEN", SECRET) };
+        });
         let api = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/items"))

@@ -43,8 +43,10 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 pub fn http_router(cfg: McpConfig, token: String, ct: CancellationToken) -> axum::Router {
     let mut http_cfg = StreamableHttpServerConfig::default();
     http_cfg.cancellation_token = ct;
+    // One rate limiter for the whole process, not one per MCP session.
+    let limiter: std::sync::Arc<std::sync::Mutex<policy::RateLimiter>> = Default::default();
     let service: StreamableHttpService<RigelMcp, LocalSessionManager> = StreamableHttpService::new(
-        move || Ok(RigelMcp::new(cfg.clone())),
+        move || Ok(RigelMcp::with_limiter(cfg.clone(), limiter.clone())),
         Default::default(),
         http_cfg,
     );

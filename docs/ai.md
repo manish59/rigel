@@ -74,12 +74,15 @@ and `..key`; filters are not supported.
   (including `RIGEL_SECRET_*` values), literal credentials in auth config,
   and every credential-like value that ended up on the wire (sensitive headers
   such as `Authorization`/`Cookie`/`X-Api-Key`, added query parameters, OAuth
-  tokens obtained at run time). Raw, JSON-escaped and percent-encoded forms are
-  masked. A pattern layer also masks `Bearer <token>`-shaped text.
+  tokens obtained at run time). Raw, JSON-escaped (`\"`, `\/`, `\uXXXX`) and
+  percent-encoded (`%2f`, `+`) forms are masked, ASCII case-insensitively. A pattern layer also masks `Bearer <token>`-shaped text.
 - Response bodies are masked **before** slicing, with same-length `*` so byte
   ranges stay valid and a secret cut by a range boundary cannot leak. This
   matters when an API echoes the credentials it received.
-- `describe_request` prints `{{api_token}}`, and `[REDACTED]` for literals.
+- `describe_request` and `list_requests` print `{{api_token}}`, and `[REDACTED]` for
+  literal credentials (auth, secret-named params/path variables, URL passwords
+  and query values, secret-named body fields). Cached response bodies are
+  stored masked. Collection load errors never quote the file's content.
 - Limits: secrets shorter than 4 characters are not masked; a server that
   returns a *transformed* secret (hash, reversed) is not detected.
 
@@ -110,9 +113,32 @@ hosts = ["*.example.com"]
   cannot bypass `allowed_hosts`.
 - `confirm` uses elicitation when the client supports it, and **refuses** when
   it does not (or when the human declines).
-- `run_collection` checks every request it would send. While `allowed_hosts`
-  is set it refuses runs that contain pre-request scripts, because a script
-  could rewrite the host.
+- `run_collection` checks every request it would send (URL, scheme-less URLs
+  and templated methods included). While the policy restricts hosts, methods
+  or confirmations it refuses runs containing **any** script (pre-request or
+  test, at request, folder or collection level): scripts can change a
+  request's host or method, call `pm.sendRequest`, or set variables, and the
+  server cannot vet that. Redirects are not followed in such runs.
+- `run_request` follows redirects itself: every hop is checked against the
+  policy (an off-list `Location` is refused, nothing is sent), and credential
+  headers are dropped when a hop changes origin.
+- Agent `vars` are **literal** values (`{{...}}` in them is refused), cannot
+  override variables used by the auth configuration (e.g. an OAuth token
+  URL), and cannot move a request to a different host or downgrade https to
+  http unless an `allowed_hosts` policy lists the new host. Without any
+  policy this protects saved credentials but nothing else: the permissive
+  default trusts the agent with saved requests.
+- `allowed_hosts` entries may pin scheme and port: `https://api.example.com`,
+  `api.example.com:8443`. A bare host matches any scheme and port. OAuth 2.0
+  token/authorization endpoints are checked like request hosts.
+- `denied_methods` is keyed on the environment name, which the agent chooses;
+  use `[denied_methods_by_host]` (`"*.prod.example.com" = ["DELETE"]`) for
+  rules that must hold.
+- `rate_limit_per_minute` is shared by all sessions of one server process
+  and counts requests, not requests sent by scripts.
+- Every tool result is capped (about 64 KB, or the policy's
+  `max_response_bytes` plus a small envelope); larger results are replaced by
+  a truncation notice. Agent `timeout` is clamped to 120 s.
 - The default (no files) is permissive, but responses carry an `advisory`
   when a mutating method hits an environment called `prod`/`production`/`live`,
   naming the rule that would have blocked it.
@@ -126,9 +152,9 @@ directory (macOS: `~/Library/Application Support/dev.rigel.Rigel/`):
 {"ts_ms":1764700000000,"agent":"claude-code","tool":"run_request","request":"items/list.req.toml","env":"dev","status":200,"duration_ms":41,"bytes_returned":611,"decision":"allow"}
 ```
 
-`agent` is the client name from MCP `initialize`; `decision` is `allow`,
+`agent` is the client name from MCP `initialize` (self-reported, not authenticated; `history` with `all_agents` shows other agents' calls); `decision` is `allow`,
 `deny: <reason>` or `confirm: approved|declined|unavailable`. The file never
-contains secrets (tool output is masked before it is measured and logged).
+contains secrets (tool output is masked before it is measured and logged). It is created mode 0600 and rotated to `.1` at 10 MB.
 
 ## Benchmark
 

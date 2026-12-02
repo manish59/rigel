@@ -4,7 +4,24 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+/// The log is rotated to `agent-history.jsonl.1` beyond this size.
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+/// `history` reads at most this many bytes from the end of the log.
+const TAIL_READ_BYTES: u64 = 1024 * 1024;
+/// Longest agent-controlled string kept in one entry.
+const MAX_FIELD_CHARS: usize = 200;
+
+fn clip_field(s: &str) -> String {
+    if s.chars().count() <= MAX_FIELD_CHARS {
+        s.to_owned()
+    } else {
+        let mut t: String = s.chars().take(MAX_FIELD_CHARS).collect();
+        t.push('…');
+        t
+    }
+}
 
 /// One line of `agent-history.jsonl`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -64,7 +81,12 @@ impl Audit {
     /// Append one entry. Best effort: auditing never fails a tool call, but
     /// a failure is reported on stderr.
     pub async fn append(&self, entry: &AuditEntry) {
-        let Ok(mut line) = serde_json::to_string(entry) else {
+        let mut entry = entry.clone();
+        entry.agent = clip_field(&entry.agent);
+        entry.request = entry.request.as_deref().map(clip_field);
+        entry.env = entry.env.as_deref().map(clip_field);
+        entry.decision = clip_field(&entry.decision);
+        let Ok(mut line) = serde_json::to_string(&entry) else {
             return;
         };
         line.push('\n');
@@ -72,11 +94,19 @@ impl Audit {
             let _ = tokio::fs::create_dir_all(dir).await;
         }
         let res = async {
-            let mut f = tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&self.path)
-                .await?;
+            if tokio::fs::metadata(&self.path)
+                .await
+                .is_ok_and(|m| m.len() > MAX_LOG_BYTES)
+            {
+                let mut old = self.path.clone().into_os_string();
+                old.push(".1");
+                let _ = tokio::fs::rename(&self.path, old).await;
+            }
+            let mut opts = tokio::fs::OpenOptions::new();
+            opts.create(true).append(true);
+            #[cfg(unix)]
+            opts.mode(0o600);
+            let mut f = opts.open(&self.path).await?;
             // One write call per line keeps lines intact under O_APPEND.
             f.write_all(line.as_bytes()).await?;
             f.flush().await
@@ -92,9 +122,25 @@ impl Audit {
 
     /// The last `n` entries, optionally only those of one agent.
     pub async fn tail(&self, n: usize, agent: Option<&str>) -> Vec<AuditEntry> {
-        let Ok(text) = tokio::fs::read_to_string(&self.path).await else {
+        let Ok(mut f) = tokio::fs::File::open(&self.path).await else {
             return vec![];
         };
+        let len = f.metadata().await.map_or(0, |m| m.len());
+        let from = len.saturating_sub(TAIL_READ_BYTES);
+        if f.seek(std::io::SeekFrom::Start(from)).await.is_err() {
+            return vec![];
+        }
+        let mut raw = Vec::new();
+        if f.take(TAIL_READ_BYTES).read_to_end(&mut raw).await.is_err() {
+            return vec![];
+        }
+        let mut text = String::from_utf8_lossy(&raw).into_owned();
+        if from > 0 {
+            // Drop the partial first line.
+            text = text
+                .split_once('\n')
+                .map_or_else(String::new, |(_, r)| r.to_owned());
+        }
         let mut out: Vec<AuditEntry> = text
             .lines()
             .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok())
