@@ -1,0 +1,23 @@
+name = "01 GraphQL query with variables"
+seq = 1
+method = "POST"
+url = "{{base}}/graphql"
+
+[body]
+type = "graphql"
+query = '''
+query GetUser($id: ID!) {
+  user(id: $id) { id name role }
+}
+'''
+variables = '{"id": "2"}'
+
+[scripts.tests]
+code = '''
+pm.test("GraphQL answers 200 with data and no errors", () => {
+  pm.response.to.have.status(200);
+  const body = pm.response.json();
+  pm.expect(body).to.not.have.property("errors");
+  pm.expect(body.data.user).to.eql({ id: "2", name: "Grace", role: "user" });
+});
+'''

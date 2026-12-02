@@ -1,0 +1,30 @@
+name = "01 Health: status, headers, timing, JSON fields"
+seq = 1
+method = "GET"
+url = "{{base}}/health"
+docs = "The basics on one response: status, headers, response time and JSON fields."
+
+[scripts.tests]
+code = '''
+// --- status ---
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("is a success (2xx)", () => pm.response.to.be.success);
+
+// --- headers ---
+pm.test("content-type is JSON", () => {
+  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json");
+});
+pm.test("has an X-Request-Id header", () => pm.response.to.have.header("X-Request-Id"));
+pm.test("request id looks right", () => {
+  pm.expect(pm.response.headers.get("X-Request-Id")).to.match(/^req-[0-9a-f]{8}$/);
+});
+
+// --- timing (loose on purpose: CI machines are slow) ---
+pm.test("responds within 2 seconds", () => pm.expect(pm.response.responseTime).to.be.below(2000));
+
+// --- JSON fields ---
+const body = pm.response.json();
+pm.test("status field is ok", () => pm.expect(body.status).to.eql("ok"));
+pm.test("version is semver", () => pm.expect(body.version).to.match(/^\d+\.\d+\.\d+$/));
+pm.test("nested field: checks.database is up", () => pm.expect(body).to.have.nested.property("checks.database", "up"));
+'''

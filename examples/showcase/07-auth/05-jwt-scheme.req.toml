@@ -1,0 +1,21 @@
+name = "05 JWT auth scheme (Rigel signs the token)"
+seq = 5
+method = "GET"
+url = "{{base}}/jwt-echo"
+docs = "Rigel signs a fresh HS256 JWT per request; the app echoes the token it received."
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "showcase-secret"
+payload = '{"sub":"showcase-client","scope":"read"}'
+
+[scripts.tests]
+code = '''
+pm.test("the app received a signed token", () => {
+  pm.response.to.have.status(200);
+  const claims = pm.jwt.claims(pm.response.json().token);
+  pm.expect(claims.sub).to.equal("showcase-client");
+  pm.expect(claims.scope).to.equal("read");
+});
+'''

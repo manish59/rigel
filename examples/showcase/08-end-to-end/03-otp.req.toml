@@ -1,0 +1,27 @@
+name = "03 pm.otp: TOTP and HOTP codes (RFC test vectors)"
+seq = 3
+method = "GET"
+url = "{{base}}/health"
+docs = "pm.otp computes the one-time codes authenticator apps show, so a test can log in with 2FA."
+
+[scripts.tests]
+code = '''
+// RFC 6238 appendix B: secret "12345678901234567890" (ASCII), 8 digits, SHA-1.
+const rfc = { encoding: "ascii", digits: 8 };
+pm.test("TOTP matches RFC 6238 at t=59s", () => {
+  pm.expect(pm.otp.totp("12345678901234567890", { ...rfc, timestamp: 59000 })).to.equal("94287082");
+});
+pm.test("TOTP matches RFC 6238 at t=1111111109s", () => {
+  pm.expect(pm.otp.totp("12345678901234567890", { ...rfc, timestamp: 1111111109000 })).to.equal("07081804");
+});
+pm.test("HOTP matches RFC 4226 (counters 0, 1, 9)", () => {
+  const o = { encoding: "ascii" };
+  pm.expect(pm.otp.hotp("12345678901234567890", 0, o)).to.equal("755224");
+  pm.expect(pm.otp.hotp("12345678901234567890", 1, o)).to.equal("287082");
+  pm.expect(pm.otp.hotp("12345678901234567890", 9, o)).to.equal("520489");
+});
+pm.test("a base32 authenticator secret yields a 6-digit code for 'now'", () => {
+  const code = pm.otp.totp("JBSWY3DPEHPK3PXP");
+  pm.expect(code).to.match(/^\d{6}$/);
+});
+'''

@@ -1,0 +1,8 @@
+// Run-level hook: `rigel run --before-all scripts/before-all.js`.
+// Runs once, before the collection setup and the first request.
+pm.sendRequest({
+  method: "POST",
+  url: pm.environment.get("base") + "/events",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ event: "before-all", run: pm.run.id }) },
+});

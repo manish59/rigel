@@ -1,0 +1,13 @@
+name = "03 Cookies: the server sets a session cookie"
+seq = 3
+method = "GET"
+url = "{{base}}/cookie/set"
+
+[scripts.tests]
+code = '''
+pm.test("Set-Cookie header present", () => pm.response.to.have.header("Set-Cookie"));
+pm.test("pm.cookies sees the cookie", () => {
+  pm.expect(pm.cookies.has("session")).to.be.true;
+  pm.expect(pm.cookies.get("session")).to.equal("abc123");
+});
+'''

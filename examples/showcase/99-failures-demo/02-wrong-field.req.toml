@@ -1,0 +1,10 @@
+name = "02 Wrong JSON field and a missing key"
+seq = 2
+method = "GET"
+url = "{{base}}/users/1"
+
+[scripts.tests]
+code = '''
+pm.test("name is Grace (it is Ada)", () => pm.expect(pm.response.json().name).to.equal("Grace"));
+pm.test("has a phone field (it does not)", () => pm.expect(pm.response.json()).to.have.property("phone"));
+'''

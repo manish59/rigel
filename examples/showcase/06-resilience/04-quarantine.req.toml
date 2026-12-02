@@ -1,0 +1,16 @@
+name = "04 Quarantine: known-broken test does not fail the run"
+seq = 4
+method = "GET"
+url = "{{base}}/broken"
+docs = '''
+Tagged "quarantine": the failure is reported but does not fail the run or trigger
+--bail. Use `--no-quarantine` to count it. Put the tag on a folder to cover everything in it.
+'''
+
+[scripts]
+tags = ["quarantine"]
+
+[scripts.tests]
+code = '''
+pm.test("works (known bug: currently returns 500)", () => pm.response.to.have.status(200));
+'''

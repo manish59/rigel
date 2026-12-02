@@ -1,0 +1,34 @@
+name = "01 Response matches a JSON Schema"
+seq = 1
+method = "GET"
+url = "{{base}}/users/1"
+docs = "JSON Schema (Ajv, draft-07) validates shape, types, formats and required keys in one assertion."
+
+[scripts.tests]
+code = '''
+const userSchema = {
+  type: "object",
+  required: ["id", "name", "role", "email", "active", "tags"],
+  additionalProperties: false,
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string", minLength: 1 },
+    role: { enum: ["admin", "user"] },
+    email: { type: "string", pattern: "^[^@\\s]+@[^@\\s]+$" },
+    active: { type: "boolean" },
+    tags: { type: "array", items: { type: "string" }, uniqueItems: true },
+    manager: { type: ["integer", "null"] },
+  },
+};
+
+pm.test("body matches the user schema (response helper)", () => {
+  pm.response.to.have.jsonSchema(userSchema);
+});
+pm.test("body matches the user schema (chai style)", () => {
+  pm.expect(pm.response.json()).to.have.jsonSchema(userSchema);
+});
+pm.test("a wrong schema is rejected", () => {
+  // The same body must NOT satisfy a schema that demands a string id.
+  pm.expect(() => pm.response.to.have.jsonSchema({ type: "object", properties: { id: { type: "string" } } })).to.throw();
+});
+'''

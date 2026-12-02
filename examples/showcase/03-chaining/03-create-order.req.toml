@@ -1,0 +1,23 @@
+name = "03 Create an order, extract its id"
+seq = 3
+method = "POST"
+url = "{{base}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[body]
+type = "json"
+text = '''
+{ "item": "keyboard", "quantity": 2 }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("order created", () => pm.response.to.have.status(201));
+const order = pm.response.json();
+pm.test("order starts PENDING", () => pm.expect(order.status).to.equal("PENDING"));
+pm.test("order belongs to the logged-in user", () => pm.expect(String(order.owner)).to.equal(pm.environment.get("user_id")));
+pm.collectionVariables.set("order_id", order.id);   // for the next request
+'''

@@ -1,0 +1,36 @@
+name = "03 Seeded fake data (pm.faker) and run ids"
+seq = 3
+method = "POST"
+url = "{{base}}/echo"
+docs = '''
+pm.faker is seeded: `rigel run --seed 42` reproduces the exact same names and emails.
+Every report prints its seed, so a failing run can be replayed.
+'''
+
+[body]
+type = "json"
+text = "{{person}}"
+
+[scripts.pre_request]
+code = '''
+const person = {
+  name: pm.faker.name(),
+  email: pm.faker.email("example.test"),
+  phone: pm.faker.phone(),
+  company: pm.faker.company(),
+  id: pm.faker.uuid(),
+  age: pm.faker.int(18, 90),
+  signup_mail: pm.run.email("alice"),     // run-<id>+alice@test.local
+};
+pm.variables.set("person", JSON.stringify(person));   // becomes the JSON body
+'''
+
+[scripts.tests]
+code = '''
+const p = pm.response.json();
+pm.test("name has a first and a last name", () => pm.expect(p.name).to.match(/^\S+ \S+$/));
+pm.test("email is on the requested domain", () => pm.expect(p.email).to.match(/@example\.test$/));
+pm.test("uuid looks like a v4 uuid", () => pm.expect(p.id).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
+pm.test("age is in range", () => pm.expect(p.age).to.be.within(18, 90));
+pm.test("run email embeds the run id", () => pm.expect(p.signup_mail).to.equal(`run-${pm.run.id}+alice@test.local`));
+'''

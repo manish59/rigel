@@ -1,0 +1,26 @@
+name = "02 pm.eventually: poll until the job is DONE"
+seq = 2
+method = "GET"
+url = "{{base}}/jobs/{{job_id}}"
+docs = '''
+Eventually-consistent systems are not ready right after the write. pm.eventually
+retries the block until it stops throwing or the timeout passes. No sleep() guessing.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("the first look is not final yet", () => {
+  pm.expect(["QUEUED", "RUNNING"]).to.include(pm.response.json().status);
+});
+
+pm.test("job reaches DONE", async () => {
+  const url = pm.variables.replaceIn("{{base}}/jobs/{{job_id}}");
+  const result = await pm.eventually(async (attempt) => {
+    const r = await pm.sendRequest(url);
+    pm.expect(r.json().status).to.equal("DONE");   // throws until it is true
+    return { attempt, body: r.json() };
+  }, { timeout: 4000, interval: 100 });
+  pm.expect(result.attempt).to.be.above(1);        // it really did have to wait
+  pm.expect(result.body.result).to.equal("ok");
+});
+'''

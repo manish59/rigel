@@ -1,0 +1,15 @@
+name = "02 Plain text body"
+seq = 2
+method = "GET"
+url = "{{base}}/text"
+
+[scripts.tests]
+code = '''
+const text = pm.response.text();
+pm.test("body equals the greeting", () => pm.expect(text).to.equal("Hello, Rigel!"));
+pm.test("body contains a word", () => pm.expect(text).to.include("Rigel"));
+pm.test("body matches a regex", () => pm.expect(text).to.match(/^Hello, \w+!$/));
+pm.test("body is not JSON", () => pm.expect(() => JSON.parse(text)).to.throw());
+pm.test("response helper: body equals", () => pm.response.to.have.body("Hello, Rigel!"));
+pm.test("content-type is text/plain", () => pm.expect(pm.response.headers.get("content-type")).to.include("text/plain"));
+'''
