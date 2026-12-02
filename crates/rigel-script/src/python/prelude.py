@@ -1,0 +1,1894 @@
+# Rigel Python prelude: a Postman-style `pm` API in Python on the same
+# language-neutral JSON contract as the JavaScript engine. Runs inside the
+# RustPython sandbox (no standard library); natives injected by the host:
+#   _host(op, arg) -> value     host operations (send, probe, capture, ...)
+#   _loads(str) / _dumps(obj)   JSON
+#   _now_ms()                   wall clock
+#   _input_json, _source        the ScriptInput and the user's source text
+import sys
+
+_modules = sys.modules
+_input = _loads(_input_json)
+_lines = _source.split("\n")
+_info = _input["info"]
+_vars = _input["variables"]
+_req = _input["request"]
+_tests = []
+_console = []
+_secrets = []
+_flags = {"skip": False, "next": None, "has_next": False, "viz": None}
+_SCRIPT = "<script>"
+_pyprop = property
+
+
+# ------------------------------------------------------------------ helpers
+def _mask(text):
+    for s in _secrets:
+        if s:
+            text = text.replace(s, "***")
+    return text
+
+
+def _s(v):
+    if v is None:
+        return ""
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (dict, list, tuple)):
+        return _dumps(v)
+    return str(v)
+
+
+def _fmt(v):
+    if isinstance(v, str):
+        r = _dumps(v)
+    elif v is None:
+        r = "None"
+    elif isinstance(v, bool):
+        r = "True" if v else "False"
+    elif isinstance(v, (dict, list, tuple)):
+        try:
+            r = _dumps(v)
+        except Exception:
+            r = repr(v)
+    elif callable(v):
+        r = "<function>"
+    else:
+        r = repr(v)
+    if len(r) > 200:
+        r = r[:200] + "..."
+    return r
+
+
+def _snake(name):
+    out = []
+    for ch in name:
+        if ch.isupper():
+            out.append("_")
+            out.append(ch.lower())
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _line_of(exc):
+    tb = getattr(exc, "__traceback__", None)
+    line = None
+    while tb is not None:
+        try:
+            if tb.tb_frame.f_code.co_filename == _SCRIPT:
+                line = tb.tb_lineno
+        except Exception:
+            pass
+        tb = tb.tb_next
+    return line
+
+
+def describe(exc):
+    """Error text for a failed test or script: message plus the script line."""
+    name = type(exc).__name__
+    try:
+        msg = str(exc)
+    except Exception:
+        msg = ""
+    line = _line_of(exc)
+    if name == "SyntaxError":
+        line = getattr(exc, "lineno", None) or line
+    if isinstance(exc, AssertionError):
+        if not msg and line is not None and 0 < line <= len(_lines):
+            msg = "assertion failed: " + _lines[line - 1].strip()
+        elif not msg:
+            msg = "assertion failed"
+    else:
+        msg = name + (": " + msg if msg else "")
+    if line is not None:
+        msg = msg + " (line " + str(line) + ")"
+    return _mask(msg)
+
+
+# ------------------------------------------------------------------- values
+def _type_name(v):
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "boolean"
+    if isinstance(v, (int, float)):
+        return "number"
+    if isinstance(v, str):
+        return "string"
+    if isinstance(v, (list, tuple)):
+        return "array"
+    if isinstance(v, dict):
+        return "object"
+    if callable(v):
+        return "function"
+    return type(v).__name__.lower()
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _strict_eq(a, b):
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    return a == b
+
+
+def _deep_eq(a, b):
+    if isinstance(a, bool) != isinstance(b, bool):
+        return False
+    if isinstance(a, dict) and isinstance(b, dict):
+        if len(a) != len(b):
+            return False
+        for k in a:
+            if k not in b or not _deep_eq(a[k], b[k]):
+                return False
+        return True
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        if len(a) != len(b):
+            return False
+        for i in range(len(a)):
+            if not _deep_eq(a[i], b[i]):
+                return False
+        return True
+    return a == b
+
+
+def _get_path(obj, path, nested):
+    parts = [path]
+    if nested:
+        parts = []
+        cur = ""
+        for ch in str(path):
+            if ch in ".[]":
+                if cur:
+                    parts.append(cur)
+                cur = ""
+            else:
+                cur += ch
+        if cur:
+            parts.append(cur)
+    cur = obj
+    for p in parts:
+        if isinstance(cur, dict):
+            if p in cur:
+                cur = cur[p]
+                continue
+            return False, None
+        if isinstance(cur, (list, tuple)):
+            try:
+                i = int(p)
+            except Exception:
+                return False, None
+            if -len(cur) <= i < len(cur):
+                cur = cur[i]
+                continue
+            return False, None
+        if isinstance(p, str) and cur is not None and hasattr(cur, p):
+            cur = getattr(cur, p)
+            continue
+        return False, None
+    return True, cur
+
+
+# ------------------------------------------------------------------- expect
+_CHAIN = (
+    "to be been is that which and has have with at of same but does still also a_ an_ "
+    "it itself then"
+).split()
+_CHAIN_WORDS = set(["to", "be", "been", "is", "that", "which", "and", "has", "have", "with",
+                    "at", "of", "same", "but", "does", "still", "also", "it", "itself", "then",
+                    "not_", "to_not"])
+
+
+class _Expect:
+    def __init__(self, obj, msg=None, flags=None):
+        self._obj = obj
+        self._msg = msg
+        self._f = flags or {}
+
+    def _with(self, **kw):
+        f = dict(self._f)
+        f.update(kw)
+        return _Expect(self._obj, self._msg, f)
+
+    def _flag(self, name):
+        return self._f.get(name, False)
+
+    def _assert(self, ok, pos, neg):
+        if self._flag("neg"):
+            ok = not ok
+            text = neg
+        else:
+            text = pos
+        if not ok:
+            if self._msg:
+                text = self._msg + ": " + text
+            raise AssertionError(text)
+        return self
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name in _CHAIN_WORDS:
+            if name in ("not_", "to_not"):
+                return self._with(neg=not self._flag("neg"))
+            return self
+        snake = _snake(name)
+        if snake != name:
+            return getattr(self, snake)
+        raise AttributeError("pm.expect(...) has no assertion " + repr(name))
+
+    # chain flags
+    @_pyprop
+    def deep(self):
+        return self._with(deep=True)
+
+    @_pyprop
+    def nested(self):
+        return self._with(nested=True)
+
+    @_pyprop
+    def own(self):
+        return self._with(own=True)
+
+    @_pyprop
+    def any(self):
+        return self._with(any=True)
+
+    @_pyprop
+    def all(self):
+        return self._with(all=True)
+
+    @_pyprop
+    def ordered(self):
+        return self._with(ordered=True)
+
+    @_pyprop
+    def include(self):
+        return self._with(include=True, call="include")
+
+    includes = contain = contains = include
+
+    @_pyprop
+    def length(self):
+        return self._with(lenflag=True, call="length")
+
+    def __call__(self, *args):
+        call = self._f.get("call")
+        if call == "include":
+            return self._include(*args)
+        if call == "length":
+            return self.length_of(*args)
+        raise TypeError("this assertion is not callable")
+
+    # value used by numeric comparisons (`.length.above(2)` compares len)
+    def _num(self):
+        if self._flag("lenflag"):
+            try:
+                return len(self._obj)
+            except Exception:
+                return None
+        return self._obj
+
+    def _cmp(self, ok_fn, word, n, negword):
+        o = self._num()
+        label = "length " if self._flag("lenflag") else ""
+        try:
+            ok = o is not None and ok_fn(o, n)
+        except TypeError:
+            ok = False
+        return self._assert(
+            ok,
+            "expected %s%s to be %s %s" % (label, _fmt(o), word, _fmt(n)),
+            "expected %s%s to be %s %s" % (label, _fmt(o), negword, _fmt(n)),
+        )
+
+    def equal(self, v):
+        if self._flag("deep"):
+            return self.eql(v)
+        return self._assert(
+            _strict_eq(self._obj, v),
+            "expected %s to equal %s" % (_fmt(self._obj), _fmt(v)),
+            "expected %s to not equal %s" % (_fmt(self._obj), _fmt(v)),
+        )
+
+    equals = eq = equal
+
+    def eql(self, v):
+        return self._assert(
+            _deep_eq(self._obj, v),
+            "expected %s to deeply equal %s" % (_fmt(self._obj), _fmt(v)),
+            "expected %s to not deeply equal %s" % (_fmt(self._obj), _fmt(v)),
+        )
+
+    eqls = eql
+
+    def above(self, n):
+        return self._cmp(lambda a, b: a > b, "above", n, "at most")
+
+    gt = greater_than = above
+
+    def below(self, n):
+        return self._cmp(lambda a, b: a < b, "below", n, "at least")
+
+    lt = less_than = below
+
+    def least(self, n):
+        return self._cmp(lambda a, b: a >= b, "at least", n, "below")
+
+    gte = greater_than_or_equal = least
+
+    def most(self, n):
+        return self._cmp(lambda a, b: a <= b, "at most", n, "above")
+
+    lte = less_than_or_equal = most
+
+    def within(self, lo, hi):
+        o = self._num()
+        ok = o is not None and lo <= o <= hi
+        return self._assert(
+            ok,
+            "expected %s to be within %s..%s" % (_fmt(o), _fmt(lo), _fmt(hi)),
+            "expected %s to not be within %s..%s" % (_fmt(o), _fmt(lo), _fmt(hi)),
+        )
+
+    def close_to(self, v, delta=0.01):
+        o = self._obj
+        ok = _is_num(o) and abs(o - v) <= delta
+        return self._assert(
+            ok,
+            "expected %s to be close to %s +/- %s" % (_fmt(o), _fmt(v), _fmt(delta)),
+            "expected %s to not be close to %s +/- %s" % (_fmt(o), _fmt(v), _fmt(delta)),
+        )
+
+    approximately = close_to
+
+    def a(self, kind):
+        o = self._obj
+        if isinstance(kind, str):
+            want = kind.lower()
+            t = _type_name(o)
+            ok = t == want or (want in ("dict", "object") and isinstance(o, dict)) \
+                or (want in ("list", "array") and isinstance(o, (list, tuple))) \
+                or (want in ("str",) and isinstance(o, str)) \
+                or (want in ("int", "integer") and isinstance(o, int) and not isinstance(o, bool)) \
+                or (want == "float" and isinstance(o, float)) \
+                or (want == "bool" and isinstance(o, bool)) \
+                or (want in ("none", "nonetype") and o is None)
+            label = kind
+        else:
+            ok = isinstance(o, kind) and not (kind is int and isinstance(o, bool))
+            label = getattr(kind, "__name__", str(kind))
+        return self._assert(
+            ok,
+            "expected %s to be a %s but got %s" % (_fmt(o), label, _type_name(o)),
+            "expected %s to not be a %s" % (_fmt(o), label),
+        )
+
+    an = a
+
+    def _contains(self, o, v):
+        deep = self._flag("deep")
+        if isinstance(o, str):
+            return isinstance(v, str) and v in o
+        if isinstance(o, (list, tuple)):
+            for x in o:
+                if (_deep_eq(x, v) if deep or isinstance(v, (dict, list)) else _strict_eq(x, v)):
+                    return True
+            return False
+        if isinstance(o, dict):
+            if isinstance(v, dict):
+                for k in v:
+                    if k not in o or not (_deep_eq(o[k], v[k]) if deep else _strict_eq(o[k], v[k])):
+                        return False
+                return True
+            return False
+        return False
+
+    def _include(self, v):
+        o = self._obj
+        if self._flag("any") or self._flag("all"):
+            pass
+        return self._assert(
+            self._contains(o, v),
+            "expected %s to include %s" % (_fmt(o), _fmt(v)),
+            "expected %s to not include %s" % (_fmt(o), _fmt(v)),
+        )
+
+    def property(self, name, *value):
+        o = self._obj
+        nested = self._flag("nested")
+        if self._flag("own") and isinstance(o, dict):
+            has = name in o
+            val = o[name] if has else None
+        else:
+            has, val = _get_path(o, name, nested)
+        if value:
+            want = value[0]
+            eq = _deep_eq(val, want) if self._flag("deep") else _strict_eq(val, want)
+            self._assert(
+                has and eq,
+                "expected %s to have property %s of %s" % (_fmt(o), _fmt(name), _fmt(want)),
+                "expected %s to not have property %s of %s" % (_fmt(o), _fmt(name), _fmt(want)),
+            )
+        else:
+            self._assert(
+                has,
+                "expected %s to have property %s" % (_fmt(o), _fmt(name)),
+                "expected %s to not have property %s" % (_fmt(o), _fmt(name)),
+            )
+        if not self._flag("neg") and has:
+            return _Expect(val, self._msg)
+        return self
+
+    def own_property(self, name):
+        return self._with(own=True).property(name)
+
+    have_own_property = own_property
+
+    def length_of(self, n):
+        try:
+            ln = len(self._obj)
+        except Exception:
+            ln = None
+        return self._assert(
+            ln == n,
+            "expected %s to have length %s but got %s" % (_fmt(self._obj), _fmt(n), _fmt(ln)),
+            "expected %s to not have length %s" % (_fmt(self._obj), _fmt(n)),
+        )
+
+    def match(self, pattern):
+        o = self._obj
+        ok = isinstance(o, str) and _regex_search(pattern, o) is not None
+        return self._assert(
+            ok,
+            "expected %s to match %s" % (_fmt(o), _fmt(getattr(pattern, "pattern", pattern))),
+            "expected %s to not match %s" % (_fmt(o), _fmt(getattr(pattern, "pattern", pattern))),
+        )
+
+    matches = match
+
+    def string(self, s):
+        o = self._obj
+        return self._assert(
+            isinstance(o, str) and s in o,
+            "expected %s to contain %s" % (_fmt(o), _fmt(s)),
+            "expected %s to not contain %s" % (_fmt(o), _fmt(s)),
+        )
+
+    def keys(self, *names):
+        if len(names) == 1 and isinstance(names[0], (list, tuple)):
+            names = tuple(names[0])
+        elif len(names) == 1 and isinstance(names[0], dict):
+            names = tuple(names[0].keys())
+        o = self._obj
+        have = list(o.keys()) if isinstance(o, dict) else []
+        if self._flag("any"):
+            ok = any(k in have for k in names)
+        elif self._flag("include"):
+            ok = all(k in have for k in names)
+        else:
+            ok = len(have) == len(names) and all(k in have for k in names)
+        return self._assert(
+            ok,
+            "expected %s to have keys %s" % (_fmt(o), _fmt(list(names))),
+            "expected %s to not have keys %s" % (_fmt(o), _fmt(list(names))),
+        )
+
+    key = keys
+
+    def one_of(self, options):
+        ok = False
+        for x in options:
+            if _deep_eq(x, self._obj):
+                ok = True
+        return self._assert(
+            ok,
+            "expected %s to be one of %s" % (_fmt(self._obj), _fmt(list(options))),
+            "expected %s to not be one of %s" % (_fmt(self._obj), _fmt(list(options))),
+        )
+
+    def members(self, want):
+        o = self._obj
+        if not isinstance(o, (list, tuple)):
+            ok = False
+        else:
+            eq = _deep_eq if self._flag("deep") or True else _strict_eq
+            if self._flag("ordered"):
+                if self._flag("include"):
+                    ok = len(want) <= len(o) and all(eq(o[i], want[i]) for i in range(len(want)))
+                else:
+                    ok = len(o) == len(want) and all(eq(o[i], want[i]) for i in range(len(want)))
+            else:
+                ok = all(any(eq(y, x) for y in o) for x in want)
+                if ok and not self._flag("include"):
+                    ok = len(o) == len(want) and all(any(eq(y, x) for y in want) for x in o)
+        return self._assert(
+            ok,
+            "expected %s to have %s members %s" % (_fmt(o), "including" if self._flag("include") else "the same", _fmt(list(want))),
+            "expected %s to not have the same members as %s" % (_fmt(o), _fmt(list(want))),
+        )
+
+    def satisfy(self, fn):
+        return self._assert(
+            bool(fn(self._obj)),
+            "expected %s to satisfy the predicate" % _fmt(self._obj),
+            "expected %s to not satisfy the predicate" % _fmt(self._obj),
+        )
+
+    satisfies = satisfy
+
+    def instance_of(self, kind):
+        name = getattr(kind, "__name__", str(kind))
+        return self._assert(
+            isinstance(self._obj, kind),
+            "expected %s to be an instance of %s" % (_fmt(self._obj), name),
+            "expected %s to not be an instance of %s" % (_fmt(self._obj), name),
+        )
+
+    def throw(self, kind=None, match=None):
+        threw = False
+        err = None
+        try:
+            self._obj()
+        except BaseException as e:
+            threw = True
+            err = e
+        ok = threw
+        if threw and kind is not None:
+            if isinstance(kind, str):
+                ok = kind in str(err)
+            elif isinstance(kind, type):
+                ok = isinstance(err, kind)
+            if ok and match is not None:
+                ok = _regex_search(match, str(err)) is not None if not isinstance(match, str) or True else True
+        return self._assert(
+            ok,
+            "expected function to throw%s" % ((" " + getattr(kind, "__name__", str(kind))) if kind is not None else ""),
+            "expected function to not throw" + ((" but it threw " + _fmt(str(err))) if threw else ""),
+        )
+
+    throws = raise_error = throw
+
+    def respond_to(self, name):
+        o = self._obj
+        ok = hasattr(o, name) and callable(getattr(o, name))
+        return self._assert(
+            ok,
+            "expected %s to respond to %s" % (_fmt(o), _fmt(name)),
+            "expected %s to not respond to %s" % (_fmt(o), _fmt(name)),
+        )
+
+    def increase(self, subject, prop=None):
+        return self._change(subject, prop, "increase", lambda a, b: b > a)
+
+    increases = increase
+
+    def decrease(self, subject, prop=None):
+        return self._change(subject, prop, "decrease", lambda a, b: b < a)
+
+    decreases = decrease
+
+    def change(self, subject, prop=None):
+        return self._change(subject, prop, "change", lambda a, b: a != b)
+
+    changes = change
+
+    def _change(self, subject, prop, word, test):
+        def read():
+            if prop is None:
+                return subject()
+            if isinstance(subject, dict):
+                return subject[prop]
+            return getattr(subject, prop)
+
+        before = read()
+        self._obj()
+        after = read()
+        return self._assert(
+            test(before, after),
+            "expected the value to %s (%s -> %s)" % (word, _fmt(before), _fmt(after)),
+            "expected the value to not %s (%s -> %s)" % (word, _fmt(before), _fmt(after)),
+        )
+
+    def _prop(self, ok, word, verb="be "):
+        return self._assert(
+            ok,
+            "expected %s to %s%s" % (_fmt(self._obj), verb, word),
+            "expected %s to not %s%s" % (_fmt(self._obj), verb, word),
+        )
+
+    @_pyprop
+    def ok(self):
+        return self._prop(bool(self._obj), "truthy")
+
+    truthy = ok
+
+    @_pyprop
+    def falsy(self):
+        return self._prop(not self._obj, "falsy")
+
+    @_pyprop
+    def true(self):
+        return self._prop(self._obj is True, "True")
+
+    @_pyprop
+    def false(self):
+        return self._prop(self._obj is False, "False")
+
+    @_pyprop
+    def null(self):
+        return self._prop(self._obj is None, "None")
+
+    none = null
+
+    @_pyprop
+    def exist(self):
+        return self._prop(self._obj is not None, "exist", "")
+
+    exists = exist
+
+    @_pyprop
+    def nan(self):
+        o = self._obj
+        return self._prop(isinstance(o, float) and o != o, "NaN")
+
+    @_pyprop
+    def finite(self):
+        o = self._obj
+        return self._prop(_is_num(o) and o == o and o not in (float("inf"), float("-inf")), "finite")
+
+    @_pyprop
+    def empty(self):
+        o = self._obj
+        try:
+            ok = len(o) == 0
+        except Exception:
+            ok = False
+        return self._prop(ok, "empty")
+
+    @_pyprop
+    def callable_(self):
+        return self._prop(callable(self._obj), "callable")
+
+    def json_schema(self, schema):
+        err = _check_schema(self._obj, schema, "$")
+        return self._assert(
+            err is None,
+            "expected %s to satisfy the JSON schema: %s" % (_fmt(self._obj), err),
+            "expected %s to not satisfy the JSON schema" % _fmt(self._obj),
+        )
+
+
+def _check_schema(v, schema, path):
+    """Small JSON Schema subset: type, required, properties, items, enum, min/max."""
+    if not isinstance(schema, dict):
+        return None
+    t = schema.get("type")
+    if t is not None:
+        names = t if isinstance(t, list) else [t]
+        have = _type_name(v)
+        ok = False
+        for n in names:
+            if n == have or (n == "integer" and isinstance(v, int) and not isinstance(v, bool)) \
+                    or (n == "number" and _is_num(v)):
+                ok = True
+        if not ok:
+            return "%s should be %s but is %s" % (path, "/".join(names), have)
+    if "enum" in schema and not any(_deep_eq(v, x) for x in schema["enum"]):
+        return "%s should be one of %s" % (path, _fmt(schema["enum"]))
+    if "const" in schema and not _deep_eq(v, schema["const"]):
+        return "%s should equal %s" % (path, _fmt(schema["const"]))
+    if _is_num(v):
+        if "minimum" in schema and v < schema["minimum"]:
+            return "%s should be >= %s" % (path, schema["minimum"])
+        if "maximum" in schema and v > schema["maximum"]:
+            return "%s should be <= %s" % (path, schema["maximum"])
+    if isinstance(v, str):
+        if "minLength" in schema and len(v) < schema["minLength"]:
+            return "%s is shorter than %s" % (path, schema["minLength"])
+        if "maxLength" in schema and len(v) > schema["maxLength"]:
+            return "%s is longer than %s" % (path, schema["maxLength"])
+    if isinstance(v, dict):
+        for k in schema.get("required", []):
+            if k not in v:
+                return "%s is missing required property %s" % (path, _fmt(k))
+        for k, sub in schema.get("properties", {}).items():
+            if k in v:
+                e = _check_schema(v[k], sub, path + "." + k)
+                if e:
+                    return e
+    if isinstance(v, (list, tuple)):
+        if "minItems" in schema and len(v) < schema["minItems"]:
+            return "%s has fewer than %s items" % (path, schema["minItems"])
+        if "maxItems" in schema and len(v) > schema["maxItems"]:
+            return "%s has more than %s items" % (path, schema["maxItems"])
+        if isinstance(schema.get("items"), dict):
+            for i in range(len(v)):
+                e = _check_schema(v[i], schema["items"], "%s[%d]" % (path, i))
+                if e:
+                    return e
+    return None
+
+
+def _expect(value, message=None):
+    return _Expect(value, message)
+
+
+# --------------------------------------------------------------- re (basic)
+def _regex_search(pattern, text):
+    """Regex search through the `re` module when the host provides one; else substring."""
+    m = _modules.get("re")
+    if m is not None:
+        return m.search(pattern, text)
+    p = getattr(pattern, "pattern", pattern)
+    return True if p in text else None
+
+
+# ---------------------------------------------------------------- variables
+def _resolve(key):
+    for scope in ("local", "data", "environment", "collection", "globals"):
+        s = _vars[scope]
+        if key in s:
+            return s[key]
+    return None
+
+
+def _replace_in(text):
+    text = str(text)
+    out = []
+    i = 0
+    n = len(text)
+    while i < n:
+        j = text.find("{{", i)
+        if j < 0:
+            break
+        k = text.find("}}", j + 2)
+        if k < 0:
+            break
+        key = text[j + 2:k].strip()
+        v = _resolve(key)
+        out.append(text[i:j])
+        out.append(text[j:k + 2] if v is None else v)
+        i = k + 2
+    out.append(text[i:])
+    return "".join(out)
+
+
+class _Scope:
+    def __init__(self, name, resolving=False, readonly=False):
+        self._name = name
+        self._resolving = resolving
+        self._readonly = readonly
+
+    def _d(self):
+        return _vars[self._name]
+
+    def get(self, key, default=None):
+        v = _resolve(key) if self._resolving else self._d().get(key)
+        return default if v is None else v
+
+    def set(self, key, value):
+        if self._readonly:
+            raise TypeError("this scope is read-only")
+        self._d()[str(key)] = _s(value)
+
+    def unset(self, key):
+        self._d().pop(key, None)
+
+    def has(self, key):
+        return (_resolve(key) is not None) if self._resolving else key in self._d()
+
+    def clear(self):
+        self._d().clear()
+
+    def to_object(self):
+        if self._resolving:
+            out = {}
+            for scope in ("globals", "collection", "environment", "data", "local"):
+                out.update(_vars[scope])
+            return out
+        return dict(self._d())
+
+    to_dict = to_object
+
+    def replace_in(self, text):
+        return _replace_in(text)
+
+    def __getitem__(self, key):
+        v = self.get(key)
+        if v is None:
+            raise KeyError(key)
+        return v
+
+    def __setitem__(self, key, value):
+        self.set(key, value)
+
+    def __contains__(self, key):
+        return self.has(key)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+# ------------------------------------------------------------ response/request
+class _Headers:
+    def __init__(self, items):
+        self._items = [(h["key"], h["value"]) for h in items]
+
+    def get(self, name, default=None):
+        low = str(name).lower()
+        vals = [v for (k, v) in self._items if k.lower() == low]
+        if not vals:
+            return default
+        return ", ".join(vals)
+
+    def has(self, name):
+        low = str(name).lower()
+        return any(k.lower() == low for (k, v) in self._items)
+
+    def __contains__(self, name):
+        return self.has(name)
+
+    def __getitem__(self, name):
+        v = self.get(name)
+        if v is None:
+            raise KeyError(name)
+        return v
+
+    def __iter__(self):
+        return iter([k for (k, v) in self._items])
+
+    def __len__(self):
+        return len(self._items)
+
+    def items(self):
+        return list(self._items)
+
+    def keys(self):
+        return [k for (k, v) in self._items]
+
+    def to_dict(self):
+        out = {}
+        for k, v in self._items:
+            out[k.lower()] = self.get(k)
+        return out
+
+    def add(self, key, value):
+        self._items.append((str(key), _s(value)))
+
+    def remove(self, name):
+        low = str(name).lower()
+        self._items = [(k, v) for (k, v) in self._items if k.lower() != low]
+
+    def upsert(self, key, value):
+        self.remove(key)
+        self.add(key, value)
+
+
+class _ResponseTo:
+    """`pm.response.to.have.status(200)` / `pm.response.to.be.ok` assertions."""
+
+    def __init__(self, r, neg=False):
+        self._r = r
+        self._neg = neg
+
+    def _check(self, ok, pos, neg):
+        if self._neg:
+            ok = not ok
+            pos = neg
+        if not ok:
+            raise AssertionError(pos)
+        return True
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name in ("to", "be", "have", "been", "is", "and"):
+            return self
+        if name in ("not_", "no"):
+            return _ResponseTo(self._r, not self._neg)
+        snake = _snake(name)
+        if snake != name:
+            return getattr(self, snake)
+        raise AttributeError("pm.response.to has no assertion " + repr(name))
+
+    def status(self, s):
+        r = self._r
+        ok = (r.code == s) if isinstance(s, int) else (r.reason == s)
+        return self._check(
+            ok,
+            "expected response to have status %s but got %s %s" % (_fmt(s), r.code, r.reason),
+            "expected response to not have status %s" % _fmt(s),
+        )
+
+    def header(self, name, value=None):
+        h = self._r.headers
+        ok = h.has(name) and (value is None or h.get(name) == str(value))
+        return self._check(
+            ok,
+            "expected response to have header %s%s" % (_fmt(name), "" if value is None else " of " + _fmt(value)),
+            "expected response to not have header %s" % _fmt(name),
+        )
+
+    def body(self, text=None):
+        b = self._r.body
+        ok = bool(b) if text is None else (text in b if not isinstance(text, str) else b == text)
+        return self._check(ok, "expected response body to match", "expected response body to not match")
+
+    def json_body(self, path=None, value=None):
+        try:
+            body = self._r.json()
+        except Exception:
+            return self._check(False, "expected response body to be valid JSON", "expected response body to not be valid JSON")
+        if path is None:
+            return self._check(True, "", "expected response body to not be valid JSON")
+        if isinstance(path, (dict, list)):
+            return self._check(
+                _deep_eq(body, path),
+                "expected JSON body to deeply equal %s" % _fmt(path),
+                "expected JSON body to not deeply equal %s" % _fmt(path),
+            )
+        has, val = _get_path(body, path, True)
+        ok = has and (value is None or _deep_eq(val, value))
+        return self._check(
+            ok,
+            "expected JSON path %s%s" % (_fmt(path), "" if value is None else " to be %s but got %s" % (_fmt(value), _fmt(val))),
+            "expected JSON path %s to not exist" % _fmt(path),
+        )
+
+    def json_schema(self, schema):
+        body = self._r.json()
+        err = _check_schema(body, schema, "$")
+        return self._check(err is None, "expected response body to satisfy the JSON schema: %s" % err,
+                           "expected response body to not satisfy the JSON schema")
+
+    def response_time_below(self, ms):
+        t = self._r.response_time
+        return self._check(t < ms, "expected response time %sms to be below %sms" % (t, ms),
+                           "expected response time %sms to not be below %sms" % (t, ms))
+
+    def _code_in(self, lo, hi, word):
+        c = self._r.code
+        return self._check(lo <= c <= hi, "expected response to be %s but got %s" % (word, c),
+                           "expected response to not be %s" % word)
+
+    @_pyprop
+    def ok(self):
+        return self._check(self._r.code == 200, "expected response to be 200 OK but got %s" % self._r.code,
+                           "expected response to not be 200 OK")
+
+    @_pyprop
+    def success(self):
+        return self._code_in(200, 299, "successful (2xx)")
+
+    @_pyprop
+    def redirection(self):
+        return self._code_in(300, 399, "a redirect (3xx)")
+
+    @_pyprop
+    def client_error(self):
+        return self._code_in(400, 499, "a client error (4xx)")
+
+    @_pyprop
+    def server_error(self):
+        return self._code_in(500, 599, "a server error (5xx)")
+
+    @_pyprop
+    def error(self):
+        return self._code_in(400, 599, "an error (4xx/5xx)")
+
+    @_pyprop
+    def not_found(self):
+        return self._code_in(404, 404, "404")
+
+    @_pyprop
+    def unauthorized(self):
+        return self._code_in(401, 401, "401")
+
+    @_pyprop
+    def forbidden(self):
+        return self._code_in(403, 403, "403")
+
+    @_pyprop
+    def created(self):
+        return self._code_in(201, 201, "201")
+
+    @_pyprop
+    def accepted(self):
+        return self._code_in(202, 202, "202")
+
+    @_pyprop
+    def bad_request(self):
+        return self._code_in(400, 400, "400")
+
+    @_pyprop
+    def with_body(self):
+        return self._check(bool(self._r.body), "expected response to have a body", "expected response to not have a body")
+
+    @_pyprop
+    def json(self):
+        try:
+            self._r.json()
+            ok = True
+        except Exception:
+            ok = False
+        return self._check(ok, "expected response body to be valid JSON", "expected response body to not be valid JSON")
+
+
+class _Response:
+    def __init__(self, raw):
+        self._raw = raw
+        self.code = raw["code"]
+        self.status = raw["code"]
+        self.status_code = raw["code"]
+        self.reason = raw["status"]
+        self.status_text = raw["status"]
+        self.headers = _Headers(raw.get("headers") or [])
+        self.body = raw["body"]
+        self.response_time = raw.get("response_time_ms", 0)
+        self.size = raw.get("size", 0)
+        self.timings = raw.get("timings")
+        self._parsed = None
+        self._has = False
+        self.to = _ResponseTo(self)
+
+    @_pyprop
+    def ok(self):
+        return 200 <= self.code <= 299
+
+    def text(self):
+        return self.body
+
+    def json(self):
+        if not self._has:
+            self._parsed = _loads(self.body)
+            self._has = True
+        return self._parsed
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _Request:
+    def __init__(self):
+        self.headers = _Headers(_req["headers"])
+
+    @_pyprop
+    def method(self):
+        return _req["method"]
+
+    @method.setter
+    def method(self, m):
+        _req["method"] = str(m).upper()
+
+    @_pyprop
+    def url(self):
+        return _req["url"]
+
+    @url.setter
+    def url(self, u):
+        _req["url"] = str(u)
+
+    @_pyprop
+    def body(self):
+        return _req.get("body") or ""
+
+    @body.setter
+    def body(self, b):
+        _req["body"] = _s(b)
+
+    def json(self):
+        return _loads(self.body)
+
+    def add_header(self, key, value=None):
+        if isinstance(key, dict):
+            key, value = key["key"], key["value"]
+        self.headers.add(key, value)
+
+    def remove_header(self, key):
+        self.headers.remove(key)
+
+    def set_header(self, key, value):
+        self.headers.upsert(key, value)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+# -------------------------------------------------------------- host helpers
+def _qs_enc(s):
+    out = []
+    for ch in str(s).encode("utf-8"):
+        c = chr(ch)
+        if c.isalnum() or c in "-_.~":
+            out.append(c)
+        else:
+            out.append("%%%02X" % ch)
+    return "".join(out)
+
+
+def _norm_request(r):
+    if isinstance(r, str):
+        r = {"url": r}
+    if not isinstance(r, dict):
+        raise TypeError("pm.send_request: expected a URL string or a dict")
+    url = r.get("url", "")
+    if isinstance(url, dict):
+        url = url.get("raw", "")
+    headers = []
+    h = r.get("headers", r.get("header"))
+    if isinstance(h, dict):
+        for k in h:
+            headers.append({"key": str(k), "value": _s(h[k])})
+    elif isinstance(h, (list, tuple)):
+        for x in h:
+            if isinstance(x, str) and ":" in x:
+                k, v = x.split(":", 1)
+                headers.append({"key": k.strip(), "value": v.strip()})
+            elif isinstance(x, dict) and not x.get("disabled"):
+                headers.append({"key": str(x["key"]), "value": _s(x["value"])})
+            elif isinstance(x, (list, tuple)) and len(x) == 2:
+                headers.append({"key": str(x[0]), "value": _s(x[1])})
+
+    def has(name):
+        return any(x["key"].lower() == name for x in headers)
+
+    body = None
+    if "json" in r:
+        body = _dumps(r["json"])
+        if not has("content-type"):
+            headers.append({"key": "Content-Type", "value": "application/json"})
+    elif "form" in r or "data" in r and isinstance(r["data"], dict):
+        d = r.get("form", r.get("data"))
+        body = "&".join(_qs_enc(k) + "=" + _qs_enc(_s(d[k])) for k in d)
+        if not has("content-type"):
+            headers.append({"key": "Content-Type", "value": "application/x-www-form-urlencoded"})
+    else:
+        b = r.get("body", r.get("data"))
+        if isinstance(b, str):
+            body = b
+        elif isinstance(b, dict):
+            mode = b.get("mode", "raw")
+            if mode == "raw":
+                body = _s(b.get("raw", ""))
+            elif mode == "urlencoded":
+                items = b.get("urlencoded", [])
+                body = "&".join(_qs_enc(x["key"]) + "=" + _qs_enc(_s(x["value"])) for x in items if not x.get("disabled"))
+                if not has("content-type"):
+                    headers.append({"key": "Content-Type", "value": "application/x-www-form-urlencoded"})
+        elif b is not None:
+            body = _s(b)
+    out = {"method": str(r.get("method", "GET")).upper(), "url": str(url), "headers": headers}
+    if body is not None:
+        out["body"] = body
+    return out
+
+
+def _send_request(request, callback=None):
+    try:
+        res = _Response(_host("send", _norm_request(request)))
+    except Exception as e:
+        if callback is not None:
+            callback(e, None)
+            return None
+        raise
+    if callback is not None:
+        callback(None, res)
+        return None
+    return res
+
+
+def _find_code(text, pattern=None):
+    if pattern is not None:
+        m = _regex_search(pattern, text)
+        if m is None:
+            return None
+        try:
+            return m.group(1) if m.groups() else m.group(0)
+        except Exception:
+            return None
+    # default: a 4-8 digit run bounded by non-word characters
+    n = len(text)
+    i = 0
+    while i < n:
+        if text[i].isdigit() and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+            j = i
+            while j < n and text[j].isdigit():
+                j += 1
+            if 4 <= j - i <= 8 and (j == n or not (text[j].isalnum() or text[j] == "_")):
+                return text[i:j]
+            i = j
+        else:
+            i += 1
+    return None
+
+
+class _Item(dict):
+    """A captured message; `.code()` extracts a verification code."""
+
+    def code(self, pattern=None):
+        for key in ("text", "body"):
+            t = self.get(key)
+            if isinstance(t, str):
+                c = _find_code(t, pattern)
+                if c is not None:
+                    return c
+        h = self.get("html")
+        if isinstance(h, str):
+            plain = []
+            depth = False
+            for ch in h:
+                if ch == "<":
+                    depth = True
+                    plain.append(" ")
+                elif ch == ">":
+                    depth = False
+                elif not depth:
+                    plain.append(ch)
+            return _find_code("".join(plain), pattern)
+        return None
+
+
+class _Capture:
+    def __init__(self, channel):
+        self._channel = channel
+
+    def _call(self, op, flt, options):
+        return _host("capture", {"op": op, "channel": self._channel, "filter": flt or {}, "options": options or {}})
+
+    def wait_for(self, filter=None, **options):
+        r = self._call("wait", filter, options)
+        return _Item(r) if isinstance(r, dict) else r
+
+    def list(self, filter=None):
+        return [_Item(x) if isinstance(x, dict) else x for x in self._call("list", filter, None)]
+
+    def clear(self, filter=None):
+        self._call("clear", filter, None)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _Dns:
+    def resolve(self, name, type="A", **o):
+        return _host("probe", {"op": "dns", "name": str(name), "type": type, "resolver": o.get("resolver"), "timeout_ms": o.get("timeout")})
+
+
+class _Tcp:
+    def check(self, host, port, **o):
+        return _host("probe", {"op": "tcp", "host": str(host), "port": int(port), "timeout_ms": o.get("timeout")})
+
+
+class _Tls:
+    def inspect(self, host, port=443, **o):
+        r = _host("probe", {"op": "tls", "host": str(host), "port": int(port), "sni": o.get("sni"), "timeout_ms": o.get("timeout")})
+        r["leaf"] = r["chain"][0]
+        return r
+
+
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+
+def _b64url_decode(s):
+    s = str(s).replace("-", "+").replace("_", "/").rstrip("=")
+    bits = 0
+    acc = 0
+    out = bytearray()
+    for ch in s:
+        v = _B64.find(ch)
+        if v < 0:
+            raise ValueError("invalid base64 character " + repr(ch))
+        acc = (acc << 6) | v
+        bits += 6
+        if bits >= 8:
+            bits -= 8
+            out.append((acc >> bits) & 0xFF)
+            acc &= (1 << bits) - 1
+    return bytes(out)
+
+
+def _jwt_decode(token):
+    t = str(token).strip()
+    if t.lower().startswith("bearer "):
+        t = t[7:].strip()
+    parts = t.split(".")
+    if len(parts) != 3:
+        raise ValueError("not a JWT (expected three dot-separated segments)")
+    try:
+        header = _loads(_b64url_decode(parts[0]).decode("utf-8"))
+        payload = _loads(_b64url_decode(parts[1]).decode("utf-8"))
+    except Exception as e:
+        raise ValueError("not a JWT: " + str(e))
+    return {"header": header, "payload": payload, "signature": parts[2]}
+
+
+class _Jwt:
+    def decode(self, token):
+        return _jwt_decode(token)
+
+    def claims(self, token):
+        return _jwt_decode(token)["payload"]
+
+    def is_expired(self, token, skew=0):
+        exp = _jwt_decode(token)["payload"].get("exp")
+        return _is_num(exp) and exp <= _now_ms() // 1000 - skew
+
+    def expires_in(self, token):
+        exp = _jwt_decode(token)["payload"].get("exp")
+        return (exp - _now_ms() // 1000) if _is_num(exp) else None
+
+
+class _Otp:
+    def _call(self, kind, secret, o, extra):
+        arg = {"kind": kind, "secret": str(secret), "encoding": o.get("encoding", "base32"),
+               "digits": int(o.get("digits", 6)), "algorithm": str(o.get("algorithm", "SHA1"))}
+        arg.update(extra)
+        return _host("otp", arg)
+
+    def totp(self, secret, **o):
+        t = o.get("timestamp")
+        t = _now_ms() if t is None else int(t)
+        return self._call("totp", secret, o, {"timestamp_ms": t, "period": int(o.get("period", 30))})
+
+    def hotp(self, secret, counter, **o):
+        return self._call("hotp", secret, o, {"counter": str(counter)})
+
+
+class _Fixtures:
+    def get(self, name):
+        return _host("fixture", {"name": str(name)})
+
+    def list(self):
+        return _host("fixtures", {})
+
+
+class _Vault:
+    """`pm.vault.get("name")`: a secret from the run's secret resolver, masked in output."""
+
+    def get(self, name):
+        v = _host("vault", {"name": str(name)})
+        if isinstance(v, str) and v and v not in _secrets:
+            _secrets.append(v)
+        return v
+
+
+def _eventually(fn, timeout=5000, interval=250):
+    budget = _host("remaining", {})
+    timeout = min(timeout, max(0, budget - 100))
+    interval = max(1, interval)
+    start = _now_ms()
+    attempts = 0
+    last = None
+    while True:
+        attempts += 1
+        try:
+            return fn()
+        except Exception as e:
+            last = e
+        elapsed = _now_ms() - start
+        if elapsed >= timeout:
+            break
+        try:
+            _host("sleep", {"ms": min(interval, timeout - elapsed)})
+        except Exception:
+            raise AssertionError("pm.eventually: cancelled after %d attempts" % attempts)
+    raise AssertionError("pm.eventually: gave up after %d attempt%s in %dms (timeout %dms). Last error: %s" % (
+        attempts, "" if attempts == 1 else "s", _now_ms() - start, timeout, _mask(str(last))))
+
+
+# ----------------------------------------------------------------- pm.test
+def _record(name, fn):
+    try:
+        fn()
+        _tests.append({"name": str(name), "status": "passed"})
+    except Exception as e:
+        _tests.append({"name": str(name), "status": "failed", "error": describe(e)})
+
+
+def _test(name, fn=None):
+    """`pm.test("name", fn)`, or as a decorator: `@pm.test("name")` / `@pm.test`."""
+    if callable(name) and fn is None:
+        f = name
+        _record(getattr(f, "__name__", "test"), f)
+        return f
+    if fn is None:
+        def deco(f):
+            _record(name, f)
+            return f
+        return deco
+    _record(name, fn)
+    return fn
+
+
+def _skip_test(name, reason=None):
+    _tests.append({"name": str(name), "status": "skipped"})
+
+
+_test.skip = _skip_test
+
+
+class _Console:
+    def _log(self, level, args):
+        _console.append({"level": level, "message": _mask(" ".join(_s(a) if not isinstance(a, str) else a for a in args))})
+
+    def log(self, *a):
+        self._log("log", a)
+
+    def info(self, *a):
+        self._log("info", a)
+
+    def warn(self, *a):
+        self._log("warn", a)
+
+    def error(self, *a):
+        self._log("error", a)
+
+    def debug(self, *a):
+        self._log("debug", a)
+
+
+_console_obj = _Console()
+
+
+def _print(*args, sep=" ", end="\n", file=None, flush=False):
+    _console.append({"level": "log", "message": _mask(sep.join(_s(a) if not isinstance(a, str) else a for a in args))})
+
+
+class _Execution:
+    def skip_request(self):
+        _flags["skip"] = True
+
+    def set_next_request(self, name):
+        _flags["has_next"] = True
+        _flags["next"] = None if name is None else str(name)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _Visualizer:
+    def set(self, template, data=None):
+        _flags["viz"] = {"template": _s(template), "data": data}
+
+
+class _Run:
+    id = _info.get("run_id", "")
+    seed = _info.get("seed")
+
+    def email(self, label="user"):
+        return "run-" + (_info.get("run_id") or "local") + "+" + str(label) + "@test.local"
+
+    def name(self, label):
+        return str(label) + "-" + (_info.get("run_id") or "local")
+
+
+class _Info:
+    event_name = "prerequest" if _input["phase"] == "pre_request" else "test"
+    request_name = _info["request_name"]
+    request_id = _info["request_path"]
+    iteration = _info["iteration"]
+    iteration_count = _info["iteration_count"]
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _Rigel:
+    """Code-first client (`rigel test` files only): `rigel.send("requests/x")`."""
+
+    def _api(self, op, arg):
+        a = {"op": op}
+        a.update(arg)
+        return _host("rigel", a)
+
+    def _wrap(self, raw):
+        r = type("RigelResponse", (), {})()
+        r.status = raw["status"]
+        r.status_text = raw.get("status_text", "")
+        r.ok = 200 <= raw["status"] < 300
+        r.headers = _Headers(raw.get("headers") or [])
+        r.body = raw["body"]
+        r.text = raw["body"]
+        r.time = raw.get("time_ms")
+        r.size = raw.get("size")
+        r.url = raw.get("final_url")
+        r.tests = raw.get("tests") or []
+        r.header = r.headers.get
+
+        def js():
+            return _loads(raw["body"])
+
+        r.json = js
+        return r
+
+    def _prep(self, o):
+        o = dict(o)
+        if "json" in o:
+            o["json"] = _dumps(o["json"])
+        elif isinstance(o.get("body"), (dict, list)):
+            o["json"] = _dumps(o.pop("body"))
+        return o
+
+    def send(self, path, **o):
+        o = self._prep(o)
+        o["path"] = str(path)
+        return self._wrap(self._api("send", o))
+
+    def request(self, o=None, **kw):
+        if isinstance(o, str):
+            o = {"url": o}
+        d = {"method": "GET"}
+        d.update(o or {})
+        d.update(kw)
+        return self._wrap(self._api("request", self._prep(d)))
+
+    def set_var(self, key, value):
+        self._api("set_var", {"key": str(key), "value": "" if value is None else str(value)})
+
+    def get_var(self, key):
+        return self._api("get_var", {"key": str(key)})
+
+
+class _PM:
+    def __init__(self):
+        self.environment = _Scope("environment")
+        self.environment.name = _info.get("environment_name") or ""
+        self.globals = _Scope("globals")
+        self.collection_variables = _Scope("collection")
+        self.variables = _Scope("local", resolving=True)
+        self.iteration_data = _Scope("data", readonly=True)
+        self.request = _Request()
+        self.response = _Response(_input["response"]) if _input.get("response") else None
+        self.info = _Info()
+        self.run = _Run()
+        self.execution = _Execution()
+        self.visualizer = _Visualizer()
+        self.mail = _Capture("mail")
+        self.webhook = _Capture("webhook")
+        self.sms = _Capture("sms")
+        self.dns = _Dns()
+        self.tcp = _Tcp()
+        self.tls = _Tls()
+        self.jwt = _Jwt()
+        self.otp = _Otp()
+        self.fixtures = _Fixtures()
+        self.vault = _Vault()
+        self.test = _test
+        self.expect = _expect
+        self.eventually = _eventually
+        self.send_request = _send_request
+        self.rigel = _Rigel()
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError("pm has no attribute " + repr(name))
+
+
+pm = _PM()
+
+
+# ------------------------------------------------------------ importable API
+class _Module:
+    def __init__(self, **attrs):
+        for k in attrs:
+            setattr(self, k, attrs[k])
+
+
+def _json_dumps(obj, indent=None, **kw):
+    return _dumps(obj, indent is not None)
+
+
+_modules["json"] = _Module(loads=lambda s, **kw: _loads(s), dumps=_json_dumps)
+
+
+# -------------------------------------------------------- code-first (pytest-like)
+_fixtures = {}
+
+
+def _fixture(fn=None, **opts):
+    def reg(f):
+        _fixtures[f.__name__] = f
+        return f
+    return reg(fn) if fn is not None else reg
+
+
+def _parametrize(names, rows):
+    def deco(f):
+        f.__rigel_params__ = (names, rows)
+        return f
+    return deco
+
+
+def _skip_deco(reason=None):
+    def mark(f):
+        f.__rigel_skip__ = True
+        return f
+    if callable(reason):
+        return mark(reason)
+    return mark
+
+
+def _only(f):
+    f.__rigel_only__ = True
+    return f
+
+
+def _params_of(fn):
+    code = getattr(fn, "__code__", None)
+    if code is None:
+        return []
+    return list(code.co_varnames[:code.co_argcount])
+
+
+class _Ctx:
+    def __init__(self):
+        self.cache = {}
+        self.teardowns = []
+
+
+def _resolve_fixture(name, ctx):
+    if name in ctx.cache:
+        return ctx.cache[name]
+    if name in ("pm",):
+        v = pm
+    elif name == "rigel":
+        v = pm.rigel
+    elif name == "expect":
+        v = _expect
+    elif name in _fixtures:
+        f = _fixtures[name]
+        args = [_resolve_fixture(p, ctx) for p in _params_of(f)]
+        out = f(*args)
+        if hasattr(out, "__next__"):
+            v = next(out)
+            ctx.teardowns.append(out)
+        else:
+            v = out
+    else:
+        raise LookupError("fixture " + repr(name) + " not found")
+    ctx.cache[name] = v
+    return v
+
+
+def _finish_ctx(ctx):
+    err = None
+    for g in reversed(ctx.teardowns):
+        try:
+            next(g)
+        except StopIteration:
+            pass
+        except Exception as e:
+            if err is None:
+                err = e
+    if err is not None:
+        raise err
+
+
+def _fmt_param(v):
+    return _s(v) if not isinstance(v, str) else v
+
+
+def _codefirst(ns, opts):
+    grep = opts.get("grep")
+    file = opts.get("file") or "file"
+    items = []
+    for name in list(ns.keys()):
+        obj = ns[name]
+        if name.startswith("test") and callable(obj) and hasattr(obj, "__code__"):
+            items.append((name, obj, None))
+        elif name.startswith("Test") and isinstance(obj, type):
+            for m in dir(obj):
+                if m.startswith("test"):
+                    items.append((name + " > " + m, m, obj))
+    setup_module = ns.get("setup_module")
+    teardown_module = ns.get("teardown_module")
+    any_only = any(getattr(o, "__rigel_only__", False) for (_, o, c) in items if c is None)
+    if setup_module:
+        try:
+            setup_module()
+        except Exception as e:
+            _tests.append({"name": "setup_module", "status": "failed", "error": describe(e)})
+            return
+    for (name, obj, cls) in items:
+        fn = obj
+        inst = None
+        if cls is not None:
+            inst = cls()
+            fn = getattr(inst, obj)
+        if any_only and not getattr(fn, "__rigel_only__", False):
+            continue
+        variants = [(name, {})]
+        params = getattr(fn, "__rigel_params__", None) or getattr(getattr(fn, "__func__", None), "__rigel_params__", None)
+        if params:
+            names = [n.strip() for n in params[0].split(",")] if isinstance(params[0], str) else list(params[0])
+            variants = []
+            for row in params[1]:
+                row = list(row) if isinstance(row, (list, tuple)) and len(names) > 1 else [row]
+                variants.append((name + "[" + "-".join(_fmt_param(x) for x in row) + "]", dict(zip(names, row))))
+        for (full, extra) in variants:
+            if grep and grep.lower() not in full.lower():
+                continue
+            if getattr(fn, "__rigel_skip__", False):
+                _tests.append({"name": full, "status": "skipped"})
+                continue
+            ctx = _Ctx()
+            ctx.cache.update(extra)
+            err = None
+            try:
+                if "setup_function" in ns:
+                    ns["setup_function"]()
+                args = [_resolve_fixture(p, ctx) for p in _params_of(fn) if p != "self"]
+                fn(*args)
+            except Exception as e:
+                err = e
+            try:
+                if "teardown_function" in ns:
+                    ns["teardown_function"]()
+                _finish_ctx(ctx)
+            except Exception as e:
+                if err is None:
+                    err = e
+            if err is None:
+                _tests.append({"name": full, "status": "passed"})
+            else:
+                _tests.append({"name": full, "status": "failed", "error": describe(err)})
+    if teardown_module:
+        try:
+            teardown_module()
+        except Exception as e:
+            _tests.append({"name": "teardown_module", "status": "failed", "error": describe(e)})
+
+
+# ------------------------------------------------------------------- finish
+def finish(error):
+    scopes = {}
+    for k in ("globals", "collection", "environment", "data", "local"):
+        d = {}
+        for key in _vars[k]:
+            d[key] = _s(_vars[k][key])
+        scopes[k] = d
+    headers = [{"key": k, "value": v} for (k, v) in pm.request.headers.items()]
+    request = {"method": _s(_req["method"]), "url": _s(_req["url"]), "headers": headers}
+    if _req.get("body") is not None:
+        request["body"] = _s(_req["body"])
+    out = {
+        "variables": scopes,
+        "request": request,
+        "tests": [{"name": t["name"], "status": t["status"], "error": t.get("error")} for t in _tests],
+        "console": _console,
+        "skip_request": _flags["skip"],
+        "error": None if error is None else _mask(error),
+    }
+    if _flags["has_next"]:
+        out["next_request"] = {"name": _flags["next"]}
+    if _flags["viz"] is not None:
+        out["visualizer"] = _flags["viz"]
+    return _dumps(out)
+
+
+_user = {
+    "pm": pm,
+    "expect": _expect,
+    "console": _console_obj,
+    "print": _print,
+    "test": _test,
+    "fixture": _fixture,
+    "parametrize": _parametrize,
+    "skip": _skip_deco,
+    "only": _only,
+    "rigel": pm.rigel,
+    "__rigel_codefirst__": _codefirst,
+    "__name__": "__main__",
+}
+
+_modules["rigel"] = _Module(
+    pm=pm, expect=_expect, test=_test, fixture=_fixture, parametrize=_parametrize,
+    skip=_skip_deco, only=_only, rigel=pm.rigel, send=pm.rigel.send, request=pm.rigel.request,
+)
+
+# Nothing in the sandbox reads files or the terminal. RustPython registers its
+# native modules (posix, _io, ...) unconditionally, so close every door a script
+# could use to reach them: scrub the standard streams (a stream's class leads to
+# FileIO), drop every loaded module but ours, hide the real `sys` behind a stub,
+# and make `__import__` a lookup in what is left.
+import builtins as _builtins
+
+_ALLOWED = ("json", "rigel", "sys", "builtins")
+
+
+class _NullStream:
+    def write(self, s):
+        return len(s)
+
+    def flush(self):
+        pass
+
+    def read(self, *a):
+        return ""
+
+    def readline(self, *a):
+        return ""
+
+    def isatty(self):
+        return False
+
+
+for _n in ("stdin", "stdout", "stderr", "__stdin__"):
+    try:
+        setattr(sys, _n, _NullStream())
+    except Exception:
+        pass
+for _n in list(_modules.keys()):
+    if _n not in _ALLOWED:
+        try:
+            del _modules[_n]
+        except Exception:
+            pass
+
+
+def _guard_import(name, globals=None, locals=None, fromlist=(), level=0):
+    if name in _ALLOWED and level == 0:
+        return _modules[name]
+    raise ImportError("import of " + repr(name) + " is not allowed in Rigel's Python sandbox", name=name)
+
+
+_builtins.__import__ = _guard_import
+for _n in ("open", "input", "breakpoint", "exit", "quit", "help", "copyright", "credits", "license"):
+    if hasattr(_builtins, _n):
+        try:
+            delattr(_builtins, _n)
+        except Exception:
+            pass
+_builtins.print = _print
+
+# The interpreter itself still calls `sys.unraisablehook` through this module.
+_modules["sys"] = _Module(unraisablehook=lambda args: None, modules=_modules, version="3 (rigel sandbox)")
+del sys
+
+_exports = {"user_globals": _user, "finish": finish, "describe": describe}

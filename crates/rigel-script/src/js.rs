@@ -351,7 +351,7 @@ fn install_natives<'js>(
 }
 
 /// Dispatch one host operation; the reply is `{"ok": ...}` or `{"error": "..."}`.
-fn host_call(
+pub(crate) fn host_call(
     host: Option<&dyn crate::ScriptHost>,
     sends: &Cell<usize>,
     max_sends: usize,
@@ -407,6 +407,8 @@ fn host_call(
             "probe" => host.probe(arg, remaining.max(Duration::from_millis(1))),
             "rigel" => host.rigel(arg, remaining.max(Duration::from_millis(1))),
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
+            "vault" => host.vault(&text("name")).map(Value::from),
+            "library" => host.library(&text("path")).map(Value::from),
             _ => Err(format!("unknown host operation {op:?}")),
         }
     };
