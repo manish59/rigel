@@ -27,7 +27,7 @@ use crate::config::ProviderCreds;
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
 use crate::oidc::{self, OrgOidc, deny};
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 const LOGIN_COOKIE: &str = "rigel_login";
 const FLOW_TTL_SECS: f64 = 600.0;
@@ -1040,7 +1040,7 @@ async fn sync_with(
             None => true,
             Some(t) => gh_in_team(st, token, &r.github_org, t, login).await,
         };
-        if matched && best.is_none_or(|b| r.role > b) {
+        if matched && best.is_none_or(|b| r.role.rank() > b.rank()) {
             *best = Some(r.role);
         }
     }
@@ -1179,7 +1179,7 @@ pub async fn list_rules(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<RuleOut>>> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT id, github_org, team, role FROM github_rules WHERE org_id = $1 ORDER BY created_at",
     )
@@ -1208,7 +1208,7 @@ pub async fn create_rule(
     Path(org): Path<Uuid>,
     Json(req): Json<RuleReq>,
 ) -> ApiResult<(StatusCode, Json<RuleOut>)> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     if st.cfg.github.is_none() {
         return Err(AppError::NotFound);
@@ -1276,7 +1276,7 @@ pub async fn delete_rule(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let r = sqlx::query("DELETE FROM github_rules WHERE id = $1 AND org_id = $2")
         .bind(id)
         .bind(org)
@@ -1322,7 +1322,7 @@ pub async fn sync_rules(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<SyncOut>> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let n = sync_org(&st, org).await?;
     Ok(Json(SyncOut { users_synced: n }))
 }
