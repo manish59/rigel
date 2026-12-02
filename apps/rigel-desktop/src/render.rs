@@ -16,6 +16,10 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.protocols.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.close_tool(cx) {
             window.focus(&self.focus);
             return;
