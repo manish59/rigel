@@ -21,6 +21,7 @@ use crate::ui::{empty_state, icon_btn, pill};
 
 pub mod cookies;
 pub mod headers;
+pub mod preview;
 pub mod tests;
 pub mod viewer;
 
@@ -39,15 +40,18 @@ pub enum RView {
     Cookies,
     /// Script test results.
     Tests,
+    /// Rendered image or HTML.
+    Preview,
 }
 
 impl RView {
-    const ALL: [(RView, &'static str); 5] = [
+    const ALL: [(RView, &'static str); 6] = [
         (RView::Pretty, "Pretty"),
         (RView::Raw, "Raw"),
         (RView::Headers, "Headers"),
         (RView::Cookies, "Cookies"),
         (RView::Tests, "Tests"),
+        (RView::Preview, "Preview"),
     ];
 }
 
@@ -59,6 +63,7 @@ pub struct ResponseView {
     raw: Option<Entity<Viewer>>,
     raw_building: bool,
     tests: Option<AnyView>,
+    preview: Option<AnyView>,
     /// Transient message ("Copied", "Saved to ...").
     note: Option<String>,
 }
@@ -73,6 +78,7 @@ impl ResponseView {
             raw: None,
             raw_building: false,
             tests: None,
+            preview: None,
             note: None,
         }
     }
@@ -82,6 +88,7 @@ impl ResponseView {
         self.pretty = None;
         self.raw = None;
         self.raw_building = false;
+        self.preview = None;
         if let RespState::Done(r) = &state {
             let doc = r.doc.clone();
             self.pretty = Some(cx.new(|cx| Viewer::new(doc, cx)));
@@ -236,6 +243,17 @@ impl ResponseView {
                 .get_or_insert_with(|| tests::build(cx))
                 .clone()
                 .into_any_element(),
+            RView::Preview => match preview::kind_of(r) {
+                Some(kind) => self
+                    .preview
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| preview::PreviewView::new(r, kind, cx)).into()
+                    })
+                    .clone()
+                    .into_any_element(),
+                None => empty_state("No preview", "Only images and HTML can be previewed.", p)
+                    .into_any_element(),
+            },
         }
     }
 }
@@ -283,34 +301,38 @@ impl Render for ResponseView {
                         .child(div().text_color(p.c(p.faint)).child(label.to_owned()))
                         .child(div().text_color(p.c(p.text)).child(v))
                 };
-                let switcher = RView::ALL.iter().map(|&(v, name)| {
-                    let on = self.view == v;
-                    let label = if v == RView::Headers {
-                        format!("Headers {}", resp.headers.len())
-                    } else {
-                        name.to_owned()
-                    };
-                    div()
-                        .id(name)
-                        .h(s(26.))
-                        .px(s(10.))
-                        .flex()
-                        .items_center()
-                        .rounded(s(6.))
-                        .cursor_pointer()
-                        .text_size(s(font::S))
-                        .border_1()
-                        .border_color(gpui::Hsla::transparent_black())
-                        .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                        .when(!on, |d| {
-                            d.text_color(p.c(p.muted))
-                                .hover(move |h| h.text_color(p.c(p.text)))
-                        })
-                        .focus(move |st| st.border_color(p.c(p.accent)))
-                        .tab_index(0)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_view(v, cx)))
-                        .child(label)
-                });
+                let previewable = preview::kind_of(&resp).is_some();
+                let switcher = RView::ALL
+                    .iter()
+                    .filter(|(v, _)| *v != RView::Preview || previewable)
+                    .map(|&(v, name)| {
+                        let on = self.view == v;
+                        let label = if v == RView::Headers {
+                            format!("Headers {}", resp.headers.len())
+                        } else {
+                            name.to_owned()
+                        };
+                        div()
+                            .id(name)
+                            .h(s(26.))
+                            .px(s(10.))
+                            .flex()
+                            .items_center()
+                            .rounded(s(6.))
+                            .cursor_pointer()
+                            .text_size(s(font::S))
+                            .border_1()
+                            .border_color(gpui::Hsla::transparent_black())
+                            .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                            .when(!on, |d| {
+                                d.text_color(p.c(p.muted))
+                                    .hover(move |h| h.text_color(p.c(p.text)))
+                            })
+                            .focus(move |st| st.border_color(p.c(p.accent)))
+                            .tab_index(0)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_view(v, cx)))
+                            .child(label)
+                    });
                 let note = self.note.clone();
                 let header = div()
                     .flex()

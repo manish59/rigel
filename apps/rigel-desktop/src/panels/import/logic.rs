@@ -1,0 +1,324 @@
+//! Import logic: format detection, preview plan and writing to disk.
+//! Pure functions; the view in `mod.rs` stays thin.
+
+use std::path::{Path, PathBuf};
+
+use rigel_model::{Collection, Folder, Item};
+use rigel_vcs::{CloneOpts, CollectionKind};
+
+/// Largest file the import dialog will read (guards against dropping a disk image).
+pub const MAX_IMPORT_BYTES: u64 = 64 * 1024 * 1024;
+
+/// What the dialog is importing from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Pasted text (cURL command, JSON, YAML).
+    Text(String),
+    /// A dropped or chosen file.
+    File(PathBuf),
+    /// A dropped or chosen folder.
+    Dir(PathBuf),
+    /// A GitHub repository URL or `owner/repo`.
+    Github(String),
+}
+
+/// What a source resolved to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Loaded {
+    /// Text ready for `rigel_import`.
+    Text(String),
+    /// Already a Rigel collection on disk: just open it.
+    Rigel(PathBuf),
+}
+
+/// One line of the preview tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRow {
+    /// Nesting depth (0 = collection root).
+    pub depth: usize,
+    /// Display label (`GET name` for requests, name for folders).
+    pub label: String,
+    /// True for a folder row.
+    pub folder: bool,
+}
+
+/// Summary of what an import will create.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// Detected or chosen format id.
+    pub format: String,
+    /// Collection name.
+    pub name: String,
+    /// Number of requests.
+    pub requests: usize,
+    /// Number of folders (excluding the root).
+    pub folders: usize,
+    /// Number of environments.
+    pub environments: usize,
+    /// Preview rows (capped by `ROW_CAP`).
+    pub rows: Vec<PlanRow>,
+    /// Importer warnings.
+    pub warnings: Vec<String>,
+}
+
+/// Preview rows shown at most.
+pub const ROW_CAP: usize = 200;
+
+/// Id of the first importer that recognizes `text`.
+pub fn detect_format(text: &str) -> Option<&'static str> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    rigel_import::importers()
+        .iter()
+        .find(|i| i.detect(text))
+        .map(|i| i.id())
+}
+
+/// True when `s` looks like a GitHub repo reference rather than pasted content.
+pub fn looks_like_github(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return false;
+    }
+    t.starts_with("https://github.com/")
+        || t.starts_with("http://github.com/")
+        || t.starts_with("git@github.com:")
+        || t.starts_with("github.com/")
+}
+
+/// Classify raw user input (paste box) into a source.
+pub fn classify_input(s: &str) -> Source {
+    if looks_like_github(s) {
+        Source::Github(s.trim().to_owned())
+    } else {
+        Source::Text(s.to_owned())
+    }
+}
+
+/// Parse `text` and describe what importing it will create.
+pub fn plan(text: &str, format: Option<&str>) -> Result<(Collection, Plan), String> {
+    let imported = rigel_import::import(text, format).map_err(|e| e.to_string())?;
+    let fmt = format
+        .map(str::to_owned)
+        .or_else(|| detect_format(text).map(str::to_owned))
+        .unwrap_or_default();
+    let c = imported.collection;
+    let mut rows = vec![PlanRow {
+        depth: 0,
+        label: c.meta.name.clone(),
+        folder: true,
+    }];
+    let (mut requests, mut folders) = (0, 0);
+    walk(&c.root, 1, &mut rows, &mut requests, &mut folders);
+    let plan = Plan {
+        format: fmt,
+        name: c.meta.name.clone(),
+        requests,
+        folders,
+        environments: c.environments.len(),
+        rows,
+        warnings: imported.warnings,
+    };
+    Ok((c, plan))
+}
+
+fn walk(f: &Folder, depth: usize, rows: &mut Vec<PlanRow>, reqs: &mut usize, dirs: &mut usize) {
+    for item in &f.items {
+        match item {
+            Item::Folder(sub) => {
+                *dirs += 1;
+                if rows.len() < ROW_CAP {
+                    rows.push(PlanRow {
+                        depth,
+                        label: sub.name.clone(),
+                        folder: true,
+                    });
+                }
+                walk(sub, depth + 1, rows, reqs, dirs);
+            }
+            Item::Request(r) => {
+                *reqs += 1;
+                if rows.len() < ROW_CAP {
+                    rows.push(PlanRow {
+                        depth,
+                        label: format!("{} {}", r.request.method, r.request.name),
+                        folder: false,
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Write `c` to a fresh, uniquely named folder under `target`; returns it.
+pub fn write_collection(target: &Path, c: &Collection) -> Result<PathBuf, String> {
+    let slug = rigel_model::fs::slugify(&c.meta.name);
+    let mut dest = target.join(&slug);
+    let mut n = 2;
+    while dest.exists() {
+        dest = target.join(format!("{slug}-{n}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    rigel_model::fs::save_collection(&dest, c).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+/// Read a file for import, refusing huge or non-UTF-8 files.
+pub fn read_text_file(path: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err(format!("{} is too large to import", path.display()));
+    }
+    std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Pick the importable thing inside a folder: a Rigel collection, else the
+/// first top-level file an importer recognizes.
+pub fn load_dir(dir: &Path) -> Result<Loaded, String> {
+    if dir.join("rigel.toml").is_file() {
+        return Ok(Loaded::Rigel(dir.to_owned()));
+    }
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| e.to_string())?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_file())
+        .collect();
+    names.sort();
+    for p in names {
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !matches!(ext, "json" | "yaml" | "yml" | "har" | "curl" | "sh" | "txt") {
+            continue;
+        }
+        if let Ok(text) = read_text_file(&p)
+            && detect_format(&text).is_some()
+        {
+            return Ok(Loaded::Text(text));
+        }
+    }
+    Err("No importable file found in that folder".into())
+}
+
+/// Clone a GitHub repo to `dest` (if absent) and pick its collection.
+pub fn load_github(url: &str, dest: &Path) -> Result<Loaded, String> {
+    let url = rigel_vcs::expand_repo_url(url);
+    if !dest.join(".git").exists() {
+        std::fs::create_dir_all(dest.parent().unwrap_or(Path::new(".")))
+            .map_err(|e| e.to_string())?;
+        rigel_vcs::clone(
+            &url,
+            dest,
+            &CloneOpts {
+                branch: None,
+                depth: Some(1),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    let found = rigel_vcs::discover(dest).map_err(|e| e.to_string())?;
+    if let Some(c) = found.iter().find(|c| c.kind == CollectionKind::Rigel) {
+        return Ok(Loaded::Rigel(dest.join(&c.path)));
+    }
+    for kind in [CollectionKind::Postman, CollectionKind::OpenApi] {
+        if let Some(c) = found.iter().find(|c| c.kind == kind) {
+            return read_text_file(&dest.join(&c.path)).map(Loaded::Text);
+        }
+    }
+    Err("No Rigel, Postman or OpenAPI collection found in that repository".into())
+}
+
+/// Resolve any source to something importable (blocking; run off the UI thread).
+pub fn load(source: &Source, clone_dir: &Path) -> Result<Loaded, String> {
+    match source {
+        Source::Text(t) => Ok(Loaded::Text(t.clone())),
+        Source::File(p) => read_text_file(p).map(Loaded::Text),
+        Source::Dir(p) => load_dir(p),
+        Source::Github(u) => load_github(u, &clone_dir.join(crate::welcome::repo_name(u))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const POSTMAN: &str = r#"{"info":{"name":"Demo","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+      "item":[{"name":"Users","item":[{"name":"List","request":{"method":"GET","url":"https://x.test/users"}}]},
+              {"name":"Ping","request":{"method":"POST","url":"https://x.test/ping"}}]}"#;
+
+    #[test]
+    fn detects_formats() {
+        assert_eq!(detect_format(POSTMAN), Some("postman"));
+        assert_eq!(detect_format("curl -X GET https://a.test/x"), Some("curl"));
+        assert_eq!(detect_format("   "), None);
+        assert_eq!(detect_format("just some words"), None);
+    }
+
+    #[test]
+    fn classifies_input() {
+        assert!(matches!(
+            classify_input(" https://github.com/acme/api "),
+            Source::Github(u) if u == "https://github.com/acme/api"
+        ));
+        assert!(matches!(
+            classify_input("curl https://github.com/x"),
+            Source::Text(_)
+        ));
+        assert!(matches!(classify_input(POSTMAN), Source::Text(_)));
+    }
+
+    #[test]
+    fn plan_counts_and_rows() {
+        let (_, p) = plan(POSTMAN, None).unwrap();
+        assert_eq!(p.format, "postman");
+        assert_eq!(p.name, "Demo");
+        assert_eq!((p.requests, p.folders), (2, 1));
+        assert_eq!(p.rows[0].label, "Demo");
+        assert!(
+            p.rows
+                .iter()
+                .any(|r| r.folder && r.label == "Users" && r.depth == 1)
+        );
+        assert!(
+            p.rows
+                .iter()
+                .any(|r| !r.folder && r.label == "GET List" && r.depth == 2)
+        );
+    }
+
+    #[test]
+    fn plan_curl_and_errors() {
+        let (_, p) = plan("curl https://a.test/x -H 'A: b'", None).unwrap();
+        assert_eq!(p.format, "curl");
+        assert_eq!(p.requests, 1);
+        assert!(plan("nonsense", None).is_err());
+    }
+
+    #[test]
+    fn writes_unique_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let (c, _) = plan(POSTMAN, None).unwrap();
+        let a = write_collection(t.path(), &c).unwrap();
+        let b = write_collection(t.path(), &c).unwrap();
+        assert_ne!(a, b);
+        let back = rigel_model::fs::load_collection(&a).unwrap();
+        assert_eq!(back.root.items.len(), 2);
+    }
+
+    #[test]
+    fn dir_loading() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(load_dir(t.path()).is_err());
+        std::fs::write(t.path().join("notes.txt"), "hello").unwrap();
+        std::fs::write(t.path().join("c.json"), POSTMAN).unwrap();
+        assert_eq!(load_dir(t.path()).unwrap(), Loaded::Text(POSTMAN.into()));
+        std::fs::write(t.path().join("rigel.toml"), "").unwrap();
+        assert!(matches!(load_dir(t.path()).unwrap(), Loaded::Rigel(_)));
+    }
+
+    #[test]
+    fn missing_file_is_error() {
+        let t = tempfile::tempdir().unwrap();
+        assert!(read_text_file(&t.path().join("missing")).is_err());
+    }
+}

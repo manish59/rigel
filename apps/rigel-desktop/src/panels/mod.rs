@@ -4,6 +4,9 @@
 
 pub mod console;
 pub mod history;
+pub mod codegen;
+pub mod export;
+pub mod import;
 pub mod placeholder;
 pub mod request;
 pub mod response;
