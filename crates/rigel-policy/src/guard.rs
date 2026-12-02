@@ -1,7 +1,9 @@
 //! The engine's `SendGuard`, backed by a [`Policy`].
 
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
+use rigel_engine::net::AddressFilter;
 use rigel_engine::single::SendGuard;
 
 use crate::eval::{Decision, SendContext};
@@ -42,7 +44,7 @@ pub struct PolicyGuard {
     environment: Option<String>,
     collection: Option<String>,
     approve_confirmations: bool,
-    log: Mutex<Vec<AuditEntry>>,
+    log: Arc<Mutex<Vec<AuditEntry>>>,
 }
 
 impl PolicyGuard {
@@ -57,7 +59,7 @@ impl PolicyGuard {
             environment,
             collection,
             approve_confirmations: false,
-            log: Mutex::new(Vec::new()),
+            log: Arc::default(),
         }
     }
 
@@ -81,7 +83,61 @@ impl PolicyGuard {
     }
 }
 
+/// The resolve-time half of the guard: judges the addresses a host name
+/// really resolves to, so `no_private_networks` and `deny_cidrs` also hold
+/// for a public-looking name that points at an internal address.
+#[derive(Debug)]
+struct PolicyAddressFilter {
+    policy: Arc<Policy>,
+    environment: Option<String>,
+    collection: Option<String>,
+    method: String,
+    log: Arc<Mutex<Vec<AuditEntry>>>,
+}
+
+impl AddressFilter for PolicyAddressFilter {
+    fn check(&self, host: &str, ip: IpAddr) -> Result<(), String> {
+        let mut ctx = SendContext::for_host(&self.method, Some(host));
+        ctx.url = host;
+        ctx.environment = self.environment.as_deref();
+        ctx.collection = self.collection.as_deref();
+        match self.policy.evaluate_resolved(&ctx, ip) {
+            Decision::Allow => Ok(()),
+            d => {
+                let reason = match &d {
+                    Decision::Confirm(r) | Decision::Deny(r) => r.to_string(),
+                    Decision::Allow => String::new(),
+                };
+                self.log
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(AuditEntry {
+                        method: self.method.to_ascii_uppercase(),
+                        url: host.to_owned(),
+                        decision: "deny (resolved address)".into(),
+                        reason: Some(reason.clone()),
+                    });
+                Err(reason)
+            }
+        }
+    }
+}
+
 impl SendGuard for PolicyGuard {
+    fn address_filter(&self, method: &str) -> Option<Arc<dyn AddressFilter>> {
+        // Cheap to skip when no rule has an address-level effect.
+        if !self.policy.restricts_addresses() {
+            return None;
+        }
+        Some(Arc::new(PolicyAddressFilter {
+            policy: self.policy.clone(),
+            environment: self.environment.clone(),
+            collection: self.collection.clone(),
+            method: method.to_owned(),
+            log: self.log.clone(),
+        }))
+    }
+
     fn check(&self, method: &str, url: &str) -> Result<(), String> {
         let mut ctx = SendContext::new(method, url);
         ctx.environment = self.environment.as_deref();

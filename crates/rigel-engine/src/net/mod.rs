@@ -10,8 +10,12 @@ use std::time::Duration;
 use reqwest::{NoProxy, Proxy};
 use rigel_model::{ClientCert, HttpVersion, NetworkSettings, ProxyMode, ProxySettings};
 
+pub mod address;
+pub(crate) mod pac;
 pub(crate) mod timing;
 mod tls;
+
+pub use address::{AddressFilter, DenyPrivateAddresses, HostOverride};
 
 /// Does `pattern` (`host`, `*.domain`, `*`, optional `:port`) match `host:port`?
 pub fn host_matches(pattern: &str, host: &str, port: Option<u16>) -> bool {
@@ -86,6 +90,9 @@ pub(crate) struct CacheKey {
     min_tls13: bool,
     http_version: u8,
     cert: Option<CertKey>,
+    /// A per-request address filter is active: such requests never share a
+    /// pooled connection with unfiltered ones.
+    pub(crate) filtered: bool,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -137,7 +144,22 @@ pub(crate) async fn cache_key(
         min_tls13: matches!(net.tls.min_version, Some(rigel_model::TlsVersion::V1_3)),
         http_version: net.http_version as u8,
         cert,
+        filtered: false,
     }
+}
+
+/// `net` with its PAC proxy setting replaced by one entry of the PAC answer
+/// (credentials and everything else stay as configured).
+pub(crate) fn with_candidate(net: &NetworkSettings, c: &pac::Candidate) -> NetworkSettings {
+    let mut out = net.clone();
+    match c {
+        pac::Candidate::Direct => {
+            out.proxy.mode = ProxyMode::None;
+            out.proxy.url.clear();
+        }
+        pac::Candidate::Proxy(u) => out.proxy.url = u.clone(),
+    }
+    out
 }
 
 /// Maximum number of cached clients before the least recently used goes.
@@ -214,6 +236,9 @@ fn proxy_plan_with(
         ProxyMode::Custom => {
             if p.url.trim().is_empty() {
                 return Err("proxy mode is custom but no proxy URL is set".into());
+            }
+            if pac::parse_source(&p.url).is_some() {
+                return Err("internal error: a PAC proxy setting was not resolved".into());
             }
             let proxy = Proxy::all(p.url.trim()).map_err(|e| format!("invalid proxy URL: {e}"))?;
             Ok(ProxyPlan::List(vec![with_auth(
@@ -311,6 +336,7 @@ impl reqwest::cookie::CookieStore for DynJar {
 }
 
 /// Build a client for these settings. Reads CA/identity files.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_client(
     jar: Arc<dyn reqwest::cookie::CookieStore>,
     user_agent: &str,
@@ -319,6 +345,7 @@ pub(crate) async fn build_client(
     cert: Option<&ClientCert>,
     base_dir: &Path,
     connect_timeout: Duration,
+    host_override: Option<HostOverride>,
 ) -> Result<reqwest::Client, String> {
     let inputs = tls::load(net, cert, base_dir).await?;
     let tls_cfg = tls::config(net, verify, inputs)?;
@@ -329,7 +356,9 @@ pub(crate) async fn build_client(
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect_timeout)
         .user_agent(user_agent)
-        .dns_resolver(Arc::new(timing::TimingResolver))
+        .dns_resolver(Arc::new(timing::TimingResolver {
+            overrides: host_override,
+        }))
         .connector_layer(timing::TimingLayer)
         .tls_backend_preconfigured(tls_cfg);
     b = match net.http_version {

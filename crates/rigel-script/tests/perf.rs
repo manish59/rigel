@@ -27,6 +27,7 @@ fn input() -> ScriptInput {
             }],
             body: r#"{"id": 7, "name": "Ada"}"#.into(),
             response_time_ms: 5,
+            timings: Default::default(),
             size: 24,
         }),
         info: ScriptInfo::default(),

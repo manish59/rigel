@@ -461,6 +461,32 @@ impl Policy {
         out
     }
 
+    /// Judge one address a host name resolved to. Only the address rules
+    /// apply (`deny_cidrs`, `no_private_networks`): host allow-lists were
+    /// already decided on the name, and a public name that resolves to a
+    /// private address is exactly what these rules must catch.
+    pub fn evaluate_resolved(&self, ctx: &SendContext<'_>, ip: std::net::IpAddr) -> Decision {
+        let ip = crate::matching::normalize_ip(ip);
+        let mut out = Vec::new();
+        for r in self.rules.iter().filter(|r| r.applies_to_send(ctx)) {
+            if r.deny_cidrs.iter().any(|c| c.contains(ip)) {
+                out.push(find(
+                    r,
+                    Severity::Deny,
+                    format!("{} resolves to {ip}, which is in a denied network", ctx.url),
+                ));
+            }
+            if r.no_private_networks && crate::matching::is_private_ip(ip) {
+                out.push(find(
+                    r,
+                    Severity::Deny,
+                    format!("{} resolves to private network address {ip}", ctx.url),
+                ));
+            }
+        }
+        decide(&out)
+    }
+
     /// Decide one send (also used per redirect hop).
     pub fn evaluate_send(&self, ctx: &SendContext<'_>) -> Decision {
         decide(&self.send_findings(ctx))
@@ -583,6 +609,13 @@ impl Policy {
     /// Ceilings that apply to one specific send.
     pub fn send_limits(&self, ctx: &SendContext<'_>) -> Limits {
         limits_of(self.rules.iter().filter(|r| r.applies_to_send(ctx)))
+    }
+
+    /// True if any rule judges resolved addresses (`no_private_networks`, `deny_cidrs`).
+    pub fn restricts_addresses(&self) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.no_private_networks || !r.deny_cidrs.is_empty())
     }
 
     /// True if `rule`-based restrictions exist that depend on the request's
