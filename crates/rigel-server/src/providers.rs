@@ -163,7 +163,10 @@ async fn gh_call(
     if bytes.len() > 2 * 1024 * 1024 {
         return Err(AppError::Internal("github response too large".into()));
     }
-    Ok((status, serde_json::from_slice(&bytes).unwrap_or(Value::Null)))
+    Ok((
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    ))
 }
 
 /// A provider-asserted identity.
@@ -534,12 +537,7 @@ fn connect_first() -> AppError {
 }
 
 /// Log in (or first-time create) the account for a provider identity. Never links by email.
-async fn login_identity(
-    st: &Shared,
-    slot: &AuditSlot,
-    p: Provider,
-    id: &Ident,
-) -> ApiResult<Uuid> {
+async fn login_identity(st: &Shared, slot: &AuditSlot, p: Provider, id: &Ident) -> ApiResult<Uuid> {
     if let Some(r) = sqlx::query(
         "SELECT i.user_id, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
          WHERE i.provider = $1 AND i.subject = $2",
@@ -564,7 +562,11 @@ async fn login_identity(
         .bind(id.email_verified)
         .execute(&st.db)
         .await?;
-        return Ok(r.try_get("user_id")?);
+        let uid: Uuid = r.try_get("user_id")?;
+        if let (Some(e), true) = (&id.email, id.email_verified) {
+            capture_domain(st, uid, e).await?;
+        }
+        return Ok(uid);
     }
     let email = id
         .email
@@ -630,7 +632,28 @@ async fn login_identity(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    capture_domain(st, uid, &email).await?;
     Ok(uid)
+}
+
+/// Domain capture (enterprise org SSO): a provider-verified email on an org's verified
+/// domain joins that org as a viewer if the org enabled capture.
+async fn capture_domain(st: &Shared, uid: Uuid, email: &str) -> ApiResult<()> {
+    if !st.cfg.enterprise_org_sso {
+        return Ok(());
+    }
+    let domain = email.rsplit('@').next().unwrap_or_default().to_lowercase();
+    sqlx::query(
+        "INSERT INTO org_members (org_id, user_id, role)
+         SELECT o.id, $1, 'viewer' FROM org_domains d JOIN orgs o ON o.id = d.org_id
+         WHERE d.domain = $2 AND d.verified_at IS NOT NULL AND o.domain_capture
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(uid)
+    .bind(&domain)
+    .execute(&st.db)
+    .await?;
+    Ok(())
 }
 
 /// Attach a provider identity to an existing account (the caller started it logged in).
@@ -770,8 +793,9 @@ pub async fn unlink_identity(
             .await?;
     }
     tx.commit().await?;
-    ctx.slot
-        .update(|a| a.detail = Some(serde_json::json!({ "identity_id": id, "provider": provider })));
+    ctx.slot.update(|a| {
+        a.detail = Some(serde_json::json!({ "identity_id": id, "provider": provider }))
+    });
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1014,11 +1038,13 @@ async fn remove_rule_member(st: &Shared, org: Uuid, uid: Uuid) -> ApiResult<()> 
         .bind(uid)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 AND source = 'github_rule'")
-        .bind(org)
-        .bind(uid)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 AND source = 'github_rule'",
+    )
+    .bind(org)
+    .bind(uid)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1129,12 +1155,16 @@ pub async fn create_rule(
         .map(|t| t.trim().to_lowercase())
         .filter(|t| !t.is_empty());
     if !gh_name_ok(&github_org, 39, &[])
-        || team.as_deref().is_some_and(|t| !gh_name_ok(t, 100, &['_', '.']))
+        || team
+            .as_deref()
+            .is_some_and(|t| !gh_name_ok(t, 100, &['_', '.']))
     {
         return Err(AppError::bad("invalid GitHub organization or team name"));
     }
     let token = load_token(&st, ctx.user_id).await?.ok_or_else(|| {
-        AppError::forbidden("sign in with GitHub first: a GitHub identity is required to create rules")
+        AppError::forbidden(
+            "sign in with GitHub first: a GitHub identity is required to create rules",
+        )
     })?;
     let url = format!("{}/user/memberships/orgs/{github_org}", gh_api(&st));
     let (code, body) = gh_call(&st, &url, Some(&token), None).await?;

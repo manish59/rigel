@@ -43,6 +43,7 @@ curl -H 'authorization: Bearer rgl_...' :8080/api/v1/orgs        # tokens need n
 | `RIGEL_SESSION_TTL_SECS` / `RIGEL_SESSION_IDLE_SECS` | 28800 / 7200 | Absolute / idle session lifetime |
 | `RIGEL_CORS_ORIGINS` | empty (CORS off) | Comma-separated allowed origins |
 | `RIGEL_TRUST_PROXY` | `false` | Use the last `X-Forwarded-For` hop as client IP. **Set `true` behind a reverse proxy**: otherwise every client shares the proxy's address and the per-IP login limiter becomes a global lockout (the server logs a warning when it sees the header with this off) |
+| `RIGEL_ENTERPRISE_ORG_SSO` | `false` | Enable per-org OIDC providers and DNS-verified domains (routes return 404 when off) |
 | `RIGEL_ALLOW_INSECURE_IDP` | `false` | Development only: allow an `http` loopback IdP |
 | `RIGEL_MIGRATE_DATABASE_URL` | unset | Optional owner-role URL used only for migrations, so `RIGEL_DATABASE_URL` can be the least-privilege `rigel_app` role (see `deploy/postgres-init`) |
 | `RIGEL_LOGIN_MAX_ATTEMPTS` / `RIGEL_LOGIN_WINDOW_SECS` | 5 / 900 | Failed-login lockout (per IP and per account) |
@@ -92,6 +93,53 @@ user's role: `read` = read actions, `write` = + workspace create/write,
   1-365 day expiry (default 90), revocable, `last_used_at` tracked. Tokens can
   only be created from a login session (never from another token) and record
   how that session authenticated (`auth_method`, OIDC issuer).
+- **Sign-in providers (operator-configured).** Logins come from providers the
+  operator sets once; no org can bring its own identity provider unless
+  `RIGEL_ENTERPRISE_ORG_SSO=true`. Settings: `RIGEL_GITHUB_CLIENT_ID/SECRET`
+  (+ `RIGEL_GITHUB_URL` for GitHub Enterprise Server; its API is `<url>/api/v3`),
+  `RIGEL_GOOGLE_CLIENT_ID/SECRET` (issuer fixed to accounts.google.com),
+  `RIGEL_MICROSOFT_CLIENT_ID/SECRET` + `RIGEL_MICROSOFT_TENANT` (a specific
+  tenant; issuer fixed per tenant), `RIGEL_PASSWORD_LOGIN` (default true only
+  when no provider is set). Routes: `GET auth/providers`,
+  `GET auth/{github|google|microsoft}/login|callback`,
+  `POST auth/{provider}/connect`, `GET auth/identities`,
+  `DELETE auth/identities/{id}`. GitHub uses the OAuth web flow with a
+  single-use hashed `state`, PKCE S256 and scopes `read:user user:email
+  read:org`; Google and Microsoft reuse the OIDC validation (PKCE, nonce, issuer,
+  audience, RS256, `email_verified`).
+- **Identities are keyed by the provider subject** (GitHub's numeric id, the OIDC
+  `sub`), never by email. The first login with an unknown subject creates an
+  account; if a user with that (verified) email already exists the login is
+  refused with `account_exists_connect_first`: sign in with the existing method
+  and use *Connect*. Unlinking is refused for the last way to sign in. When
+  `RIGEL_ALLOW_SIGNUP=false`, new provider accounts are created only for the
+  first user, for emails with a pending invitation, or (GitHub) once GitHub
+  rules exist.
+- **GitHub-mapped access.** An org owner adds rules
+  (`POST orgs/{org}/github-rules {github_org, team?, role}`; roles never
+  include owner; list/delete/`sync` alongside). Only an owner who signed in
+  with GitHub *and* is an active admin of that GitHub org may create a rule
+  (checked with the owner's own token). On each GitHub login (and on owner
+  *Sync*) the server queries `GET /user/memberships/orgs` (and the team
+  membership endpoint for team rules) with the user's own token and grants or
+  revokes memberships marked `source = 'github_rule'`; highest matching role
+  wins; manual memberships (invitations) are never touched. If GitHub rejects
+  the token or is unavailable, memberships are left as they are. The token is
+  stored AES-GCM encrypted (AAD = user id) so Sync can re-evaluate; unlinking
+  GitHub deletes it.
+- **Desktop / CLI sign-in (to be wired in the desktop app).** The desktop app
+  already runs the GitHub device flow (`rigel_vcs::github_auth`); it then calls
+  `POST auth/github/token {"access_token": "..."}`. The server verifies the
+  token with `GET /user` on the configured GitHub URL, applies the same identity
+  rules and returns a session cookie plus CSRF token (same body as password
+  login). Caveat: any valid GitHub token for the user is accepted (it is not
+  checked to belong to this server's OAuth app).
+- **Invite controls and domain capture (`ent.domain`).** `PATCH orgs/{org}`
+  accepts `invite_by` (`admin` or `owner`) and `allowed_domains` (invitations to
+  other domains are refused; without enterprise org SSO this is only an invite
+  restriction, with it every domain must be DNS-verified). `domain_capture`
+  (needs `RIGEL_ENTERPRISE_ORG_SSO=true` and a verified domain) makes provider
+  sign-ins with a provider-verified email on that domain join as `viewer`.
 - **Membership needs consent.** `POST orgs/{org}/members` creates an
   *invitation* (hashed single-use `rgi_` token, 7-day expiry, role) and returns
   the same response whether or not the email has an account. The invitee
@@ -101,14 +149,14 @@ user's role: `read` = read actions, `write` = + workspace create/write,
   `DELETE orgs/{org}/invitations/{id}`, `POST orgs/{org}/leave` (last owner
   cannot leave). There is no mailer: the inviter delivers the token (invite
   link) out of band.
-- **Verified domains.** `POST orgs/{org}/domains {domain}` returns a TXT
+- **Verified domains (enterprise org SSO only).** `POST orgs/{org}/domains {domain}` returns a TXT
   challenge for `_rigel-challenge.<domain>`; `POST .../domains/{d}/verify`
   checks DNS (behind the `DnsResolver` trait; the shipped
   `UnconfiguredResolver` always fails until a real resolver is wired in via
   `build_state_with`). Only verified domains may enter `allowed_domains`, drive
   JIT provisioning, or cause password login to be refused for an SSO-enforcing
   org.
-- **OIDC SSO** (per org, owner-configured): discovery (issuer must match),
+- **Per-org OIDC SSO** (enterprise; `RIGEL_ENTERPRISE_ORG_SSO=true`; owner-configured): discovery (issuer must match),
   authorization code + **PKCE S256**, random **state** (single use, stored
   hashed, 10 min) bound to the browser by an HttpOnly cookie (login CSRF), random
   **nonce**. The ID token is validated by `openidconnect`: signature against

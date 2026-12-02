@@ -126,7 +126,10 @@ impl Config {
         let public_url = var("RIGEL_PUBLIC_URL")?.unwrap_or_else(|| "http://localhost:8080".into());
         let cookie_secure = flag("RIGEL_COOKIE_SECURE", public_url.starts_with("https://"))?;
         let creds = |p: &str| -> Result<Option<ProviderCreds>> {
-            match (var(&format!("RIGEL_{p}_CLIENT_ID"))?, var(&format!("RIGEL_{p}_CLIENT_SECRET"))?) {
+            match (
+                var(&format!("RIGEL_{p}_CLIENT_ID"))?,
+                var(&format!("RIGEL_{p}_CLIENT_SECRET"))?,
+            ) {
                 (Some(client_id), Some(secret)) => Ok(Some(ProviderCreds {
                     client_id,
                     client_secret: Secret(secret),

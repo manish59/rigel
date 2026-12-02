@@ -283,8 +283,8 @@ pub(crate) async fn build_client(
             m
         }
     };
-    let redirect = RedirectUrl::new(redirect_to)
-        .map_err(|_| AppError::Internal("bad redirect uri".into()))?;
+    let redirect =
+        RedirectUrl::new(redirect_to).map_err(|_| AppError::Internal("bad redirect uri".into()))?;
     Ok(CoreClient::from_provider_metadata(
         meta,
         ClientId::new(cfg.client_id.clone()),

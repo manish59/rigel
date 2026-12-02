@@ -457,7 +457,9 @@ pub async fn signup(
     Json(req): Json<SignupReq>,
 ) -> ApiResult<(StatusCode, Json<UserOut>)> {
     if !st.cfg.password_login {
-        return Err(AppError::forbidden("password signup is disabled; use a sign-in provider"));
+        return Err(AppError::forbidden(
+            "password signup is disabled; use a sign-in provider",
+        ));
     }
     let email = normalize_email(&req.email)?;
     check_password(&req.password)?;
@@ -532,7 +534,9 @@ pub async fn login(
     Json(req): Json<LoginReq>,
 ) -> ApiResult<Response> {
     if !st.cfg.password_login {
-        return Err(AppError::forbidden("password login is disabled; use a sign-in provider"));
+        return Err(AppError::forbidden(
+            "password login is disabled; use a sign-in provider",
+        ));
     }
     let email = req.email.trim().to_lowercase();
     let (ip_key, acct_key) = (format!("ip:{ip}"), format!("acct:{email}"));

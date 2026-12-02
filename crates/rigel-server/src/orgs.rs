@@ -104,13 +104,17 @@ pub struct OrgOut {
     pub enforce_sso: bool,
     /// Email domains allowed to join (domain capture).
     pub allowed_domains: Vec<String>,
+    /// Who may invite: `admin` (admins and owners) or `owner` (owners only).
+    pub invite_by: String,
+    /// Members with a verified-domain email join automatically (enterprise org SSO only).
+    pub domain_capture: bool,
     /// Caller's role.
     pub role: OrgRole,
 }
 
 async fn load_org(st: &Shared, org: Uuid, role: OrgRole) -> ApiResult<OrgOut> {
     let r =
-        sqlx::query("SELECT id, slug, name, enforce_sso, allowed_domains FROM orgs WHERE id = $1")
+        sqlx::query("SELECT id, slug, name, enforce_sso, allowed_domains, invite_by, domain_capture FROM orgs WHERE id = $1")
             .bind(org)
             .fetch_optional(&st.db)
             .await?
@@ -121,6 +125,8 @@ async fn load_org(st: &Shared, org: Uuid, role: OrgRole) -> ApiResult<OrgOut> {
         name: r.try_get("name")?,
         enforce_sso: r.try_get("enforce_sso")?,
         allowed_domains: r.try_get("allowed_domains")?,
+        invite_by: r.try_get("invite_by")?,
+        domain_capture: r.try_get("domain_capture")?,
         role,
     })
 }
@@ -170,6 +176,8 @@ pub async fn create_org(
             name,
             enforce_sso: false,
             allowed_domains: vec![],
+            invite_by: "admin".into(),
+            domain_capture: false,
             role: OrgRole::Owner,
         }),
     ))
@@ -180,7 +188,7 @@ pub async fn create_org(
 pub async fn list_orgs(State(st): State<Shared>, ctx: AuthCtx) -> ApiResult<Json<Vec<OrgOut>>> {
     ctx.require_scope(Scope::Read)?;
     let rows = sqlx::query(
-        "SELECT o.id, o.slug, o.name, o.enforce_sso, o.allowed_domains, m.role
+        "SELECT o.id, o.slug, o.name, o.enforce_sso, o.allowed_domains, o.invite_by, o.domain_capture, m.role
          FROM org_members m JOIN orgs o ON o.id = m.org_id WHERE m.user_id = $1 ORDER BY o.slug",
     )
     .bind(ctx.user_id)
@@ -194,6 +202,8 @@ pub async fn list_orgs(State(st): State<Shared>, ctx: AuthCtx) -> ApiResult<Json
             name: r.try_get("name")?,
             enforce_sso: r.try_get("enforce_sso")?,
             allowed_domains: r.try_get("allowed_domains")?,
+            invite_by: r.try_get("invite_by")?,
+            domain_capture: r.try_get("domain_capture")?,
             role: OrgRole::parse(&r.try_get::<String, _>("role")?).unwrap_or(OrgRole::Viewer),
         });
     }
@@ -221,6 +231,10 @@ pub struct UpdateOrgReq {
     pub allowed_domains: Option<Vec<String>>,
     /// Require SSO (needs an OIDC configuration).
     pub enforce_sso: Option<bool>,
+    /// Who may invite: `admin` or `owner`.
+    pub invite_by: Option<String>,
+    /// Auto-join members whose verified email is on a verified domain (needs enterprise org SSO).
+    pub domain_capture: Option<bool>,
 }
 
 /// Update org settings (owner only).
@@ -239,7 +253,33 @@ pub async fn update_org(
         .as_deref()
         .map(normalize_domains)
         .transpose()?;
-    if let Some(ds) = &domains {
+    if let Some(b) = &req.invite_by
+        && !matches!(b.as_str(), "admin" | "owner")
+    {
+        return Err(AppError::bad("invite_by must be admin or owner"));
+    }
+    if req.domain_capture == Some(true) {
+        let n: i64 = if st.cfg.enterprise_org_sso {
+            sqlx::query_scalar(
+                "SELECT count(*) FROM org_domains WHERE org_id = $1 AND verified_at IS NOT NULL",
+            )
+            .bind(org)
+            .fetch_one(&st.db)
+            .await?
+        } else {
+            0
+        };
+        if n == 0 {
+            return Err(AppError::Conflict(
+                "domain capture needs enterprise org SSO and a verified domain".into(),
+            ));
+        }
+    }
+    // With enterprise org SSO the allow-list must be proven (it drives domain capture);
+    // otherwise it is only an invite restriction, which is safe unverified.
+    if st.cfg.enterprise_org_sso
+        && let Some(ds) = &domains
+    {
         let verified: Vec<String> = sqlx::query_scalar(
             "SELECT domain FROM org_domains WHERE org_id = $1 AND verified_at IS NOT NULL",
         )
@@ -266,12 +306,15 @@ pub async fn update_org(
     }
     sqlx::query(
         "UPDATE orgs SET name = COALESCE($2, name), allowed_domains = COALESCE($3, allowed_domains),
-         enforce_sso = COALESCE($4, enforce_sso) WHERE id = $1",
+         enforce_sso = COALESCE($4, enforce_sso), invite_by = COALESCE($5, invite_by),
+         domain_capture = COALESCE($6, domain_capture) WHERE id = $1",
     )
     .bind(org)
     .bind(name)
     .bind(domains)
     .bind(req.enforce_sso)
+    .bind(&req.invite_by)
+    .bind(req.domain_capture)
     .execute(&mut *tx)
     .await?;
     if req.enforce_sso == Some(true) {
@@ -384,10 +427,16 @@ pub async fn add_member(
         ));
     }
     let email = normalize_email(&req.email)?;
-    let domains: Vec<String> = sqlx::query_scalar("SELECT allowed_domains FROM orgs WHERE id = $1")
-        .bind(org)
-        .fetch_one(&st.db)
-        .await?;
+    let (domains, invite_by): (Vec<String>, String) =
+        sqlx::query_as("SELECT allowed_domains, invite_by FROM orgs WHERE id = $1")
+            .bind(org)
+            .fetch_one(&st.db)
+            .await?;
+    if invite_by == "owner" && z.org_role != OrgRole::Owner {
+        return Err(AppError::forbidden(
+            "only owners may invite to this organization",
+        ));
+    }
     if !domains.is_empty()
         && !email
             .rsplit('@')

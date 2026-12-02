@@ -256,9 +256,18 @@ pub fn router(st: Shared) -> Router {
         .route("/auth/{provider}/login", get(providers::login))
         .route("/auth/{provider}/connect", post(providers::connect))
         .route("/auth/{provider}/callback", get(providers::callback))
-        .route("/orgs/{org_id}/github-rules", get(providers::list_rules).post(providers::create_rule))
-        .route("/orgs/{org_id}/github-rules/sync", post(providers::sync_rules))
-        .route("/orgs/{org_id}/github-rules/{id}", delete(providers::delete_rule))
+        .route(
+            "/orgs/{org_id}/github-rules",
+            get(providers::list_rules).post(providers::create_rule),
+        )
+        .route(
+            "/orgs/{org_id}/github-rules/sync",
+            post(providers::sync_rules),
+        )
+        .route(
+            "/orgs/{org_id}/github-rules/{id}",
+            delete(providers::delete_rule),
+        )
         .route("/auth/oidc/callback", get(oidc::callback))
         .route("/auth/oidc/{org_slug}/login", get(oidc::login))
         .route("/auth/oidc/{org_slug}/connect", post(oidc::connect))
