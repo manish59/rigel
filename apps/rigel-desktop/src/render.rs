@@ -564,14 +564,9 @@ impl AppView {
             "messaging" => Tool::Messaging,
             _ => Tool::Codegen,
         };
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(2500))
-                .await;
-            this.update_in(cx, |this, window, cx| this.toggle_tool(tool, window, cx))
-                .ok();
-        })
-        .detach();
+        // Open right away: a window hidden behind others stops drawing, so a
+        // delayed open may never reach the screen in a screenshot run.
+        self.toggle_tool(tool, window, cx);
     }
 }
 

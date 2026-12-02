@@ -16,7 +16,7 @@ use rigel_model::Collection;
 
 use crate::exec::runtime;
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{label, pill};
+use crate::ui::pill;
 
 pub mod logic;
 
@@ -219,31 +219,6 @@ impl ImportView {
 impl Render for ImportView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let btn = |id: &'static str, text: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .h(s(28.))
-                .px(s(12.))
-                .flex()
-                .items_center()
-                .rounded(s(radius::M))
-                .cursor_pointer()
-                .text_size(s(font::S))
-                .border_1()
-                .border_color(p.c(p.border))
-                .when(primary, |d| {
-                    d.bg(p.c(p.accent))
-                        .text_color(p.c(p.bg))
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!primary, |d| {
-                    d.text_color(p.c(p.text))
-                        .hover(move |h| h.bg(p.c(p.raised)))
-                })
-                .focus(move |st| st.border_color(p.c(p.accent)))
-                .tab_index(0)
-                .child(text)
-        };
         let can_commit = !self.busy && (self.plan.is_some() || self.existing.is_some());
         let preview = match &self.plan {
             Some((_, plan)) => {
@@ -297,44 +272,226 @@ impl Render for ImportView {
             }
             None => div().into_any_element(),
         };
-        div()
-            .id("import-dialog")
+        use crate::ui::{BtnKind, BtnSize, button, icon};
+        let accent = p.c(p.accent);
+        let header = div()
             .flex()
-            .flex_col()
-            .gap(s(10.))
-            .w(s(560.))
-            .p(s(16.))
-            .rounded(s(radius::L))
-            .bg(p.c(p.panel))
-            .border_1()
-            .border_color(p.c(p.border))
-            .can_drop(|v, _, _| v.is::<ExternalPaths>())
-            .on_drop(cx.listener(|this, e: &ExternalPaths, _, cx| this.drop_paths(e.paths(), cx)))
+            .items_center()
+            .gap(s(12.))
             .child(
                 div()
-                    .text_size(s(font::L))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.c(p.text))
-                    .child("Import"),
+                    .size(s(36.))
+                    .flex_none()
+                    .rounded(s(radius::L))
+                    .bg(accent.opacity(0.12))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("upload", 18.0, accent)),
             )
-            .child(label(
-                "Paste, drop a file or folder, or enter a GitHub URL",
-                p,
-            ))
-            .child(Input::new(&self.input))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(s(2.))
+                    .child(
+                        div()
+                            .text_size(s(font::L))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.c(p.text))
+                            .child("Import"),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child("Postman, OpenAPI, HAR, Insomnia, cURL or a Rigel folder"),
+                    ),
+            )
+            .child(
+                crate::ui::icon_btn("imp-x", "@x", "Close (Esc)", p)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Close))),
+            );
+        // The big, centered drop target: the main way in.
+        let drop_zone = div()
+            .id("imp-drop")
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(s(10.))
+            .py(s(24.))
+            .px(s(16.))
+            .rounded(s(radius::L))
+            .border_1()
+            .border_color(p.c(p.border))
+            .bg(p.c(p.raised).opacity(0.5))
+            .drag_over::<ExternalPaths>(move |st, _, _, _| {
+                st.border_color(accent).bg(accent.opacity(0.08))
+            })
+            .child(
+                div()
+                    .size(s(48.))
+                    .rounded_full()
+                    .bg(p.c(p.panel))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("folder-open", 22.0, accent)),
+            )
+            .child(
+                div()
+                    .text_size(s(font::M))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.c(p.text))
+                    .child("Drop a file or folder here"),
+            )
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap(s(8.))
                     .child(
-                        btn("imp-file", "Choose file…", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick(false, cx))),
+                        button(
+                            "imp-file",
+                            "Choose file…",
+                            Some("file-text"),
+                            BtnKind::Secondary,
+                            BtnSize::Lg,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.pick(false, cx))),
                     )
                     .child(
-                        btn("imp-dir", "Choose folder…", false)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx))),
+                        button(
+                            "imp-dir",
+                            "Choose folder…",
+                            Some("folder"),
+                            BtnKind::Secondary,
+                            BtnSize::Lg,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx))),
+                    ),
+            );
+        let or_paste = div()
+            .flex()
+            .items_center()
+            .gap(s(10.))
+            .child(div().flex_1().h(gpui::px(1.)).bg(p.c(p.border)))
+            .child(
+                div()
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child("OR PASTE"),
+            )
+            .child(div().flex_1().h(gpui::px(1.)).bg(p.c(p.border)));
+        let target = div()
+            .flex()
+            .items_center()
+            .gap(s(10.))
+            .child(
+                div()
+                    .w(s(96.))
+                    .flex_none()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child("Save to"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .h(s(32.))
+                    .px(s(10.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .child(icon("folder", 15.0, p.c(p.muted)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.text))
+                            .child(friendly_path(&self.target)),
                     ),
             )
+            .child(
+                button(
+                    "imp-target",
+                    "Change…",
+                    None,
+                    BtnKind::Ghost,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.pick_target(cx))),
+            );
+        let footer = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(s(10.))
+            .pt(s(14.))
+            .border_t_1()
+            .border_color(p.c(p.border))
+            .child(
+                button(
+                    "imp-cancel",
+                    "Cancel",
+                    None,
+                    BtnKind::Secondary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .min_w(s(110.))
+                .h(s(38.))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Close))),
+            )
+            .child(
+                button(
+                    "imp-go",
+                    "Import",
+                    Some("upload"),
+                    BtnKind::Primary,
+                    BtnSize::Lg,
+                    self.busy,
+                    p,
+                )
+                .min_w(s(180.))
+                .h(s(38.))
+                .when(!can_commit, |d| d.opacity(0.45).cursor_default())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if can_commit {
+                        this.commit(cx)
+                    }
+                })),
+            );
+        div()
+            .id("import-dialog")
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(s(14.))
+            .p(s(20.))
+            .can_drop(|v, _, _| v.is::<ExternalPaths>())
+            .on_drop(cx.listener(|this, e: &ExternalPaths, _, cx| this.drop_paths(e.paths(), cx)))
+            .child(header)
+            .child(drop_zone)
+            .child(or_paste)
+            .child(Input::new(&self.input))
             .children(self.status.clone().map(|m| {
                 div()
                     .text_size(s(font::S))
@@ -342,36 +499,8 @@ impl Render for ImportView {
                     .child(m)
             }))
             .child(preview)
-            .child(label("Target folder", p))
-            .child(
-                div()
-                    .id("imp-target")
-                    .cursor_pointer()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .hover(move |h| h.text_color(p.c(p.text)))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_target(cx)))
-                    .child(friendly_path(&self.target)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(s(8.))
-                    .child(
-                        btn("imp-cancel", "Cancel", false)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::Close))),
-                    )
-                    .child(
-                        btn("imp-go", "Import", true)
-                            .when(!can_commit, |d| d.opacity(0.4))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if can_commit {
-                                    this.commit(cx)
-                                }
-                            })),
-                    ),
-            )
+            .child(target)
+            .child(footer)
     }
 }
 
