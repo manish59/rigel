@@ -224,8 +224,16 @@ pub fn slugify(name: &str) -> String {
     }
 }
 
+/// Write `rigel.toml`. Values of secret variables are blanked so they never
+/// land in version control.
 pub fn save_collection_meta(root: &Path, meta: &CollectionMeta) -> Result<(), FsError> {
-    write(&root.join(COLLECTION_FILE), meta)
+    let mut meta = meta.clone();
+    for v in &mut meta.variables {
+        if v.secret {
+            v.value.clear();
+        }
+    }
+    write(&root.join(COLLECTION_FILE), &meta)
 }
 
 pub fn save_folder_meta(folder_dir: &Path, meta: &FolderMeta) -> Result<(), FsError> {
@@ -240,15 +248,17 @@ pub fn save_request(path: &Path, request: &Request) -> Result<(), FsError> {
 /// Write an environment to `<root>/environments/<slug>.toml`. Secret values
 /// are blanked so they never land in version control.
 pub fn save_environment(root: &Path, env: &Environment) -> Result<PathBuf, FsError> {
+    save_environment_as(root, env, &slugify(&env.name))
+}
+
+fn save_environment_as(root: &Path, env: &Environment, stem: &str) -> Result<PathBuf, FsError> {
     let mut env = env.clone();
     for v in &mut env.variables {
         if v.secret {
             v.value.clear();
         }
     }
-    let path = root
-        .join(ENV_DIR)
-        .join(format!("{}.toml", slugify(&env.name)));
+    let path = root.join(ENV_DIR).join(format!("{stem}.toml"));
     write(&path, &env)?;
     Ok(path)
 }
@@ -260,10 +270,12 @@ pub fn save_environment(root: &Path, env: &Environment) -> Result<PathBuf, FsErr
 /// item order, and the `path` fields of the input are ignored.
 pub fn save_collection(root: &Path, collection: &Collection) -> Result<(), FsError> {
     save_collection_meta(root, &collection.meta)?;
+    let mut taken = std::collections::HashSet::new();
     for env in &collection.environments {
-        save_environment(root, env)?;
+        let stem = unique(&mut taken, slugify(&env.name));
+        save_environment_as(root, env, &stem)?;
     }
-    save_items(root, &collection.root.items)
+    save_items(root, &collection.root.items, true)
 }
 
 fn unique(taken: &mut std::collections::HashSet<String>, base: String) -> String {
@@ -276,9 +288,15 @@ fn unique(taken: &mut std::collections::HashSet<String>, base: String) -> String
     name
 }
 
-fn save_items(dir: &Path, items: &[Item]) -> Result<(), FsError> {
+fn save_items(dir: &Path, items: &[Item], is_root: bool) -> Result<(), FsError> {
     let mut taken = std::collections::HashSet::new();
-    taken.insert(ENV_DIR.to_owned());
+    // Names `load_collection` skips at the root; a folder with one of these
+    // names would not survive a round trip.
+    if is_root {
+        for reserved in [ENV_DIR, "target", "node_modules"] {
+            taken.insert(reserved.to_owned());
+        }
+    }
     for (i, item) in items.iter().enumerate() {
         let seq = i as u32 + 1;
         match item {
@@ -293,7 +311,7 @@ fn save_items(dir: &Path, items: &[Item]) -> Result<(), FsError> {
                         scripts: f.scripts.clone(),
                     },
                 )?;
-                save_items(&sub, &f.items)?;
+                save_items(&sub, &f.items, false)?;
             }
             Item::Request(r) => {
                 let file = format!(
@@ -466,6 +484,105 @@ mod tests {
             ]
         );
         assert_eq!(loaded.flatten()[1].0[1].name, "Users & Admins");
+    }
+
+    #[test]
+    fn secret_collection_variables_are_blanked() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = CollectionMeta {
+            name: "S".into(),
+            format: 1,
+            description: None,
+            variables: vec![
+                Variable {
+                    key: "k".into(),
+                    value: "hunter2".into(),
+                    secret: true,
+                    enabled: true,
+                },
+                Variable {
+                    key: "pub".into(),
+                    value: "visible".into(),
+                    secret: false,
+                    enabled: true,
+                },
+            ],
+            auth: Auth::None,
+            scripts: Scripts::default(),
+        };
+        save_collection_meta(dir.path(), &meta).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(COLLECTION_FILE)).unwrap();
+        assert!(!text.contains("hunter2"));
+        assert!(text.contains("visible"));
+    }
+
+    fn empty_collection(items: Vec<Item>, environments: Vec<Environment>) -> Collection {
+        Collection {
+            meta: CollectionMeta {
+                name: "C".into(),
+                format: 1,
+                description: None,
+                variables: vec![],
+                auth: Auth::None,
+                scripts: Scripts::default(),
+            },
+            root: Folder {
+                name: "C".into(),
+                seq: 0,
+                path: String::new(),
+                auth: Auth::Inherit,
+                scripts: Scripts::default(),
+                items,
+            },
+            environments,
+        }
+    }
+
+    #[test]
+    fn reserved_root_folder_names_survive_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = |n: &str| {
+            Item::Folder(Folder {
+                name: n.into(),
+                seq: 0,
+                path: String::new(),
+                auth: Auth::Inherit,
+                scripts: Scripts::default(),
+                items: vec![Item::Request(RequestItem {
+                    path: String::new(),
+                    request: Request::new(format!("in {n}"), "GET", "http://x"),
+                })],
+            })
+        };
+        let c = empty_collection(
+            vec![
+                folder("Target"),
+                folder("node_modules"),
+                folder("Environments"),
+            ],
+            vec![],
+        );
+        save_collection(dir.path(), &c).unwrap();
+        let loaded = load_collection(dir.path()).unwrap();
+        assert_eq!(loaded.flatten().len(), 3);
+    }
+
+    #[test]
+    fn colliding_environment_names_are_deduped() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = |n: &str, v: &str| Environment {
+            name: n.into(),
+            variables: vec![Variable {
+                key: "k".into(),
+                value: v.into(),
+                secret: false,
+                enabled: true,
+            }],
+        };
+        let c = empty_collection(vec![], vec![env("Prod (EU)", "1"), env("prod-eu", "2")]);
+        save_collection(dir.path(), &c).unwrap();
+        let loaded = load_collection(dir.path()).unwrap();
+        assert_eq!(loaded.environments.len(), 2);
     }
 
     #[test]

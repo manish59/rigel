@@ -1,7 +1,7 @@
 //! Turning a model [`Request`] into bytes on the wire, and back.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,14 +25,14 @@ pub struct PreparedRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreparedBody {
     None,
-    Bytes(Vec<u8>),
+    Bytes(Bytes),
     Multipart(Vec<PreparedPart>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedPart {
     pub key: String,
-    pub value: Vec<u8>,
+    pub value: Bytes,
     pub file_name: Option<String>,
 }
 
@@ -130,23 +130,76 @@ fn set_default_header(headers: &mut Vec<Header>, name: &str, value: &str) {
     }
 }
 
+/// Resolve an upload path against `base_dir`. Unless `allow_outside` is set,
+/// absolute paths, `..` components and symlinks leading outside `base_dir`
+/// are rejected.
+async fn resolve_upload(
+    base_dir: &Path,
+    rel: &str,
+    allow_outside: bool,
+) -> Result<PathBuf, HttpError> {
+    let joined = base_dir.join(rel);
+    if allow_outside {
+        return Ok(joined);
+    }
+    let p = Path::new(rel);
+    let bad = p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        });
+    if bad {
+        return Err(HttpError::Invalid(format!(
+            "file path {rel:?} must be relative to the collection and contain no '..' \
+             (use --allow-files-outside-collection to override)"
+        )));
+    }
+    let canon = |path: PathBuf| async move {
+        tokio::fs::canonicalize(&path)
+            .await
+            .map_err(|e| HttpError::Invalid(format!("cannot read {}: {e}", path.display())))
+    };
+    let resolved = canon(joined).await?;
+    let base = canon(base_dir.to_owned()).await?;
+    if !resolved.starts_with(&base) {
+        return Err(HttpError::Invalid(format!(
+            "file path {rel:?} resolves outside the collection directory \
+             (use --allow-files-outside-collection to override)"
+        )));
+    }
+    Ok(resolved)
+}
+
+async fn read_upload(path: &Path) -> Result<Bytes, HttpError> {
+    tokio::fs::read(path)
+        .await
+        .map(Bytes::from)
+        .map_err(|e| HttpError::Invalid(format!("cannot read {}: {e}", path.display())))
+}
+
 /// Resolve variables, apply auth and encode the body.
 ///
 /// `view` is the (possibly script-modified) [`script_view`] of `req`;
-/// `base_dir` is the collection root, for file uploads.
-pub fn prepare(
+/// `base_dir` is the collection root, for file uploads. Returns the request
+/// and a display URL taken before any query-string credentials were added
+/// (safe for reports). `allow_outside_files` disables upload path checks.
+pub async fn prepare(
     req: &Request,
     view: &ScriptRequest,
     auth: &Auth,
     vars: &VariableScopes,
     base_dir: &Path,
-) -> Result<PreparedRequest, HttpError> {
+    allow_outside_files: bool,
+) -> Result<(PreparedRequest, String), HttpError> {
     let i = |s: &str| interpolate(s, vars);
 
     let mut url = i(view.url.trim());
     if !url.contains("://") {
         url = format!("http://{url}");
     }
+    let display_url = url.clone();
     let mut headers: Vec<Header> = view
         .headers
         .iter()
@@ -204,11 +257,11 @@ pub fn prepare(
             } else {
                 set_default_header(&mut headers, "Content-Type", "text/plain");
             }
-            PreparedBody::Bytes(i(script_body.unwrap_or(text)).into_bytes())
+            PreparedBody::Bytes(i(script_body.unwrap_or(text)).into_bytes().into())
         }
         Body::Json { text } => {
             set_default_header(&mut headers, "Content-Type", "application/json");
-            PreparedBody::Bytes(i(script_body.unwrap_or(text)).into_bytes())
+            PreparedBody::Bytes(i(script_body.unwrap_or(text)).into_bytes().into())
         }
         Body::Graphql { query, variables } => {
             set_default_header(&mut headers, "Content-Type", "application/json");
@@ -220,7 +273,7 @@ pub fn prepare(
                 _ => serde_json::Value::Object(Default::default()),
             };
             let payload = serde_json::json!({ "query": i(script_body.unwrap_or(query)), "variables": vars_json });
-            PreparedBody::Bytes(payload.to_string().into_bytes())
+            PreparedBody::Bytes(payload.to_string().into_bytes().into())
         }
         Body::FormUrlencoded { fields } => {
             set_default_header(
@@ -232,17 +285,15 @@ pub fn prepare(
             for f in fields.iter().filter(|f| f.enabled) {
                 ser.append_pair(&i(&f.key), &i(&f.value));
             }
-            PreparedBody::Bytes(ser.finish().into_bytes())
+            PreparedBody::Bytes(ser.finish().into_bytes().into())
         }
         Body::Multipart { parts } => {
             let mut out = Vec::new();
             for p in parts.iter().filter(|p| p.enabled) {
                 match &p.file {
                     Some(file) => {
-                        let path = base_dir.join(i(file));
-                        let value = std::fs::read(&path).map_err(|e| {
-                            HttpError::Invalid(format!("cannot read {}: {e}", path.display()))
-                        })?;
+                        let path = resolve_upload(base_dir, &i(file), allow_outside_files).await?;
+                        let value = read_upload(&path).await?;
                         let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                         out.push(PreparedPart {
                             key: i(&p.key),
@@ -252,7 +303,7 @@ pub fn prepare(
                     }
                     None => out.push(PreparedPart {
                         key: i(&p.key),
-                        value: i(&p.value).into_bytes(),
+                        value: i(&p.value).into_bytes().into(),
                         file_name: None,
                     }),
                 }
@@ -260,22 +311,21 @@ pub fn prepare(
             PreparedBody::Multipart(out)
         }
         Body::Binary { path } => {
-            let path = base_dir.join(i(path));
+            let path = resolve_upload(base_dir, &i(path), allow_outside_files).await?;
             set_default_header(&mut headers, "Content-Type", "application/octet-stream");
-            PreparedBody::Bytes(
-                std::fs::read(&path).map_err(|e| {
-                    HttpError::Invalid(format!("cannot read {}: {e}", path.display()))
-                })?,
-            )
+            PreparedBody::Bytes(read_upload(&path).await?)
         }
     };
 
-    Ok(PreparedRequest {
-        method: i(&view.method).to_uppercase(),
-        url,
-        headers,
-        body,
-    })
+    Ok((
+        PreparedRequest {
+            method: i(&view.method).to_uppercase(),
+            url,
+            headers,
+            body,
+        },
+        display_url,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -359,7 +409,7 @@ impl HttpClient {
             PreparedBody::Multipart(parts) => {
                 let mut form = reqwest::multipart::Form::new();
                 for p in parts {
-                    let mut part = reqwest::multipart::Part::bytes(p.value.clone());
+                    let mut part = reqwest::multipart::Part::stream(p.value.clone());
                     if let Some(name) = &p.file_name {
                         part = part.file_name(name.clone());
                     }
@@ -442,12 +492,15 @@ mod tests {
         v
     }
 
-    fn prep(req: &Request, auth: &Auth) -> PreparedRequest {
-        prepare(req, &script_view(req), auth, &vars(), Path::new(".")).unwrap()
+    async fn prep(req: &Request, auth: &Auth) -> PreparedRequest {
+        prepare(req, &script_view(req), auth, &vars(), Path::new("."), false)
+            .await
+            .unwrap()
+            .0
     }
 
-    #[test]
-    fn url_params_headers_and_bearer() {
+    #[tokio::test]
+    async fn url_params_headers_and_bearer() {
         let mut r = Request::new("x", "get", "{{base}}/users");
         r.params = vec![
             KeyValue::new("q", "{{name}}"),
@@ -462,7 +515,8 @@ mod tests {
             &Auth::Bearer {
                 token: "{{token}}".into(),
             },
-        );
+        )
+        .await;
         assert_eq!(p.method, "GET");
         assert_eq!(p.url, "https://api.example.com/users?q=Ada Lovelace");
         assert_eq!(
@@ -480,8 +534,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn explicit_header_beats_auth_and_api_key_in_query() {
+    #[tokio::test]
+    async fn explicit_header_beats_auth_and_api_key_in_query() {
         let mut r = Request::new("x", "GET", "example.com/a?x=1");
         r.headers = vec![KeyValue::new("authorization", "Custom")];
         let p = prep(
@@ -490,7 +544,8 @@ mod tests {
                 username: "u".into(),
                 password: "p".into(),
             },
-        );
+        )
+        .await;
         assert_eq!(p.headers.len(), 1);
         assert_eq!(p.url, "http://example.com/a?x=1");
 
@@ -501,20 +556,21 @@ mod tests {
                 value: "{{token}}".into(),
                 location: ApiKeyLocation::Query,
             },
-        );
+        )
+        .await;
         assert_eq!(p.url, "https://api.example.com?api+key=t0k");
     }
 
-    #[test]
-    fn bodies() {
+    #[tokio::test]
+    async fn bodies() {
         let mut r = Request::new("x", "POST", "{{base}}");
         r.body = Body::Json {
             text: r#"{"name": "{{name}}"}"#.into(),
         };
-        let p = prep(&r, &Auth::None);
+        let p = prep(&r, &Auth::None).await;
         assert_eq!(
             p.body,
-            PreparedBody::Bytes(br#"{"name": "Ada Lovelace"}"#.to_vec())
+            PreparedBody::Bytes(Bytes::from_static(br#"{"name": "Ada Lovelace"}"#))
         );
         assert!(p.headers.iter().any(|h| h.value == "application/json"));
 
@@ -522,15 +578,15 @@ mod tests {
             fields: vec![KeyValue::new("n", "{{name}}"), KeyValue::new("a&b", "c=d")],
         };
         assert_eq!(
-            prep(&r, &Auth::None).body,
-            PreparedBody::Bytes(b"n=Ada+Lovelace&a%26b=c%3Dd".to_vec())
+            prep(&r, &Auth::None).await.body,
+            PreparedBody::Bytes(Bytes::from_static(b"n=Ada+Lovelace&a%26b=c%3Dd"))
         );
 
         r.body = Body::Graphql {
             query: "{ me { id } }".into(),
             variables: Some(r#"{"n": "{{name}}"}"#.into()),
         };
-        let PreparedBody::Bytes(b) = prep(&r, &Auth::None).body else {
+        let PreparedBody::Bytes(b) = prep(&r, &Auth::None).await.body else {
             panic!()
         };
         let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
@@ -545,25 +601,131 @@ mod tests {
             }],
         };
         assert_eq!(
-            prep(&r, &Auth::None).body,
+            prep(&r, &Auth::None).await.body,
             PreparedBody::Multipart(vec![PreparedPart {
                 key: "k".into(),
-                value: b"t0k".to_vec(),
+                value: Bytes::from_static(b"t0k"),
                 file_name: None
             }])
         );
     }
 
-    #[test]
-    fn script_modified_body_wins() {
+    #[tokio::test]
+    async fn script_modified_body_wins() {
         let mut r = Request::new("x", "POST", "{{base}}");
         r.body = Body::Json { text: "{}".into() };
         let mut view = script_view(&r);
         view.body = Some(r#"{"changed": "{{token}}"}"#.into());
-        let p = prepare(&r, &view, &Auth::None, &vars(), Path::new(".")).unwrap();
+        let p = prepare(&r, &view, &Auth::None, &vars(), Path::new("."), false)
+            .await
+            .unwrap()
+            .0;
         assert_eq!(
             p.body,
-            PreparedBody::Bytes(br#"{"changed": "t0k"}"#.to_vec())
+            PreparedBody::Bytes(Bytes::from_static(br#"{"changed": "t0k"}"#))
         );
+    }
+
+    async fn prep_files(
+        dir: &Path,
+        body: Body,
+        allow: bool,
+    ) -> Result<(PreparedRequest, String), HttpError> {
+        let mut r = Request::new("x", "POST", "http://h");
+        r.body = body;
+        prepare(&r, &script_view(&r), &Auth::None, &vars(), dir, allow).await
+    }
+
+    fn multipart_file(f: &str) -> Body {
+        Body::Multipart {
+            parts: vec![MultipartPart {
+                key: "f".into(),
+                value: String::new(),
+                file: Some(f.into()),
+                enabled: true,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_path_traversal_rejected() {
+        let outer = tempfile::tempdir().unwrap();
+        let base = outer.path().join("coll");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("ok.txt"), "fine").unwrap();
+        std::fs::write(outer.path().join("secret.txt"), "nope").unwrap();
+
+        // inside: ok
+        let (p, _) = prep_files(&base, multipart_file("ok.txt"), false)
+            .await
+            .unwrap();
+        let PreparedBody::Multipart(parts) = p.body else {
+            panic!()
+        };
+        assert_eq!(&parts[0].value[..], b"fine");
+
+        // parent traversal, absolute path, binary body: all rejected
+        let abs = outer
+            .path()
+            .join("secret.txt")
+            .to_string_lossy()
+            .into_owned();
+        for f in ["../secret.txt", abs.as_str()] {
+            let e = prep_files(&base, multipart_file(f), false)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, HttpError::Invalid(_)), "{f}");
+            let e = prep_files(&base, Body::Binary { path: f.into() }, false)
+                .await
+                .unwrap_err();
+            assert!(matches!(e, HttpError::Invalid(_)), "{f}");
+        }
+
+        // override allows it
+        let (p, _) = prep_files(&base, Body::Binary { path: abs }, true)
+            .await
+            .unwrap();
+        assert_eq!(p.body, PreparedBody::Bytes(Bytes::from_static(b"nope")));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn upload_symlink_escape_rejected() {
+        let outer = tempfile::tempdir().unwrap();
+        let base = outer.path().join("coll");
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(outer.path().join("secret.txt"), "nope").unwrap();
+        std::os::unix::fs::symlink(outer.path().join("secret.txt"), base.join("link")).unwrap();
+        let e = prep_files(
+            &base,
+            Body::Binary {
+                path: "link".into(),
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, HttpError::Invalid(_)));
+    }
+
+    #[tokio::test]
+    async fn display_url_excludes_query_api_key() {
+        let r = Request::new("x", "GET", "{{base}}/a");
+        let (p, display) = prepare(
+            &r,
+            &script_view(&r),
+            &Auth::ApiKey {
+                key: "k".into(),
+                value: "{{token}}".into(),
+                location: ApiKeyLocation::Query,
+            },
+            &vars(),
+            Path::new("."),
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(p.url.contains("t0k"));
+        assert_eq!(display, "https://api.example.com/a");
     }
 }
