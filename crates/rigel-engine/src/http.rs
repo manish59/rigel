@@ -549,6 +549,18 @@ impl HttpClient {
         req: &PreparedRequest,
         settings: &RequestSettings,
     ) -> Result<HttpResponse, HttpError> {
+        self.send_hooked(req, settings, &|_, _, _| Ok(())).await
+    }
+
+    /// Like [`send`](Self::send), calling `hook(method, url, headers)` before
+    /// every network send, redirect hops included (with the headers that hop
+    /// will carry). An `Err` aborts the send with that reason.
+    pub async fn send_hooked(
+        &self,
+        req: &PreparedRequest,
+        settings: &RequestSettings,
+        hook: &HopHook<'_>,
+    ) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| HttpError::Invalid(format!("invalid method {:?}", req.method)))?;
         let url = reqwest::Url::parse(&req.url)
@@ -581,6 +593,8 @@ impl HttpClient {
             let resp = loop {
                 // Per-hop client: the mTLS identity is chosen for this hop's
                 // host only, so it is never offered to a foreign redirect target.
+                hook(method.as_str(), url.as_str(), &headers)
+                    .map_err(|e| HttpError::Invalid(format!("blocked by send policy: {e}")))?;
                 let client = self.client(settings.verify_tls, net, &url).await?;
                 let mut builder = client.request(method.clone(), url.clone());
                 for h in &headers {
@@ -710,6 +724,9 @@ impl HttpClient {
         }
     }
 }
+
+/// Callback run before each network send: `(method, url, headers)`.
+pub type HopHook<'a> = dyn Fn(&str, &str, &[Header]) -> Result<(), String> + Sync + 'a;
 
 /// Default cap on a response body.
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;

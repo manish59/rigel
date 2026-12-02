@@ -196,6 +196,7 @@ impl Runner {
             })
             .collect();
 
+        self.http.set_base_dir(opts.base_dir.clone());
         if let Some(n) = &opts.network {
             self.http.set_network(n.clone());
         }

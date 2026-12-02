@@ -132,8 +132,8 @@ pub struct SendOutcome {
 /// run: the main request, each redirect hop and every `pm.sendRequest`.
 /// Returning an error aborts that send with the message.
 ///
-/// When a guard is set the engine follows redirects itself (one check per
-/// hop) and drops credential headers when a hop changes origin.
+/// The engine follows redirects itself, so the guard sees each hop; it also
+/// drops credential headers when a hop changes origin.
 pub trait SendGuard: Send + Sync + std::fmt::Debug {
     /// Allow (`Ok`) or refuse (`Err(reason)`) one send of `method` to `url`.
     fn check(&self, method: &str, url: &str) -> Result<(), String>;
@@ -163,18 +163,18 @@ pub(crate) struct RuntimeLog {
 }
 
 impl RuntimeLog {
-    fn record_wire(&self, p: &PreparedRequest) {
+    fn record_wire(&self, method: &str, url: &str, headers: &[Header]) {
         let mut h = self.headers.lock().unwrap_or_else(|e| e.into_inner());
-        for x in &p.headers {
+        for x in headers {
             h.insert((x.key.clone(), x.value.clone()));
         }
         drop(h);
         let mut w = self.wire.lock().unwrap_or_else(|e| e.into_inner());
         if w.len() < WIRE_CAP {
             w.push(PreparedRequest {
-                method: p.method.clone(),
-                url: p.url.clone(),
-                headers: p.headers.clone(),
+                method: method.to_owned(),
+                url: url.to_owned(),
+                headers: headers.to_vec(),
                 body: PreparedBody::None,
             });
         }
@@ -239,20 +239,8 @@ pub(crate) fn secret_keys(collection: &Collection, env: Option<&Environment>) ->
         .collect()
 }
 
-const MAX_REDIRECTS: usize = 10;
-
-fn credential_header(name: &str) -> bool {
-    let n = name.to_ascii_lowercase();
-    matches!(
-        n.as_str(),
-        "authorization" | "proxy-authorization" | "cookie" | "x-api-key" | "api-key" | "host"
-    ) || n.contains("token")
-        || n.contains("secret")
-}
-
-/// Send `req`, recording it on the wire log. With a guard, redirects are
-/// followed by hand so each hop is checked, and credential headers are
-/// dropped when a hop changes origin.
+/// Send `req`, recording every hop (headers as sent) on the wire log. With a
+/// guard, it is consulted before the request and each redirect hop.
 pub(crate) async fn guarded_send(
     http: &HttpClient,
     req: &PreparedRequest,
@@ -260,71 +248,14 @@ pub(crate) async fn guarded_send(
     guard: Option<&Arc<dyn SendGuard>>,
     log: &RuntimeLog,
 ) -> Result<HttpResponse, HttpError> {
-    let denied = |e: String| HttpError::Invalid(format!("blocked by send policy: {e}"));
-    let Some(guard) = guard else {
-        log.record_wire(req);
-        return http.send(req, settings).await;
-    };
-    guard.check(&req.method, &req.url).map_err(denied)?;
-    log.record_wire(req);
-    if !settings.follow_redirects {
-        return http.send(req, settings).await;
-    }
-    let mut st = settings.clone();
-    st.follow_redirects = false;
-    let mut cur = req.clone();
-    let mut hops = 0;
-    loop {
-        let resp = http.send(&cur, &st).await?;
-        if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
-            return Ok(resp);
+    http.send_hooked(req, settings, &|method, url, headers| {
+        if let Some(g) = guard {
+            g.check(method, url)?;
         }
-        let Some(loc) = resp.header("location") else {
-            return Ok(resp);
-        };
-        hops += 1;
-        if hops > MAX_REDIRECTS {
-            return Err(HttpError::Transport(format!(
-                "more than {MAX_REDIRECTS} redirects"
-            )));
-        }
-        let base = reqwest::Url::parse(&cur.url)
-            .map_err(|e| HttpError::Invalid(format!("invalid URL {:?}: {e}", cur.url)))?;
-        let next_url = base
-            .join(loc)
-            .map_err(|e| HttpError::Invalid(format!("bad redirect location: {e}")))?;
-        if !matches!(next_url.scheme(), "http" | "https") {
-            return Err(HttpError::Invalid(format!(
-                "redirect to unsupported scheme {:?}",
-                next_url.scheme()
-            )));
-        }
-        let to_get = (resp.status == 303 && !cur.method.eq_ignore_ascii_case("HEAD"))
-            || (matches!(resp.status, 301 | 302) && cur.method.eq_ignore_ascii_case("POST"));
-        let method = if to_get {
-            "GET".to_owned()
-        } else {
-            cur.method.clone()
-        };
-        guard.check(&method, next_url.as_str()).map_err(denied)?;
-        let crossing = base.scheme() != next_url.scheme()
-            || base.host_str().map(str::to_ascii_lowercase)
-                != next_url.host_str().map(str::to_ascii_lowercase)
-            || base.port_or_known_default() != next_url.port_or_known_default();
-        let mut next = cur;
-        next.url = next_url.to_string();
-        next.method = method;
-        if to_get {
-            next.body = PreparedBody::None;
-            next.headers
-                .retain(|h| !h.key.to_ascii_lowercase().starts_with("content-"));
-        }
-        if crossing {
-            next.headers.retain(|h| !credential_header(&h.key));
-        }
-        log.record_wire(&next);
-        cur = next;
-    }
+        log.record_wire(method, url, headers);
+        Ok(())
+    })
+    .await
 }
 
 /// What happens after a request, per `pm.execution.setNextRequest`.
@@ -428,6 +359,7 @@ pub async fn send_one(
     request: &Request,
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
+    http.set_base_dir(opts.base_dir.clone());
     if let Some(n) = &opts.network {
         http.set_network(n.clone());
     }
