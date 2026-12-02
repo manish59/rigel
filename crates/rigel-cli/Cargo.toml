@@ -34,3 +34,34 @@ quick-junit.workspace = true
 [dev-dependencies]
 wiremock.workspace = true
 tempfile.workspace = true
+
+[package.metadata.deb]
+name = "rigel"
+maintainer = "Rigel contributors <https://github.com/manish59/rigel>"
+copyright = "Rigel contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = "Rigel is a fast, native, open-source API client. This package provides the `rigel` command-line collection runner."
+section = "devel"
+priority = "optional"
+depends = "$auto"
+assets = [
+    ["target/release/rigel", "usr/bin/", "755"],
+    ["../../README.md", "usr/share/doc/rigel/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "rigel"
+summary = "Fast, native, open-source API client (CLI)"
+url = "https://github.com/manish59/rigel"
+license = "Apache-2.0"
+assets = [
+    { source = "target/release/rigel", dest = "/usr/bin/rigel", mode = "755" },
+    { source = "LICENSE", dest = "/usr/share/licenses/rigel/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/rigel/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.wix]
+upgrade-guid = "0434965B-7C21-40C7-A1FB-1710EB1394CC"
+path-guid = "4DDC4FC0-93A2-46AF-90B8-5F2B741230C4"
+license = false
+eula = false

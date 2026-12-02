@@ -1,0 +1,10 @@
+PackageIdentifier: Rigel.Rigel
+PackageVersion: @VERSION@
+InstallerType: wix
+Scope: machine
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/manish59/rigel/releases/download/v@VERSION@/rigel-desktop-@VERSION@-x86_64-pc-windows-msvc.msi
+    InstallerSha256: @SHA_MSI@
+ManifestType: installer
+ManifestVersion: 1.6.0

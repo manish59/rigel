@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Rigel
+GenericName=API Client
+Comment=Fast, native, open-source API client
+Exec=rigel-desktop %F
+Icon=dev.rigel.Rigel
+Terminal=false
+Categories=Development;Network;
+Keywords=api;http;rest;grpc;postman;
+StartupWMClass=dev.rigel.Rigel
