@@ -1,0 +1,256 @@
+{
+  "info": {
+    "_postman_id": "11111111-2222-3333-4444-555555555555",
+    "name": "Shop API",
+    "description": { "content": "Demo shop collection", "type": "text/plain" },
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "https://api.example.com" },
+    { "key": "retries", "value": 3 },
+    { "key": "legacy", "value": "x", "disabled": true }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }]
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": { "type": "text/javascript", "exec": ["console.log('root');", "pm.variables.set('a', 1);"] }
+    },
+    {
+      "listen": "test",
+      "script": { "type": "text/javascript", "exec": "pm.test('root', () => {});" }
+    }
+  ],
+  "item": [
+    {
+      "name": "Users",
+      "description": "User endpoints",
+      "auth": {
+        "type": "basic",
+        "basic": [
+          { "key": "username", "value": "admin", "type": "string" },
+          { "key": "password", "value": "{{pw}}", "type": "string" }
+        ]
+      },
+      "event": [
+        { "listen": "prerequest", "script": { "exec": ["// folder pre"] } }
+      ],
+      "item": [
+        {
+          "name": "List users",
+          "request": {
+            "method": "get",
+            "header": [
+              { "key": "Accept", "value": "application/json" },
+              { "key": "X-Debug", "value": "1", "disabled": true, "description": "debug only" }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/users?page=1&per_page=20&sort=name",
+              "host": ["{{baseUrl}}"],
+              "path": ["users"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "per_page", "value": "20", "description": "page size" },
+                { "key": "sort", "value": "name", "disabled": true }
+              ]
+            },
+            "description": "Lists users"
+          },
+          "event": [
+            { "listen": "test", "script": { "exec": ["pm.test('200', () => pm.response.to.have.status(200));"] } }
+          ],
+          "response": [
+            { "name": "ok", "code": 200, "body": "[]" },
+            { "name": "empty", "code": 204, "body": "" }
+          ]
+        },
+        {
+          "name": "Create user",
+          "request": {
+            "method": "POST",
+            "url": "{{baseUrl}}/users",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"name\": \"Ada\"}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "auth": { "type": "noauth" }
+          },
+          "protocolProfileBehavior": { "followRedirects": false, "strictSSL": false }
+        },
+        {
+          "name": "Nested",
+          "item": [
+            {
+              "name": "Deep request",
+              "request": {
+                "method": "PUT",
+                "url": {
+                  "protocol": "https",
+                  "host": ["api", "example", "com"],
+                  "port": "8443",
+                  "path": ["v1", "deep"]
+                },
+                "body": { "mode": "urlencoded", "urlencoded": [
+                  { "key": "a", "value": "1" },
+                  { "key": "b", "value": "2", "disabled": true }
+                ] },
+                "auth": { "type": "inherit" }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Bodies",
+      "item": [
+        {
+          "name": "Raw XML",
+          "request": { "method": "POST", "url": "http://x.test/xml", "body": { "mode": "raw", "raw": "<a/>", "options": { "raw": { "language": "xml" } } } }
+        },
+        {
+          "name": "Raw HTML",
+          "request": { "method": "POST", "url": "http://x.test/html", "body": { "mode": "raw", "raw": "<p/>", "options": { "raw": { "language": "html" } } } }
+        },
+        {
+          "name": "Raw JS",
+          "request": { "method": "POST", "url": "http://x.test/js", "body": { "mode": "raw", "raw": "1+1", "options": { "raw": { "language": "javascript" } } } }
+        },
+        {
+          "name": "Raw text",
+          "request": { "method": "POST", "url": "http://x.test/text", "body": { "mode": "raw", "raw": "hello", "options": { "raw": { "language": "text" } } } }
+        },
+        {
+          "name": "Raw plain",
+          "request": { "method": "POST", "url": "http://x.test/plain", "body": { "mode": "raw", "raw": "bare" } }
+        },
+        {
+          "name": "Multipart",
+          "request": {
+            "method": "POST",
+            "url": "http://x.test/upload",
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "title", "value": "Hi", "type": "text" },
+                { "key": "avatar", "type": "file", "src": "files/a.png" },
+                { "key": "docs", "type": "file", "src": ["files/1.pdf", "files/2.pdf"] },
+                { "key": "off", "value": "x", "type": "text", "disabled": true }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GraphQL",
+          "request": {
+            "method": "POST",
+            "url": "http://x.test/graphql",
+            "body": {
+              "mode": "graphql",
+              "graphql": { "query": "{ me { id } }", "variables": "{\"a\":1}" }
+            }
+          }
+        },
+        {
+          "name": "Binary",
+          "request": {
+            "method": "POST",
+            "url": "http://x.test/bin",
+            "body": { "mode": "file", "file": { "src": "files/blob.bin" } }
+          }
+        },
+        {
+          "name": "Disabled body",
+          "request": {
+            "method": "POST",
+            "url": "http://x.test/off",
+            "body": { "mode": "raw", "raw": "ignored", "disabled": true }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Api key",
+          "request": { "method": "GET", "url": "http://x.test/a", "auth": { "type": "apikey", "apikey": [
+            { "key": "key", "value": "X-Key" }, { "key": "value", "value": "{{k}}" }, { "key": "in", "value": "query" }
+          ] } }
+        },
+        {
+          "name": "Digest",
+          "request": { "method": "GET", "url": "http://x.test/d", "auth": { "type": "digest", "digest": [
+            { "key": "username", "value": "u" }, { "key": "password", "value": "p" }, { "key": "realm", "value": "r" }
+          ] } }
+        },
+        {
+          "name": "OAuth2 client credentials",
+          "request": { "method": "GET", "url": "http://x.test/o1", "auth": { "type": "oauth2", "oauth2": [
+            { "key": "grant_type", "value": "client_credentials" },
+            { "key": "accessTokenUrl", "value": "https://auth.test/token" },
+            { "key": "clientId", "value": "cid" },
+            { "key": "clientSecret", "value": "{{secret}}" },
+            { "key": "scope", "value": "read write" },
+            { "key": "audience", "value": "api" },
+            { "key": "client_authentication", "value": "body" }
+          ] } }
+        },
+        {
+          "name": "OAuth2 password",
+          "request": { "method": "GET", "url": "http://x.test/o2", "auth": { "type": "oauth2", "oauth2": [
+            { "key": "grant_type", "value": "password_credentials" },
+            { "key": "accessTokenUrl", "value": "https://auth.test/token" },
+            { "key": "clientId", "value": "cid" },
+            { "key": "username", "value": "bob" },
+            { "key": "password", "value": "hunter2" },
+            { "key": "client_authentication", "value": "header" }
+          ] } }
+        },
+        {
+          "name": "OAuth2 code",
+          "request": { "method": "GET", "url": "http://x.test/o3", "auth": { "type": "oauth2", "oauth2": [
+            { "key": "grant_type", "value": "authorization_code" }
+          ] } }
+        },
+        {
+          "name": "AWS",
+          "request": { "method": "GET", "url": "http://x.test/aws", "auth": { "type": "awsv4", "awsv4": [
+            { "key": "accessKey", "value": "AK" }, { "key": "secretKey", "value": "SK" },
+            { "key": "region", "value": "us-east-1" }, { "key": "service", "value": "s3" },
+            { "key": "sessionToken", "value": "tok" }
+          ] } }
+        },
+        {
+          "name": "JWT HS512",
+          "request": { "method": "GET", "url": "http://x.test/j", "auth": { "type": "jwt", "jwt": [
+            { "key": "algorithm", "value": "HS512" }, { "key": "secret", "value": "s3" },
+            { "key": "payload", "value": "{\"sub\":\"1\"}" }, { "key": "addTokenTo", "value": "queryParam" },
+            { "key": "headerPrefix", "value": "Bearer" }, { "key": "queryParamKey", "value": "jwt" }
+          ] } }
+        },
+        {
+          "name": "JWT RS256",
+          "request": { "method": "GET", "url": "http://x.test/j2", "auth": { "type": "jwt", "jwt": [
+            { "key": "algorithm", "value": "RS256" }, { "key": "secret", "value": "pem" }
+          ] } }
+        },
+        {
+          "name": "Hawk",
+          "request": { "method": "GET", "url": "http://x.test/h", "auth": { "type": "hawk", "hawk": [] } }
+        },
+        {
+          "name": "Bearer",
+          "request": { "method": "GET", "url": "http://x.test/b", "auth": { "type": "bearer", "bearer": [
+            { "key": "token", "value": "abc" }
+          ] } }
+        }
+      ]
+    },
+    { "name": "Ping", "request": "https://plain.test/ping?x=1&y" }
+  ]
+}
