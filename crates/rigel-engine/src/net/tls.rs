@@ -1,5 +1,6 @@
 //! rustls client configuration: roots, mTLS identity, version floor, ALPN.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use rigel_model::{ClientCert, HttpVersion, NetworkSettings, TlsVersion};
@@ -23,10 +24,11 @@ pub(crate) struct TlsInputs {
 pub(crate) async fn load(
     net: &NetworkSettings,
     cert: Option<&ClientCert>,
+    base_dir: &Path,
 ) -> Result<TlsInputs, String> {
     let mut extra_roots = Vec::new();
     for path in &net.tls.ca_bundles {
-        let bytes = tokio::fs::read(path)
+        let bytes = tokio::fs::read(super::resolve_path(base_dir, path))
             .await
             .map_err(|e| format!("cannot read CA bundle {path}: {e}"))?;
         let before = extra_roots.len();
@@ -38,7 +40,7 @@ pub(crate) async fn load(
         }
     }
     let identity = match cert {
-        Some(c) => Some(load_identity(c).await?),
+        Some(c) => Some(load_identity(c, base_dir).await?),
         None => None,
     };
     Ok(TlsInputs {
@@ -49,13 +51,14 @@ pub(crate) async fn load(
 
 async fn load_identity(
     c: &ClientCert,
+    base_dir: &Path,
 ) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), String> {
-    let cert_bytes = tokio::fs::read(&c.cert_path)
+    let cert_bytes = tokio::fs::read(super::resolve_path(base_dir, &c.cert_path))
         .await
         .map_err(|e| format!("cannot read client certificate {}: {e}", c.cert_path))?;
     match &c.key_path {
         Some(key_path) => {
-            let key_bytes = tokio::fs::read(key_path)
+            let key_bytes = tokio::fs::read(super::resolve_path(base_dir, key_path))
                 .await
                 .map_err(|e| format!("cannot read client key {key_path}: {e}"))?;
             let chain = CertificateDer::pem_slice_iter(&cert_bytes)
@@ -106,9 +109,8 @@ pub(crate) fn config(
     verify: bool,
     inputs: TlsInputs,
 ) -> Result<ClientConfig, String> {
-    let provider: Arc<CryptoProvider> = CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    // Explicit provider: never depend on (or be altered by) a process default.
+    let provider: Arc<CryptoProvider> = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let versions: &[&rustls::SupportedProtocolVersion] = match net.tls.min_version {
         Some(TlsVersion::V1_3) => &[&rustls::version::TLS13],
         _ => rustls::DEFAULT_VERSIONS,
@@ -200,5 +202,30 @@ impl ServerCertVerifier for NoVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_ignores_process_default_provider() {
+        let mut restricted = rustls::crypto::aws_lc_rs::default_provider();
+        restricted.cipher_suites.truncate(1);
+        let _ = restricted.install_default();
+        let full = rustls::crypto::aws_lc_rs::default_provider()
+            .cipher_suites
+            .len();
+        let cfg = config(
+            &NetworkSettings::default(),
+            false,
+            TlsInputs {
+                extra_roots: vec![],
+                identity: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(cfg.crypto_provider().cipher_suites.len(), full);
     }
 }
