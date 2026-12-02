@@ -20,6 +20,7 @@ rigel-vcs.workspace = true
 rigel-grpc.workspace = true
 rigel-realtime.workspace = true
 rigel-codegen.workspace = true
+rigel-spec.workspace = true
 rigel-mcp.workspace = true
 rigel-workspace.workspace = true
 rigel-policy.workspace = true

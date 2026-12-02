@@ -1,0 +1,43 @@
+openapi: 3.0.3
+info:
+  title: '<script>alert("title")</script>'
+  version: '1.0"><img src=x onerror=alert(1)>'
+  description: |
+    Hello <script>alert('desc')</script> and `<b>code</b>`
+
+    Second paragraph with <img src=x onerror=alert(2)>.
+servers:
+  - url: 'https://example.com/"><script>alert(3)</script>'
+tags:
+  - name: '<svg onload=alert(4)>'
+    description: '<iframe src=javascript:alert(5)>'
+paths:
+  /x/{id}:
+    get:
+      tags: ['<svg onload=alert(4)>']
+      summary: '<b>bold</b> & "quotes"'
+      operationId: 'op"><script>alert(6)</script>'
+      parameters:
+        - name: 'id"><script>alert(7)</script>'
+          in: path
+          required: true
+          description: '<script>alert(8)</script>'
+          schema:
+            type: string
+            enum: ['<script>alert(9)</script>', ok]
+      responses:
+        '200':
+          description: '</td><script>alert(10)</script>'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Evil'
+components:
+  schemas:
+    Evil:
+      type: object
+      description: '<script>alert(11)</script>'
+      properties:
+        '<img src=x onerror=alert(12)>':
+          type: string
+          example: '</pre><script>alert(13)</script>'

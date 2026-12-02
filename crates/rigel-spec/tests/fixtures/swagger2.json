@@ -1,0 +1,36 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Petstore 2.0", "version": "1.0.0", "description": "Legacy.", "contact": { "name": "Team" } },
+  "host": "petstore.example.com",
+  "basePath": "/v1",
+  "schemes": ["https"],
+  "tags": [{ "name": "pets" }],
+  "paths": {
+    "/pets/{petId}": {
+      "get": {
+        "tags": ["pets"],
+        "summary": "Get a pet",
+        "description": "Returns one pet.",
+        "operationId": "getPet",
+        "parameters": [
+          { "name": "petId", "in": "path", "required": true, "type": "integer", "description": "The id." }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pet.",
+            "schema": { "$ref": "#/definitions/Pet" },
+            "examples": { "application/json": { "id": 1, "name": "Rex" } }
+          },
+          "404": { "description": "Not found." }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "Pet": {
+      "type": "object",
+      "required": ["id"],
+      "properties": { "id": { "type": "integer" }, "name": { "type": "string" } }
+    }
+  }
+}

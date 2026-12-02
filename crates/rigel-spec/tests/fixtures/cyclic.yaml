@@ -1,0 +1,40 @@
+openapi: 3.0.3
+info:
+  title: Cyclic
+  version: 1.0.0
+  description: Recursive and aliased schemas.
+  contact:
+    name: Team
+servers:
+  - url: https://example.com
+tags:
+  - name: tree
+paths:
+  /tree:
+    get:
+      tags: [tree]
+      summary: Get the tree
+      description: Returns a tree.
+      operationId: getTree
+      responses:
+        '200':
+          description: The tree.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Node'
+components:
+  schemas:
+    Node:
+      type: object
+      properties:
+        name:
+          type: string
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/Node'
+    A:
+      $ref: '#/components/schemas/B'
+    B:
+      $ref: '#/components/schemas/A'

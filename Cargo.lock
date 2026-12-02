@@ -7874,6 +7874,7 @@ dependencies = [
  "rigel-realtime",
  "rigel-script",
  "rigel-secrets",
+ "rigel-spec",
  "rigel-stream",
  "rigel-vcs",
  "rigel-workspace",
@@ -8249,6 +8250,25 @@ dependencies = [
  "utoipa",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "rigel-spec"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "regex",
+ "rigel-codegen",
+ "rigel-engine",
+ "rigel-import",
+ "rigel-model",
+ "rigel-script",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

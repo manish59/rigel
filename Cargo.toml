@@ -29,6 +29,7 @@ rigel-capture = { path = "crates/rigel-capture" }
 rigel-messaging = { path = "crates/rigel-messaging" }
 rigel-queues = { path = "crates/rigel-queues" }
 rigel-db = { path = "crates/rigel-db" }
+rigel-spec = { path = "crates/rigel-spec" }
 
 anyhow = "1"
 thiserror = "2"

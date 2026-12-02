@@ -135,6 +135,12 @@ pub fn classify(err: &anyhow::Error) -> ErrorKind {
         {
             return ErrorKind::Config;
         }
+        if let Some(sp) = cause.downcast_ref::<rigel_spec::SpecError>() {
+            return match sp {
+                rigel_spec::SpecError::Io { .. } => ErrorKind::Io,
+                rigel_spec::SpecError::Invalid(_) => ErrorKind::Config,
+            };
+        }
         if cause.downcast_ref::<rigel_import::ImportError>().is_some() {
             return ErrorKind::Config;
         }
