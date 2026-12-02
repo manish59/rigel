@@ -203,6 +203,7 @@ pub fn apply(text: &str, start: usize, cursor: usize, item: &ApiItem) -> (String
 }
 
 /// Convert a UTF-8 byte offset to UTF-16 units (what gpui text input uses).
+#[cfg(test)]
 pub fn utf16_offset(text: &str, byte: usize) -> usize {
     text[..byte.min(text.len())]
         .chars()
