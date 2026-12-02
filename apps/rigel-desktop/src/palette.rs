@@ -31,6 +31,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.pick_folder(w, cx),
     },
     Cmd {
+        title: "Edit environments and variables…",
+        keys: "",
+        run: |a, w, cx| a.open_env_editor(w, cx),
+    },
+    Cmd {
         title: "New request",
         keys: "secondary-N",
         run: |a, w, cx| {

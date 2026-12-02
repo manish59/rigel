@@ -245,6 +245,8 @@ pub struct AppView {
     pub(crate) ephemeral: bool,
     /// Scroll the active tab into view on the next render.
     pub(crate) reveal_tab: bool,
+    /// Environment editor, color bar and production guard.
+    pub env_panel: crate::panels::env::EnvHost,
     _subs: Vec<Subscription>,
 }
 
@@ -381,6 +383,7 @@ impl AppView {
             startup_hooked: false,
             ephemeral,
             reveal_tab: false,
+            env_panel: Default::default(),
             _subs: subs,
         };
         this.apply_theme(window, cx);
@@ -598,6 +601,7 @@ impl AppView {
     /// Variable scopes for the active environment.
     pub fn scopes(&self) -> VariableScopes {
         let mut v = VariableScopes::default();
+        self.env_panel.apply_globals(&mut v);
         if let Some(ws) = &self.ws {
             for var in ws.vars.iter().filter(|x| x.enabled) {
                 v.collection.insert(var.key.clone(), var.value.clone());
@@ -988,6 +992,9 @@ impl AppView {
 
     /// Send the active tab's request.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.env_gate_send(cx) {
+            return;
+        }
         let ix = self.active;
         if self.tabs.get(ix).is_none() {
             return;

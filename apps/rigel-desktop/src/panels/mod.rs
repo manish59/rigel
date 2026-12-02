@@ -2,6 +2,7 @@
 //!
 //! See `docs/desktop.md` for the step-by-step "add a panel" guide.
 
+pub mod env;
 pub mod placeholder;
 pub mod request;
 pub mod response;
