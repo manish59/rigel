@@ -1,11 +1,11 @@
 //! `rigel` — run API collections from the terminal and CI.
 
-mod cmd_grpc;
-mod cmd_ws;
-mod cmd_export;
 mod cmd_codegen;
-mod cmd_mcp;
+mod cmd_export;
+mod cmd_grpc;
 mod cmd_kafka;
+mod cmd_mcp;
+mod cmd_ws;
 mod report;
 mod vcs;
 

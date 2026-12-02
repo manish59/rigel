@@ -135,13 +135,18 @@ async fn tls_server(cfg: rustls::ServerConfig) -> u16 {
 }
 
 fn server_config(leaf: &Leaf, client_ca: Option<&Ca>) -> rustls::ServerConfig {
-    let builder = rustls::ServerConfig::builder();
+    // Explicit provider: the workspace links both ring and aws-lc-rs, so
+    // rustls cannot pick a process default on its own.
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("protocol versions");
     let builder = match client_ca {
         Some(ca) => {
             let mut roots = RootCertStore::empty();
             roots.add(ca.der.clone()).unwrap();
             builder.with_client_cert_verifier(
-                WebPkiClientVerifier::builder(Arc::new(roots))
+                WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
                     .build()
                     .unwrap(),
             )
@@ -527,14 +532,17 @@ async fn tls_min_version_and_http1_only() {
     let ca_path = write(dir.path(), "ca.pem", &ca.pem);
 
     // A TLS 1.2-only server.
-    let mut cfg12 =
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS12])
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![leaf.der.clone()],
-                PrivateKeyDer::from(PrivatePkcs8KeyDer::from(leaf.key_der.clone())),
-            )
-            .unwrap();
+    let mut cfg12 = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_protocol_versions(&[&rustls::version::TLS12])
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der.clone()],
+        PrivateKeyDer::from(PrivatePkcs8KeyDer::from(leaf.key_der.clone())),
+    )
+    .unwrap();
     cfg12.alpn_protocols = vec![b"http/1.1".to_vec()];
     let p12 = tls_server(cfg12).await;
     let p13 = tls_server(server_config(&leaf, None)).await;

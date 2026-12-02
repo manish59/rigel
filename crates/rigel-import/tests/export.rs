@@ -198,6 +198,7 @@ fn response(status: u16, body: &'static [u8]) -> HttpResponse {
         timing: Timing {
             headers_ms: 30,
             total_ms: 50,
+            ..Timing::default()
         },
     }
 }
