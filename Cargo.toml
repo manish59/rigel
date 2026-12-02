@@ -15,6 +15,7 @@ rigel-script = { path = "crates/rigel-script" }
 rigel-import = { path = "crates/rigel-import" }
 rigel-app-core = { path = "crates/rigel-app-core" }
 rigel-workspace = { path = "crates/rigel-workspace" }
+rigel-vcs = { path = "crates/rigel-vcs" }
 
 anyhow = "1"
 thiserror = "2"
