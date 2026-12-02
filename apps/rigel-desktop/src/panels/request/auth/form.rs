@@ -411,7 +411,7 @@ pub fn set(auth: &mut Auth, spec: &FieldSpec, text: &str) -> bool {
 
 /// Fields that may be absent: `Option`s and skip-when-empty strings. Detected by
 /// probing the blank value of the same kind, which omits them.
-fn is_optional(auth: &Auth, id: &str) -> bool {
+pub fn is_optional(auth: &Auth, id: &str) -> bool {
     let Ok(Value::Object(blank)) = serde_json::to_value(Kind::of(auth).blank()) else {
         return false;
     };
