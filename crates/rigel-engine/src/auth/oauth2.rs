@@ -1,4 +1,5 @@
-//! OAuth 2.0 client-credentials and password grants with token caching.
+//! OAuth 2.0 grants (client credentials, password, refresh token; the
+//! interactive ones live in `oauth2_flow.rs`) with token caching.
 //!
 //! SPEC: docs/tasks/auth-oauth2.md
 
@@ -10,7 +11,11 @@ use rigel_script::Header;
 use url::form_urlencoded;
 
 use super::{AuthContext, AuthError};
-use crate::http::{PreparedBody, PreparedRequest};
+use crate::http::{HttpResponse, PreparedBody, PreparedRequest};
+
+// `auth/mod.rs` is not ours to edit, so the flow module hangs off this one.
+#[path = "oauth2_flow.rs"]
+pub mod oauth2_flow;
 
 fn has_auth_header(req: &PreparedRequest) -> bool {
     req.headers
@@ -19,13 +24,7 @@ fn has_auth_header(req: &PreparedRequest) -> bool {
 }
 
 fn cache_key(cfg: &OAuth2Auth) -> String {
-    let grant = match cfg.grant {
-        OAuth2Grant::ClientCredentials => "client_credentials",
-        OAuth2Grant::Password => "password",
-        OAuth2Grant::AuthorizationCode => "authorization_code",
-        OAuth2Grant::Implicit => "implicit",
-        OAuth2Grant::DeviceCode => "device_code",
-    };
+    let grant = grant_name(cfg.grant);
     [
         cfg.token_url.as_str(),
         cfg.client_id.as_str(),
@@ -35,6 +34,16 @@ fn cache_key(cfg: &OAuth2Auth) -> String {
         cfg.username.as_deref().unwrap_or(""),
     ]
     .join("\n")
+}
+
+fn grant_name(g: OAuth2Grant) -> &'static str {
+    match g {
+        OAuth2Grant::ClientCredentials => "client_credentials",
+        OAuth2Grant::Password => "password",
+        OAuth2Grant::AuthorizationCode => "authorization_code",
+        OAuth2Grant::Implicit => "implicit",
+        OAuth2Grant::DeviceCode => "device_code",
+    }
 }
 
 fn last_key(key: &str) -> String {
@@ -49,43 +58,34 @@ fn excerpt(body: &[u8]) -> String {
     String::from_utf8_lossy(body).chars().take(200).collect()
 }
 
-async fn fetch_token(
+/// Access token plus optional refresh token, as parsed from a token response.
+pub(super) struct TokenSet {
+    pub access_token: String,
+    pub refresh_token: Option<String>,
+    pub expires: Option<Instant>,
+}
+
+fn refresh_key(key: &str) -> String {
+    format!("{key}#refresh")
+}
+
+fn is_interactive_grant(g: OAuth2Grant) -> bool {
+    matches!(
+        g,
+        OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit | OAuth2Grant::DeviceCode
+    )
+}
+
+/// POST a form to `url`, authenticating the client per `cfg.client_auth`.
+pub(super) async fn post_form(
     cfg: &OAuth2Auth,
-    key: &str,
+    url: &str,
+    pairs: &[(&str, &str)],
     ctx: &AuthContext<'_>,
-) -> Result<String, AuthError> {
-    if cfg.token_url.trim().is_empty() {
-        return Err(AuthError::Config("oauth2: token_url is empty".into()));
-    }
+) -> Result<HttpResponse, AuthError> {
     let mut form = form_urlencoded::Serializer::new(String::new());
-    match cfg.grant {
-        OAuth2Grant::ClientCredentials => {
-            form.append_pair("grant_type", "client_credentials");
-        }
-        OAuth2Grant::Password => {
-            let creds = cfg
-                .username
-                .as_deref()
-                .filter(|u| !u.is_empty())
-                .zip(cfg.password.as_deref().filter(|p| !p.is_empty()));
-            let Some((u, p)) = creds else {
-                return Err(AuthError::Config(
-                    "oauth2 password grant requires username and password".into(),
-                ));
-            };
-            form.append_pair("grant_type", "password");
-            form.append_pair("username", u);
-            form.append_pair("password", p);
-        }
-        OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit | OAuth2Grant::DeviceCode => {
-            return Err(AuthError::Unimplemented("OAuth 2.0 interactive grants"));
-        }
-    }
-    if let Some(s) = cfg.scope.as_deref().filter(|s| !s.is_empty()) {
-        form.append_pair("scope", s);
-    }
-    if let Some(a) = cfg.audience.as_deref().filter(|s| !s.is_empty()) {
-        form.append_pair("audience", a);
+    for (k, v) in pairs {
+        form.append_pair(k, v);
     }
     let mut headers = vec![
         Header {
@@ -97,8 +97,11 @@ async fn fetch_token(
             value: "application/json".into(),
         },
     ];
+    // A public client (no secret) in an interactive/refresh flow identifies
+    // itself with `client_id` in the body instead of an empty Basic password.
+    let public = cfg.client_secret.is_empty() && is_interactive_grant(cfg.grant);
     match cfg.client_auth {
-        OAuth2ClientAuth::BasicHeader => {
+        OAuth2ClientAuth::BasicHeader if !public => {
             let raw = format!(
                 "{}:{}",
                 urlencode(&cfg.client_id),
@@ -112,36 +115,41 @@ async fn fetch_token(
                 ),
             });
         }
-        OAuth2ClientAuth::Body => {
+        _ => {
             form.append_pair("client_id", &cfg.client_id);
             if !cfg.client_secret.is_empty() {
                 form.append_pair("client_secret", &cfg.client_secret);
             }
         }
     }
-    let token_req = PreparedRequest {
+    let req = PreparedRequest {
         method: "POST".into(),
-        url: cfg.token_url.clone(),
+        url: url.to_owned(),
         headers,
         body: PreparedBody::Bytes(form.finish().into_bytes().into()),
     };
-    let resp = ctx
-        .http
-        .send(&token_req, &RequestSettings::default())
+    ctx.http
+        .send(&req, &RequestSettings::default())
         .await
-        .map_err(|e| AuthError::Token(format!("token request failed: {e}")))?;
+        .map_err(|e| AuthError::Token(format!("token request failed: {e}")))
+}
+
+/// Read a string field (`error`, `error_description`…) from an OAuth body.
+pub(super) fn error_field(json: Option<&serde_json::Value>, name: &str) -> Option<String> {
+    json.and_then(|j| j.get(name))
+        .and_then(|e| e.as_str())
+        .map(str::to_owned)
+}
+
+/// Turn a token endpoint response into a [`TokenSet`] or a descriptive error.
+pub(super) fn parse_token_response(resp: &HttpResponse) -> Result<TokenSet, AuthError> {
     let json: Option<serde_json::Value> = serde_json::from_slice(&resp.body).ok();
 
     if !(200..300).contains(&resp.status) {
         let mut msg = format!("token endpoint returned HTTP {}", resp.status);
-        let field = |name: &str| {
-            json.as_ref()
-                .and_then(|j| j.get(name))
-                .and_then(|e| e.as_str())
-        };
-        if let Some(err) = field("error") {
+        if let Some(err) = error_field(json.as_ref(), "error") {
             msg.push_str(&format!(": {err}"));
-            if let Some(d) = field("error_description") {
+            if let Some(d) = error_field(json.as_ref(), "error_description") {
                 msg.push_str(&format!(" ({d})"));
             }
         }
@@ -154,6 +162,14 @@ async fn fetch_token(
             excerpt(&resp.body)
         )));
     };
+    token_set_from_json(&json, &resp.body)
+}
+
+/// Build a [`TokenSet`] from token-response fields (a JSON object).
+pub(super) fn token_set_from_json(
+    json: &serde_json::Value,
+    raw: &[u8],
+) -> Result<TokenSet, AuthError> {
     let Some(token) = json
         .get("access_token")
         .and_then(|t| t.as_str())
@@ -161,7 +177,7 @@ async fn fetch_token(
     else {
         return Err(AuthError::Token(format!(
             "token response has no access_token: {}",
-            excerpt(&resp.body)
+            excerpt(raw)
         )));
     };
     if let Some(tt) = json.get("token_type").and_then(|t| t.as_str())
@@ -177,11 +193,119 @@ async fn fetch_token(
         })
         .filter(|s| s.is_finite())
         .map(|secs| Instant::now() + Duration::from_secs_f64((secs - 30.0).clamp(0.0, 1e9)));
-    ctx.tokens.put(key, token, expires);
+    let refresh_token = json
+        .get("refresh_token")
+        .and_then(|t| t.as_str())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
+    Ok(TokenSet {
+        access_token: token.to_owned(),
+        refresh_token,
+        expires,
+    })
+}
+
+fn store(key: &str, set: &TokenSet, ctx: &AuthContext<'_>) {
+    ctx.tokens.put(key, &set.access_token, set.expires);
     // Remember what we handed out even if it is already expired, so
     // `challenge` can still recognise the header as ours.
-    ctx.tokens.put(last_key(key), token, None);
-    Ok(token.to_owned())
+    ctx.tokens.put(last_key(key), &set.access_token, None);
+    if let Some(rt) = &set.refresh_token {
+        ctx.tokens.put(refresh_key(key), rt, None);
+    }
+}
+
+async fn refresh(
+    cfg: &OAuth2Auth,
+    refresh_token: &str,
+    ctx: &AuthContext<'_>,
+) -> Result<TokenSet, AuthError> {
+    let resp = post_form(
+        cfg,
+        &cfg.token_url,
+        &[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh_token),
+        ],
+        ctx,
+    )
+    .await?;
+    parse_token_response(&resp)
+}
+
+async fn fetch_token(
+    cfg: &OAuth2Auth,
+    key: &str,
+    ctx: &AuthContext<'_>,
+) -> Result<String, AuthError> {
+    if cfg.token_url.trim().is_empty() {
+        return Err(AuthError::Config("oauth2: token_url is empty".into()));
+    }
+    // A refresh token (cached from an earlier exchange, else configured)
+    // is tried first, with no browser.
+    let mut refresh_err = None;
+    if cfg.grant != OAuth2Grant::ClientCredentials {
+        let rkey = refresh_key(key);
+        let rt = ctx
+            .tokens
+            .get(&rkey)
+            .or_else(|| cfg.refresh_token.clone().filter(|t| !t.is_empty()));
+        if let Some(rt) = rt {
+            match refresh(cfg, &rt, ctx).await {
+                Ok(mut set) => {
+                    // Servers may omit a new refresh token; keep the old one.
+                    set.refresh_token.get_or_insert(rt);
+                    store(key, &set, ctx);
+                    return Ok(set.access_token);
+                }
+                Err(e) => {
+                    ctx.tokens.invalidate(&rkey);
+                    refresh_err = Some(e);
+                }
+            }
+        }
+    }
+    let set = match cfg.grant {
+        OAuth2Grant::ClientCredentials | OAuth2Grant::Password => {
+            let mut pairs: Vec<(&str, &str)> = Vec::new();
+            if cfg.grant == OAuth2Grant::ClientCredentials {
+                pairs.push(("grant_type", "client_credentials"));
+            } else {
+                let creds = cfg
+                    .username
+                    .as_deref()
+                    .filter(|u| !u.is_empty())
+                    .zip(cfg.password.as_deref().filter(|p| !p.is_empty()));
+                let Some((u, p)) = creds else {
+                    return Err(AuthError::Config(
+                        "oauth2 password grant requires username and password".into(),
+                    ));
+                };
+                pairs.extend([("grant_type", "password"), ("username", u), ("password", p)]);
+            }
+            if let Some(s) = cfg.scope.as_deref().filter(|s| !s.is_empty()) {
+                pairs.push(("scope", s));
+            }
+            if let Some(a) = cfg.audience.as_deref().filter(|s| !s.is_empty()) {
+                pairs.push(("audience", a));
+            }
+            let resp = post_form(cfg, &cfg.token_url, &pairs, ctx).await?;
+            parse_token_response(&resp)?
+        }
+        OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit | OAuth2Grant::DeviceCode => {
+            if !ctx.interactive {
+                return Err(refresh_err.unwrap_or_else(|| {
+                    AuthError::Config(format!(
+                        "oauth2 {} grant needs an interactive login; run with --interactive or set refresh_token",
+                        grant_name(cfg.grant)
+                    ))
+                }));
+            }
+            oauth2_flow::run(cfg, ctx).await?
+        }
+    };
+    store(key, &set, ctx);
+    Ok(set.access_token)
 }
 
 fn set_bearer(req: &mut PreparedRequest, token: &str) {
