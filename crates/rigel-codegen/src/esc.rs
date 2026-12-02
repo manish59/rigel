@@ -38,6 +38,35 @@ pub(crate) fn sh(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Escape `"` for the Windows C runtime argv parser (`\"`, with the
+/// backslashes before it doubled). Trailing backslashes are doubled when
+/// the argument contains whitespace, since the runtime then sees it quoted.
+pub(crate) fn msvcrt(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    let mut backslashes = 0usize;
+    for c in s.chars() {
+        match c {
+            '\\' => {
+                backslashes += 1;
+                o.push('\\');
+            }
+            '"' => {
+                o.push_str(&"\\".repeat(backslashes + 1));
+                o.push('"');
+                backslashes = 0;
+            }
+            c => {
+                o.push(c);
+                backslashes = 0;
+            }
+        }
+    }
+    if s.contains([' ', '\t']) {
+        o.push_str(&"\\".repeat(backslashes));
+    }
+    o
+}
+
 /// PowerShell single-quoted literal (curly quotes also delimit strings).
 pub(crate) fn ps(s: &str) -> String {
     let mut o = String::from("'");
@@ -54,8 +83,15 @@ pub(crate) fn ps(s: &str) -> String {
     o
 }
 
-/// `cmd.exe` double-quoted argument (batch-file conventions: `%` doubled,
-/// quotes backslash-escaped for the MSVCRT argv parser).
+/// Whether `s` can sit inside a `cmd.exe` double-quoted argument. A `"`
+/// flips cmd's quote state (exposing `& | < >`) and line breaks end the
+/// command, so neither can be escaped reliably.
+pub(crate) fn cmd_safe(s: &str) -> bool {
+    !s.contains(['"', '\r', '\n', '\0'])
+}
+
+/// `cmd.exe` double-quoted argument (batch-file conventions: `%` doubled).
+/// Callers must check [`cmd_safe`] first; unsafe characters are dropped.
 pub(crate) fn cmd(s: &str) -> String {
     let mut o = String::from("\"");
     let mut backslashes = 0usize;
@@ -65,11 +101,7 @@ pub(crate) fn cmd(s: &str) -> String {
                 backslashes += 1;
                 o.push('\\');
             }
-            '"' => {
-                o.push_str(&"\\".repeat(backslashes + 1));
-                o.push('"');
-                backslashes = 0;
-            }
+            '"' | '\r' | '\n' | '\0' => backslashes = 0,
             '%' => {
                 o.push_str("%%");
                 backslashes = 0;

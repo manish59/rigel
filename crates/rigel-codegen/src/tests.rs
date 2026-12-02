@@ -102,7 +102,9 @@ fn escaping_hostile_strings() {
     use esc::*;
     assert_eq!(sh("it's $x `y`"), "'it'\\''s $x `y`'");
     assert_eq!(ps("it's \u{2019}"), "'it''s \u{2019}\u{2019}'");
-    assert_eq!(cmd("a\"b%c\\"), "\"a\\\"b%%c\\\\\"");
+    assert_eq!(cmd("ab%c\\"), "\"ab%%c\\\\\"");
+    assert!(cmd_safe("a & b") && !cmd_safe("a\"b") && !cmd_safe("a\nb"));
+    assert_eq!(msvcrt("a\"b\\\"c"), "a\\\"b\\\\\\\"c");
     assert_eq!(dq("a\"\n\u{1}$", Ctl::U4, true), "\"a\\\"\\n\\u0001\\$\"");
     assert_eq!(dq("\u{1}", Ctl::UBrace, false), "\"\\u{1}\"");
     assert_eq!(sq("a\\b'c"), "'a\\\\b\\'c'");
@@ -122,7 +124,12 @@ fn hostile_body_is_escaped_in_every_target() {
         // No raw unescaped sequence may survive in double-quoted languages:
         // the literal text `q" a'` (quote unescaped) must never appear
         // except in single-quote based targets where `"` is fine.
-        assert!(out.contains('\u{1F600}'), "{}: unicode lost", t.id);
+        // cmd.exe cannot quote this body, so it is read from body.txt.
+        assert!(
+            out.contains('\u{1F600}') || t.id == "curl-cmd",
+            "{}: unicode lost",
+            t.id
+        );
         assert!(
             !out.contains("q\" a' $x `c`") || sq_target(t.id),
             "{}",
