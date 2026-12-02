@@ -493,6 +493,10 @@ pub struct RequestSettings {
     pub follow_redirects: bool,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub verify_tls: bool,
+    /// Headers Rigel would add automatically (e.g. `Content-Type`,
+    /// `Authorization` from auth) that must not be sent. Case-insensitive.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_auto_headers: Vec<String>,
 }
 
 impl Default for RequestSettings {
@@ -501,6 +505,7 @@ impl Default for RequestSettings {
             timeout_ms: None,
             follow_redirects: true,
             verify_tls: true,
+            disabled_auto_headers: Vec::new(),
         }
     }
 }
@@ -526,6 +531,10 @@ pub struct Request {
     /// verbatim after `{{variable}}` interpolation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<KeyValue>,
+    /// Values for `:name` path segments in `url` (e.g. `/users/:id`).
+    /// Stored decoded; the engine percent-encodes them as path segments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path_vars: Vec<KeyValue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<KeyValue>,
     #[serde(default, skip_serializing_if = "Body::is_none")]
@@ -548,6 +557,7 @@ impl Request {
             method: method.into(),
             url: url.into(),
             params: vec![],
+            path_vars: vec![],
             headers: vec![],
             body: Body::None,
             auth: Auth::Inherit,
@@ -595,6 +605,9 @@ pub struct RequestItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+// Boxing `Request` would break every consumer (desktop app in progress) to save
+// ~200 bytes per tree node; revisit with the item arena in the GUI tree.
+#[allow(clippy::large_enum_variant)]
 pub enum Item {
     Folder(Folder),
     Request(RequestItem),

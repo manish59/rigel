@@ -595,3 +595,29 @@ fn auth_import_warnings_are_not_silent() {
         );
     }
 }
+
+#[test]
+fn path_variables_are_imported() {
+    let json = r#"{
+      "info": {"name": "PV", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+      "item": [{"name": "Get user", "request": {"method": "GET", "url": {
+        "raw": "{{base}}/users/:id/orgs/:org",
+        "host": ["{{base}}"], "path": ["users", ":id", "orgs", ":org"],
+        "variable": [{"key": "id", "value": "42"}, {"key": "org", "value": "acme", "disabled": true}]
+      }}}]
+    }"#;
+    let imp = rigel_import::import(json, None).unwrap();
+    let Item::Request(r) = &imp.collection.root.items[0] else {
+        panic!("not a request")
+    };
+    assert_eq!(r.request.url, "{{base}}/users/:id/orgs/:org");
+    assert_eq!(r.request.path_vars.len(), 2);
+    assert_eq!(
+        (
+            r.request.path_vars[0].key.as_str(),
+            r.request.path_vars[0].value.as_str()
+        ),
+        ("id", "42")
+    );
+    assert!(!r.request.path_vars[1].enabled);
+}

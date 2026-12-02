@@ -377,6 +377,11 @@ impl Cx {
         if !req.is_object() {
             return r;
         }
+        r.path_vars = req
+            .get("url")
+            .and_then(|u| u.get("variable"))
+            .map(|v| key_values(Some(v)))
+            .unwrap_or_default();
         r.headers = key_values(req.get("header"));
         r.body = self.body(req.get("body"), &label);
         r.auth = match req.get("auth").filter(|a| !a.is_null()) {

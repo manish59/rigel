@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use bytes::Bytes;
-use rigel_model::{ApiKeyLocation, Auth, Body, Request, RequestSettings};
+use rigel_model::{ApiKeyLocation, Auth, Body, KeyValue, Request, RequestSettings};
 use rigel_script::{Header, ScriptRequest, VariableScopes};
 use thiserror::Error;
 
@@ -121,13 +121,48 @@ fn has_header(headers: &[Header], name: &str) -> bool {
     headers.iter().any(|h| h.key.eq_ignore_ascii_case(name))
 }
 
-fn set_default_header(headers: &mut Vec<Header>, name: &str, value: &str) {
-    if !has_header(headers, name) {
+fn set_default_header(headers: &mut Vec<Header>, disabled: &[String], name: &str, value: &str) {
+    if !has_header(headers, name) && !disabled.iter().any(|d| d.eq_ignore_ascii_case(name)) {
         headers.push(Header {
             key: name.to_owned(),
             value: value.to_owned(),
         });
     }
+}
+
+/// Replace `:name` path segments with the matching enabled path variable,
+/// interpolated and percent-encoded as a path segment. Segments without a
+/// matching variable, the authority (`host:port`) and the query are untouched.
+pub fn substitute_path_vars(url: &str, vars: &[KeyValue], i: &dyn Fn(&str) -> String) -> String {
+    let after_scheme = url.find("://").map_or(0, |p| p + 3);
+    let Some(path_start) = url[after_scheme..].find('/').map(|p| p + after_scheme) else {
+        return url.to_owned();
+    };
+    let path_end = url[path_start..]
+        .find(['?', '#'])
+        .map_or(url.len(), |p| p + path_start);
+    let path = &url[path_start..path_end];
+    let mut out = String::with_capacity(url.len() + 16);
+    out.push_str(&url[..path_start]);
+    for (n, seg) in path.split('/').enumerate() {
+        if n > 0 {
+            out.push('/');
+        }
+        let value = seg.strip_prefix(':').and_then(|name| {
+            vars.iter()
+                .find(|v| v.enabled && !name.is_empty() && v.key == name)
+                .map(|v| i(&v.value))
+        });
+        match value {
+            Some(v) => out.extend(
+                url::form_urlencoded::byte_serialize(v.as_bytes())
+                    .map(|s| if s == "+" { "%20" } else { s }),
+            ),
+            None => out.push_str(seg),
+        }
+    }
+    out.push_str(&url[path_end..]);
+    out
 }
 
 /// Resolve an upload path against `base_dir`. Unless `allow_outside` is set,
@@ -199,6 +234,9 @@ pub async fn prepare(
     if !url.contains("://") {
         url = format!("http://{url}");
     }
+    if !req.path_vars.is_empty() {
+        url = substitute_path_vars(&url, &req.path_vars, &i);
+    }
     let display_url = url.clone();
     let mut headers: Vec<Header> = view
         .headers
@@ -228,11 +266,17 @@ pub async fn prepare(
                 i(username),
                 i(password)
             ));
-            set_default_header(&mut headers, "Authorization", &format!("Basic {token}"));
+            set_default_header(
+                &mut headers,
+                &req.settings.disabled_auto_headers,
+                "Authorization",
+                &format!("Basic {token}"),
+            );
         }
         Auth::Bearer { token } => {
             set_default_header(
                 &mut headers,
+                &req.settings.disabled_auto_headers,
                 "Authorization",
                 &format!("Bearer {}", i(token)),
             );
@@ -242,7 +286,12 @@ pub async fn prepare(
             value,
             location,
         } => match location {
-            ApiKeyLocation::Header => set_default_header(&mut headers, &i(key), &i(value)),
+            ApiKeyLocation::Header => set_default_header(
+                &mut headers,
+                &req.settings.disabled_auto_headers,
+                &i(key),
+                &i(value),
+            ),
             ApiKeyLocation::Query => {
                 let pair: String = url::form_urlencoded::Serializer::new(String::new())
                     .append_pair(&i(key), &i(value))
@@ -258,18 +307,38 @@ pub async fn prepare(
         Body::None => PreparedBody::None,
         Body::Raw { text, content_type } => {
             if let Some(ct) = content_type {
-                set_default_header(&mut headers, "Content-Type", &i(ct));
+                set_default_header(
+                    &mut headers,
+                    &req.settings.disabled_auto_headers,
+                    "Content-Type",
+                    &i(ct),
+                );
             } else {
-                set_default_header(&mut headers, "Content-Type", "text/plain");
+                set_default_header(
+                    &mut headers,
+                    &req.settings.disabled_auto_headers,
+                    "Content-Type",
+                    "text/plain",
+                );
             }
             PreparedBody::Bytes(i(script_body.unwrap_or(text)).into_bytes().into())
         }
         Body::Json { text } => {
-            set_default_header(&mut headers, "Content-Type", "application/json");
+            set_default_header(
+                &mut headers,
+                &req.settings.disabled_auto_headers,
+                "Content-Type",
+                "application/json",
+            );
             PreparedBody::Bytes(i(script_body.unwrap_or(text)).into_bytes().into())
         }
         Body::Graphql { query, variables } => {
-            set_default_header(&mut headers, "Content-Type", "application/json");
+            set_default_header(
+                &mut headers,
+                &req.settings.disabled_auto_headers,
+                "Content-Type",
+                "application/json",
+            );
             let vars_json = match variables.as_deref().map(&i) {
                 Some(v) if !v.trim().is_empty() => serde_json::from_str::<serde_json::Value>(&v)
                     .map_err(|e| {
@@ -283,6 +352,7 @@ pub async fn prepare(
         Body::FormUrlencoded { fields } => {
             set_default_header(
                 &mut headers,
+                &req.settings.disabled_auto_headers,
                 "Content-Type",
                 "application/x-www-form-urlencoded",
             );
@@ -317,7 +387,12 @@ pub async fn prepare(
         }
         Body::Binary { path } => {
             let path = resolve_upload(base_dir, &i(path), allow_outside_files).await?;
-            set_default_header(&mut headers, "Content-Type", "application/octet-stream");
+            set_default_header(
+                &mut headers,
+                &req.settings.disabled_auto_headers,
+                "Content-Type",
+                "application/octet-stream",
+            );
             PreparedBody::Bytes(read_upload(&path).await?)
         }
     };
