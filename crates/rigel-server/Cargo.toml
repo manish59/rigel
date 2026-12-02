@@ -1,0 +1,47 @@
+[package]
+name = "rigel-server"
+description = "Self-hosted Rigel team server: orgs, RBAC, tokens, OIDC SSO, audit log"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "rigel_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rigel-server"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["trace", "compression-full", "cors", "set-header", "limit"] }
+tower = "0.5"
+tokio = { workspace = true, features = ["signal", "net"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "migrate", "macros", "derive"] }
+argon2 = "0.6"
+openidconnect = "4.1"
+utoipa = { version = "6", features = ["uuid", "chrono"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+uuid = { workspace = true, features = ["serde", "v4"] }
+base64.workspace = true
+sha2 = "0.10"
+subtle = "2"
+rand = "0.9"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
+hex = "0.4"
+aes-gcm = "0.10"
+url.workspace = true
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
+
+[dev-dependencies]
+wiremock.workspace = true
+http-body-util = "0.1"
+jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
+tower = { version = "0.5", features = ["util"] }
+tempfile.workspace = true

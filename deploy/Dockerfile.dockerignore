@@ -1,0 +1,6 @@
+target
+.git
+.claude
+apps
+**/.env
+deploy/.env
