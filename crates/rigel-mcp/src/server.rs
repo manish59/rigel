@@ -10,7 +10,7 @@ use rigel_engine::auth::{self, AuthContext, TokenCache};
 use rigel_engine::http::{prepare, script_view};
 use rigel_engine::single::SendGuard;
 use rigel_engine::{
-    HttpClient, HttpResponse, PreparedBody, PreparedRequest, RunOptions, Runner, interpolate,
+    HttpClient, HttpResponse, PreparedBody, PreparedRequest, RunOptions, Runner, Trust, interpolate,
 };
 use rigel_model::fs::{FsError, load_collection};
 use rigel_model::{Auth, Body, Collection, Environment, Folder, Item, Request, RequestSettings};
@@ -62,6 +62,9 @@ pub struct McpConfig {
     pub request_timeout: Duration,
     /// Response cache size bound.
     pub max_cache_bytes: u64,
+    /// Collection roots (or ancestors) trusted to run scripts, request-level
+    /// proxy/TLS overrides and file reads. Anything else runs restricted.
+    pub trusted_roots: Vec<PathBuf>,
 }
 
 impl McpConfig {
@@ -85,6 +88,22 @@ impl McpConfig {
                 .map(|b| b.home_dir().join(".config/rigel/agent-policy.toml")),
             request_timeout: Duration::from_secs(30),
             max_cache_bytes: 512 * 1024 * 1024,
+            trusted_roots: Vec::new(),
+        }
+    }
+
+    /// Trust level for the collection at `root`: `Full` only when it is, or
+    /// sits under, a configured trusted root.
+    pub fn trust_for(&self, root: &Path) -> Trust {
+        let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+        let trusted = self.trusted_roots.iter().any(|t| {
+            let t = std::fs::canonicalize(t).unwrap_or_else(|_| t.clone());
+            root.starts_with(t)
+        });
+        if trusted {
+            Trust::Full
+        } else {
+            Trust::Restricted
         }
     }
 }
@@ -1378,6 +1397,14 @@ impl RigelMcp {
         call.redactor
             .extend(auth_secrets(&resolved).iter().map(String::as_str));
         let mut settings = req.settings.clone();
+        if self.inner.cfg.trust_for(&root) == Trust::Restricted {
+            // Untrusted collection: its own proxy/TLS overrides do not apply.
+            settings.network = None;
+            settings.verify_tls = true;
+            if let Some(what) = rigel_engine::restricted_file_use(&req.body) {
+                return Err(format!("{what} refused: collection root is not trusted"));
+            }
+        }
         if let Some(t) = a.timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
         }
@@ -1635,6 +1662,7 @@ impl RigelMcp {
             only: a.folder.clone(),
             base_dir: root.clone(),
             interactive: false,
+            trust: self.inner.cfg.trust_for(&root),
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
@@ -1702,7 +1730,8 @@ impl RigelMcp {
             })
             .collect();
         let s = &summary.stats;
-        Ok(json!({
+        let restricted_notes = runtime.warnings.clone();
+        let mut out = json!({
             "collection": summary.collection,
             "environment": summary.environment,
             "ok": summary.success(),
@@ -1715,7 +1744,13 @@ impl RigelMcp {
             "failures_total": all_failed.len(),
             "failures_truncated": all_failed.len() > failures.len(),
             "policy_denials": denials.iter().take(10).collect::<Vec<_>>(),
-        }))
+        });
+        if !restricted_notes.is_empty() {
+            // Untrusted collection: say what was not done instead of passing silently.
+            out["incomplete"] = json!(true);
+            out["warnings"] = json!(restricted_notes);
+        }
+        Ok(out)
     }
 }
 

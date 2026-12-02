@@ -250,6 +250,7 @@ impl Fixture {
         cfg.cache_dir = self.dir.path().join("cache");
         cfg.data_dir = self.dir.path().join("data");
         cfg.user_policy = None;
+        cfg.trusted_roots = vec![self.root.clone()];
         cfg
     }
 
@@ -264,8 +265,19 @@ impl Fixture {
     }
 
     pub async fn connect(&self, client: TestClient) -> Session {
+        self.connect_with(client, self.config()).await
+    }
+
+    /// Connect with the default (untrusted) collection roots.
+    pub async fn connect_untrusted(&self, client: TestClient) -> Session {
+        let mut cfg = self.config();
+        cfg.trusted_roots.clear();
+        self.connect_with(client, cfg).await
+    }
+
+    async fn connect_with(&self, client: TestClient, cfg: McpConfig) -> Session {
         let (st, ct) = tokio::io::duplex(1 << 20);
-        let server = RigelMcp::new(self.config());
+        let server = RigelMcp::new(cfg);
         tokio::spawn(async move {
             if let Ok(s) = server.serve(st).await {
                 let _ = s.waiting().await;

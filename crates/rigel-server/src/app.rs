@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::dns::{DnsResolver, UnconfiguredResolver};
 use crate::error::AppError;
 use crate::ratelimit::{FailureLimiter, Throttle};
-use crate::{auth, oidc, openapi, orgs, providers};
+use crate::{auth, oidc, openapi, orgs, providers, rbac};
 
 /// Shared server state.
 pub struct AppState {
@@ -337,6 +337,22 @@ pub fn router(st: Shared) -> Router {
         .route(
             "/orgs/{org_id}/workspaces/{ws_id}/teams/{team_id}",
             put(orgs::grant_workspace_team).delete(orgs::revoke_workspace_team),
+        )
+        .route(
+            "/orgs/{org_id}/workspaces/{ws_id}/grants/{kind}/{resource_id}",
+            get(rbac::grants::list_resource_grants),
+        )
+        .route(
+            "/orgs/{org_id}/workspaces/{ws_id}/grants/{kind}/{resource_id}/{grantee_kind}/{grantee_id}",
+            put(rbac::grants::put_resource_grant).delete(rbac::grants::delete_resource_grant),
+        )
+        .route(
+            "/orgs/{org_id}/runners/{runner_id}/grants",
+            get(rbac::grants::list_runner_grants),
+        )
+        .route(
+            "/orgs/{org_id}/runners/{runner_id}/grants/{grantee_kind}/{grantee_id}",
+            put(rbac::grants::put_runner_grant).delete(rbac::grants::delete_runner_grant),
         )
         .route("/orgs/{org_id}/audit", get(orgs::list_audit))
         .route("/orgs/{org_id}/audit/verify", get(orgs::verify_audit))

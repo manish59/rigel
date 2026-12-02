@@ -27,7 +27,7 @@ use crate::config::ProviderCreds;
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
 use crate::oidc::{self, OrgOidc, deny};
-use crate::rbac::{Action, OrgRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef};
 
 const LOGIN_COOKIE: &str = "rigel_login";
 const FLOW_TTL_SECS: f64 = 600.0;
@@ -1357,7 +1357,7 @@ async fn set_grants(tx: &mut Tx<'_>, uid: Uuid, org: Uuid, rules: &[Uuid]) -> Ap
 
 /// Reconcile one user's rule-granted membership in one org with the rules they match.
 async fn apply_membership(st: &Shared, uid: Uuid, org: Uuid, matched: &[&Rule]) -> ApiResult<()> {
-    let best = matched.iter().map(|r| r.role).max();
+    let best = matched.iter().map(|r| r.role).max_by_key(|r| r.rank());
     let mut tx = st.db.begin().await?;
     let cur: Option<(String, String)> = sqlx::query_as(
         "SELECT source, role FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE",
@@ -1652,7 +1652,7 @@ pub async fn list_rules(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<RuleOut>>> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT id, github_org, team, role FROM github_rules WHERE org_id = $1 ORDER BY created_at",
     )
@@ -1682,7 +1682,7 @@ pub async fn create_rule(
     Path(org): Path<Uuid>,
     Json(req): Json<RuleReq>,
 ) -> ApiResult<(StatusCode, Json<RuleOut>)> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     ctx.require_session()?;
     if st.cfg.github.is_none() {
         return Err(AppError::NotFound);
@@ -1756,7 +1756,7 @@ pub async fn delete_rule(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let mut tx = st.db.begin().await?;
     let r = sqlx::query("DELETE FROM github_rules WHERE id = $1 AND org_id = $2")
         .bind(id)
@@ -1784,7 +1784,11 @@ pub async fn delete_rule(
         .bind(org)
         .fetch_all(&mut *tx)
         .await?;
-        match roles.iter().filter_map(|r| OrgRole::parse(r)).max() {
+        match roles
+            .iter()
+            .filter_map(|r| OrgRole::parse(r))
+            .max_by_key(|r| r.rank())
+        {
             None => {
                 remove_rule_member_tx(&mut tx, org, uid).await?;
             }
@@ -1822,7 +1826,7 @@ pub async fn sync_rules(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<SyncOut>> {
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let slot: Option<i32> = sqlx::query_scalar(
         "UPDATE orgs SET github_sync_at = now() WHERE id = $1
          AND (github_sync_at IS NULL OR github_sync_at < now() - make_interval(secs => $2)) RETURNING 1",

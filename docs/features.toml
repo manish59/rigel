@@ -126,11 +126,11 @@ features = [
   { id = "vars.external-secrets", area = "End-to-end testing", name = "Pull secrets at run time from Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager (local, no server)", status = "todo" },
 
   # ---- Databases & plugins
-  { id = "db.core", area = "Databases & plugins", name = "Database connections in collections: read-only by default, prod write confirm, timeouts, row caps, SSH tunnel, TLS", status = "todo" },
-  { id = "db.postgres", area = "Databases & plugins", name = "PostgreSQL driver", status = "todo" },
-  { id = "db.mysql", area = "Databases & plugins", name = "MySQL / MariaDB driver", status = "todo" },
-  { id = "db.sqlite", area = "Databases & plugins", name = "SQLite driver", status = "todo" },
-  { id = "db.mssql", area = "Databases & plugins", name = "SQL Server driver", status = "todo" },
+  { id = "db.core", area = "Databases & plugins", name = "Database connections in collections: read-only by default, prod write confirm, timeouts, row caps, SSH tunnel, TLS", status = "done", verify = ["unit"], task = "wave8-db" },
+  { id = "db.postgres", area = "Databases & plugins", name = "PostgreSQL driver", status = "partial", verify = ["unit"], task = "wave8-db" },
+  { id = "db.mysql", area = "Databases & plugins", name = "MySQL / MariaDB driver", status = "partial", verify = ["unit"], task = "wave8-db" },
+  { id = "db.sqlite", area = "Databases & plugins", name = "SQLite driver", status = "done", verify = ["unit"], task = "wave8-db" },
+  { id = "db.mssql", area = "Databases & plugins", name = "SQL Server driver", status = "partial", verify = ["unit"], task = "wave8-db" },
   { id = "db.mongodb", area = "Databases & plugins", name = "MongoDB driver", status = "todo" },
   { id = "db.redis", area = "Databases & plugins", name = "Redis data browsing and commands", status = "todo" },
   { id = "db.dynamodb", area = "Databases & plugins", name = "DynamoDB (SigV4, no AWS SDK)", status = "todo" },

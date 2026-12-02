@@ -592,3 +592,18 @@ async fn http_transport_requires_bearer_token() {
     assert!(ok.status().is_success(), "{}", ok.status());
     ct.cancel();
 }
+
+#[tokio::test]
+async fn untrusted_collection_runs_restricted_by_default() {
+    let f = Fixture::new().await;
+    let mut s = f.connect_untrusted(no()).await;
+    let v = s
+        .call_json("run_collection", json!({"folder": "checks", "env": "dev"}))
+        .await;
+    // The request is sent, but its test script never runs.
+    assert_eq!(v["requests"], 1, "{v}");
+    assert_eq!(v["tests"]["passed"], 0, "{v}");
+    assert_eq!(v["tests"]["failed"], 0, "{v}");
+    assert_eq!(v["incomplete"], true, "{v}");
+    assert!(v["warnings"].to_string().contains("workspace not trusted"));
+}

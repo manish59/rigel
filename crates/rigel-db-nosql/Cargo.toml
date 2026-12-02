@@ -1,0 +1,26 @@
+[package]
+name = "rigel-db-nosql"
+publish = false
+description = "Non-SQL database drivers: MongoDB, Redis as a store, and DynamoDB over signed HTTP"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-db.workspace = true
+rigel-queues.workspace = true
+rigel-script.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+reqwest.workspace = true
+bytes = "1"
+tokio = { workspace = true, features = ["time", "rt"] }
+mongodb = { version = "3.10", default-features = false, features = ["compat-3-0-0", "rustls-tls-aws-lc", "dns-resolver"] }
+
+[dev-dependencies]
+wiremock.workspace = true
+tokio = { workspace = true, features = ["io-util", "net", "macros", "rt-multi-thread"] }
+hmac = "0.13"
+sha2 = "0.11"
+hex = "0.4"

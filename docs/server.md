@@ -50,31 +50,78 @@ curl -H 'authorization: Bearer rgl_...' :8080/api/v1/orgs        # tokens need n
 | `RIGEL_LOGIN_MAX_ATTEMPTS` / `RIGEL_LOGIN_WINDOW_SECS` | 5 / 900 | Failed-login lockout (per IP and per account) |
 | `RIGEL_LOG` | `info` | `tracing` filter; logs are JSON |
 
-## Roles and the RBAC policy
+## Roles, the permission matrix and resource grants
 
-Org roles: `owner > admin > member > viewer`. Workspace roles (grants to a user
-or a team; highest wins): `editor > viewer`. The policy is one pure function
-(`rbac::allowed`) with an exhaustive table test, applied by the single gate
-`AuthCtx::authorize`, which every org-scoped handler calls first.
+Org roles: `owner`, `admin`, `team_admin`, `developer`, `viewer`, `auditor`,
+`service_account`. They are not a hierarchy; the single matrix in
+`rbac/matrix.rs` (actions x roles, deny by default) is the only place a role is
+mapped to permissions. **Rename note:** `developer` is the former `member` role.
+The wire/database name stays `member` for API compatibility; `developer` is
+accepted as an input alias. Existing rows need no rewrite (migration
+`0030_rbac_roles_and_grants.sql` only widens the role CHECKs).
 
-| Action | viewer | member | admin | owner |
-|---|---|---|---|---|
-| Read org, members, teams | yes | yes | yes | yes |
-| Update org settings, configure SSO / enforce SSO | | | | yes |
-| Add/change/remove members (granting or touching `owner` needs owner) | | | yes | yes |
-| Create/delete teams, edit team membership | | | yes | yes |
-| Create workspace (creator becomes its editor) | | yes | yes | yes |
-| Read workspace | all | granted only | all | all |
-| Write workspace (description) | | editor grant | yes | yes |
-| Manage workspace (rename, git remote, delete, grants) | | | yes | yes |
-| Read / verify / export audit log | | | yes | yes |
+| Role | Summary |
+|---|---|
+| owner | everything, incl. org settings and SSO |
+| admin | members, teams, workspaces, runners, grants, audit; cannot touch owners |
+| team_admin | manages membership of *their own* teams; manages a workspace only where a team they belong to holds an explicit workspace `admin` grant; cannot delete workspaces |
+| developer | creates workspaces; reads, writes and runs inside granted workspaces |
+| viewer | reads everything (org-wide) but never edits or runs; no secret use |
+| auditor | audit log and metadata only (no collection/environment content, no secret use) |
+| service_account | API tokens only (a session is refused); only what the token scope allows; no member/team/audit access, no secret writes |
 
-Further rules: non-members get 404 for org ids (no probing); unreadable
-workspaces return 404; an org always keeps at least one owner; workspace grants
-only go to org members and teams of the same org; every query is scoped by org.
+Workspace and resource roles: `viewer` (read), `editor` (read, write, run) and,
+for team grants only, `admin`. Evaluation order in `rbac::authorize`: (1) org
+membership from the **path** org id (else 404), SSO enforcement; (2) token
+scope; (3) the matrix is the ceiling; (4) a workspace level derived from grants:
+org-wide roles are fixed (viewer/auditor read, owner/admin admin), developers
+and service accounts top out at editor, and only a team_admin honours a
+team-held `admin` grant; (5) per-resource grants (collection, environment,
+secret, runner) **only narrow**: once a resource has any grant it is
+restricted, and everyone except owners, admins and auditors keeps the lesser of
+their workspace level and their own grant (none = 404). A grant never lifts
+anyone above the matrix, e.g. a viewer with an editor grant stays read-only.
+
+### Calling the gate (lanes S4 to S6)
+
+Every handler that touches org data calls, before any other work:
+
+```rust
+rbac::authorize(&st, &ctx, Action::CollectionWrite,
+    &ResourceRef::Collection { org, ws, id }).await?;   // org, ws, id come from the URL path
+```
+
+- Never read an org or workspace id from a request body (a test fails if a
+  `Deserialize` request struct has such a field).
+- Actions exist for collections, environments, secrets (`SecretRead` = metadata,
+  `SecretWrite`, `SecretUse` = resolve a value at run time) and runners
+  (`RunnerRead`, `RunnerUse`, `RunnerManage`). Add new actions to the matrix, never inline checks.
+- `authorize` verifies the workspace belongs to the org; the new resource table
+  must still filter every query by `org_id` (and `workspace_id`).
+- List endpoints must filter by what the caller can see: for workspace content,
+  authorize `WorkspaceRead` first; for restricted runners/collections, exclude
+  ids that have rows in `resource_grants` the caller does not hold (see
+  `rbac/authorize.rs::resource_restriction` for the predicate).
+- On delete of a resource call `rbac::grants::purge`.
+- `tests/tenancy.rs` has a table that must list every `/orgs/{org_id}/...` route
+  (it fails if one is missing); add the new routes there. The unit test
+  `rbac::coverage` scans every `.route(...)` and fails if a handler neither
+  calls `authorize` nor sits in the reviewed `PUBLIC`/`SELF` exemption lists.
+
+API: `GET|PUT|DELETE /orgs/{org}/workspaces/{ws}/grants/{kind}/{resource}[/{user|team}/{id}]`
+(`kind` = collection | environment | secret) and
+`GET|PUT|DELETE /orgs/{org}/runners/{runner}/grants[/{user|team}/{id}]`;
+managing grants needs `GrantManage` (workspace admin level; runners: org admin).
+Only owners and admins may grant a team workspace `admin`; users are never
+granted `admin`. Deleting a workspace needs org admin (`WorkspaceDelete`).
+
+Other rules: non-members get 404 for org ids (no probing); unreadable
+workspaces return 404; an org always keeps at least one owner; grants only go to
+org members and teams of the same org (removing a member or deleting a team
+deletes their resource grants).
 
 API tokens carry a scope ceiling (`read`, `write`, `admin`) on top of the
-user's role: `read` = read actions, `write` = + workspace create/write,
+user's role: `read` = read actions, `write` = + create/write/run/secret use,
 `admin` = everything the user may do. Token management itself needs `admin`.
 
 ## Authentication
