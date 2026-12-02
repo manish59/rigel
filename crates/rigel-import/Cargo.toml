@@ -16,6 +16,7 @@ serde_json = { workspace = true, features = ["preserve_order"] }
 serde-saphyr.workspace = true
 url.workspace = true
 base64.workspace = true
+quick-xml.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

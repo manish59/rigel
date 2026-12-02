@@ -1,0 +1,22 @@
+<?xml version="1.0"?>
+<description xmlns="http://www.w3.org/ns/wsdl" xmlns:tns="http://example.com/greet"
+    xmlns:wsoap="http://www.w3.org/ns/wsdl/soap" xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="http://example.com/greet">
+  <types>
+    <xs:schema targetNamespace="http://example.com/greet" elementFormDefault="qualified">
+      <xs:element name="greet"><xs:complexType><xs:sequence><xs:element name="name" type="xs:string"/></xs:sequence></xs:complexType></xs:element>
+    </xs:schema>
+  </types>
+  <interface name="GreetInterface">
+    <operation name="greet" pattern="http://www.w3.org/ns/wsdl/in-out">
+      <input messageLabel="In" element="tns:greet"/>
+      <output messageLabel="Out" element="tns:greet"/>
+    </operation>
+  </interface>
+  <binding name="GreetSoap" interface="tns:GreetInterface" type="http://www.w3.org/ns/wsdl/soap" wsoap:version="1.2">
+    <operation ref="tns:greet" wsoap:action="http://example.com/greet/greet"/>
+  </binding>
+  <service name="GreetService" interface="tns:GreetInterface">
+    <endpoint name="GreetEndpoint" binding="tns:GreetSoap" address="http://localhost:9000/greet"/>
+  </service>
+</description>

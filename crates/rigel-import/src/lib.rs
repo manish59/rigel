@@ -7,11 +7,15 @@
 pub mod bruno;
 pub mod curl;
 pub mod export;
+pub mod graphql_sdl;
 pub mod har;
 pub mod insomnia;
 pub mod openapi;
 pub mod postman;
 pub mod postman_env;
+pub mod raml;
+mod tree;
+pub mod wsdl;
 
 use rigel_model::{Auth, Collection, CollectionMeta, Folder, Scripts};
 use thiserror::Error;
@@ -53,6 +57,9 @@ pub fn importers() -> Vec<Box<dyn Importer>> {
         Box::new(insomnia::InsomniaImporter),
         Box::new(postman_env::PostmanEnvImporter),
         Box::new(bruno::BrunoImporter),
+        Box::new(wsdl::WsdlImporter),
+        Box::new(raml::RamlImporter),
+        Box::new(graphql_sdl::GraphqlSdlImporter),
         Box::new(curl::CurlImporter),
     ]
 }
