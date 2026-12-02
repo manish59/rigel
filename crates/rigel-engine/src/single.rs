@@ -160,6 +160,12 @@ pub struct SendOutcome {
 pub trait SendGuard: Send + Sync + std::fmt::Debug {
     /// Allow (`Ok`) or refuse (`Err(reason)`) one send of `method` to `url`.
     fn check(&self, method: &str, url: &str) -> Result<(), String>;
+
+    /// Resolve-time filter for `method` sends: it sees the addresses a host
+    /// really resolves to (see [`crate::net::AddressFilter`]). Default: none.
+    fn address_filter(&self, _method: &str) -> Option<Arc<dyn crate::net::AddressFilter>> {
+        None
+    }
 }
 
 /// What a send or run learned at run time that callers may need to mask.
@@ -300,13 +306,19 @@ pub(crate) async fn guarded_send(
     guard: Option<&Arc<dyn SendGuard>>,
     log: &RuntimeLog,
 ) -> Result<HttpResponse, HttpError> {
-    http.send_hooked(req, settings, &|method, url, headers| {
-        if let Some(g) = guard {
-            g.check(method, url)?;
-        }
-        log.record_wire(method, url, headers);
-        Ok(())
-    })
+    let filter = guard.and_then(|g| g.address_filter(&req.method));
+    http.send_filtered(
+        req,
+        settings,
+        &|method, url, headers| {
+            if let Some(g) = guard {
+                g.check(method, url)?;
+            }
+            log.record_wire(method, url, headers);
+            Ok(())
+        },
+        filter,
+    )
     .await
 }
 
@@ -690,6 +702,7 @@ pub(crate) async fn execute_request(
             body: String::from_utf8_lossy(&response.body).into_owned(),
             response_time_ms: response.timing.total_ms,
             size: response.body.len() as u64,
+            timings: response.timing.to_json(),
         };
         // Built once; only `variables` changes between scripts.
         let mut input = Arc::new(ScriptInput {
@@ -830,6 +843,7 @@ impl ScriptHost for RunnerHost {
             body: String::from_utf8_lossy(&res.body).into_owned(),
             response_time_ms: res.timing.total_ms,
             size: res.body.len() as u64,
+            timings: res.timing.to_json(),
         })
     }
 

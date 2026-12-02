@@ -403,6 +403,7 @@ const finish = (function () {
       code: r.code,
       status: r.status,
       responseTime: r.response_time_ms,
+      timings: r.timings || null,
       responseSize: r.size,
       headers: headerList(r.headers, true),
       text: () => r.body,

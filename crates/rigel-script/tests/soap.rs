@@ -22,6 +22,7 @@ fn run(body: &str, code: &str) -> ScriptOutput {
             headers: vec![],
             body: body.into(),
             response_time_ms: 1,
+            timings: Default::default(),
             size: body.len() as u64,
         }),
         info: ScriptInfo::default(),

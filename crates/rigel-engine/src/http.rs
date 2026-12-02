@@ -59,6 +59,22 @@ pub struct Timing {
     pub connection_reused: bool,
 }
 
+impl Timing {
+    /// The phases as JSON (`dns`, `connect`, `tls`, `ttfb`, `download`,
+    /// `total`, `reused`), as exposed to scripts and in JSON reports.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "dns": self.dns_ms,
+            "connect": self.connect_ms,
+            "tls": self.tls_ms,
+            "ttfb": self.ttfb_ms,
+            "download": self.download_ms,
+            "total": self.total_ms,
+            "reused": self.connection_reused,
+        })
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: u16,
@@ -443,6 +459,11 @@ struct Inner {
     connect_timeout_ms: std::sync::atomic::AtomicU64,
     default_timeout: Option<Duration>,
     user_agent: String,
+    /// Client-wide resolve-time address policy (see [`HttpClient::with_address_filter`]).
+    address_filter: Mutex<Option<Arc<dyn crate::net::AddressFilter>>>,
+    host_override: Mutex<Option<crate::net::HostOverride>>,
+    /// Loaded PAC scripts by source (and file stamp).
+    pacs: tokio::sync::Mutex<std::collections::HashMap<String, Arc<crate::net::pac::Pac>>>,
 }
 
 impl Default for HttpClient {
@@ -473,8 +494,34 @@ impl HttpClient {
                 ),
                 default_timeout,
                 user_agent: format!("Rigel/{}", env!("CARGO_PKG_VERSION")),
+                address_filter: Mutex::new(None),
+                host_override: Mutex::new(None),
+                pacs: tokio::sync::Mutex::default(),
             }),
         }
+    }
+
+    /// Refuse every connection whose resolved (or literal) address `filter`
+    /// rejects, on every request this client sends. The checked address is
+    /// the one connected to, so DNS rebinding cannot slip past it.
+    pub fn with_address_filter(self, filter: Arc<dyn crate::net::AddressFilter>) -> Self {
+        *self
+            .inner
+            .address_filter
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(filter);
+        self
+    }
+
+    /// Answer these host names from a static table instead of DNS (like
+    /// `curl --resolve`); names the table does not know use the system resolver.
+    pub fn with_host_override(self, table: crate::net::HostOverride) -> Self {
+        *self
+            .inner
+            .host_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(table);
+        self
     }
 
     /// Set the default proxy/TLS/protocol settings (e.g. from the collection).
@@ -520,11 +567,85 @@ impl HttpClient {
         }
     }
 
+    /// The loaded PAC script when `net` selects one.
+    async fn pac_for(
+        &self,
+        net: &NetworkSettings,
+    ) -> Result<Option<Arc<crate::net::pac::Pac>>, HttpError> {
+        use crate::net::pac::{Pac, Source};
+        if net.proxy.mode != rigel_model::ProxyMode::Custom {
+            return Ok(None);
+        }
+        let Some(src) = crate::net::pac::parse_source(&net.proxy.url) else {
+            return Ok(None);
+        };
+        let fail = |m: String| HttpError::Transport(format!("proxy auto-config: {m}"));
+        let mut cache = self.inner.pacs.lock().await;
+        let (key, path) = match &src {
+            Source::Url(u) => (u.clone(), None),
+            Source::File(f) => {
+                let base = self
+                    .inner
+                    .base_dir
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let path = crate::net::resolve_path(&base, f);
+                let stamp = tokio::fs::metadata(&path)
+                    .await
+                    .ok()
+                    .map(|m| (m.len(), m.modified().ok()));
+                (format!("{path:?}{stamp:?}"), Some(path))
+            }
+        };
+        if let Some(p) = cache.get(&key) {
+            return Ok(Some(p.clone()));
+        }
+        let text = match (&src, path) {
+            (_, Some(path)) => tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|e| fail(format!("cannot read {}: {e}", path.display())))?,
+            (Source::Url(u), None) => {
+                let url = reqwest::Url::parse(u).map_err(|e| fail(format!("bad PAC URL: {e}")))?;
+                let direct = NetworkSettings {
+                    proxy: rigel_model::ProxySettings {
+                        mode: rigel_model::ProxyMode::None,
+                        ..Default::default()
+                    },
+                    ..NetworkSettings::default()
+                };
+                // The PAC download is not part of the request being timed or filtered.
+                let scope = Arc::new(crate::net::timing::Recorder::default());
+                crate::net::timing::CURRENT
+                    .scope(scope, async {
+                        let client = self.client(true, &direct, &url, false).await?;
+                        let resp = client
+                            .get(url.clone())
+                            .timeout(Duration::from_secs(10))
+                            .send()
+                            .await
+                            .map_err(|e| fail(error_chain(&e.without_url())))?;
+                        if !resp.status().is_success() {
+                            return Err(fail(format!("PAC download returned {}", resp.status())));
+                        }
+                        let bytes = read_capped(resp, 1 << 20).await?;
+                        Ok(String::from_utf8_lossy(&bytes).into_owned())
+                    })
+                    .await?
+            }
+            (Source::File(_), None) => unreachable!("files always carry a path"),
+        };
+        let pac = Arc::new(Pac::new(text));
+        cache.insert(key, pac.clone());
+        Ok(Some(pac))
+    }
+
     async fn client(
         &self,
         verify_tls: bool,
         net: &NetworkSettings,
         url: &reqwest::Url,
+        filtered: bool,
     ) -> Result<reqwest::Client, HttpError> {
         let base_dir = self
             .inner
@@ -533,12 +654,19 @@ impl HttpClient {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let cert = crate::net::select_cert(net, url);
-        let key = crate::net::cache_key(verify_tls, net, cert, &base_dir).await;
+        let mut key = crate::net::cache_key(verify_tls, net, cert, &base_dir).await;
+        key.filtered = filtered;
         // Held across the build so concurrent misses build once.
         let mut clients = self.inner.clients.lock().await;
         if let Some(c) = clients.get(&key) {
             return Ok(c);
         }
+        let host_override = self
+            .inner
+            .host_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let connect_timeout = Duration::from_millis(
             self.inner
                 .connect_timeout_ms
@@ -552,6 +680,7 @@ impl HttpClient {
             cert,
             &base_dir,
             connect_timeout,
+            host_override,
         )
         .await
         .map_err(HttpError::Transport)?;
@@ -576,6 +705,18 @@ impl HttpClient {
         settings: &RequestSettings,
         hook: &HopHook<'_>,
     ) -> Result<HttpResponse, HttpError> {
+        self.send_filtered(req, settings, hook, None).await
+    }
+
+    /// Like [`send_hooked`](Self::send_hooked), also refusing connections to
+    /// addresses `filter` rejects (in addition to the client-wide filter).
+    pub async fn send_filtered(
+        &self,
+        req: &PreparedRequest,
+        settings: &RequestSettings,
+        hook: &HopHook<'_>,
+        filter: Option<Arc<dyn crate::net::AddressFilter>>,
+    ) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| HttpError::Invalid(format!("invalid method {:?}", req.method)))?;
         let url = reqwest::Url::parse(&req.url)
@@ -592,7 +733,17 @@ impl HttpClient {
             .map(Duration::from_millis)
             .or(self.inner.default_timeout);
 
-        let recorder = Arc::new(crate::net::timing::Recorder::default());
+        let mut filters: Vec<Arc<dyn crate::net::AddressFilter>> = Vec::new();
+        filters.extend(
+            self.inner
+                .address_filter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone(),
+        );
+        filters.extend(filter);
+        let filtered = !filters.is_empty();
+        let recorder = Arc::new(crate::net::timing::Recorder::with_filters(filters));
         let start = Instant::now();
         let rec = recorder.clone();
         let max_bytes = self
@@ -610,29 +761,78 @@ impl HttpClient {
                 // host only, so it is never offered to a foreign redirect target.
                 hook(method.as_str(), url.as_str(), &headers)
                     .map_err(|e| HttpError::Invalid(format!("blocked by send policy: {e}")))?;
-                let client = self.client(settings.verify_tls, net, &url).await?;
-                let mut builder = client.request(method.clone(), url.clone());
-                for h in &headers {
-                    builder = builder.header(h.key.as_str(), h.value.as_str());
+                // IP-literal hosts never reach the resolver: check them here.
+                let literal = match url.host() {
+                    Some(url::Host::Ipv4(ip)) => Some(std::net::IpAddr::V4(ip)),
+                    Some(url::Host::Ipv6(ip)) => Some(std::net::IpAddr::V6(ip)),
+                    _ => None,
+                };
+                if let Some(ip) = literal {
+                    recorder.check_addr(&ip.to_string(), ip).map_err(|e| {
+                        HttpError::Invalid(format!("blocked by address policy: {e}"))
+                    })?;
                 }
-                if !drop_body {
-                    builder = match &req.body {
-                        PreparedBody::None => builder,
-                        PreparedBody::Bytes(b) => builder.body(b.clone()),
-                        PreparedBody::Multipart(parts) => {
-                            let mut form = reqwest::multipart::Form::new();
-                            for p in parts {
-                                let mut part = reqwest::multipart::Part::stream(p.value.clone());
-                                if let Some(name) = &p.file_name {
-                                    part = part.file_name(name.clone());
-                                }
-                                form = form.part(p.key.clone(), part);
-                            }
-                            builder.multipart(form)
-                        }
+                let pac = self.pac_for(net).await?;
+                let pac_list =
+                    match &pac {
+                        Some(p) => Some(p.candidates(&url).await.map_err(|e| {
+                            HttpError::Transport(format!("proxy auto-config: {e}"))
+                        })?),
+                        None => None,
                     };
-                }
-                let resp = builder.send().await.map_err(transport)?;
+                let mut tried: Vec<String> = Vec::new();
+                let resp = loop {
+                    // With a PAC file, each attempt uses the next entry of its answer.
+                    let (hop_net, pick) = match (&pac, &pac_list) {
+                        (Some(p), Some(list)) => {
+                            let Some(c) = p.pick(list, &tried) else {
+                                return Err(HttpError::Transport(
+                                    "every entry returned by the PAC file failed to connect".into(),
+                                ));
+                            };
+                            (
+                                std::borrow::Cow::Owned(crate::net::with_candidate(net, &c)),
+                                Some(c),
+                            )
+                        }
+                        _ => (std::borrow::Cow::Borrowed(net), None),
+                    };
+                    let client = self
+                        .client(settings.verify_tls, &hop_net, &url, filtered)
+                        .await?;
+                    let mut builder = client.request(method.clone(), url.clone());
+                    for h in &headers {
+                        builder = builder.header(h.key.as_str(), h.value.as_str());
+                    }
+                    if !drop_body {
+                        builder = match &req.body {
+                            PreparedBody::None => builder,
+                            PreparedBody::Bytes(b) => builder.body(b.clone()),
+                            PreparedBody::Multipart(parts) => {
+                                let mut form = reqwest::multipart::Form::new();
+                                for p in parts {
+                                    let mut part =
+                                        reqwest::multipart::Part::stream(p.value.clone());
+                                    if let Some(name) = &p.file_name {
+                                        part = part.file_name(name.clone());
+                                    }
+                                    form = form.part(p.key.clone(), part);
+                                }
+                                builder.multipart(form)
+                            }
+                        };
+                    }
+                    match builder.send().await {
+                        Ok(r) => break r,
+                        Err(e) => match (&pac, pick) {
+                            (Some(p), Some(c)) if e.is_connect() => {
+                                p.mark_dead(&c);
+                                tried.push(c.key());
+                            }
+                            _ => return Err(transport(e)),
+                        },
+                    }
+                };
                 let status = resp.status();
                 let location = resp
                     .headers()

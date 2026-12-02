@@ -70,6 +70,10 @@ pub struct ScriptResponse {
     pub body: String,
     pub response_time_ms: u64,
     pub size: u64,
+    /// Per-phase timings in milliseconds (`dns`, `connect`, `tls`, `ttfb`,
+    /// `download`, `total`, `reused`) as `pm.response.timings`; `null` when unknown.
+    #[serde(default)]
+    pub timings: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
