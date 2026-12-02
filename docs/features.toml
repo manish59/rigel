@@ -67,11 +67,11 @@ features = [
   { id = "script.pm-vars", area = "Scripting & tests", name = "pm.environment/globals/collectionVariables/variables/iterationData", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.pm-request", area = "Scripting & tests", name = "pm.request (read/modify)", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.pm-response", area = "Scripting & tests", name = "pm.response + to.have/to.be assertions", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD subset)", status = "partial", verify = ["unit", "review"], task = "lead", defects = 1 },
-  { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead", defects = 1 },
+  { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD subset)", status = "partial", verify = ["unit", "review"], task = "lead" },
+  { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead", defects = 1 },
   { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], task = "lead", defects = 1 },
+  { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.console", area = "Scripting & tests", name = "console.log capture", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.send-request", area = "Scripting & tests", name = "pm.sendRequest", status = "todo" },
   { id = "script.require", area = "Scripting & tests", name = "require(): crypto-js, lodash, moment, uuid, ajv, xml2js…", status = "todo" },
@@ -250,8 +250,9 @@ note = "Independent review of lead-built core: 12 defects (2 high, 5 medium, 5 l
 
 [tasks.perf-script-runtime]
 model = "sonnet-5.5"
-tokens = 69264
-tool_calls = 26
-minutes = 6.7
-tests = 7
-note = "Per-script cost 3.95 ms -> 0.38 ms (10x)"
+tokens = 108367
+fix_round_tokens = 39103
+tool_calls = 47
+minutes = 10.4
+tests = 18
+note = "Per-script cost 3.95 ms -> ~0.4 ms (10x); 1,000 scripted requests 2.08 s -> 0.99 s; also fixed 4 script review findings"
