@@ -83,3 +83,14 @@ async fn grpc_connect_error_is_logged(cx: &mut TestAppContext) {
         count(c, &pane, Dir::Error, "error") == 1
     });
 }
+
+#[gpui::test]
+fn grpc_message_is_a_multi_line_editor(cx: &mut gpui::TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| GrpcView::new(0, w, cx));
+    let ed = view.read_with(vcx, |v, _| v.payload_editor().clone());
+    ed.update(vcx, |e, cx| e.set_text("{\n  \"a\": 1\n}", cx));
+    vcx.run_until_parked();
+    assert!(ed.read_with(vcx, |e, _| e.text()).contains('\n'));
+    let h = view.read_with(vcx, |v, _| v.payload_height());
+    assert!(h == 0.0 || h >= super::form::PAYLOAD_MIN_H);
+}

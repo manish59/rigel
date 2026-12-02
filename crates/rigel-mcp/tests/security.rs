@@ -25,6 +25,7 @@ fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
             value: String::new(),
             secret: true,
             enabled: true,
+            ..Default::default()
         }],
     };
     save_environment(&f.root, &env).unwrap();

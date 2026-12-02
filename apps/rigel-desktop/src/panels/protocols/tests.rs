@@ -14,7 +14,6 @@ use super::realtime::RealtimeView;
 use super::realtime::model::Kind;
 use crate::app::AppView;
 use crate::exec::runtime;
-use crate::panels::host::Tool;
 
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -173,12 +172,16 @@ async fn type_picker_opens_and_routes_each_choice(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(app.read_with(vcx, |a, _| a.tools.protocols.picker.is_some()));
 
-    // WebSocket opens the realtime window and closes the picker.
+    // WebSocket saves a websocket item in the collection and closes the picker.
     app.update_in(vcx, |a, w, cx| a.pick_type(Choice::WebSocket, w, cx));
-    app.read_with(vcx, |a, _| {
-        assert!(a.tools.protocols.picker.is_none());
-        assert_eq!(a.tools.open, Some(Tool::Realtime));
-    });
+    vcx.run_until_parked();
+    app.read_with(vcx, |a, _| assert!(a.tools.protocols.picker.is_none()));
+    let saved = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .any(|t| t.contains("kind = \"websocket\""));
+    assert!(saved, "a websocket item file was created");
 
     // GraphQL saves a request with a GraphQL body.
     app.update(vcx, |a, cx| a.show_type_picker(String::new(), cx));
@@ -190,4 +193,31 @@ async fn type_picker_opens_and_routes_each_choice(cx: &mut TestAppContext) {
         .filter_map(|e| std::fs::read_to_string(e.path()).ok())
         .any(|t| t.contains("graphql") && t.contains("POST"));
     assert!(found, "a GraphQL request file was created");
+}
+
+#[gpui::test]
+fn realtime_payload_is_a_multi_line_editor(cx: &mut TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| RealtimeView::new(0, w, cx));
+    let ed = view.read_with(vcx, |v, _| v.payload_editor().clone());
+    ed.update(vcx, |e, cx| e.set_text("{\n  \"a\": 1\n}", cx));
+    vcx.run_until_parked();
+    assert!(ed.read_with(vcx, |e, _| e.text()).contains('\n'));
+    let h = view.read_with(vcx, |v, _| v.payload_height());
+    assert!(h == 0.0 || h >= super::form::PAYLOAD_MIN_H);
+}
+
+#[test]
+fn bind_adapters_round_trip() {
+    use super::bind::*;
+    use rigel_model::RequestKind;
+    let r = starter("ws", RequestKind::Websocket, None);
+    let c = conn_from_request(&r);
+    let back = request_from_conn(&r, &c);
+    assert_eq!(back.websocket, r.websocket);
+    assert_eq!(back.kind, RequestKind::Websocket);
+    for s in super::messaging::model::Source::ALL {
+        assert_eq!(source_of(scheme(s)), Some(s));
+    }
+    let h = headers_from_lines("A: 1\nB: 2");
+    assert_eq!(lines_from_headers(&h), "A: 1\nB: 2");
 }

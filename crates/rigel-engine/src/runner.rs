@@ -97,6 +97,8 @@ pub struct RunOptions {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
+    pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Concurrent requests per parallel folder (`0`/`1`: sequential unless a
     /// folder opts in with `parallel = true`, which then uses
     /// [`DEFAULT_PARALLEL`] workers). See [`Runner`] for the merge rule.
@@ -188,6 +190,7 @@ impl Default for RunOptions {
             trust: Trust::Full,
             db: None,
             messages: None,
+            protocols: None,
         }
     }
 }
@@ -473,6 +476,32 @@ impl Runner {
             (n, _) => n,
         };
 
+        let choices = Arc::new(crate::protocol::choices_of(
+            collection,
+            opts.environment.as_ref(),
+        ));
+        for (name, list) in choices.iter() {
+            let Some(value) = vars.resolve(name) else {
+                continue;
+            };
+            let multi = crate::matrix::find_variable(collection, opts.environment.as_ref(), name)
+                .is_some_and(|v| v.multi);
+            let picked: Vec<&str> = if multi {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            } else {
+                vec![value]
+            };
+            for v in picked.into_iter().filter(|v| !list.iter().any(|c| c == v)) {
+                log.warn(&format!(
+                    "variable `{name}`: `{v}` is not one of its choices ({})",
+                    list.join(", ")
+                ));
+            }
+        }
         let fixtures = Arc::new(Fixtures::new(&opts.base_dir, opts.fixture_data.clone()));
         let scope = RunScope {
             run_id: run_id.clone(),
@@ -500,6 +529,8 @@ impl Runner {
             capture: opts.capture.clone(),
             db: opts.db.clone(),
             messages: opts.messages.clone(),
+            protocols: opts.protocols.clone(),
+            choices: choices.clone(),
             secret_resolver: opts.secret_resolver.clone(),
             steps: Arc::default(),
             log: log.clone(),

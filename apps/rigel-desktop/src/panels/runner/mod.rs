@@ -118,6 +118,8 @@ impl RunnerView {
         let allow = self.allow_outside_files;
         let trust = self.trust;
         let iterations = config.iterations;
+        let combos = config.matrix_combos(&collection);
+        let groups = combos.len().max(1);
         // The engine future is not `Send`: drive it on a blocking thread.
         runtime().spawn_blocking(move || {
             let data = match &data_file {
@@ -136,12 +138,10 @@ impl RunnerView {
                     }
                 }
             };
-            let _ = tx.send(Msg::Started(model::expected_results(
-                per_iter,
-                iterations,
-                data.len(),
-            )));
-            let opts = config.to_options(&collection, data, &base_dir, allow, trust);
+            let _ = tx.send(Msg::Started(
+                model::expected_results(per_iter, iterations, data.len()) * groups,
+            ));
+            let base = config.to_options(&collection, data, &base_dir, allow, trust);
             let runner = Runner::default();
             let tx2 = tx.clone();
             // Every run lands in the run history (`.rigel/runs/`).
@@ -149,24 +149,69 @@ impl RunnerView {
                 rigel_engine::run_store::RunWriter::begin(&base_dir, None, Vec::new()).ok(),
             );
             tokio::runtime::Handle::current().block_on(async move {
-                tokio::select! {
-                    (summary, runtime) = runner.run_full(&collection, &opts, |r| {
-                        if let Some(w) = writer.borrow_mut().as_mut() {
-                            w.push(r);
+                // A matrix runs the collection once per combination, one group each.
+                let runs: Vec<Option<rigel_engine::matrix::Combo>> = if combos.is_empty() {
+                    vec![None]
+                } else {
+                    combos.into_iter().map(Some).collect()
+                };
+                let environment = base.environment.clone();
+                let work = async {
+                    let mut all: Vec<RequestResult> = Vec::new();
+                    let mut last = None;
+                    let mut total_ms = 0;
+                    let mut secrets = Vec::new();
+                    for combo in runs {
+                        let mut opts = base.clone();
+                        let label = combo.as_ref().map(|c| {
+                            opts.environment_overrides.extend(c.iter().cloned());
+                            c.iter()
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        });
+                        let tx3 = tx2.clone();
+                        let label2 = label.clone();
+                        let (summary, runtime) = runner
+                            .run_full(&collection, &opts, |r| {
+                                let mut r = r.clone();
+                                if let Some(l) = &label2 {
+                                    r.folders.insert(0, l.clone());
+                                }
+                                if let Some(w) = writer.borrow_mut().as_mut() {
+                                    w.push(&r);
+                                }
+                                let _ = tx3.send(Msg::Result(Box::new(r)));
+                            })
+                            .await;
+                        secrets.extend(runtime.secrets);
+                        total_ms += summary.duration_ms;
+                        for mut r in summary.results.iter().cloned() {
+                            if let Some(l) = &label {
+                                r.folders.insert(0, l.clone());
+                            }
+                            all.push(r);
                         }
-                        let _ = tx2.send(Msg::Result(Box::new(r.clone())));
-                    }) => {
+                        last = Some(summary);
+                    }
+                    if let Some(mut s) = last {
+                        s.stats = model::stats_of(&all);
+                        s.results = all;
+                        s.duration_ms = total_ms;
                         if let Some(w) = writer.borrow_mut().take() {
                             let info = rigel_engine::run_store::RunInfo {
-                                environment: opts.environment.clone(),
+                                environment,
                                 source: "desktop".into(),
-                                secrets: runtime.secrets,
+                                secrets,
                                 ..Default::default()
                             };
-                            let _ = w.finish(&summary, &info);
+                            let _ = w.finish(&s, &info);
                         }
-                        let _ = tx.send(Msg::Done(Box::new(summary)));
+                        let _ = tx.send(Msg::Done(Box::new(s)));
                     }
+                };
+                tokio::select! {
+                    () = work => {}
                     _ = &mut crx => {
                         if let Some(w) = writer.borrow_mut().take() {
                             w.discard();
@@ -496,14 +541,28 @@ impl RunnerView {
                         )
                     })),
             )
-            .child(row("Options").child(
-                Self::chip("run-bail", "Stop on first failure", self.config.bail, p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.config.bail = !this.config.bail;
-                        cx.notify();
-                    }),
-                ),
-            ))
+            .child(
+                row("Options")
+                    .child(
+                        Self::chip("run-bail", "Stop on first failure", self.config.bail, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.bail = !this.config.bail;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Self::chip(
+                            "run-matrix",
+                            "Matrix: once per selected choice value",
+                            self.config.matrix,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.config.matrix = !this.config.matrix;
+                            cx.notify();
+                        })),
+                    ),
+            )
             .child(
                 div()
                     .flex()

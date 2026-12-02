@@ -164,7 +164,7 @@ fn demo(port: u16) -> Collection {
                 key: "base".into(),
                 value: format!("http://127.0.0.1:{port}"),
                 secret: false,
-                enabled: true,
+                enabled: true, ..Default::default()
             }],
             auth: Auth::Inherit,
             scripts: Scripts::default(),

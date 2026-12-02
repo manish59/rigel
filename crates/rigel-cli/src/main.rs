@@ -25,12 +25,14 @@ mod cmd_trust;
 mod cmd_ws;
 mod e2e_db;
 mod e2e_messages;
+mod e2e_protocols;
 mod e2e_publish;
 #[cfg(test)]
 mod e2e_publish_tests;
 #[cfg(test)]
 mod e2e_tests;
 mod json_out;
+mod matrix;
 mod report;
 mod report_html;
 mod report_md;
@@ -184,6 +186,11 @@ struct RunArgs {
     /// Set an environment variable: KEY=VALUE (repeatable).
     #[arg(long = "env-var", value_name = "KEY=VALUE")]
     env_vars: Vec<String>,
+    /// Run the collection once per value of a choice variable: `NAME=a,b` (or
+    /// `NAME` for the variable's selected values). Repeat for a matrix over
+    /// several variables; results are grouped per combination.
+    #[arg(long = "var", value_name = "NAME=A,B")]
+    matrix_vars: Vec<String>,
     /// Set a global variable: KEY=VALUE (repeatable).
     #[arg(long = "global-var", value_name = "KEY=VALUE")]
     global_vars: Vec<String>,
@@ -406,9 +413,20 @@ fn secret_env_name(key: &str) -> String {
 
 /// Report path for one collection: unchanged for a single collection, else
 /// `<stem>-<collection dir>.<ext>`.
-fn report_path(base: &Path, dir: &Path, multi: bool) -> PathBuf {
-    if !multi {
+fn report_path(base: &Path, dir: &Path, multi: bool, suffix: &str) -> PathBuf {
+    if !multi && suffix.is_empty() {
         return base.to_owned();
+    }
+    if !multi {
+        let stem = base
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = match base.extension() {
+            Some(e) => format!("{stem}{suffix}.{}", e.to_string_lossy()),
+            None => format!("{stem}{suffix}"),
+        };
+        return base.with_file_name(file);
     }
     let name = std::fs::canonicalize(dir)
         .ok()
@@ -419,8 +437,8 @@ fn report_path(base: &Path, dir: &Path, multi: bool) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let file = match base.extension() {
-        Some(e) => format!("{stem}-{name}.{}", e.to_string_lossy()),
-        None => format!("{stem}-{name}"),
+        Some(e) => format!("{stem}-{name}{suffix}.{}", e.to_string_lossy()),
+        None => format!("{stem}-{name}{suffix}"),
     };
     base.with_file_name(file)
 }
@@ -561,7 +579,21 @@ struct Outcome {
 }
 
 async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> Result<Outcome> {
+    if args.matrix_vars.is_empty() {
+        return run_collection_once(args, dir, json, multi, &[]).await;
+    }
+    matrix::run(args, dir, json, multi).await
+}
+
+async fn run_collection_once(
+    args: &RunArgs,
+    dir: &Path,
+    json: bool,
+    multi: bool,
+    pairs: &[(String, String)],
+) -> Result<Outcome> {
     let collection = load_collection(dir)?;
+    let suffix = matrix::suffix(pairs);
 
     let environment = match &args.environment {
         None => None,
@@ -614,7 +646,8 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
             collection_overrides.insert(v.key.clone(), val);
         }
     }
-    let env_vars = parse_kv(&args.env_vars)?;
+    let mut env_vars = parse_kv(&args.env_vars)?;
+    env_vars.extend(pairs.iter().cloned());
     secret_keys.extend(env_vars.keys().cloned());
     overrides.extend(env_vars);
 
@@ -699,6 +732,7 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         messages: msg_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
+        protocols: Some(std::sync::Arc::new(e2e_protocols::Protocols)),
         secret_resolver: secret_resolver
             .clone()
             .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
@@ -762,6 +796,9 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
     let show_cli = !json && args.reporters.contains(&Reporter::Cli);
     // With several collections, output is printed whole once each finishes.
     let stream = show_cli && !multi;
+    if !pairs.is_empty() && !json {
+        eprintln!("== matrix: {} ==", matrix::label(pairs));
+    }
     if stream {
         printer.header(
             &collection.meta.name,
@@ -925,28 +962,28 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
     }
     if args.reporters.contains(&Reporter::Json) {
         std::fs::write(
-            report_path(&args.report_json, dir, multi),
+            report_path(&args.report_json, dir, multi, &suffix),
             serde_json::to_string_pretty(&summary_json)?,
         )
         .with_context(|| format!("writing {}", args.report_json.display()))?;
     }
     if args.reporters.contains(&Reporter::Junit) {
         std::fs::write(
-            report_path(&args.report_junit, dir, multi),
+            report_path(&args.report_junit, dir, multi, &suffix),
             report::junit(&summary)?,
         )
         .with_context(|| format!("writing {}", args.report_junit.display()))?;
     }
     if args.reporters.contains(&Reporter::Markdown) {
         std::fs::write(
-            report_path(&args.report_markdown, dir, multi),
+            report_path(&args.report_markdown, dir, multi, &suffix),
             report_md::markdown(&summary),
         )
         .with_context(|| format!("writing {}", args.report_markdown.display()))?;
     }
     if args.reporters.contains(&Reporter::Html) {
         std::fs::write(
-            report_path(&args.report_html, dir, multi),
+            report_path(&args.report_html, dir, multi, &suffix),
             report_html::html(&summary),
         )
         .with_context(|| format!("writing {}", args.report_html.display()))?;
@@ -973,6 +1010,7 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
                     value: v.clone(),
                     secret: secret(k),
                     enabled: true,
+                    ..Default::default()
                 })
                 .collect(),
         };
@@ -1027,6 +1065,7 @@ fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
                 value: "https://httpbin.org".into(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             }],
             auth: rigel_model::Auth::None,
             scripts: Scripts::default(),
@@ -1075,6 +1114,7 @@ pm.test("server received our JSON", () => {
                 value: String::new(),
                 secret: true,
                 enabled: true,
+                ..Default::default()
             }],
         },
     )?;

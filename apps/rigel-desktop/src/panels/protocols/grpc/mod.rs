@@ -2,6 +2,7 @@
 //! reflection or `.proto` files, pick a method, edit a request pre-filled from
 //! the schema and run unary or streaming calls with a live message log.
 
+mod bound;
 pub mod demo;
 pub mod model;
 pub mod session;
@@ -19,7 +20,7 @@ use tokio::task::AbortHandle;
 
 use self::model::{Form, Item, SchemaSource, Security};
 use self::session::Loaded;
-use super::form::{self, boxed, button, field, heading, seg};
+use super::form::{self, boxed, button, field, heading, payload_box, seg};
 use super::logpane::LogPane;
 use super::model::{ConnState, Dir, Ev, Line};
 use super::pump::pump;
@@ -41,6 +42,11 @@ pub struct GrpcView {
     metadata: Entity<InputState>,
     timeout: Entity<InputState>,
     request: Entity<CodeEditor>,
+    /// Height of the request editor (0: default) and the window height.
+    payload_h: f32,
+    vh: f32,
+    /// `service/method` of a loaded saved item, selected once the schema loads.
+    want: Option<String>,
     log: Entity<LogPane>,
     loaded: Option<Loaded>,
     items: Vec<Item>,
@@ -81,6 +87,9 @@ impl GrpcView {
             metadata: form::area(window, cx, "authorization: Bearer …  (one per line)", "", 2),
             timeout: form::input(window, cx, "none", ""),
             request: cx.new(|cx| CodeEditor::new("{}", Language::Json, cx)),
+            payload_h: 0.0,
+            vh: 800.0,
+            want: None,
             log,
             loaded: None,
             items: Vec::new(),
@@ -174,7 +183,12 @@ impl GrpcView {
                     Ok(l) => {
                         t.items = model::items(&l.schema);
                         t.status = Some(format!("{} methods", t.items.len()));
-                        t.selected = None;
+                        t.selected = t.want.as_ref().and_then(|w| {
+                            t.items.iter().position(|i| i.spec == *w || i.name == *w)
+                        });
+                        if t.selected.is_some() {
+                            t.want = None;
+                        }
                         t.loaded = Some(l);
                     }
                     Err(e) => {
@@ -483,15 +497,15 @@ impl GrpcView {
                     .text_color(p.c(p.faint))
                     .child(types),
             )
-            .child(
-                div()
-                    .h(s(150.))
-                    .rounded(s(radius::S))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .overflow_hidden()
-                    .child(self.request.clone()),
-            )
+            .child(payload_box(
+                "grpc-request",
+                &self.request,
+                self.payload_h,
+                self.vh,
+                p,
+                cx,
+                |v: &mut Self, h| v.payload_h = h,
+            ))
             .child(field("Metadata", boxed(&self.metadata, p), p))
             .child(
                 div()
@@ -524,7 +538,8 @@ impl GrpcView {
 }
 
 impl Render for GrpcView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.vh = window.viewport_size().height.into();
         let p = pal(cx);
         let top = div()
             .flex()

@@ -103,6 +103,9 @@ pub struct ScriptInfo {
     /// draw different but reproducible values.
     #[serde(default)]
     pub stream: u64,
+    /// Declared choices of choice variables, by name (`pm.variables.choices`).
+    #[serde(default)]
+    pub choices: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

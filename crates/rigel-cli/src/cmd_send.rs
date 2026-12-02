@@ -742,6 +742,7 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             .clone()
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         capture: None,
+        protocols: Some(std::sync::Arc::new(crate::e2e_protocols::Protocols)),
         db: db_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),

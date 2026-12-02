@@ -494,10 +494,10 @@ pub fn list_saved(root: &Path) -> Vec<PathBuf> {
         };
         for e in rd.flatten() {
             let p = e.path();
-            if p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".ws.toml"))
-            {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let realtime_req = name.ends_with(".req.toml")
+                && rigel_workspace::load_request(&p).is_ok_and(|r| r.kind.is_realtime());
+            if name.ends_with(".ws.toml") || realtime_req {
                 out.push(p);
             }
         }

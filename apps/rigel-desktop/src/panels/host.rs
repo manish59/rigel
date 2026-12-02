@@ -678,6 +678,17 @@ impl AppView {
             tool,
             Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings | Tool::AppSettings
         );
+        // A screen bound to a saved item shows its name and a dirty dot.
+        let title: gpui::SharedString = match &self.tools.protocols.bound {
+            Some(b) if Some(b.tool) == self.tools.open => format!(
+                "{} · {}{}",
+                tool.title(),
+                b.saved.name,
+                if self.bound_dirty(cx) { " ●" } else { "" }
+            )
+            .into(),
+            _ => tool.title().into(),
+        };
         let bar = (!own_close).then(|| {
             div()
                 .flex()
@@ -693,7 +704,7 @@ impl AppView {
                         .flex_1()
                         .text_size(s(font::M))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(tool.title()),
+                        .child(title),
                 )
                 .child(kbd("Esc", p))
                 .child(

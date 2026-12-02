@@ -206,3 +206,125 @@ pub fn heading(caption: &str, p: Palette) -> gpui::Div {
         .text_color(p.c(p.text))
         .child(caption.to_owned())
 }
+
+// ---- multi-line payload editor ------------------------------------------------
+
+/// Smallest height of a payload editor, in logical px.
+pub const PAYLOAD_MIN_H: f32 = 160.0;
+
+/// The height a payload editor starts with: about 40% of a protocol pane
+/// (sheets are 90% of the window), never below [`PAYLOAD_MIN_H`].
+pub fn payload_default_h(viewport_h: f32) -> f32 {
+    (viewport_h * 0.9 * 0.4).max(PAYLOAD_MIN_H)
+}
+
+/// The drag payload of a payload editor's resize handle.
+#[derive(Clone)]
+pub struct PayloadResize;
+
+struct ResizeGhost;
+
+impl gpui::Render for ResizeGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size(gpui::px(0.))
+    }
+}
+
+/// Pick the editor language from the content: JSON, XML or plain text.
+pub fn language_for(text: &str) -> rigel_app_core::editor::Language {
+    use rigel_app_core::editor::Language;
+    let t = text.trim_start();
+    if t.starts_with('{') || t.starts_with('[') {
+        Language::Json
+    } else if t.starts_with('<') {
+        Language::Xml
+    } else {
+        Language::Text
+    }
+}
+
+/// A resizable, scrollable, syntax-highlighted multi-line payload editor with
+/// line numbers and a Format button (JSON/XML). `h` is the current height
+/// (`0.0`: the default); `set` stores a new height on the owning view.
+pub fn payload_box<V: 'static>(
+    id: &'static str,
+    editor: &Entity<crate::widgets::editor::CodeEditor>,
+    h: f32,
+    viewport_h: f32,
+    p: Palette,
+    cx: &mut Context<V>,
+    set: fn(&mut V, f32),
+) -> gpui::Stateful<gpui::Div> {
+    const BAR: f32 = 24.0;
+    let height = if h > 0.0 {
+        h.max(PAYLOAD_MIN_H)
+    } else {
+        payload_default_h(viewport_h)
+    };
+    let ed = editor.clone();
+    let lang_name = match editor.read(cx).language() {
+        rigel_app_core::editor::Language::Json => "JSON",
+        rigel_app_core::editor::Language::Xml => "XML",
+        _ => "Text",
+    };
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .w_full()
+        .on_drag_move::<PayloadResize>(cx.listener(
+            move |this: &mut V, e: &gpui::DragMoveEvent<PayloadResize>, _, cx| {
+                let y: f32 = (e.event.position.y - e.bounds.origin.y).into();
+                set(this, (y - BAR).max(PAYLOAD_MIN_H));
+                cx.notify();
+            },
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .h(s(BAR))
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child(div().flex_1().child(lang_name))
+                .child(
+                    button(
+                        SharedString::from(format!("{id}-format")),
+                        "Format",
+                        false,
+                        p,
+                    )
+                    .h(s(20.))
+                    .on_click(move |_, _, cx| {
+                        ed.update(cx, |e, cx| {
+                            let t = e.text();
+                            e.set_language(language_for(&t), cx);
+                            let _ = e.beautify(cx);
+                        });
+                    }),
+                ),
+        )
+        .child(
+            div()
+                .h(gpui::px(height))
+                .min_h(gpui::px(PAYLOAD_MIN_H))
+                .rounded(s(radius::S))
+                .border_1()
+                .border_color(p.c(p.border))
+                .overflow_hidden()
+                .child(editor.clone()),
+        )
+        .child(
+            div()
+                .id(SharedString::from(format!("{id}-grip")))
+                .h(s(7.))
+                .w_full()
+                .cursor_row_resize()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(div().w(s(36.)).h(s(2.)).rounded(s(1.)).bg(p.c(p.border)))
+                .on_drag(PayloadResize, |_, _, _, cx| cx.new(|_| ResizeGhost)),
+        )
+}

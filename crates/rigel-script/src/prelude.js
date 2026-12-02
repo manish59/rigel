@@ -445,6 +445,12 @@ const finish = (function () {
       withBody: { get() { if (!r.body) throw new AssertionError("expected response to have a body"); return true; } },
       json: { get() { try { JSON.parse(r.body); } catch (_) { throw new AssertionError("expected response body to be valid JSON"); } return true; } },
     });
+    const itemsOf = (k) => {
+      try {
+        if (!hasParsed) { parsed = JSON.parse(r.body); hasParsed = true; }
+        return parsed && isArray(parsed[k]) ? parsed[k] : [];
+      } catch (_) { return []; }
+    };
     const res = {
       code: r.code,
       status: r.status,
@@ -452,6 +458,10 @@ const finish = (function () {
       timings: r.timings || null,
       responseSize: r.size,
       headers: headerList(r.headers, true),
+      // Non-HTTP items (websocket, grpc, kafka, message, db) expose their
+      // received messages / rows; the body is `{ messages: [...] }` or `{ rows: [...] }`.
+      get messages() { return itemsOf("messages"); },
+      get rows() { return itemsOf("rows"); },
       text: () => r.body,
       json: () => {
         if (!hasParsed) { parsed = JSON.parse(r.body); hasParsed = true; }
@@ -624,6 +634,10 @@ const finish = (function () {
   const variables = scope("local");
   variables.get = (k) => resolveVar(k);
   variables.has = (k) => resolveVar(k) !== undefined;
+  variables.choices = (k) => {
+    const c = input.info.choices && input.info.choices[String(k)];
+    return c ? c.slice() : [];
+  };
   variables.toObject = () => Object.assign({}, state.vars.globals, state.vars.collection, state.vars.environment, state.vars.data, state.vars.local);
 
   // ---------------------------------------------------------------- require

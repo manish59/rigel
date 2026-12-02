@@ -138,8 +138,12 @@ struct Head {
     name: String,
     #[serde(default)]
     seq: u32,
+    #[serde(default)]
     method: String,
+    #[serde(default)]
     url: String,
+    #[serde(default)]
+    kind: rigel_model::RequestKind,
 }
 
 type Lookup<'a> = HashMap<&'a str, &'a IndexRequest>;
@@ -281,7 +285,8 @@ fn scan(root: &Path, old: &Lookup, root_hash: [u8; 32]) -> Result<Scan, Workspac
             Ok(h) => Ok(Some(IndexRequest {
                 path: rel.to_owned(),
                 name: h.name,
-                method: h.method,
+                // Non-HTTP items show their kind badge where the method goes.
+                method: h.kind.badge().map_or(h.method, str::to_owned),
                 url: h.url,
                 seq: h.seq,
                 mtime_ns,

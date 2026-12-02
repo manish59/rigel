@@ -111,6 +111,7 @@ fn postman_export_warns_about_unrepresentable_things() {
         value: "topsecret".into(),
         secret: true,
         enabled: true,
+        ..Default::default()
     });
     c.environments.push(Environment {
         color: Default::default(),
@@ -148,6 +149,7 @@ fn postman_environment_round_trip() {
                 value: "1".into(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -155,6 +157,7 @@ fn postman_environment_round_trip() {
                 value: "off".into(),
                 secret: false,
                 enabled: false,
+                ..Default::default()
             },
             Variable {
                 description: Default::default(),
@@ -162,6 +165,7 @@ fn postman_environment_round_trip() {
                 value: "hunter2".into(),
                 secret: true,
                 enabled: true,
+                ..Default::default()
             },
         ],
     };

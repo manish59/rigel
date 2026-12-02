@@ -199,6 +199,7 @@ mod tests {
                     value: "http://x".into(),
                     secret: false,
                     enabled: true,
+                    ..Default::default()
                 },
                 Variable {
                     description: Default::default(),
@@ -206,6 +207,7 @@ mod tests {
                     value: String::new(),
                     secret: true,
                     enabled: true,
+                    ..Default::default()
                 },
             ],
             auth: Auth::None,
