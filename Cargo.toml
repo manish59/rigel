@@ -34,6 +34,7 @@ clap = { version = "4", features = ["derive"] }
 url = "2"
 base64 = "0.22"
 uuid = { version = "1", features = ["v4"] }
+getrandom = "0.4"
 csv = "1"
 quick-junit = "0.8"
 wiremock = "0.6"

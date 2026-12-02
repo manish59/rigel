@@ -7,6 +7,7 @@
 
 pub mod js;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -139,6 +140,16 @@ pub struct ScriptOutput {
     pub skip_request: bool,
     #[serde(default)]
     pub next_request: Option<NextRequest>,
+    /// Template and data from `pm.visualizer.set`, for the GUI to render.
+    #[serde(default)]
+    pub visualizer: Option<Visualizer>,
+}
+
+/// A `pm.visualizer.set(template, data)` call: an HTML template and its data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Visualizer {
+    pub template: String,
+    pub data: serde_json::Value,
 }
 
 impl ScriptOutput {
@@ -152,6 +163,7 @@ impl ScriptOutput {
             error: Some(error.into()),
             skip_request: false,
             next_request: None,
+            visualizer: None,
         }
     }
 }
@@ -161,6 +173,8 @@ impl ScriptOutput {
 pub struct Limits {
     pub timeout: Duration,
     pub memory_bytes: usize,
+    /// Maximum `pm.sendRequest` calls per script.
+    pub max_sends: usize,
 }
 
 impl Default for Limits {
@@ -168,6 +182,7 @@ impl Default for Limits {
         Self {
             timeout: Duration::from_secs(5),
             memory_bytes: 64 * 1024 * 1024,
+            max_sends: 20,
         }
     }
 }
@@ -180,6 +195,48 @@ pub enum ScriptError {
     Internal(String),
 }
 
+/// An HTTP request issued by a script (`pm.sendRequest`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostRequest {
+    pub method: String,
+    pub url: String,
+    #[serde(default)]
+    pub headers: Vec<Header>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// A cookie as scripts see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CookieEntry {
+    pub name: String,
+    pub value: String,
+}
+
+/// The only way a script reaches the outside world. The embedder decides
+/// what is allowed; every method has a deny-by-default implementation.
+pub trait ScriptHost: Send + Sync {
+    /// Execute a request within `timeout` (the script's remaining time).
+    fn send(&self, _req: HostRequest, _timeout: Duration) -> Result<ScriptResponse, String> {
+        Err("pm.sendRequest is not available here".into())
+    }
+    /// Cookies the jar would send to `url`.
+    fn cookies(&self, _url: &str) -> Result<Vec<CookieEntry>, String> {
+        Ok(vec![])
+    }
+    /// Store a `Set-Cookie` style string for `url`.
+    fn set_cookie(&self, _url: &str, _set_cookie: &str) -> Result<(), String> {
+        Err("cookie jar is not available here".into())
+    }
+    /// Remove the cookie `name` that applies to `url`.
+    fn remove_cookie(&self, _url: &str, _name: &str) -> Result<(), String> {
+        Err("cookie jar is not available here".into())
+    }
+}
+
+/// Shared handle to a [`ScriptHost`].
+pub type HostRef = Arc<dyn ScriptHost>;
+
 /// A sandboxed script engine. Implementations must not give scripts
 /// access to the file system, network or process unless explicitly granted.
 pub trait ScriptEngine: Send + Sync {
@@ -190,6 +247,17 @@ pub trait ScriptEngine: Send + Sync {
         input: &ScriptInput,
         limits: &Limits,
     ) -> Result<ScriptOutput, ScriptError>;
+
+    /// Like [`run`](Self::run), with a host for `pm.sendRequest` and cookies.
+    fn run_with_host(
+        &self,
+        code: &str,
+        input: &ScriptInput,
+        limits: &Limits,
+        _host: Option<HostRef>,
+    ) -> Result<ScriptOutput, ScriptError> {
+        self.run(code, input, limits)
+    }
 }
 
 /// The set of available engines, selected by a script's `lang`.
@@ -224,5 +292,21 @@ impl Engines {
             .find(|e| e.lang() == lang)
             .ok_or(ScriptError::Unsupported(lang))?
             .run(code, input, limits)
+    }
+
+    /// Like [`run`](Self::run), granting the script a host.
+    pub fn run_with_host(
+        &self,
+        lang: ScriptLang,
+        code: &str,
+        input: &ScriptInput,
+        limits: &Limits,
+        host: Option<HostRef>,
+    ) -> Result<ScriptOutput, ScriptError> {
+        self.engines
+            .iter()
+            .find(|e| e.lang() == lang)
+            .ok_or(ScriptError::Unsupported(lang))?
+            .run_with_host(code, input, limits, host)
     }
 }

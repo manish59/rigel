@@ -469,6 +469,11 @@ impl HttpClient {
     }
 
     async fn client(
+    /// The cookie jar shared by every request this client sends.
+    pub fn cookie_jar(&self) -> &Arc<reqwest::cookie::Jar> {
+        &self.inner.jar
+
+    fn client(
         &self,
         follow_redirects: bool,
         verify_tls: bool,
