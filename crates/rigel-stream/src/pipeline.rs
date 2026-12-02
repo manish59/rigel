@@ -21,7 +21,8 @@ pub struct Pipeline {
     /// Stop after this many matches.
     pub limit: Option<u64>,
     /// Receives each matching message as JSON.
-    pub sink: Box<dyn FnMut(Value) + Send>,
+    /// Returns [`Flow::Stop`] when the consumer of the output has gone away (e.g. a closed pipe).
+    pub sink: Box<dyn FnMut(Value) -> Flow + Send>,
 }
 
 impl Pipeline {
@@ -36,9 +37,9 @@ impl Pipeline {
                 return Flow::Continue;
             }
             let rendered = render(&msg, value_json, encoding, schema_id, decode_error);
-            (self.sink)(rendered);
+            let sink_flow = (self.sink)(rendered);
             matched += 1;
-            if self.limit.is_some_and(|l| matched >= l) {
+            if sink_flow == Flow::Stop || self.limit.is_some_and(|l| matched >= l) {
                 Flow::Stop
             } else {
                 Flow::Continue
@@ -149,7 +150,7 @@ mod tests {
             registry: None,
             filter: MessageFilter::default(),
             limit: None,
-            sink: Box::new(|_| {}),
+            sink: Box::new(|_| Flow::Continue),
         };
         let h = Handle::try_current();
         assert!(h.is_err());
@@ -170,6 +171,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sink_can_stop_the_run() {
+        let p = Pipeline {
+            registry: None,
+            filter: MessageFilter::default(),
+            limit: None,
+            sink: Box::new(|_| Flow::Stop),
+        };
+        let mut handler = p.into_handler();
+        let f = tokio::task::spawn_blocking(move || handler(m(Some(b"x"))))
+            .await
+            .unwrap();
+        assert_eq!(f, Flow::Stop);
+    }
+
+    #[tokio::test]
     async fn handler_filters_and_stops_at_limit() {
         use std::sync::Mutex;
         let out = Arc::new(Mutex::new(Vec::new()));
@@ -181,7 +197,10 @@ mod tests {
                 ..Default::default()
             },
             limit: Some(2),
-            sink: Box::new(move |v| sink_out.lock().unwrap().push(v)),
+            sink: Box::new(move |v| {
+                sink_out.lock().unwrap().push(v);
+                Flow::Continue
+            }),
         };
         let mut handler = p.into_handler();
         let flows = tokio::task::spawn_blocking(move || {

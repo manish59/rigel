@@ -101,12 +101,42 @@ pub struct ProduceSpec {
 }
 
 /// Where a produced message landed.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProduceReport {
     /// Partition written to.
     pub partition: i32,
     /// Offset assigned.
     pub offset: i64,
+}
+
+/// Outcome of producing one [`ProduceSpec`]; memory stays constant however large `count` is.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ProduceSummary {
+    /// Messages delivered.
+    pub count: u64,
+    /// First delivery report.
+    pub first: Option<ProduceReport>,
+    /// Last delivery report.
+    pub last: Option<ProduceReport>,
+    /// The first [`ProduceSummary::SAMPLE`] reports, in delivery order.
+    pub sample: Vec<ProduceReport>,
+}
+
+impl ProduceSummary {
+    /// How many individual reports are retained.
+    pub const SAMPLE: usize = 20;
+
+    /// Records one delivery.
+    pub fn record(&mut self, r: ProduceReport) {
+        self.count += 1;
+        if self.first.is_none() {
+            self.first = Some(r.clone());
+        }
+        if self.sample.len() < Self::SAMPLE {
+            self.sample.push(r.clone());
+        }
+        self.last = Some(r);
+    }
 }
 
 /// A readable destination (topic) with its partition count.
@@ -132,6 +162,5 @@ pub trait StreamClient {
         handler: MessageHandler,
     ) -> impl Future<Output = Result<ConsumeSummary>> + Send;
     /// Produces `spec.count` copies of a message.
-    fn produce(&self, spec: ProduceSpec)
-    -> impl Future<Output = Result<Vec<ProduceReport>>> + Send;
+    fn produce(&self, spec: ProduceSpec) -> impl Future<Output = Result<ProduceSummary>> + Send;
 }
