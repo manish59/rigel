@@ -8,8 +8,9 @@ Read `ARCHITECTURE.md` for the design and `REQUIREMENTS.md` for scope.
 - `REQUIREMENTS.md` → "Product focus": Rigel is one tool for **end-to-end testing of
   full-stack apps**. Judge every feature by its rules: testing first; integrate, don't
   rebuild; capture what the app sends out; fast and native; safe by default; fully open
-  source (Apache-2.0, no paid edition); one engine for visual and code-first tests. Server and
-  enterprise (`srv.*`, `ent.*`) are out of scope for now.
+  source (Apache-2.0, no paid edition); one engine for visual and code-first tests; desktop first with a
+  lean baseline. Nothing is deferred: server and enterprise (`srv.*`, `ent.*`) are planned in
+  `docs/tasks/wave9-server.md` (ADR 0010).
 - `docs/PROJECT_AUDIT.md`: what exists, what works, risks, next steps.
 - `docs/decisions/`: why things are the way they are (ADRs). Add one for a new decision.
 - `docs/TESTING_STRATEGY.md`: test layers, opt-in suites, benchmarks, catalog updates.

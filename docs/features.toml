@@ -35,7 +35,7 @@ features = [
   { id = "http.http3", area = "Request engine", name = "HTTP/3", status = "todo" },
   { id = "http.mtls", area = "Request engine", name = "Client certificates (mTLS)", status = "done", verify = ["unit", "mock", "review"], task = "net" },
   { id = "http.custom-ca", area = "Request engine", name = "Custom CA certificates", status = "done", verify = ["unit", "mock", "review"], task = "net" },
-  { id = "http.proxy", area = "Request engine", name = "Proxy (HTTP/SOCKS/PAC/system)", status = "partial", verify = ["unit", "mock", "review"], task = "net" },
+  { id = "http.proxy", area = "Request engine", name = "Proxy (HTTP/SOCKS/PAC/system)", status = "partial", verify = ["unit", "mock", "review"], task = "net", defects = 1 },
   { id = "http.timing", area = "Request engine", name = "Timing breakdown (DNS/TCP/TLS/TTFB)", status = "partial", verify = ["review"], task = "lead" },
   { id = "vars.scopes", area = "Request engine", name = "Variable scopes + precedence", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "partial", verify = ["unit", "review"], task = "lead" },
@@ -71,7 +71,7 @@ features = [
   { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], task = "lead" },
+  { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], task = "lead", defects = 1 },
   { id = "script.console", area = "Scripting & tests", name = "console.log capture", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.send-request", area = "Scripting & tests", name = "pm.sendRequest", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "scripting-plus" },
   { id = "script.require", area = "Scripting & tests", name = "require(): crypto-js, lodash, moment, uuid, ajv, xml2js…", status = "done", verify = ["unit", "mock"], task = "scripting-plus" },
@@ -138,6 +138,7 @@ features = [
   { id = "db.scripts", area = "Databases & plugins", name = "pm.db.query / pm.db.find in scripts; database assertions in collection runs", status = "todo" },
   { id = "ext.plugins", area = "Databases & plugins", name = "WASM plugin system: drivers, protocols, auth, importers, codegen, script libraries; signed, permissioned", status = "todo" },
   { id = "ext.capabilities", area = "Databases & plugins", name = "Modular capabilities: lean baseline build, optional modules (databases, messaging, browser, perf) enabled per need, on-demand provisioning of heavy runtimes, versioned compatibility", status = "todo" },
+  { id = "sec.workspace-trust", area = "Databases & plugins", name = "Workspace trust: collections from untrusted sources open in restricted mode (no scripts, no request-level proxy or TLS overrides, no file reads) until the user trusts them", status = "todo" },
 
   # ---- Import / export / codegen
   { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman" },

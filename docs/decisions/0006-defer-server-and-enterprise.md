@@ -1,6 +1,6 @@
 # 0006. Team server and enterprise features deferred
 
-- **Status:** accepted (2026-12-02)
+- **Status:** superseded by [0010](0010-server-and-enterprise-in-scope.md) (2026-12-02)
 - **Sources:** `REQUIREMENTS.md` ("Out of scope for now"), `docs/tasks/wave8.md` (header),
   `docs/server.md`, `docs/features.toml` (`srv.*`, `ent.*`)
 

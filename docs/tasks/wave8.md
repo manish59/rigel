@@ -124,3 +124,16 @@ Server-side additions are in `wave9-server.md` (S5: artifacts, heartbeats; S4: d
 
 Measured so far: release `rigel` grew from 31.4 MB to 34.9 MB with MQTT/AMQP/NATS. Lane Y
 moves such modules behind features so the default build stays lean.
+
+## Added 2026-12-02: workspace trust (from the project audit)
+
+The audit (`docs/PROJECT_AUDIT.md`, `SECURITY.md` threat model) found two gaps. A request file
+can set its own proxy and `verify_tls = false`, so a hostile collection can route traffic and
+credentials through an attacker's proxy. And scripts from untrusted collections run without any
+prompt.
+
+| # | Lane | Features | Owns | Allowed deps |
+|---|---|---|---|---|
+| TR | Workspace trust | sec.workspace-trust (closes the http.proxy and script.sandbox defects) | trust store in `rigel-workspace` (trusted roots, by path + git remote); restricted mode enforced in the engine (`RunOptions`/`SendOptions`: no scripts, ignore request-level network/TLS overrides, no file parts); desktop trust banner and prompt; CLI `--trust`/`RIGEL_TRUST` for CI; MCP inherits restricted mode unless configured | none |
+
+TR runs early: right after the current lanes, before more script-facing features land.

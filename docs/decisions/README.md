@@ -14,7 +14,8 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0003](0003-quickjs-scripting.md) | Scripting: QuickJS with a Postman-compatible `pm.*` API | accepted |
 | [0004](0004-apache-2-fully-open-source.md) | Apache-2.0, fully open source, no paid edition | accepted |
 | [0005](0005-end-to-end-testing-focus.md) | Product focus: end-to-end testing of full-stack apps | accepted |
-| [0006](0006-defer-server-and-enterprise.md) | Team server and enterprise features deferred | accepted |
+| [0006](0006-defer-server-and-enterprise.md) | Team server and enterprise features deferred | superseded by 0010 |
 | [0007](0007-github-sign-in-server-auth.md) | GitHub sign-in as the default server login | accepted, paused |
 | [0008](0008-aws-lc-rs-tls-provider.md) | TLS: rustls with the aws-lc-rs provider | accepted |
 | [0009](0009-wasm-plugin-system.md) | Extensions as sandboxed WASM plugins | accepted, not built |
+| [0010](0010-server-and-enterprise-in-scope.md) | Server and enterprise in scope; desktop-first, lean baseline | accepted |
