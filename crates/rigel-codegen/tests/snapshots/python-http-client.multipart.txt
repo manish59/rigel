@@ -1,0 +1,19 @@
+import http.client
+
+conn = http.client.HTTPConnection("localhost", 8080)
+boundary = "----RigelFormBoundary7MA4YWxkTrZu0gW"
+payload = b""
+payload += ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n" + "hello \"world\" $x" + "\r\n").encode("utf-8")
+payload += ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+with open("data.bin", "rb") as f:
+    payload += f.read() + b"\r\n"
+payload += ("--" + boundary + "--\r\n").encode("utf-8")
+
+headers = {
+    "X-Id": "7",
+    "Content-Type": "multipart/form-data; boundary=" + boundary
+}
+conn.request("POST", "/upload", payload, headers)
+res = conn.getresponse()
+data = res.read()
+print(data.decode("utf-8"))

@@ -1,0 +1,15 @@
+import requests
+
+url = "https://api.example.com/v1/items?limit=10&q=a%20b"
+
+headers = {
+    "Content-Type": "application/json",
+    "Authorization": "Bearer tok123",
+    "X-Trace": "it's \"quoted\""
+}
+
+payload = "{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n".encode("utf-8")
+
+response = requests.request("POST", url, headers=headers, data=payload, allow_redirects=False, timeout=5)
+
+print(response.text)

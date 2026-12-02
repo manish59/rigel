@@ -1,0 +1,18 @@
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = reqwest::Client::new();
+    let form = reqwest::multipart::Form::new()
+        .text("title", "hello \"world\" $x")
+        .part(
+            "file",
+            reqwest::multipart::Part::bytes(std::fs::read("data.bin")?).file_name("data.bin"),
+        );
+    let response = client
+        .request(reqwest::Method::POST, "http://localhost:8080/upload")
+        .header("X-Id", "7")
+        .multipart(form)
+        .send()
+        .await?;
+    println!("{}", response.text().await?);
+    Ok(())
+}

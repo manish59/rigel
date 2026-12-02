@@ -1,0 +1,24 @@
+import okhttp3.*;
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.TimeUnit;
+
+public class Main {
+    public static void main(String[] args) throws Exception {
+        OkHttpClient client = new OkHttpClient.Builder()
+            .build();
+        RequestBody body = new MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart("title", "hello \"world\" $x")
+            .addFormDataPart("file", "data.bin", RequestBody.create(new File("data.bin"), MediaType.parse("application/octet-stream")))
+            .build();
+        Request request = new Request.Builder()
+            .url("http://localhost:8080/upload")
+            .method("POST", body)
+            .addHeader("X-Id", "7")
+            .build();
+        try (Response response = client.newCall(request).execute()) {
+            System.out.println(response.body().string());
+        }
+    }
+}

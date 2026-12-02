@@ -1,0 +1,17 @@
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_millis(5000))
+        .build()?;
+    let response = client
+        .request(reqwest::Method::POST, "https://api.example.com/v1/items?limit=10&q=a%20b")
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer tok123")
+        .header("X-Trace", "it's \"quoted\"")
+        .body("{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n")
+        .send()
+        .await?;
+    println!("{}", response.text().await?);
+    Ok(())
+}

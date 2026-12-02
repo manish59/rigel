@@ -1,0 +1,4 @@
+curl.exe --location 'http://localhost:8080/upload' `
+    --header 'X-Id: 7' `
+    --form-string 'title=hello "world" $x' `
+    --form 'file=@"data.bin"'

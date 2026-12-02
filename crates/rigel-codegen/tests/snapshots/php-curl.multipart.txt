@@ -1,0 +1,22 @@
+<?php
+
+$curl = curl_init();
+
+curl_setopt_array($curl, [
+    CURLOPT_URL => 'http://localhost:8080/upload',
+    CURLOPT_RETURNTRANSFER => true,
+    CURLOPT_FOLLOWLOCATION => true,
+    CURLOPT_CUSTOMREQUEST => 'POST',
+    CURLOPT_POSTFIELDS => [
+        'title' => 'hello "world" $x',
+        'file' => new CURLFile('data.bin', '', 'data.bin'),
+    ],
+    CURLOPT_HTTPHEADER => [
+        'X-Id: 7',
+    ],
+]);
+
+$response = curl_exec($curl);
+curl_close($curl);
+
+echo $response;

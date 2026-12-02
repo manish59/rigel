@@ -1,0 +1,18 @@
+const fs = require("fs");
+
+const form = new FormData();
+form.append("title", "hello \"world\" $x");
+form.append("file", new Blob([fs.readFileSync("data.bin")]), "data.bin");
+
+const options = {
+    method: "POST",
+    headers: {
+        "X-Id": "7"
+    },
+    body: form,
+};
+
+fetch("http://localhost:8080/upload", options)
+    .then((response) => response.text())
+    .then((text) => console.log(text))
+    .catch((error) => console.error(error));

@@ -1,0 +1,32 @@
+const http = require("http");
+const fs = require("fs");
+
+const boundary = "----RigelFormBoundary7MA4YWxkTrZu0gW";
+const chunks = [];
+chunks.push(Buffer.from("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + "title" + "\"\r\n\r\n" + "hello \"world\" $x" + "\r\n", "utf8"));
+chunks.push(Buffer.from("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + "file" + "\"; filename=\"" + "data.bin" + "\"\r\nContent-Type: application/octet-stream\r\n\r\n", "utf8"));
+chunks.push(fs.readFileSync("data.bin"));
+chunks.push(Buffer.from("\r\n"));
+chunks.push(Buffer.from("--" + boundary + "--\r\n"));
+const postData = Buffer.concat(chunks);
+
+const options = {
+    method: "POST",
+    hostname: "localhost",
+    port: 8080,
+    path: "/upload",
+    headers: {
+        "X-Id": "7",
+        "Content-Type": "multipart/form-data; boundary=----RigelFormBoundary7MA4YWxkTrZu0gW"
+    },
+};
+
+const req = http.request(options, (res) => {
+    const parts = [];
+    res.on("data", (chunk) => parts.push(chunk));
+    res.on("end", () => console.log(Buffer.concat(parts).toString()));
+    res.on("error", (error) => console.error(error));
+});
+
+req.on("error", (error) => console.error(error));
+req.end(postData);

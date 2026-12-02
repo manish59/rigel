@@ -2022,6 +2022,7 @@ dependencies = [
  "clap",
  "csv",
  "quick-junit",
+ "rigel-codegen",
  "rigel-engine",
  "rigel-import",
  "rigel-model",
@@ -2031,6 +2032,17 @@ dependencies = [
  "tempfile",
  "tokio",
  "wiremock",
+]
+
+[[package]]
+name = "rigel-codegen"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "rigel-engine",
+ "rigel-script",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

@@ -1,0 +1,10 @@
+$headers = @{
+    'Authorization' = 'Bearer tok123'
+    'X-Trace' = 'it''s "quoted"'
+}
+
+$body = '{"name": "it''s $HOME `id`", "note": "line1\nline2 é世 100%"}
+'
+
+$response = Invoke-RestMethod -Uri 'https://api.example.com/v1/items?limit=10&q=a%20b' -Method Post -Headers $headers -ContentType 'application/json' -Body $body -MaximumRedirection 0 -TimeoutSec 5
+$response | ConvertTo-Json

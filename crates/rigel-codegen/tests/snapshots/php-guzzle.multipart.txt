@@ -1,0 +1,20 @@
+<?php
+
+require 'vendor/autoload.php';
+
+use GuzzleHttp\Client;
+use GuzzleHttp\Psr7\Request;
+
+$client = new Client([]);
+$headers = [
+    'X-Id' => '7',
+];
+$options = [
+    'multipart' => [
+        ['name' => 'title', 'contents' => 'hello "world" $x'],
+        ['name' => 'file', 'contents' => fopen('data.bin', 'r'), 'filename' => 'data.bin'],
+    ],
+];
+$request = new Request('POST', 'http://localhost:8080/upload', $headers, null);
+$response = $client->send($request, $options);
+echo $response->getBody();

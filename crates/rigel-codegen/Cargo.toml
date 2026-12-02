@@ -1,0 +1,16 @@
+[package]
+name = "rigel-codegen"
+description = "Code snippet generation (curl, Python, JS, Go, Rust, ...) for Rigel requests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-engine.workspace = true
+rigel-script.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+bytes = "1"

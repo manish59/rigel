@@ -1,0 +1,25 @@
+import okhttp3.*
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody.Companion.asRequestBody
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+fun main() {
+    val client = OkHttpClient.Builder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .callTimeout(5000, TimeUnit.MILLISECONDS)
+        .build()
+    val body: RequestBody? = "{\"name\": \"it's \$HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n".toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaTypeOrNull())
+    val request = Request.Builder()
+        .url("https://api.example.com/v1/items?limit=10&q=a%20b")
+        .method("POST", body)
+        .addHeader("Content-Type", "application/json")
+        .addHeader("Authorization", "Bearer tok123")
+        .addHeader("X-Trace", "it's \"quoted\"")
+        .build()
+    client.newCall(request).execute().use { response ->
+        println(response.body?.string())
+    }
+}

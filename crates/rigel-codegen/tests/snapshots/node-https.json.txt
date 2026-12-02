@@ -1,0 +1,26 @@
+const https = require("https");
+
+const postData = Buffer.from("{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n", "utf8");
+
+const options = {
+    method: "POST",
+    hostname: "api.example.com",
+    path: "/v1/items?limit=10&q=a%20b",
+    headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer tok123",
+        "X-Trace": "it's \"quoted\""
+    },
+    timeout: 5000,
+};
+
+const req = https.request(options, (res) => {
+    const parts = [];
+    res.on("data", (chunk) => parts.push(chunk));
+    res.on("end", () => console.log(Buffer.concat(parts).toString()));
+    res.on("error", (error) => console.error(error));
+});
+
+req.on("error", (error) => console.error(error));
+// Note: the https module never follows redirects automatically.
+req.end(postData);

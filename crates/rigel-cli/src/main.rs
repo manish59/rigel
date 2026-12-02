@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_codegen;
 mod report;
 mod vcs;
 
@@ -62,6 +63,8 @@ enum Command {
     Push(vcs::PushArgs),
     /// List your GitHub repositories.
     Repos(vcs::ReposArgs),
+    /// Generate a code snippet (curl, Python, Go, …) for a request.
+    Codegen(cmd_codegen::CodegenArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -459,6 +462,7 @@ async fn main() -> ExitCode {
         Command::Status(a) => vcs::status(a).await.map(|()| true),
         Command::Push(a) => vcs::push(a).await.map(|()| true),
         Command::Repos(a) => vcs::repos(a).await.map(|()| true),
+        Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

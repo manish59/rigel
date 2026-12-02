@@ -16,6 +16,7 @@ rigel-engine.workspace = true
 rigel-script.workspace = true
 rigel-import.workspace = true
 rigel-vcs.workspace = true
+rigel-codegen.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true

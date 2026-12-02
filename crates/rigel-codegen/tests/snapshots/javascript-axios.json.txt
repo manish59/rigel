@@ -1,0 +1,19 @@
+const axios = require("axios");
+
+const config = {
+    method: "post",
+    url: "https://api.example.com/v1/items?limit=10&q=a%20b",
+    headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer tok123",
+        "X-Trace": "it's \"quoted\""
+    },
+    data: "{\"name\": \"it's $HOME `id`\", \"note\": \"line1\\nline2 é世 100%\"}\n",
+    maxRedirects: 0,
+    timeout: 5000,
+};
+
+axios
+    .request(config)
+    .then((response) => console.log(typeof response.data === "string" ? response.data : JSON.stringify(response.data)))
+    .catch((error) => console.error(error));

@@ -1,0 +1,4 @@
+http --ignore-stdin --follow --multipart POST 'http://localhost:8080/upload' \
+    'X-Id:7' \
+    'title=hello "world" $x' \
+    'file@data.bin'
