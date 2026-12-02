@@ -133,6 +133,10 @@ features = [
   { id = "api.examples", area = "API lifecycle", name = "Saved response examples", status = "todo" },
 
   # ---- Desktop GUI
+  { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "todo" },
+  { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "todo" },
+  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "todo" },
+  { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "todo" },
   { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "todo" },
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "todo" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "todo" },

@@ -16,3 +16,4 @@ Workflow: spec (Opus) → implement in a git worktree (Sonnet) → gates
 | [import-curl](import-curl.md) | `crates/rigel-import/src/curl.rs`, `crates/rigel-import/tests/curl*` | ✅ merged |
 | [gui-spike](gui-spike.md) (×3: gpui, iced, tauri) | `apps/spike-<fw>/`, `docs/spikes/<fw>.md` | batch 2 |
 | [perf-script-runtime](perf-script-runtime.md) | `crates/rigel-script/src/js.rs`, `prelude.js`, perf tests | batch 2 |
+| [workspace-fast-open](workspace-fast-open.md) | `crates/rigel-workspace/` | batch 2 |

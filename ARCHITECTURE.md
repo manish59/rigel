@@ -112,6 +112,17 @@ languages (`lang = "python"`) already parse; engines report them unsupported.
 | Open a 50 MB JSON response | < 1 s, then 60 fps scroll |
 | Idle CPU | ~0% |
 | CLI: 1,000 requests to localhost | < 2 s |
+| **App open → sidebar + restored tabs visible** (10k-request workspace, 50 tabs) | **< 150 ms**, warm cache |
+| Workspace index load (10k requests, warm) | < 20 ms |
+| Restore session state (50 tabs) | < 10 ms |
+| Open a restored tab (parse request + map cached response) | < 5 ms (any body size) |
+| Background re-validation of 10k files | < 150 ms, off the UI thread |
+
+Startup rules: draw the window before touching disk; render the sidebar from a
+binary **workspace index** (validated in the background by mtime/size, parsed in
+parallel only where changed); restore **session state** (tabs, drafts, scroll)
+but parse only the active tab; cached responses are memory-mapped, never copied
+eagerly.
 
 UI rules: a tab is a small struct, only the active tab renders; response bodies
 live in off-heap buffers, and only visible lines are laid out and highlighted;
