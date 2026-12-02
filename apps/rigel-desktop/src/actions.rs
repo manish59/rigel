@@ -98,4 +98,5 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-g", FindNext, Some(VIEWER_CTX)),
         KeyBinding::new("secondary-shift-g", FindPrev, Some(VIEWER_CTX)),
     ]);
+    crate::widgets::editor::bind(cx);
 }

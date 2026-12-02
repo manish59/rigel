@@ -7048,6 +7048,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "memchr",
+ "rigel-app-core",
  "rigel-engine",
  "rigel-import",
  "rigel-model",
