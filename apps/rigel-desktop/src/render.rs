@@ -288,12 +288,8 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
             .on_action(cx.listener(|this, _: &NewRequest, w, cx| {
-                if this.ws.is_some() {
-                    let f = this.default_folder();
-                    this.new_request_in(&f, w, cx)
-                } else {
-                    this.new_scratch(w, cx)
-                }
+                let f = this.default_folder();
+                this.show_type_picker(f, cx)
             }))
             .on_action(cx.listener(|this, _: &NewFolder, _, cx| {
                 let f = this.default_folder();
@@ -469,6 +465,17 @@ impl AppView {
         }
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
+        }
+        if name == "picker" {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2500))
+                    .await;
+                this.update(cx, |this, cx| this.show_type_picker(String::new(), cx))
+                    .ok();
+            })
+            .detach();
+            return;
         }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,

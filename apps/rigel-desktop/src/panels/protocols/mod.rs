@@ -6,11 +6,16 @@
 //! so connections keep running while the window is closed. Network I/O runs on
 //! the shared tokio runtime; the views only render batches of events.
 
+pub mod demo;
 pub mod form;
 pub mod logpane;
+pub mod messaging;
 pub mod model;
+pub mod picker;
 pub mod pump;
 pub mod realtime;
+#[cfg(test)]
+mod tests;
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement, Window};
 
@@ -21,6 +26,8 @@ use crate::panels::host::{Tool, tz_offset_min};
 /// Lazily created protocol views.
 #[derive(Default)]
 pub struct Protocols {
+    /// Folder the open type picker creates HTTP and GraphQL requests in.
+    pub picker: Option<String>,
     realtime: Option<Entity<RealtimeView>>,
 }
 
@@ -59,6 +66,18 @@ impl AppView {
             v.update(cx, |v, cx| v.set_kind(kind, cx));
         }
         cx.notify();
+    }
+
+    /// Open the Messaging window on `source`.
+    pub(crate) fn open_messaging(
+        &mut self,
+        _source: messaging::model::Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_tool(cx);
+        self.git_panel = None;
+        self.open_protocol(Tool::Messaging, window, cx);
     }
 
     /// The body of an open protocol window.

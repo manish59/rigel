@@ -1,0 +1,326 @@
+//! The new-request type picker: a popover with every request type, opened by
+//! "+ Req" in the sidebar and by the New Request shortcut.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, SharedString, Window, actions, deferred, div,
+};
+use rigel_model::{Body, Request};
+
+use super::messaging::model::Source;
+use super::realtime::model::Kind as RtKind;
+use crate::app::AppView;
+use crate::ops;
+use crate::panels::host::Tool;
+use crate::theme::{Palette, font, pal, radius, s};
+
+actions!(rigel_protocols, [OpenDatabase]);
+
+/// A request type offered by the picker.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Choice {
+    /// Plain HTTP request.
+    Http,
+    /// GraphQL over HTTP.
+    GraphQl,
+    /// WebSocket connection.
+    WebSocket,
+    /// Socket.IO connection.
+    SocketIo,
+    /// Server-Sent Events stream.
+    Sse,
+    /// gRPC call.
+    Grpc,
+    /// Kafka topics, consume and produce.
+    Kafka,
+    /// A messaging source.
+    Messaging(Source),
+    /// Database client.
+    Database,
+}
+
+/// Every choice in display order.
+pub const CHOICES: [Choice; 15] = [
+    Choice::Http,
+    Choice::GraphQl,
+    Choice::WebSocket,
+    Choice::SocketIo,
+    Choice::Sse,
+    Choice::Grpc,
+    Choice::Kafka,
+    Choice::Messaging(Source::Redis),
+    Choice::Messaging(Source::Mqtt),
+    Choice::Messaging(Source::Amqp),
+    Choice::Messaging(Source::Nats),
+    Choice::Messaging(Source::Sqs),
+    Choice::Messaging(Source::PubSub),
+    Choice::Messaging(Source::ServiceBus),
+    Choice::Database,
+];
+
+impl Choice {
+    /// Menu title.
+    pub fn title(self) -> &'static str {
+        match self {
+            Choice::Http => "HTTP",
+            Choice::GraphQl => "GraphQL",
+            Choice::WebSocket => "WebSocket",
+            Choice::SocketIo => "Socket.IO",
+            Choice::Sse => "SSE",
+            Choice::Grpc => "gRPC",
+            Choice::Kafka => "Kafka",
+            Choice::Messaging(Source::Redis) => "Redis",
+            Choice::Messaging(Source::Mqtt) => "MQTT",
+            Choice::Messaging(Source::Amqp) => "RabbitMQ (AMQP)",
+            Choice::Messaging(Source::Nats) => "NATS",
+            Choice::Messaging(Source::Sqs | Source::Sns) => "SQS / SNS",
+            Choice::Messaging(Source::PubSub) => "Google Pub/Sub",
+            Choice::Messaging(Source::ServiceBus) => "Azure Service Bus",
+            Choice::Database => "Database",
+        }
+    }
+
+    /// One-line description.
+    pub fn blurb(self) -> &'static str {
+        match self {
+            Choice::Http => "REST and web requests, saved in the collection",
+            Choice::GraphQl => "Queries and mutations with variables",
+            Choice::WebSocket => "Open a socket, send and watch messages",
+            Choice::SocketIo => "Events, namespaces and acknowledgements",
+            Choice::Sse => "Watch a server-sent event stream",
+            Choice::Grpc => "Reflection or .proto, all streaming modes",
+            Choice::Kafka => "Topics, live consume, produce, group lag",
+            Choice::Messaging(Source::Redis) => "Commands, pub/sub and streams",
+            Choice::Messaging(Source::Mqtt) => "Publish and subscribe to topics",
+            Choice::Messaging(Source::Amqp) => "Exchanges, queues and bindings",
+            Choice::Messaging(Source::Nats) => "Subjects, requests and JetStream",
+            Choice::Messaging(Source::Sqs | Source::Sns) => "AWS queues and topics",
+            Choice::Messaging(Source::PubSub) => "Publish and pull subscriptions",
+            Choice::Messaging(Source::ServiceBus) => "Queues and topic subscriptions",
+            Choice::Database => "SQL, Mongo, Redis and Dynamo",
+        }
+    }
+
+    /// Short glyph for the icon tile.
+    pub fn glyph(self) -> &'static str {
+        match self {
+            Choice::Http => "⇄",
+            Choice::GraphQl => "◈",
+            Choice::WebSocket => "⇅",
+            Choice::SocketIo => "ϟ",
+            Choice::Sse => "≋",
+            Choice::Grpc => "⬡",
+            Choice::Kafka => "▤",
+            Choice::Messaging(Source::Redis) => "◆",
+            Choice::Messaging(Source::Mqtt) => "◉",
+            Choice::Messaging(Source::Amqp) => "✉",
+            Choice::Messaging(Source::Nats) => "✦",
+            Choice::Messaging(_) => "☁",
+            Choice::Database => "▦",
+        }
+    }
+
+    fn tint(self, p: Palette) -> u32 {
+        match self {
+            Choice::Http | Choice::GraphQl => p.accent,
+            Choice::WebSocket | Choice::SocketIo | Choice::Sse | Choice::Grpc => p.ok,
+            Choice::Kafka | Choice::Messaging(_) => p.violet,
+            Choice::Database => p.warn,
+        }
+    }
+}
+
+/// A fresh GraphQL request.
+pub fn graphql_request(seq: u32) -> Request {
+    let mut r = Request::new("New request", "POST", "{{base_url}}/graphql");
+    r.seq = seq;
+    r.body = Body::Graphql {
+        query: "query {\n  __typename\n}\n".into(),
+        variables: None,
+    };
+    r
+}
+
+impl AppView {
+    /// Open the type picker; HTTP and GraphQL are created in `folder`.
+    pub fn show_type_picker(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.tools.open = None;
+        self.tools.protocols.picker = Some(folder);
+        cx.notify();
+    }
+
+    /// Run a picker choice.
+    pub fn pick_type(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = self.tools.protocols.picker.take().unwrap_or_default();
+        match choice {
+            Choice::Http => {
+                if self.ws.is_some() {
+                    self.new_request_in(&folder, window, cx);
+                } else {
+                    self.new_scratch(window, cx);
+                }
+            }
+            Choice::GraphQl => self.new_graphql_in(&folder, window, cx),
+            Choice::WebSocket => self.new_realtime(RtKind::WebSocket, window, cx),
+            Choice::SocketIo => self.new_realtime(RtKind::SocketIo, window, cx),
+            Choice::Sse => self.new_realtime(RtKind::Sse, window, cx),
+            Choice::Grpc => self.open_exclusive(Tool::Grpc, window, cx),
+            Choice::Kafka => self.open_exclusive(Tool::Kafka, window, cx),
+            Choice::Messaging(src) => self.open_messaging(src, window, cx),
+            Choice::Database => {
+                // TODO(db.gui): handled by `panels/database` once it lands; until then the
+                // action has no listener and nothing happens.
+                window.dispatch_action(Box::new(OpenDatabase), cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn open_exclusive(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tool(cx);
+        self.git_panel = None;
+        self.open_protocol(tool, window, cx);
+    }
+
+    /// Create a GraphQL request (POST, GraphQL body) and start renaming it.
+    fn new_graphql_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            self.new_scratch(window, cx);
+            return;
+        };
+        let seq = self.rows.len() as u32 + 1;
+        let res = ops::new_request(&root, folder, "New request", seq).and_then(|path| {
+            rigel_model::fs::save_request(&root.join(&path), &graphql_request(seq))
+                .map_err(|e| e.to_string())?;
+            Ok(path)
+        });
+        match res {
+            Ok(path) => {
+                if !folder.is_empty() {
+                    self.expanded.insert(folder.to_owned());
+                }
+                self.pending_rename = Some(path.clone());
+                self.open_request(&path, window, cx);
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
+    }
+
+    /// The picker popover, when open.
+    pub fn render_type_picker(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.tools.protocols.picker.as_ref()?;
+        let p = pal(cx);
+        let mut cols = [div().flex().flex_col().gap(s(2.)), div().flex().flex_col().gap(s(2.))];
+        for (ix, c) in CHOICES.into_iter().enumerate() {
+            let tint = c.tint(p);
+            let row = div()
+                .id(("pick-type", ix))
+                .flex()
+                .items_center()
+                .gap(s(10.))
+                .px(s(8.))
+                .py(s(6.))
+                .w(s(318.))
+                .rounded(s(radius::M))
+                .cursor_pointer()
+                .hover(move |st| st.bg(p.c(p.raised)))
+                .on_click(cx.listener(move |this, _, w, cx| this.pick_type(c, w, cx)))
+                .child(
+                    div()
+                        .size(s(28.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(s(radius::M))
+                        .bg(p.c(tint).opacity(0.16))
+                        .text_color(p.c(tint))
+                        .text_size(s(15.))
+                        .child(c.glyph()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(s(font::M))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(p.c(p.text))
+                                .child(c.title()),
+                        )
+                        .child(
+                            div()
+                                .text_size(s(font::XS))
+                                .text_color(p.c(p.muted))
+                                .child(SharedString::from(c.blurb())),
+                        ),
+                );
+            let col = if ix < 8 { 0 } else { 1 };
+            let [a, b] = std::mem::replace(&mut cols, [div(), div()]);
+            cols = if col == 0 { [a.child(row), b] } else { [a, b.child(row)] };
+        }
+        let [a, b] = cols;
+        let card = div()
+            .id("type-picker")
+            .absolute()
+            .top(s(72.))
+            .left(s(12.))
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(s(6.))
+            .p(s(8.))
+            .rounded(s(radius::L))
+            .bg(p.c(p.panel))
+            .border_1()
+            .border_color(p.c(p.border))
+            .shadow_lg()
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(s(8.))
+                    .text_size(s(font::XS))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.c(p.faint))
+                    .child("NEW REQUEST"),
+            )
+            .child(div().flex().gap(s(6.)).child(a).child(b));
+        let scrim = div()
+            .id("type-picker-scrim")
+            .absolute()
+            .size_full()
+            .top_0()
+            .left_0()
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.tools.protocols.picker = None;
+                cx.notify();
+            }))
+            .child(card);
+        Some(deferred(scrim).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_fifteen_types_are_offered_once() {
+        assert_eq!(CHOICES.len(), 15);
+        let titles: std::collections::HashSet<_> = CHOICES.iter().map(|c| c.title()).collect();
+        assert_eq!(titles.len(), 15);
+        assert!(CHOICES.iter().all(|c| !c.blurb().is_empty() && !c.glyph().is_empty()));
+    }
+
+    #[test]
+    fn graphql_request_sets_the_body_mode() {
+        let r = graphql_request(3);
+        assert_eq!(r.method, "POST");
+        assert!(matches!(r.body, Body::Graphql { .. }));
+        assert_eq!(r.seq, 3);
+    }
+}

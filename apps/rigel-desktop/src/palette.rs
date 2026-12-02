@@ -303,6 +303,12 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Kafka, w, cx),
     },
     Cmd {
+        title: "Open Database",
+        keys: "",
+        // TODO(db.gui): the database lane listens for this action.
+        run: |_, w, cx| w.dispatch_action(Box::new(crate::panels::protocols::picker::OpenDatabase), cx),
+    },
+    Cmd {
         title: "Open Messaging (Redis, MQTT, AMQP, NATS, SQS…)",
         keys: "secondary-alt-Q",
         run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),

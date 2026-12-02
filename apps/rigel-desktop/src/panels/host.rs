@@ -177,7 +177,7 @@ impl AppView {
 
     /// Close the open tool window. True if one was open (Escape handling).
     pub fn close_tool(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = self.tools.open.take().is_some();
+        let was = self.tools.open.take().is_some() | self.tools.protocols.picker.take().is_some();
         self.tools.runner = None;
         self.tools.history_view = None;
         self.tools.import = None;
@@ -542,6 +542,9 @@ impl AppView {
 
     /// The open tool window (with a scrim for sheets).
     pub fn render_tool_window(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(picker) = self.render_type_picker(cx) {
+            return Some(picker);
+        }
         let tool = self.tools.open?;
         self.sync_codegen(cx);
         let p = pal(cx);
