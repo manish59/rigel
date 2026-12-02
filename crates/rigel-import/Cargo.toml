@@ -9,7 +9,8 @@ rust-version.workspace = true
 [dependencies]
 rigel-model.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+serde-saphyr.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

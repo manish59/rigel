@@ -1,0 +1,25 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Hooks API", "version": "2"},
+  "servers": [{"url": "https://hooks.example.com"}],
+  "paths": {
+    "/events": {
+      "post": {
+        "operationId": "sendEvent",
+        "requestBody": {"content": {"application/json": {"schema": {
+          "type": "object",
+          "required": ["kind"],
+          "properties": {
+            "note": {"type": ["string", "null"]},
+            "kind": {"oneOf": [{"type": "string", "const": "created"}, {"type": "integer"}]},
+            "tags": {"type": "array", "items": {"type": "string"}}
+          }
+        }}}},
+        "responses": {"204": {"description": "ok"}}
+      }
+    }
+  },
+  "webhooks": {
+    "newEvent": {"post": {"requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}}}}
+  }
+}

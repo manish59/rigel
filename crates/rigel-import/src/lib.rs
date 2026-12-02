@@ -5,6 +5,7 @@
 //! [`rigel_model::fs::save_collection`]'s job.
 
 pub mod curl;
+pub mod openapi;
 pub mod postman;
 
 use rigel_model::{Auth, Collection, CollectionMeta, Folder, Scripts};
@@ -42,6 +43,7 @@ pub trait Importer: Send + Sync {
 pub fn importers() -> Vec<Box<dyn Importer>> {
     vec![
         Box::new(postman::PostmanImporter),
+        Box::new(openapi::OpenApiImporter),
         Box::new(curl::CurlImporter),
     ]
 }

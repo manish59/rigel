@@ -1,0 +1,7 @@
+type: object
+required: [name, category]
+properties:
+  name: {type: string, example: Rex}
+  category:
+    $ref: './category.yaml#/Category'
+  size: {$ref: '../common.yaml#/components/schemas/LimitType'}

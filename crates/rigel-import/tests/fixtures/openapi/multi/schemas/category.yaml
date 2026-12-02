@@ -1,0 +1,4 @@
+Category:
+  type: object
+  properties:
+    title: {type: string, example: dogs}

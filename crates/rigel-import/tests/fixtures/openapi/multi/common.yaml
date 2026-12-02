@@ -1,0 +1,8 @@
+components:
+  parameters:
+    Limit:
+      name: limit
+      in: query
+      schema: {$ref: '#/components/schemas/LimitType'}
+  schemas:
+    LimitType: {type: integer, minimum: 5}
