@@ -1,0 +1,466 @@
+//! Secret scanner: high-signal detectors with redacted findings.
+//!
+//! A finding never contains the secret: only a short prefix and the length. Placeholders
+//! (`{{var}}`, `<token>`, `xxxx`, `example`) and low-entropy strings are ignored so the
+//! scanner stays quiet enough to run as a CI gate and as an upload check.
+
+use std::path::Path;
+use std::sync::OnceLock;
+
+use base64::Engine;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+/// How serious a finding is.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    /// Test or low-impact credential.
+    Low,
+    /// Likely a real credential of limited reach.
+    Medium,
+    /// Live, high-impact credential.
+    High,
+}
+
+/// One redacted finding.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Finding {
+    /// Detector id, e.g. `aws.access_key_id`.
+    pub rule: String,
+    /// Severity.
+    pub severity: Severity,
+    /// File (or logical source) the match is in.
+    pub file: String,
+    /// 1-based line.
+    pub line: usize,
+    /// 1-based column of the match start.
+    pub column: usize,
+    /// Redacted preview (never the full secret).
+    pub redacted: String,
+}
+
+struct Rule {
+    id: &'static str,
+    severity: Severity,
+    re: Regex,
+    /// Capture group holding the secret.
+    group: usize,
+    min_entropy: f64,
+}
+
+fn rules() -> &'static [Rule] {
+    static R: OnceLock<Vec<Rule>> = OnceLock::new();
+    R.get_or_init(|| {
+        let mk = |id, severity, pat: &str, min_entropy| Rule {
+            id,
+            severity,
+            re: Regex::new(pat).expect("static pattern"),
+            group: 1,
+            min_entropy,
+        };
+        vec![
+            mk(
+                "aws.access_key_id",
+                Severity::High,
+                r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[A-Z0-9]{16})\b",
+                2.5,
+            ),
+            mk(
+                "aws.secret_access_key",
+                Severity::High,
+                r#"(?i)aws_?secret_?access_?key["']?\s*[=:]\s*["']?([A-Za-z0-9/+=]{40})\b"#,
+                3.5,
+            ),
+            mk(
+                "github.token",
+                Severity::High,
+                r"\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,255})\b",
+                3.0,
+            ),
+            mk(
+                "github.fine_grained_pat",
+                Severity::High,
+                r"\b(github_pat_[A-Za-z0-9_]{40,255})\b",
+                3.0,
+            ),
+            mk(
+                "slack.token",
+                Severity::High,
+                r"\b(xox[abprs]-[A-Za-z0-9-]{10,200})",
+                2.5,
+            ),
+            mk(
+                "slack.webhook",
+                Severity::High,
+                r"(https://hooks\.slack\.com/services/T[A-Z0-9]{6,}/B[A-Z0-9]{6,}/[A-Za-z0-9]{20,})",
+                3.0,
+            ),
+            mk(
+                "stripe.live_key",
+                Severity::High,
+                r"\b((?:sk|rk)_live_[A-Za-z0-9]{16,})\b",
+                3.0,
+            ),
+            mk(
+                "stripe.test_key",
+                Severity::Low,
+                r"\b((?:sk|rk)_test_[A-Za-z0-9]{16,})\b",
+                3.0,
+            ),
+            mk(
+                "private_key",
+                Severity::High,
+                r"(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----)",
+                0.0,
+            ),
+            mk(
+                "jwt",
+                Severity::Medium,
+                r"\b(eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b",
+                3.0,
+            ),
+        ]
+    })
+}
+
+fn auth_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:bearer|basic|token)\s+([A-Za-z0-9._~+/=-]{20,})")
+            .expect("static pattern")
+    })
+}
+
+/// Shannon entropy in bits per character.
+pub fn entropy(s: &str) -> f64 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let mut counts = std::collections::HashMap::new();
+    for c in s.chars() {
+        *counts.entry(c).or_insert(0usize) += 1;
+    }
+    let n = s.chars().count() as f64;
+    counts
+        .values()
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+fn is_placeholder(s: &str) -> bool {
+    let l = s.to_ascii_lowercase();
+    if l.contains("{{") || l.contains("${") || l.contains('<') || l.contains("$(") {
+        return true;
+    }
+    for w in [
+        "example",
+        "xxxx",
+        "your",
+        "placeholder",
+        "changeme",
+        "redacted",
+        "dummy",
+        "sample",
+        "0000000000",
+    ] {
+        if l.contains(w) {
+            return true;
+        }
+    }
+    // A single repeated character or an alphabet run is never a real credential.
+    let mut it = s.chars();
+    if it.next().is_some_and(|f| it.all(|c| c == f)) {
+        return true;
+    }
+    let b = s.as_bytes();
+    let mut run = 0;
+    for w in b.windows(2) {
+        run = if w[1] == w[0].wrapping_add(1) {
+            run + 1
+        } else {
+            0
+        };
+        if run >= 10 {
+            return true;
+        }
+    }
+    false
+}
+
+/// `abcd**** (n chars)`: enough to find the credential, never enough to use it.
+pub fn redact(s: &str, keep_prefix: bool) -> String {
+    let n = s.chars().count();
+    if keep_prefix && n > 12 {
+        let head: String = s.chars().take(4).collect();
+        format!("{head}**** ({n} chars)")
+    } else {
+        format!("**** ({n} chars)")
+    }
+}
+
+/// True when a JWT-shaped token decodes to a header with a real signing algorithm.
+fn jwt_is_signed(tok: &str) -> bool {
+    let mut parts = tok.split('.');
+    let (Some(h), Some(_), Some(sig)) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    let Ok(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(h) else {
+        return false;
+    };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&raw) else {
+        return false;
+    };
+    let alg = v["alg"].as_str().unwrap_or("none");
+    !alg.eq_ignore_ascii_case("none") && !sig.is_empty()
+}
+
+/// Scan one text blob; `file` is only used to label findings.
+pub fn scan_text(file: &str, text: &str) -> Vec<Finding> {
+    let mut out: Vec<Finding> = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        if line.len() > 20_000 {
+            continue;
+        }
+        for r in rules() {
+            for caps in r.re.captures_iter(line) {
+                let Some(m) = caps.get(r.group) else { continue };
+                let s = m.as_str();
+                if is_placeholder(s) || entropy(s) < r.min_entropy {
+                    continue;
+                }
+                if r.id == "jwt" && !jwt_is_signed(s) {
+                    continue;
+                }
+                out.push(Finding {
+                    rule: r.id.to_string(),
+                    severity: r.severity,
+                    file: file.to_string(),
+                    line: i + 1,
+                    column: line[..m.start()].chars().count() + 1,
+                    redacted: redact(s, r.id != "private_key"),
+                });
+            }
+        }
+        // Authorization header values: the header name and value may sit on adjacent
+        // lines (TOML `name = ..` / `value = ..`), so look at a short window.
+        if line.to_ascii_lowercase().contains("authorization") {
+            for (off, l) in lines[i..lines.len().min(i + 3)].iter().enumerate() {
+                for caps in auth_re().captures_iter(l) {
+                    let Some(m) = caps.get(1) else { continue };
+                    let s = m.as_str();
+                    let ln = i + off + 1;
+                    let dup = out.iter().any(|f| f.line == ln && f.file == file);
+                    if dup || is_placeholder(s) || entropy(s) < 3.5 {
+                        continue;
+                    }
+                    out.push(Finding {
+                        rule: "authorization.high_entropy".into(),
+                        severity: Severity::Medium,
+                        file: file.to_string(),
+                        line: ln,
+                        column: l[..m.start()].chars().count() + 1,
+                        redacted: redact(s, true),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn redact_match(whole: &str, secret: &str, min_entropy: f64) -> String {
+    if is_placeholder(secret) || entropy(secret) < min_entropy {
+        whole.to_string()
+    } else {
+        whole.replacen(secret, "[REDACTED]", 1)
+    }
+}
+
+/// Replace every detected secret in `text` with `[REDACTED]` (for logs, audit and exports).
+pub fn redact_text(text: &str) -> String {
+    let mut s = text.to_string();
+    for r in rules() {
+        s =
+            r.re.replace_all(&s, |c: &regex::Captures| {
+                let whole = c.get(0).map_or("", |m| m.as_str());
+                c.get(r.group).map_or_else(
+                    || whole.to_string(),
+                    |g| redact_match(whole, g.as_str(), r.min_entropy),
+                )
+            })
+            .into_owned();
+    }
+    auth_re()
+        .replace_all(&s, |c: &regex::Captures| {
+            let whole = c.get(0).map_or("", |m| m.as_str());
+            c.get(1).map_or_else(
+                || whole.to_string(),
+                |g| redact_match(whole, g.as_str(), 3.5),
+            )
+        })
+        .into_owned()
+}
+
+const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".rigel-cache"];
+const MAX_FILE: u64 = 2 * 1024 * 1024;
+
+/// Scan a directory tree (text files up to 2 MiB; `.git`, `target`, `node_modules` skipped).
+pub fn scan_dir(root: &Path) -> std::io::Result<Vec<Finding>> {
+    let mut out = Vec::new();
+    walk(root, root, &mut out)?;
+    out.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
+    Ok(out)
+}
+
+fn walk(root: &Path, dir: &Path, out: &mut Vec<Finding>) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let p = e.path();
+        let ft = e.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            if p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| SKIP_DIRS.contains(&n))
+            {
+                continue;
+            }
+            walk(root, &p, out)?;
+        } else if ft.is_file() && e.metadata()?.len() <= MAX_FILE {
+            let Ok(text) = std::fs::read_to_string(&p) else {
+                continue; // binary or not UTF-8
+            };
+            let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy();
+            out.extend(scan_text(&rel, &text));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Built at runtime so this source file does not itself trip secret scanners.
+    fn aws() -> String {
+        format!("AKIA{}", "QYLPMN5HHHFPZAM2")
+    }
+    fn ghp() -> String {
+        format!("ghp_{}", "aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6")
+    }
+
+    fn rules_of(text: &str) -> Vec<String> {
+        scan_text("f", text).into_iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn detects_true_positives() {
+        assert_eq!(
+            rules_of(&format!("key = \"{}\"", aws())),
+            ["aws.access_key_id"]
+        );
+        assert!(rules_of(&format!("token: {}", ghp())).contains(&"github.token".to_string()));
+        assert!(
+            rules_of(&format!(
+                "x = xoxb-{}-{}",
+                "123456789012", "abcdefABCDEF1234"
+            ))
+            .contains(&"slack.token".to_string())
+        );
+        let stripe = format!("k={}{}", "sk_live_", "4eC39HqLyjWDarjtT1zdp7dc");
+        assert!(rules_of(&stripe).contains(&"stripe.live_key".to_string()));
+        assert_eq!(
+            rules_of("-----BEGIN RSA PRIVATE KEY-----\nMIIE\n"),
+            ["private_key"]
+        );
+        let secret = format!(
+            "aws_secret_access_key = {}",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYzR8vN3sT2q"
+        );
+        assert!(rules_of(&secret).contains(&"aws.secret_access_key".to_string()));
+    }
+
+    #[test]
+    fn stripe_test_keys_are_low() {
+        let f = scan_text(
+            "f",
+            &format!("{}{}", "sk_test_", "4eC39HqLyjWDarjtT1zdp7dc"),
+        );
+        assert_eq!(f[0].severity, Severity::Low);
+    }
+
+    #[test]
+    fn signed_jwt_flagged_unsigned_not() {
+        let h = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let hdr = h.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+        let pl = h.encode(r#"{"sub":"1234567890","name":"John Doe"}"#);
+        let sig = "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c";
+        assert_eq!(rules_of(&format!("x = {hdr}.{pl}.{sig}")), ["jwt"]);
+        let none = h.encode(r#"{"alg":"none"}"#);
+        assert!(rules_of(&format!("{none}.{pl}.{sig}")).is_empty());
+    }
+
+    #[test]
+    fn authorization_header_high_entropy() {
+        let v = "Bearer 7Hq2Zk9PxL4mT8vR3wYc6NbJ1sD5gFa0";
+        let toml = format!("name = \"Authorization\"\nvalue = \"{v}\"\n");
+        let f = scan_text("r.toml", &toml);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].rule, "authorization.high_entropy");
+        assert_eq!(f[0].line, 2);
+        assert!(!f[0].redacted.contains("Zk9PxL4m"));
+    }
+
+    #[test]
+    fn false_positives_are_ignored() {
+        for t in [
+            "Authorization: Bearer {{token}}",
+            "Authorization: Bearer <your-token-here>",
+            "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+            "aws = AKIAXXXXXXXXXXXXXXXX",
+            "key = AKIAIOSFODNN7EXAMPLE",
+            "sk_live_xxxxxxxxxxxxxxxxxxxxxxxx",
+            "see ghp_ prefix docs, ghp_short",
+            "-----BEGIN PUBLIC KEY-----",
+            "Bearer tokens are described in RFC 6750",
+            "name = \"Content-Type\"\nvalue = \"application/json\"",
+        ] {
+            assert!(scan_text("f", t).is_empty(), "false positive on {t:?}");
+        }
+    }
+
+    #[test]
+    fn findings_never_contain_the_secret() {
+        let t = format!("a = {}\nb = {}", aws(), ghp());
+        for f in scan_text("f", &t) {
+            let j = serde_json::to_string(&f).unwrap();
+            assert!(!j.contains(&aws()) && !j.contains(&ghp()), "{j}");
+        }
+        let r = redact_text(&t);
+        assert!(!r.contains(&aws()) && !r.contains(&ghp()));
+        assert!(r.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn directory_scan_reports_file_and_line() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        std::fs::write(
+            d.path().join("sub/env.toml"),
+            format!("\n\nk = \"{}\"\n", aws()),
+        )
+        .unwrap();
+        std::fs::write(d.path().join(".git/x"), aws()).unwrap();
+        let f = scan_dir(d.path()).unwrap();
+        assert_eq!(f.len(), 1);
+        assert!(f[0].file.ends_with("env.toml") && f[0].line == 3 && f[0].column == 6);
+    }
+}

@@ -13,6 +13,7 @@ mod cmd_mock;
 mod cmd_plugin;
 mod cmd_policy;
 mod cmd_queues;
+mod cmd_scan;
 mod cmd_secrets;
 mod cmd_send;
 mod cmd_spec;
@@ -110,6 +111,8 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Validate governance policy files and explain what they would block.
     Policy(cmd_policy::PolicyArgs),
+    /// Scan a directory for committed secrets (`rigel scan secrets <dir>`).
+    Scan(cmd_scan::ScanArgs),
     /// Serve a collection's saved examples as a mock HTTP server.
     Mock(cmd_mock::MockArgs),
     /// Lint an OpenAPI/Swagger spec (human, --json or SARIF output).
@@ -1023,6 +1026,7 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Policy(a) => cmd_policy::run(a, json),
+        Command::Scan(a) => cmd_scan::run(a, json),
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
@@ -1075,6 +1079,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
         Command::Policy(_) => "policy",
+        Command::Scan(_) => "scan",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
         Command::Capture(_) => "capture",

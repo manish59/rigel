@@ -8316,6 +8316,7 @@ dependencies = [
  "rigel-realtime",
  "rigel-script",
  "rigel-secrets",
+ "rigel-secretscan",
  "rigel-spec",
  "rigel-stream",
  "rigel-vcs",
@@ -8700,6 +8701,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigel-secretscan"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rigel-server"
 version = "0.1.0"
 dependencies = [
@@ -8717,6 +8729,9 @@ dependencies = [
  "quick-xml",
  "rand 0.9.5",
  "rcgen",
+ "rigel-secretscan",
+ "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2 0.10.9",

@@ -1,0 +1,17 @@
+[package]
+name = "rigel-secretscan"
+publish = false
+description = "High-signal secret detectors for collections, environments and history (CLI and server)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+regex.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

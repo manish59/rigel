@@ -25,6 +25,7 @@ rigel-mcp.workspace = true
 rigel-workspace.workspace = true
 rigel-policy.workspace = true
 rigel-mock = { path = "../rigel-mock" }
+rigel-secretscan = { path = "../rigel-secretscan" }
 uuid.workspace = true
 rigel-stream.workspace = true
 rigel-messaging.workspace = true
