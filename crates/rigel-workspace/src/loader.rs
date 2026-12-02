@@ -66,7 +66,10 @@ fn into_folder(d: Dir<RequestItem>) -> Folder {
         seq: d.meta.seq,
         path: d.path,
         auth: d.meta.auth,
-        scripts: d.meta.scripts,
+        scripts: rigel_model::Scripts {
+            parallel: d.meta.parallel || d.meta.scripts.parallel,
+            ..d.meta.scripts
+        },
         items,
     }
 }

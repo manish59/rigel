@@ -218,7 +218,10 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
         seq: meta.seq,
         path: rel(root, dir),
         auth: meta.auth,
-        scripts: meta.scripts,
+        scripts: crate::Scripts {
+            parallel: meta.parallel || meta.scripts.parallel,
+            ..meta.scripts
+        },
         items,
     })
 }
@@ -332,7 +335,11 @@ fn save_items(dir: &Path, items: &[Item], is_root: bool) -> Result<(), FsError> 
                         name: Some(f.name.clone()),
                         seq,
                         auth: f.auth.clone(),
-                        scripts: f.scripts.clone(),
+                        scripts: crate::Scripts {
+                            parallel: false,
+                            ..f.scripts.clone()
+                        },
+                        parallel: f.scripts.parallel,
                     },
                 )?;
                 save_items(&sub, &f.items, false)?;

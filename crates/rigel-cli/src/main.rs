@@ -10,6 +10,8 @@ mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
 mod cmd_queues;
+mod cmd_send;
+mod cmd_test;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -118,7 +120,9 @@ enum Command {
     Servicebus(Box<cmd_queues::ServicebusArgs>),
     /// Infrastructure checks: DNS, TCP, TLS certificates, HTTP health.
     Check(cmd_check::CheckArgs),
-    /// Generated tests, e.g. `rigel test auth` (negative authentication variants).
+    /// Send one request (curl-like, with collection variables, auth and assertions).
+    Send(Box<cmd_send::SendArgs>),
+    /// Run code-first test files (`rigel test tests/`) or generated tests (`rigel test auth`).
     Test(cmd_check::TestArgs),
 }
 
@@ -133,9 +137,10 @@ enum Reporter {
 
 #[derive(clap::Args)]
 struct RunArgs {
-    /// Collection directory (contains rigel.toml).
+    /// Collection directories (each contains rigel.toml). With several, report
+    /// files get the directory name appended (`rigel-report-api.xml`).
     #[arg(default_value = ".")]
-    collection: PathBuf,
+    collection: Vec<PathBuf>,
     /// Environment name (from `environments/`) or path to an environment file.
     #[arg(short, long)]
     environment: Option<String>,
@@ -230,6 +235,25 @@ struct RunArgs {
     /// (automatic once that directory exists).
     #[arg(long)]
     history: bool,
+    /// Run up to N requests at once in folders that opt in (`parallel = true`
+    /// in folder.toml; see --parallel-scope), and up to N collections at once
+    /// when several are given.
+    #[arg(long, value_name = "N")]
+    parallel: Option<usize>,
+    /// Which folders `--parallel` applies to: only opted-in ones (folder, the
+    /// default) or every folder (collection).
+    #[arg(long, value_enum, default_value_t = ParallelScope::Folder)]
+    parallel_scope: ParallelScope,
+    /// Run only shard I of N (1-based) of the requests, split by a stable hash
+    /// of the request path, for CI matrices: `--shard 2/4`.
+    #[arg(long, value_name = "I/N")]
+    shard: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum ParallelScope {
+    Folder,
+    Collection,
 }
 
 fn load_hook(path: &Option<PathBuf>) -> Result<Option<rigel_model::Script>> {
@@ -312,8 +336,68 @@ fn secret_env_name(key: &str) -> String {
     format!("RIGEL_SECRET_{k}")
 }
 
+/// Report path for one collection: unchanged for a single collection, else
+/// `<stem>-<collection dir>.<ext>`.
+fn report_path(base: &Path, dir: &Path, multi: bool) -> PathBuf {
+    if !multi {
+        return base.to_owned();
+    }
+    let name = std::fs::canonicalize(dir)
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "collection".into());
+    let stem = base
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let file = match base.extension() {
+        Some(e) => format!("{stem}-{name}.{}", e.to_string_lossy()),
+        None => format!("{stem}-{name}"),
+    };
+    base.with_file_name(file)
+}
+
 async fn run(args: RunArgs, json: bool) -> Result<bool> {
-    let collection = load_collection(&args.collection)?;
+    let multi = args.collection.len() > 1;
+    if multi && (args.capture || args.export_environment.is_some()) {
+        bail!("--capture and --export-environment take a single collection");
+    }
+    if args.parallel == Some(0) {
+        bail!("--parallel must be at least 1");
+    }
+    if let Some(s) = &args.shard {
+        rigel_engine::Shard::parse(s).map_err(|e| anyhow::anyhow!(e))?;
+    }
+    let workers = if multi { args.parallel.unwrap_or(1) } else { 1 };
+    let jobs: Vec<rigel_engine::runner::BoxFut<'_, Result<rigel_engine::RunSummary>>> = args
+        .collection
+        .iter()
+        .map(|dir| {
+            Box::pin(run_collection(&args, dir, json, multi)) as rigel_engine::runner::BoxFut<'_, _>
+        })
+        .collect();
+    let outcomes = rigel_engine::runner::join_bounded(workers, jobs).await;
+    let mut summaries = Vec::new();
+    for o in outcomes {
+        summaries.push(o?);
+    }
+    let ok = summaries.iter().all(|s| s.success());
+    if json {
+        match summaries.as_slice() {
+            [one] => json_out::emit("run", ok, one, &[]),
+            many => json_out::emit("run", ok, &serde_json::json!({ "collections": many }), &[]),
+        }
+    }
+    Ok(ok)
+}
+
+async fn run_collection(
+    args: &RunArgs,
+    dir: &Path,
+    json: bool,
+    multi: bool,
+) -> Result<rigel_engine::RunSummary> {
+    let collection = load_collection(dir)?;
 
     let environment = match &args.environment {
         None => None,
@@ -407,7 +491,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
             timeout: Duration::from_millis(args.timeout_script),
             ..Default::default()
         },
-        base_dir: args.collection.clone(),
+        base_dir: dir.to_path_buf(),
         allow_outside_files: args.allow_files_outside_collection,
         interactive: args.interactive
             || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
@@ -426,6 +510,14 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         quarantine: !args.no_quarantine,
         before_all: load_hook(&args.before_all)?,
         after_all: load_hook(&args.after_all)?,
+        parallel: args.parallel.unwrap_or(0),
+        parallel_all: args.parallel_scope == ParallelScope::Collection,
+        shard: args
+            .shard
+            .as_deref()
+            .map(rigel_engine::Shard::parse)
+            .transpose()
+            .map_err(|e| anyhow::anyhow!(e))?,
         ..RunOptions::default()
     };
 
@@ -435,7 +527,9 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         verbose: args.verbose,
     };
     let show_cli = !json && args.reporters.contains(&Reporter::Cli);
-    if show_cli {
+    // With several collections, output is printed whole once each finishes.
+    let stream = show_cli && !multi;
+    if stream {
         printer.header(
             &collection.meta.name,
             environment.as_ref().map(|e| e.name.as_str()),
@@ -448,15 +542,24 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
     );
     let summary = runner
         .run(&collection, &opts, |r| {
-            if show_cli {
+            if stream {
                 printer.result(r);
             }
         })
         .await;
+    if show_cli && multi {
+        printer.header(
+            &collection.meta.name,
+            environment.as_ref().map(|e| e.name.as_str()),
+        );
+        for r in &summary.results {
+            printer.result(r);
+        }
+    }
 
-    let history_dir = args.collection.join(".rigel").join("history");
+    let history_dir = dir.join(".rigel").join("history");
     let mut history = (args.history || history_dir.is_dir())
-        .then(|| rigel_engine::history::History::load(&args.collection, &summary.collection));
+        .then(|| rigel_engine::history::History::load(dir, &summary.collection));
     let insights = history.as_ref().map(|h| h.report(&summary));
     if show_cli {
         printer.summary(&summary);
@@ -471,20 +574,32 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         }
     }
     if args.reporters.contains(&Reporter::Json) {
-        std::fs::write(&args.report_json, serde_json::to_string_pretty(&summary)?)
-            .with_context(|| format!("writing {}", args.report_json.display()))?;
+        std::fs::write(
+            report_path(&args.report_json, dir, multi),
+            serde_json::to_string_pretty(&summary)?,
+        )
+        .with_context(|| format!("writing {}", args.report_json.display()))?;
     }
     if args.reporters.contains(&Reporter::Junit) {
-        std::fs::write(&args.report_junit, report::junit(&summary)?)
-            .with_context(|| format!("writing {}", args.report_junit.display()))?;
+        std::fs::write(
+            report_path(&args.report_junit, dir, multi),
+            report::junit(&summary)?,
+        )
+        .with_context(|| format!("writing {}", args.report_junit.display()))?;
     }
     if args.reporters.contains(&Reporter::Markdown) {
-        std::fs::write(&args.report_markdown, report_md::markdown(&summary))
-            .with_context(|| format!("writing {}", args.report_markdown.display()))?;
+        std::fs::write(
+            report_path(&args.report_markdown, dir, multi),
+            report_md::markdown(&summary),
+        )
+        .with_context(|| format!("writing {}", args.report_markdown.display()))?;
     }
     if args.reporters.contains(&Reporter::Html) {
-        std::fs::write(&args.report_html, report_html::html(&summary))
-            .with_context(|| format!("writing {}", args.report_html.display()))?;
+        std::fs::write(
+            report_path(&args.report_html, dir, multi),
+            report_html::html(&summary),
+        )
+        .with_context(|| format!("writing {}", args.report_html.display()))?;
     }
     if let Some(dir) = &args.export_environment {
         let template = environment.unwrap_or(Environment {
@@ -514,10 +629,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
-    if json {
-        json_out::emit("run", summary.success(), &summary, &[]);
-    }
-    Ok(summary.success())
+    Ok(summary)
 }
 
 fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
@@ -721,6 +833,7 @@ async fn main() -> ExitCode {
         Command::Servicebus(a) => cmd_queues::servicebus(*a, json).await,
         Command::Check(a) => cmd_check::run(a, json).await,
         Command::Test(a) => cmd_check::test(a, json).await,
+        Command::Send(a) => cmd_send::run(*a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -763,5 +876,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Servicebus(_) => "servicebus",
         Command::Check(_) => "check",
         Command::Test(_) => "test",
+        Command::Send(_) => "send",
     }
 }

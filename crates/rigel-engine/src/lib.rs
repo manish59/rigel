@@ -3,6 +3,7 @@
 
 pub mod auth;
 pub mod checks;
+pub mod codefirst;
 pub mod fixtures;
 pub mod graphql;
 pub mod history;
@@ -15,8 +16,9 @@ pub mod soap;
 pub mod template;
 pub mod vars;
 
+pub use codefirst::TestFile;
 pub use hooks::{HookKind, HookResult};
 pub use http::{HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};
-pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner};
+pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner, Shard, shard_of};
 pub use single::{FullResponse, SendOptions, SendOutcome, send_one};
 pub use vars::interpolate;

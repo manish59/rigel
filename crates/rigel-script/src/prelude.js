@@ -610,6 +610,7 @@ const finish = (function () {
     iterationData: Object.assign(scope("data"), { set: undefined, unset: undefined, clear: undefined, toJSON: () => Object.assign({}, state.vars.data) }),
     get cookies() { return extras().cookies; },
     sendRequest: (r, cb) => extras().sendRequest(r, cb),
+    get __rigel() { return extras().rigelApi; },
     get mail() { return extras().mail; },
     get dns() { return extras().dns; },
     get tcp() { return extras().tcp; },
