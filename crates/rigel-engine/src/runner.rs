@@ -47,6 +47,8 @@ pub struct RunOptions {
     pub collection_overrides: VarMap,
     /// Cap on executed requests per iteration (guards `setNextRequest` loops).
     pub max_steps_per_iteration: usize,
+    /// Allow auth flows that need a human (browser login, device code).
+    pub interactive: bool,
 }
 
 impl Default for RunOptions {
@@ -65,6 +67,7 @@ impl Default for RunOptions {
             allow_outside_files: false,
             collection_overrides: VarMap::new(),
             max_steps_per_iteration: MAX_STEPS_PER_ITERATION,
+            interactive: false,
         }
     }
 }
@@ -413,6 +416,7 @@ impl Runner {
         let auth_ctx = AuthContext {
             http: &self.http,
             tokens: &self.tokens,
+            interactive: opts.interactive,
         };
         if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
             result.error = Some(e.to_string());

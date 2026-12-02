@@ -22,6 +22,9 @@ fn cache_key(cfg: &OAuth2Auth) -> String {
     let grant = match cfg.grant {
         OAuth2Grant::ClientCredentials => "client_credentials",
         OAuth2Grant::Password => "password",
+        OAuth2Grant::AuthorizationCode => "authorization_code",
+        OAuth2Grant::Implicit => "implicit",
+        OAuth2Grant::DeviceCode => "device_code",
     };
     [
         cfg.token_url.as_str(),
@@ -73,6 +76,9 @@ async fn fetch_token(
             form.append_pair("grant_type", "password");
             form.append_pair("username", u);
             form.append_pair("password", p);
+        }
+        OAuth2Grant::AuthorizationCode | OAuth2Grant::Implicit | OAuth2Grant::DeviceCode => {
+            return Err(AuthError::Unimplemented("OAuth 2.0 interactive grants"));
         }
     }
     if let Some(s) = cfg.scope.as_deref().filter(|s| !s.is_empty()) {

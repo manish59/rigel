@@ -216,7 +216,12 @@ pub async fn prepare(
         | Auth::Digest(_)
         | Auth::OAuth2(_)
         | Auth::AwsSigV4(_)
-        | Auth::Jwt(_) => {}
+        | Auth::Jwt(_)
+        | Auth::OAuth1(_)
+        | Auth::Ntlm(_)
+        | Auth::Hawk(_)
+        | Auth::Akamai(_)
+        | Auth::Asap(_) => {}
         Auth::Basic { username, password } => {
             let token = base64::engine::general_purpose::STANDARD.encode(format!(
                 "{}:{}",

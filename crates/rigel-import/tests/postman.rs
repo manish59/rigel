@@ -262,6 +262,7 @@ fn v21_auth_and_warnings() {
             username: None,
             password: None,
             client_auth: OAuth2ClientAuth::Body,
+            ..Default::default()
         })
     );
     assert_eq!(
@@ -276,6 +277,7 @@ fn v21_auth_and_warnings() {
             username: Some("bob".into()),
             password: Some("hunter2".into()),
             client_auth: OAuth2ClientAuth::BasicHeader,
+            ..Default::default()
         })
     );
     assert_eq!(req(c, "OAuth2 code").auth, Auth::None);
@@ -298,6 +300,7 @@ fn v21_auth_and_warnings() {
             header_prefix: Some("Bearer".into()),
             location: ApiKeyLocation::Query,
             query_param: Some("jwt".into()),
+            ..Default::default()
         })
     );
     assert_eq!(req(c, "JWT RS256").auth, Auth::None);

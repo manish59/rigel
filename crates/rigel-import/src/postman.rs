@@ -565,6 +565,7 @@ impl Cx {
                     } else {
                         OAuth2ClientAuth::BasicHeader
                     },
+                    ..Default::default()
                 })
             }
             "awsv4" => Auth::AwsSigV4(AwsSigV4Auth {
@@ -602,6 +603,7 @@ impl Cx {
                         ApiKeyLocation::Header
                     },
                     query_param: non_empty(Some(take("queryParamKey"))),
+                    ..Default::default()
                 })
             }
             other => {

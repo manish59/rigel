@@ -138,6 +138,13 @@ pub enum Auth {
     #[serde(rename = "aws_sigv4")]
     AwsSigV4(AwsSigV4Auth),
     Jwt(JwtAuth),
+    #[serde(rename = "oauth1")]
+    OAuth1(OAuth1Auth),
+    Ntlm(NtlmAuth),
+    Hawk(HawkAuth),
+    #[serde(rename = "akamai_edgegrid")]
+    Akamai(AkamaiAuth),
+    Asap(AsapAuth),
 }
 
 /// HTTP Digest (RFC 7616). Applied as a challenge-response on a 401.
@@ -154,6 +161,12 @@ pub enum OAuth2Grant {
     #[default]
     ClientCredentials,
     Password,
+    /// Authorization code with PKCE unless `disable_pkce` (interactive: system browser + loopback redirect).
+    AuthorizationCode,
+    /// Implicit grant (interactive; legacy).
+    Implicit,
+    /// Device authorization grant, RFC 8628 (interactive: user enters a code).
+    DeviceCode,
 }
 
 /// How the client authenticates to the token endpoint.
@@ -188,6 +201,24 @@ pub struct OAuth2Auth {
     pub password: Option<String>,
     #[serde(default)]
     pub client_auth: OAuth2ClientAuth,
+    /// Authorization endpoint (authorization_code, implicit).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_url: Option<String>,
+    /// Device authorization endpoint (device_code).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_auth_url: Option<String>,
+    /// Redirect URI; default a loopback `http://127.0.0.1:<port>/callback`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    /// Turn off PKCE (S256) for the authorization code grant (on by default).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disable_pkce: bool,
+    /// Refresh token; when present, used non-interactively before any browser flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// Extra authorization-request parameters (e.g. `prompt`, `access_type`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_params: Vec<KeyValue>,
 }
 
 /// AWS Signature Version 4.
@@ -207,6 +238,14 @@ pub enum JwtAlgorithm {
     HS256,
     HS384,
     HS512,
+    RS256,
+    RS384,
+    RS512,
+    PS256,
+    PS384,
+    PS512,
+    ES256,
+    ES384,
 }
 
 /// A JWT signed by Rigel for each request.
@@ -214,7 +253,11 @@ pub enum JwtAlgorithm {
 pub struct JwtAuth {
     #[serde(default)]
     pub algorithm: JwtAlgorithm,
+    /// HMAC secret (HS*) or PEM private key, PKCS#8 or PKCS#1 (RS*/PS*/ES*).
     pub secret: String,
+    /// Extra JOSE header fields as a JSON object (e.g. `{"kid":"k1"}`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub header: String,
     /// Claims as a JSON object (after variable interpolation).
     #[serde(default)]
     pub payload: String,
@@ -226,6 +269,153 @@ pub struct JwtAuth {
     /// Query parameter name when `location = "query"`; default `token`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query_param: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum OAuth1SignatureMethod {
+    #[default]
+    #[serde(rename = "HMAC-SHA1")]
+    HmacSha1,
+    #[serde(rename = "HMAC-SHA256")]
+    HmacSha256,
+    #[serde(rename = "HMAC-SHA512")]
+    HmacSha512,
+    #[serde(rename = "RSA-SHA1")]
+    RsaSha1,
+    #[serde(rename = "RSA-SHA256")]
+    RsaSha256,
+    #[serde(rename = "RSA-SHA512")]
+    RsaSha512,
+    #[serde(rename = "PLAINTEXT")]
+    Plaintext,
+}
+
+/// Where OAuth 1.0 parameters go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OAuth1Placement {
+    #[default]
+    Header,
+    Query,
+    Body,
+}
+
+/// OAuth 1.0a request signing (RFC 5849).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuth1Auth {
+    #[serde(default)]
+    pub signature_method: OAuth1SignatureMethod,
+    pub consumer_key: String,
+    /// Consumer secret (HMAC/PLAINTEXT) or PEM private key (RSA-*).
+    #[serde(default)]
+    pub consumer_secret: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub token_secret: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub realm: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifier: Option<String>,
+    /// Fixed timestamp/nonce (tests and reproducibility); generated when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default)]
+    pub placement: OAuth1Placement,
+    /// Add `oauth_body_hash` for non-form bodies.
+    #[serde(default)]
+    pub include_body_hash: bool,
+}
+
+/// NTLM (NTLMv2) challenge-response.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NtlmAuth {
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default)]
+    pub domain: String,
+    #[serde(default)]
+    pub workstation: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HawkAlgorithm {
+    #[default]
+    Sha256,
+    Sha1,
+}
+
+/// Hawk HTTP authentication.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HawkAuth {
+    pub id: String,
+    pub key: String,
+    #[serde(default)]
+    pub algorithm: HawkAlgorithm,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ext: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlg: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    /// Include the payload hash.
+    #[serde(default)]
+    pub include_payload_hash: bool,
+}
+
+/// Akamai EdgeGrid (EG1-HMAC-SHA256).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AkamaiAuth {
+    pub access_token: String,
+    pub client_token: String,
+    pub client_secret: String,
+    /// Header names to include in the signature, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers_to_sign: Vec<String>,
+    /// Max body bytes hashed (POST); default 131072.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_body: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+}
+
+/// Atlassian ASAP (S2S JWT signed with an asymmetric key).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsapAuth {
+    /// RS*/PS*/ES* only.
+    #[serde(default = "default_asap_alg")]
+    pub algorithm: JwtAlgorithm,
+    pub issuer: String,
+    pub audience: String,
+    pub key_id: String,
+    /// PEM private key.
+    pub private_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// Extra claims as a JSON object.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub claims: String,
+    /// Token lifetime in seconds; default 3600.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry_secs: Option<u64>,
+}
+
+fn default_asap_alg() -> JwtAlgorithm {
+    JwtAlgorithm::RS256
 }
 
 impl Auth {

@@ -75,6 +75,7 @@ pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
         JwtAlgorithm::HS256 => "HS256",
         JwtAlgorithm::HS384 => "HS384",
         JwtAlgorithm::HS512 => "HS512",
+        other => return Err(AuthError::Unimplemented(asymmetric_name(other))),
     };
     let claims: serde_json::Value = if cfg.payload.trim().is_empty() {
         serde_json::Value::Object(Default::default())
@@ -104,6 +105,7 @@ pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
         JwtAlgorithm::HS256 => hmac_sign::<Sha256>(key, token.as_bytes()),
         JwtAlgorithm::HS384 => hmac_sign::<Sha384>(key, token.as_bytes()),
         JwtAlgorithm::HS512 => hmac_sign::<Sha512>(key, token.as_bytes()),
+        other => Err(AuthError::Unimplemented(asymmetric_name(other))),
     }?;
     token.push('.');
     URL_SAFE_NO_PAD.encode_string(sig, &mut token);
@@ -111,6 +113,10 @@ pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
 }
 
 /// Remove JSON whitespace outside string literals, leaving everything else byte-exact.
+fn asymmetric_name(_alg: JwtAlgorithm) -> &'static str {
+    "JWT RS*/PS*/ES*"
+}
+
 fn minify(src: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(src.len());
     let (mut in_str, mut esc) = (false, false);

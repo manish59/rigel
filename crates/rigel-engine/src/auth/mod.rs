@@ -10,12 +10,22 @@
 //! | OAuth 2.0 | `oauth2.rs`   | [`apply`] (fetch + cache token)      |
 //! | AWS SigV4 | `sigv4.rs`    | [`apply`] (sign the final request)   |
 //! | JWT       | `jwt.rs`      | [`apply`] (sign a token per request) |
+//! | OAuth 1.0 | `oauth1.rs`   | [`apply`] (sign the final request)   |
+//! | Hawk      | `hawk.rs`     | [`apply`] (sign the final request)   |
+//! | Akamai    | `akamai.rs`   | [`apply`] (sign the final request)   |
+//! | ASAP      | `asap.rs`     | [`apply`] (sign a token per request) |
+//! | NTLM      | `ntlm.rs`     | [`apply`] type 1 + [`challenge`] type 3 |
 //!
 //! Every config reaching a scheme has already had `{{variables}}`
 //! resolved by [`resolve`].
 
+pub mod akamai;
+pub mod asap;
 pub mod digest;
+pub mod hawk;
 pub mod jwt;
+pub mod ntlm;
+pub mod oauth1;
 pub mod oauth2;
 pub mod sigv4;
 
@@ -76,59 +86,30 @@ impl TokenCache {
 pub struct AuthContext<'a> {
     pub http: &'a HttpClient,
     pub tokens: &'a TokenCache,
+    /// Whether flows that need a human (browser login, device code) may run.
+    pub interactive: bool,
 }
 
 /// Interpolate `{{variables}}` in every string field of `auth`.
+///
+/// Walks the serialized form so every current and future scheme is covered.
 pub fn resolve(auth: &Auth, vars: &VariableScopes) -> Auth {
-    let i = |s: &String| interpolate(s, vars);
-    let io = |s: &Option<String>| s.as_ref().map(|s| interpolate(s, vars));
-    match auth {
-        Auth::Inherit | Auth::None => auth.clone(),
-        Auth::Basic { username, password } => Auth::Basic {
-            username: i(username),
-            password: i(password),
-        },
-        Auth::Bearer { token } => Auth::Bearer { token: i(token) },
-        Auth::ApiKey {
-            key,
-            value,
-            location,
-        } => Auth::ApiKey {
-            key: i(key),
-            value: i(value),
-            location: *location,
-        },
-        Auth::Digest(c) => Auth::Digest(rigel_model::DigestAuth {
-            username: i(&c.username),
-            password: i(&c.password),
-        }),
-        Auth::OAuth2(c) => Auth::OAuth2(rigel_model::OAuth2Auth {
-            grant: c.grant,
-            token_url: i(&c.token_url),
-            client_id: i(&c.client_id),
-            client_secret: i(&c.client_secret),
-            scope: io(&c.scope),
-            audience: io(&c.audience),
-            username: io(&c.username),
-            password: io(&c.password),
-            client_auth: c.client_auth,
-        }),
-        Auth::AwsSigV4(c) => Auth::AwsSigV4(rigel_model::AwsSigV4Auth {
-            access_key: i(&c.access_key),
-            secret_key: i(&c.secret_key),
-            region: i(&c.region),
-            service: i(&c.service),
-            session_token: io(&c.session_token),
-        }),
-        Auth::Jwt(c) => Auth::Jwt(rigel_model::JwtAuth {
-            algorithm: c.algorithm,
-            secret: i(&c.secret),
-            payload: i(&c.payload),
-            header_prefix: io(&c.header_prefix),
-            location: c.location,
-            query_param: io(&c.query_param),
-        }),
+    fn walk(v: &mut serde_json::Value, vars: &VariableScopes) {
+        match v {
+            serde_json::Value::String(s) if s.contains("{{") => *s = interpolate(s, vars),
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, vars)),
+            serde_json::Value::Object(o) => o
+                .iter_mut()
+                .filter(|(k, _)| k.as_str() != "type")
+                .for_each(|(_, x)| walk(x, vars)),
+            _ => {}
+        }
     }
+    let Ok(mut v) = serde_json::to_value(auth) else {
+        return auth.clone();
+    };
+    walk(&mut v, vars);
+    serde_json::from_value(v).unwrap_or_else(|_| auth.clone())
 }
 
 /// Called on every prepared request just before it is sent.
@@ -142,6 +123,11 @@ pub async fn apply(
         Auth::OAuth2(c) => oauth2::apply(c, req, ctx).await,
         Auth::AwsSigV4(c) => sigv4::apply(c, req),
         Auth::Jwt(c) => jwt::apply(c, req),
+        Auth::OAuth1(c) => oauth1::apply(c, req),
+        Auth::Hawk(c) => hawk::apply(c, req),
+        Auth::Akamai(c) => akamai::apply(c, req),
+        Auth::Asap(c) => asap::apply(c, req),
+        Auth::Ntlm(c) => ntlm::apply(c, req),
         // Simple schemes are handled in `http::prepare`; Digest waits for a challenge.
         Auth::Inherit
         | Auth::None
@@ -163,6 +149,7 @@ pub async fn challenge(
     match auth {
         Auth::Digest(c) => digest::challenge(c, req, resp),
         Auth::OAuth2(c) => oauth2::challenge(c, req, ctx).await,
+        Auth::Ntlm(c) => ntlm::challenge(c, req, resp),
         _ => Ok(None),
     }
 }

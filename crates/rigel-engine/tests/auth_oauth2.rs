@@ -60,6 +60,7 @@ async fn run(
         &AuthContext {
             http: &http,
             tokens,
+            interactive: false,
         },
     )
     .await
@@ -320,6 +321,7 @@ async fn challenge_refreshes_token() {
     let ctx = AuthContext {
         http: &http,
         tokens: &tokens,
+        interactive: false,
     };
     let c = cfg(&server);
     let key = [

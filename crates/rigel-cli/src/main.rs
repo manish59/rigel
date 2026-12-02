@@ -112,6 +112,13 @@ struct RunArgs {
     /// otherwise upload files such as ~/.ssh/id_rsa.
     #[arg(long = "allow-files-outside-collection")]
     allow_files_outside_collection: bool,
+    /// Allow auth flows that need a person (OAuth 2.0 browser login,
+    /// device code). Default: on when stdin is a terminal.
+    #[arg(long, overrides_with = "no_interactive")]
+    interactive: bool,
+    /// Never start browser or device-code logins (CI).
+    #[arg(long = "no-interactive")]
+    no_interactive: bool,
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
@@ -260,6 +267,8 @@ async fn run(args: RunArgs) -> Result<bool> {
         },
         base_dir: args.collection.clone(),
         allow_outside_files: args.allow_files_outside_collection,
+        interactive: args.interactive
+            || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
         collection_overrides,
         max_steps_per_iteration: 10_000,
     };
