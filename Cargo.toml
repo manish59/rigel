@@ -44,6 +44,7 @@ regex = "1"
 quick-xml = "0.41"
 unicode-segmentation = "1"
 memchr = "2"
+serde-saphyr = "1"
 
 [profile.release]
 lto = "thin"

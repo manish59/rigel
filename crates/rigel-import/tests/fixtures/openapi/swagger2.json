@@ -1,0 +1,53 @@
+{
+  "swagger": "2.0",
+  "info": {"title": "Legacy", "version": "1"},
+  "host": "legacy.example.com",
+  "basePath": "/api/",
+  "schemes": ["http", "https"],
+  "consumes": ["application/json"],
+  "securityDefinitions": {
+    "basic": {"type": "basic"},
+    "oa": {"type": "oauth2", "flow": "application", "tokenUrl": "https://legacy.example.com/token", "scopes": {"read": "r", "write": "w"}}
+  },
+  "security": [{"basic": []}],
+  "paths": {
+    "/users/{id}": {
+      "get": {
+        "summary": "Get user",
+        "tags": ["users"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "type": "string", "x-example": "u1"},
+          {"name": "verbose", "in": "query", "type": "boolean", "default": false}
+        ],
+        "security": [{"oa": ["read"]}]
+      },
+      "put": {
+        "tags": ["users"],
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "type": "string"},
+          {"name": "body", "in": "body", "required": true, "schema": {"$ref": "#/definitions/User"}}
+        ]
+      }
+    },
+    "/avatar": {
+      "post": {
+        "consumes": ["multipart/form-data"],
+        "parameters": [
+          {"name": "pic", "in": "formData", "type": "file", "required": true},
+          {"name": "alt", "in": "formData", "type": "string"}
+        ]
+      }
+    },
+    "/login": {
+      "post": {
+        "consumes": ["application/x-www-form-urlencoded"],
+        "parameters": [
+          {"name": "user", "in": "formData", "type": "string", "required": true}
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "User": {"type": "object", "required": ["id"], "properties": {"name": {"type": "string"}, "id": {"type": "integer", "format": "int64"}}}
+  }
+}

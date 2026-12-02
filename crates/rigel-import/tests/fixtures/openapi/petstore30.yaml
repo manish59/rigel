@@ -1,0 +1,169 @@
+openapi: 3.0.3
+info:
+  title: Swagger Petstore
+  version: 1.0.0
+  description: A sample pet store.
+servers:
+  - url: https://{env}.petstore.example.com/v1
+    variables:
+      env:
+        default: api
+  - url: https://staging.example.com
+security:
+  - api_key: []
+tags:
+  - name: pets
+paths:
+  /pets:
+    get:
+      tags: [pets]
+      summary: List all pets
+      operationId: listPets
+      parameters:
+        - name: limit
+          in: query
+          description: max items
+          schema: {type: integer, format: int32, default: 20}
+        - name: tag filter
+          in: query
+          required: true
+          schema: {type: string}
+          example: "a&b"
+        - name: X-Request-Id
+          in: header
+          schema: {type: string, format: uuid}
+        - name: Accept
+          in: header
+          schema: {type: string}
+        - name: session
+          in: cookie
+          required: true
+          schema: {type: string}
+          example: abc
+      responses:
+        200:
+          description: ok
+    post:
+      tags: [pets]
+      operationId: createPet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NewPet'
+      security:
+        - petstore_auth: [write:pets]
+      responses:
+        '201': {description: created}
+  /pets/{petId}:
+    parameters:
+      - name: petId
+        in: path
+        required: true
+        schema: {type: integer}
+        example: 42
+    get:
+      tags: [pets]
+      operationId: showPetById
+      deprecated: true
+      description: Info for a specific pet
+      security: []
+      responses:
+        '200': {description: ok}
+  /store/order:
+    post:
+      summary: Place order
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [petId]
+              properties:
+                petId: {type: integer}
+                note: {type: string}
+      callbacks:
+        onDone:
+          '{$request.body#/url}': {post: {}}
+      responses:
+        '200': {description: ok}
+  /upload:
+    post:
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+                caption: {type: string}
+      responses:
+        '200': {description: ok}
+  /feed:
+    put:
+      requestBody:
+        content:
+          application/xml:
+            schema:
+              type: object
+              xml: {name: feed}
+              properties:
+                title: {type: string, example: Hi & bye}
+      responses:
+        '200': {description: ok}
+  /cookie-auth:
+    get:
+      security:
+        - cookie_key: []
+      responses:
+        '200': {description: ok}
+  /oidc:
+    get:
+      security:
+        - oidc: [openid]
+      responses:
+        '200': {description: ok}
+components:
+  securitySchemes:
+    api_key:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    cookie_key:
+      type: apiKey
+      in: cookie
+      name: sid
+    oidc:
+      type: openIdConnect
+      openIdConnectUrl: https://idp.example.com/.well-known/openid-configuration
+    petstore_auth:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.example.com/authorize
+          tokenUrl: https://auth.example.com/token
+          scopes:
+            write:pets: modify pets
+            read:pets: read pets
+  schemas:
+    NewPet:
+      type: object
+      required: [name]
+      properties:
+        id: {type: integer, readOnly: true}
+        tag: {type: string}
+        name: {type: string, example: Rex}
+        born: {type: string, format: date}
+        status: {type: string, enum: [available, sold]}
+        owner:
+          allOf:
+            - $ref: '#/components/schemas/Owner'
+            - type: object
+              properties:
+                vip: {type: boolean}
+    Owner:
+      type: object
+      properties:
+        email: {type: string, format: email}
