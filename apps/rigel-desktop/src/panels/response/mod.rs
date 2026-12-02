@@ -152,6 +152,13 @@ impl ResponseView {
             t.update(cx, |t, cx| t.set_results(&[], cx));
         }
         self.state = state;
+        // Screenshot runs: `RIGEL_DEMO_RESP_VIEW=tree|raw|headers|...` picks the view.
+        if let Ok(v) = std::env::var("RIGEL_DEMO_RESP_VIEW")
+            && self.restore.is_none()
+            && matches!(self.state, RespState::Done(_))
+        {
+            self.restore = Some((RView::from_name(&v), 0.0));
+        }
         if matches!(self.state, RespState::Done(_)) {
             self.apply_restore(cx);
         }

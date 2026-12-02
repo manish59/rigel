@@ -495,6 +495,9 @@ impl AppView {
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
         }
+        if name == "none" {
+            return;
+        }
         if name == "picker" {
             cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor()
