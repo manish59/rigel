@@ -5,6 +5,14 @@ const finish = (function () {
   "use strict";
   const input = JSON.parse(globalThis.__rigel_input);
   delete globalThis.__rigel_input;
+  // Native hooks, captured before user code runs and removed from the global.
+  const nativeHost = globalThis.__rigel_host;
+  const nativeLib = globalThis.__rigel_lib;
+  const nativeRandom = globalThis.__rigel_random;
+  delete globalThis.__rigel_host;
+  delete globalThis.__rigel_lib;
+  delete globalThis.__rigel_random;
+  const jsonParse = JSON.parse;
 
   // Intrinsics captured before any user code runs; the finish step uses only
   // these so a script cannot hijack result collection.
@@ -19,6 +27,7 @@ const finish = (function () {
     console: [],
     skip: false,
     next: undefined,
+    viz: undefined,
   };
 
   // ---------------------------------------------------------------- helpers
@@ -347,6 +356,17 @@ const finish = (function () {
     });
   }
 
+  function validateSchema(data, schema, opts) {
+    const Ajv = requireLib("ajv");
+    const ajv = new Ajv(Object.assign({ logger: false, allErrors: true }, opts));
+    const ok = ajv.validate(schema, data);
+    return { ok: !!ok, errors: ok ? "" : ajv.errorsText() };
+  }
+  P.jsonSchema = function (schema, opts) {
+    const v = validateSchema(this._obj, schema, opts);
+    return this._assert(v.ok, `expected ${e(this._obj)} to satisfy the JSON schema: ${v.errors}`, `expected ${e(this._obj)} to not satisfy the JSON schema`);
+  };
+
   function expect(v, message) {
     return new Assertion(v, message ? { _msg: String(message) } : undefined);
   }
@@ -354,7 +374,7 @@ const finish = (function () {
   // ---------------------------------------------------------------- response
   function makeResponse(r) {
     if (!r) return undefined;
-    let parsed;
+    let parsed, hasParsed = false;
     const status = (c, word) => ({ get() { const res = this; void res; return assertStatus(c, word); } });
     function assertStatus(test, word) {
       if (!test(r.code)) throw new AssertionError(`expected response to be ${word} but got ${r.code} ${r.status}`);
@@ -386,9 +406,10 @@ const finish = (function () {
       headers: headerList(r.headers, true),
       text: () => r.body,
       json: () => {
-        if (parsed === undefined) parsed = JSON.parse(r.body);
+        if (!hasParsed) { parsed = JSON.parse(r.body); hasParsed = true; }
         return parsed;
       },
+      reason: () => r.status,
       to: {
         have: {
           status: (s) => {
@@ -421,6 +442,13 @@ const finish = (function () {
               cur = cur[part];
             }
             if (value !== undefined && !deepEqual(cur, value)) throw new AssertionError(`expected JSON path ${inspect(path)} to be ${inspect(value)} but got ${inspect(cur)}`);
+            return true;
+          },
+          jsonSchema: (schema, opts) => {
+            let body;
+            try { body = JSON.parse(r.body); } catch (_) { throw new AssertionError("expected response body to be valid JSON"); }
+            const v = validateSchema(body, schema, opts);
+            if (!v.ok) throw new AssertionError("expected response body to satisfy the JSON schema: " + v.errors);
             return true;
           },
           responseTime: { below: (ms) => { if (!(r.response_time_ms < ms)) throw new AssertionError(`expected response time ${r.response_time_ms}ms to be below ${ms}ms`); return true; } },
@@ -460,17 +488,26 @@ const finish = (function () {
 
   // ----------------------------------------------------------------- request
   const req = state.request;
+
+  // Rarely used helpers (URL object, sendRequest, cookies) live in a second
+  // precompiled module that is only loaded when a script touches them.
+  let extrasApi;
+  function extras() {
+    if (extrasApi === undefined) {
+      const m = { exports: {} };
+      nativeLib("rigel:extras").call(m.exports, m, m.exports);
+      extrasApi = m.exports({
+        req: req, toStr: toStr, replaceIn: replaceIn, makeResponse: makeResponse,
+        nativeHost: nativeHost, jsonParse: jsonParse, jsonStringify: jsonStringify,
+      });
+    }
+    return extrasApi;
+  }
+
   const request = {
     get method() { return req.method; },
     set method(m) { req.method = String(m).toUpperCase(); },
-    get url() {
-      return {
-        toString: () => req.url,
-        update: (u) => { req.url = String(u); },
-        getHost: () => { const m = /^[a-z]+:\/\/([^/:?#]+)/i.exec(req.url); return m ? m[1] : ""; },
-        getPath: () => { const m = /^[a-z]+:\/\/[^/?#]*([^?#]*)/i.exec(req.url); return m && m[1] ? m[1] : "/"; },
-      };
-    },
+    get url() { return extras().urlObject(); },
     set url(u) { req.url = String(u); },
     headers: headerList(req.headers, false),
     get body() {
@@ -505,6 +542,30 @@ const finish = (function () {
   variables.has = (k) => resolveVar(k) !== undefined;
   variables.toObject = () => Object.assign({}, state.vars.globals, state.vars.collection, state.vars.environment, state.vars.data, state.vars.local);
 
+  // ---------------------------------------------------------------- require
+  const ALIASES = { "csv-parse": "csv-parse/lib/sync", "cryptojs": "crypto-js" };
+  const libCache = {};
+  function requireLib(name) {
+    name = String(name);
+    if (name.startsWith("rigel:")) throw new Error(`module '${name}' is not available in Rigel's script sandbox`);
+    if (name === "atob") return globalThis.atob;
+    if (name === "btoa") return globalThis.btoa;
+    const key = ALIASES[name] || name;
+    const hit = libCache[key];
+    if (hit) return hit.exports;
+    const fn = nativeLib(key);
+    if (!fn) throw new Error(`module '${name}' is not available in Rigel's script sandbox`);
+    const m = { exports: {} };
+    libCache[key] = m;
+    try {
+      fn.call(m.exports, m, m.exports, requireLib, globalThis, undefined, undefined, undefined);
+    } catch (err) {
+      delete libCache[key];
+      throw err;
+    }
+    return m.exports;
+  }
+
   function setNext(name) { state.next = name === null || name === undefined ? null : String(name); }
 
   const pm = {
@@ -512,7 +573,15 @@ const finish = (function () {
     globals: scope("globals"),
     collectionVariables: scope("collection"),
     variables: variables,
-    iterationData: Object.assign(scope("data"), { set: undefined, unset: undefined, clear: undefined }),
+    iterationData: Object.assign(scope("data"), { set: undefined, unset: undefined, clear: undefined, toJSON: () => Object.assign({}, state.vars.data) }),
+    get cookies() { return extras().cookies; },
+    sendRequest: (r, cb) => extras().sendRequest(r, cb),
+    visualizer: {
+      set: (template, data, options) => {
+        state.viz = { template: toStr(template), data: data === undefined ? null : data };
+        void options;
+      },
+    },
     request: request,
     response: makeResponse(input.response),
     info: {
@@ -528,7 +597,7 @@ const finish = (function () {
       skipRequest: () => { state.skip = true; },
       setNextRequest: setNext,
     },
-    require: (name) => { throw new Error(`module '${name}' is not available yet in Rigel's script sandbox`); },
+    require: requireLib,
   };
 
   // ----------------------------------------------------- legacy Postman API
@@ -553,6 +622,32 @@ const finish = (function () {
     globalThis.responseHeaders = headerList(input.response.headers, true).toObject();
   }
   globalThis.require = pm.require;
+  globalThis.crypto = {
+    getRandomValues: function (arr) {
+      const bytes = nativeRandom(arr.byteLength);
+      new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).set(bytes);
+      return arr;
+    },
+  };
+  // Postman's legacy library globals, loaded on first touch.
+  function lazyGlobal(name, load) {
+    const plain = (v) => Object.defineProperty(globalThis, name, { value: v, writable: true, configurable: true, enumerable: false });
+    Object.defineProperty(globalThis, name, {
+      configurable: true,
+      enumerable: false,
+      get() { const v = load(); plain(v); return v; },
+      set(v) { plain(v); },
+    });
+  }
+  lazyGlobal("_", () => requireLib("lodash"));
+  lazyGlobal("CryptoJS", () => requireLib("crypto-js"));
+  lazyGlobal("tv4", () => requireLib("tv4"));
+  lazyGlobal("cheerio", () => requireLib("cheerio"));
+  lazyGlobal("xml2Json", () => (xml) => {
+    let out;
+    requireLib("xml2js").parseString(String(xml), { explicitArray: false, async: false, trim: true }, (err, res) => { if (err) throw err; out = res; });
+    return out;
+  });
 
   // ----------------------------------------------------------------- console
   function log(level) {
@@ -640,6 +735,12 @@ const finish = (function () {
       console: consoleOut,
       skip_request: !!state.skip,
     };
+    if (state.viz !== undefined) {
+      try {
+        const data = jsonStringify(state.viz.data);
+        out.visualizer = { template: safeStr(state.viz.template), data: data === undefined ? null : jsonParse(data) };
+      } catch (_) { /* unserializable data: drop the visualizer */ }
+    }
     if (state.next !== undefined) out.next_request = { name: state.next === null ? null : safeStr(state.next) };
     return jsonStringify(out);
   };

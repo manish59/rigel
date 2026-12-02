@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rigel_model::{Collection, Environment, Folder, RequestItem, Script};
+use rigel_model::{Collection, Environment, Folder, RequestItem, RequestSettings, Script};
 use rigel_script::{
-    ConsoleLine, Engines, Header, Limits, NextRequest, Phase, ScriptError, ScriptInfo, ScriptInput,
-    ScriptOutput, ScriptRequest, ScriptResponse, TestResult, TestStatus, VarMap, VariableScopes,
+    ConsoleLine, CookieEntry, Engines, Header, HostRequest, Limits, NextRequest, Phase,
+    ScriptError, ScriptHost, ScriptInfo, ScriptInput, ScriptOutput, ScriptRequest, ScriptResponse,
+    TestResult, TestStatus, VarMap, VariableScopes,
 };
 use serde::Serialize;
 
@@ -304,14 +305,24 @@ impl Runner {
         script: &Script,
         input: Arc<ScriptInput>,
         limits: Limits,
+        settings: &RequestSettings,
     ) -> Result<ScriptOutput, ScriptError> {
         let engines = self.engines.clone();
         let code = script.code.clone();
         let lang = script.lang;
+        // `pm.sendRequest` and `pm.cookies` go through the same client (jar,
+        // TLS, proxy) as the request itself.
+        let host: Arc<dyn ScriptHost> = Arc::new(RunnerHost {
+            http: self.http.clone(),
+            settings: settings.clone(),
+            handle: tokio::runtime::Handle::current(),
+        });
         // Scripts are CPU-bound; keep them off the async worker threads.
-        tokio::task::spawn_blocking(move || engines.run(lang, &code, &input, &limits))
-            .await
-            .unwrap_or_else(|e| Err(ScriptError::Internal(e.to_string())))
+        tokio::task::spawn_blocking(move || {
+            engines.run_with_host(lang, &code, &input, &limits, Some(host))
+        })
+        .await
+        .unwrap_or_else(|e| Err(ScriptError::Internal(e.to_string())))
     }
 
     async fn run_one(
@@ -365,7 +376,10 @@ impl Runner {
                 response: None,
                 info: info.clone(),
             });
-            match self.run_script(script, input, opts.script_limits).await {
+            match self
+                .run_script(script, input, opts.script_limits, &req.settings)
+                .await
+            {
                 Ok(out) => {
                     *vars = out.variables;
                     view = out.request;
@@ -484,7 +498,7 @@ impl Runner {
                 // The previous script's Arc clone is gone, so this never copies.
                 Arc::make_mut(&mut input).variables = vars.clone();
                 match self
-                    .run_script(script, input.clone(), opts.script_limits)
+                    .run_script(script, input.clone(), opts.script_limits, &req.settings)
                     .await
                 {
                     Ok(out) => {
@@ -508,6 +522,93 @@ impl Runner {
         }
 
         (result, flow_of(next))
+    }
+}
+
+/// The script sandbox's window to the outside: requests and cookies, served
+/// by the runner's own [`HttpClient`]. It is called from a blocking thread,
+/// so `block_on` never stalls an async worker.
+struct RunnerHost {
+    http: HttpClient,
+    settings: RequestSettings,
+    handle: tokio::runtime::Handle,
+}
+
+impl RunnerHost {
+    fn parse(url: &str) -> Result<reqwest::Url, String> {
+        reqwest::Url::parse(url).map_err(|e| format!("invalid URL {url:?}: {e}"))
+    }
+}
+
+impl ScriptHost for RunnerHost {
+    fn send(&self, req: HostRequest, timeout: Duration) -> Result<ScriptResponse, String> {
+        let prepared = PreparedRequest {
+            method: req.method.to_uppercase(),
+            url: req.url,
+            headers: req.headers,
+            body: match req.body {
+                Some(b) => PreparedBody::Bytes(b.into()),
+                None => PreparedBody::None,
+            },
+        };
+        let settings = RequestSettings {
+            timeout_ms: Some(timeout.as_millis().max(1) as u64),
+            ..self.settings.clone()
+        };
+        let res = self
+            .handle
+            .block_on(self.http.send(&prepared, &settings))
+            .map_err(|e| e.to_string())?;
+        Ok(ScriptResponse {
+            code: res.status,
+            status: res.status_text,
+            headers: res.headers,
+            body: String::from_utf8_lossy(&res.body).into_owned(),
+            response_time_ms: res.timing.total_ms,
+            size: res.body.len() as u64,
+        })
+    }
+
+    fn cookies(&self, url: &str) -> Result<Vec<CookieEntry>, String> {
+        use reqwest::cookie::CookieStore;
+        let url = Self::parse(url)?;
+        let header = self.http.cookie_jar().cookies(&url);
+        let line = header.as_ref().and_then(|h| h.to_str().ok()).unwrap_or("");
+        Ok(line
+            .split("; ")
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(n, v)| CookieEntry {
+                name: n.to_owned(),
+                value: v.to_owned(),
+            })
+            .collect())
+    }
+
+    fn set_cookie(&self, url: &str, set_cookie: &str) -> Result<(), String> {
+        self.http
+            .cookie_jar()
+            .add_cookie_str(set_cookie, &Self::parse(url)?);
+        Ok(())
+    }
+
+    fn remove_cookie(&self, url: &str, name: &str) -> Result<(), String> {
+        // The jar cannot list attributes, so expire the cookie at every path
+        // prefix of the URL (a cookie can only apply from one of them).
+        let url = Self::parse(url)?;
+        let mut path = String::new();
+        let mut paths = vec!["/".to_owned()];
+        for seg in url.path().split('/').filter(|s| !s.is_empty()) {
+            path.push('/');
+            path.push_str(seg);
+            paths.push(path.clone());
+        }
+        for p in paths {
+            self.http.cookie_jar().add_cookie_str(
+                &format!("{name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path={p}"),
+                &url,
+            );
+        }
+        Ok(())
     }
 }
 

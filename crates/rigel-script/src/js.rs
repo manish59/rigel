@@ -5,7 +5,7 @@
 //! bytecode once per process; a runtime that hit a limit is discarded. The sandbox exposes no file system,
 //! network or process APIs; CPU time and memory are capped by [`Limits`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -14,7 +14,9 @@ use rquickjs::{
     Context, Ctx, Function, Module, Runtime, Value, convert::Coerced, module::WriteOptions,
 };
 
-use crate::{Limits, ScriptEngine, ScriptError, ScriptInput, ScriptLang, ScriptOutput};
+use crate::{
+    HostRef, HostRequest, Limits, ScriptEngine, ScriptError, ScriptInput, ScriptLang, ScriptOutput,
+};
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// Leftover heap in a cached runtime that triggers a GC before reuse.
@@ -57,6 +59,16 @@ impl ScriptEngine for QuickJsEngine {
         input: &ScriptInput,
         limits: &Limits,
     ) -> Result<ScriptOutput, ScriptError> {
+        self.run_with_host(code, input, limits, None)
+    }
+
+    fn run_with_host(
+        &self,
+        code: &str,
+        input: &ScriptInput,
+        limits: &Limits,
+        host: Option<HostRef>,
+    ) -> Result<ScriptOutput, ScriptError> {
         let internal = |e: rquickjs::Error| ScriptError::Internal(e.to_string());
         let input_json =
             serde_json::to_string(input).map_err(|e| ScriptError::Internal(e.to_string()))?;
@@ -86,9 +98,9 @@ impl ScriptEngine for QuickJsEngine {
 
         let ctx = Context::full(&rt).map_err(internal)?;
         let result = ctx.with(|ctx| {
-            ctx.globals()
-                .set("__rigel_input", input_json)
-                .map_err(internal)?;
+            let globals = ctx.globals();
+            globals.set("__rigel_input", input_json).map_err(internal)?;
+            install_natives(&ctx, host, limits, base).map_err(internal)?;
             let finish = match load_prelude(&ctx) {
                 Ok(f) => f,
                 Err(e) => {
@@ -165,6 +177,206 @@ impl ScriptEngine for QuickJsEngine {
         }
         result
     }
+}
+
+/// Sandbox libraries available through `require()`: (names, source, and
+/// whether the source leaves its exports in `__m`).
+struct Lib {
+    names: &'static [&'static str],
+    src: &'static str,
+    exports_var: bool,
+}
+
+const LIBS: &[Lib] = &[
+    Lib {
+        names: &["rigel:extras"],
+        src: include_str!("extras.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["lodash"],
+        src: include_str!("../vendor/lodash.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["moment"],
+        src: include_str!("../vendor/moment.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["crypto-js"],
+        src: include_str!("../vendor/crypto-js.js"),
+        exports_var: true,
+    },
+    Lib {
+        names: &["uuid"],
+        src: include_str!("../vendor/uuid.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["chai"],
+        src: include_str!("../vendor/chai.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["ajv"],
+        src: include_str!("../vendor/ajv.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["tv4"],
+        src: include_str!("../vendor/tv4.js"),
+        exports_var: false,
+    },
+    Lib {
+        names: &["xml2js"],
+        src: include_str!("../vendor/xml2js.js"),
+        exports_var: true,
+    },
+    Lib {
+        names: &["csv-parse/lib/sync", "csv-parse/sync"],
+        src: include_str!("../vendor/csv-parse-sync.js"),
+        exports_var: true,
+    },
+    Lib {
+        names: &["cheerio"],
+        src: include_str!("../vendor/cheerio.js"),
+        exports_var: true,
+    },
+];
+
+type LibCode = OnceLock<Result<Vec<u8>, String>>;
+static LIB_CODE: [LibCode; LIBS.len()] = [const { OnceLock::new() }; LIBS.len()];
+
+/// Bytecode of library `idx`, compiled on first use and shared afterwards.
+fn lib_bytecode(idx: usize) -> Result<&'static [u8], String> {
+    LIB_CODE[idx]
+        .get_or_init(|| {
+            let lib = &LIBS[idx];
+            let tail = if lib.exports_var {
+                "\n;module.exports=__m;"
+            } else {
+                "\n"
+            };
+            let source = format!(
+                "export default function(module,exports,require,global,define,self,window){{{}{tail}}}",
+                lib.src
+            );
+            let rt = Runtime::new().map_err(|e| e.to_string())?;
+            let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+            ctx.with(|ctx| {
+                let module = match Module::declare(ctx.clone(), lib.names[0], source) {
+                    Ok(m) => m,
+                    Err(e) => return Err(describe(&ctx, e)),
+                };
+                module
+                    .write(WriteOptions::default())
+                    .map_err(|e| e.to_string())
+            })
+        })
+        .as_ref()
+        .map(Vec::as_slice)
+        .map_err(Clone::clone)
+}
+
+/// Instantiate a library's wrapper function in `ctx`; `None` for unknown names.
+fn load_lib<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Option<Function<'js>>> {
+    let Some(idx) = LIBS.iter().position(|l| l.names.contains(&name)) else {
+        return Ok(None);
+    };
+    let bytes = lib_bytecode(idx)
+        .map_err(|e| rquickjs::Error::new_from_js_message("library", "bytecode", e))?;
+    // SAFETY: the bytes came from `Module::write` in this same process.
+    let module = unsafe { Module::load(ctx.clone(), bytes)? };
+    let (module, promise) = module.eval()?;
+    promise.finish::<()>()?;
+    module.get("default").map(Some)
+}
+
+/// Register the host-facing natives. The prelude captures and deletes them
+/// before user code runs.
+fn install_natives<'js>(
+    ctx: &Ctx<'js>,
+    host: Option<HostRef>,
+    limits: &Limits,
+    base: Instant,
+) -> rquickjs::Result<()> {
+    let globals = ctx.globals();
+    let timeout = limits.timeout;
+    let max_sends = limits.max_sends;
+    let sends = Cell::new(0usize);
+    globals.set(
+        "__rigel_host",
+        Function::new(ctx.clone(), move |op: String, arg: String| -> String {
+            let remaining = timeout.saturating_sub(base.elapsed());
+            host_call(host.as_deref(), &sends, max_sends, remaining, &op, &arg)
+        })?,
+    )?;
+    globals.set(
+        "__rigel_lib",
+        Function::new(
+            ctx.clone(),
+            |ctx: Ctx<'js>, name: String| -> rquickjs::Result<Option<Function<'js>>> {
+                load_lib(&ctx, &name)
+            },
+        )?,
+    )?;
+    globals.set(
+        "__rigel_random",
+        Function::new(ctx.clone(), |n: usize| -> Vec<u8> {
+            let mut buf = vec![0u8; n.min(65_536)];
+            // A failing OS RNG leaves zeros; callers cannot do better.
+            let _ = getrandom::fill(&mut buf);
+            buf
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Dispatch one host operation; the reply is `{"ok": ...}` or `{"error": "..."}`.
+fn host_call(
+    host: Option<&dyn crate::ScriptHost>,
+    sends: &Cell<usize>,
+    max_sends: usize,
+    remaining: Duration,
+    op: &str,
+    arg: &str,
+) -> String {
+    use serde_json::{Value, json};
+    let run = || -> Result<Value, String> {
+        let host = host.ok_or("not available in this context")?;
+        let arg: Value = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
+        match op {
+            "send" => {
+                if sends.get() >= max_sends {
+                    return Err(format!(
+                        "pm.sendRequest limit exceeded ({max_sends} per script)"
+                    ));
+                }
+                sends.set(sends.get() + 1);
+                let req: HostRequest = serde_json::from_value(arg).map_err(|e| e.to_string())?;
+                let res = host.send(req, remaining.max(Duration::from_millis(1)))?;
+                serde_json::to_value(res).map_err(|e| e.to_string())
+            }
+            "cookies" => {
+                let list = host.cookies(&text("url"))?;
+                serde_json::to_value(list).map_err(|e| e.to_string())
+            }
+            "set_cookie" => host
+                .set_cookie(&text("url"), &text("cookie"))
+                .map(|()| Value::Null),
+            "remove_cookie" => host
+                .remove_cookie(&text("url"), &text("name"))
+                .map(|()| Value::Null),
+            _ => Err(format!("unknown host operation {op:?}")),
+        }
+    };
+    match run() {
+        Ok(v) => json!({ "ok": v }),
+        Err(e) => json!({ "error": e }),
+    }
+    .to_string()
 }
 
 /// Prelude bytecode, compiled once per process.

@@ -54,3 +54,36 @@ fn per_script_time() {
     let per = start.elapsed() / n;
     println!("per-script: {per:?} ({n} runs)");
 }
+
+/// First `require` per library (bytecode compile + eval) and the warm cost of
+/// loading it into a fresh context: `-- --ignored --nocapture require_cost`.
+#[test]
+#[ignore]
+fn require_cost() {
+    let input = input();
+    let limits = Limits::default();
+    for lib in [
+        "lodash",
+        "moment",
+        "crypto-js",
+        "uuid",
+        "chai",
+        "ajv",
+        "tv4",
+        "xml2js",
+        "csv-parse/lib/sync",
+        "cheerio",
+    ] {
+        let code = format!("require('{lib}');");
+        let t = Instant::now();
+        let out = QuickJsEngine.run(&code, &input, &limits).unwrap();
+        let first = t.elapsed();
+        assert_eq!(out.error, None, "{lib}");
+        let n = 50;
+        let t = Instant::now();
+        for _ in 0..n {
+            QuickJsEngine.run(&code, &input, &limits).unwrap();
+        }
+        println!("{lib:>20}: first {first:?}, warm {:?}", t.elapsed() / n);
+    }
+}
