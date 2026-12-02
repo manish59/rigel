@@ -1,0 +1,736 @@
+//! DynamoDB over plain HTTPS with SigV4 (no AWS SDK). Queries take and return plain JSON;
+//! conversion to and from DynamoDB JSON happens here.
+//!
+//! Plain JSON mapping: string `S`, number `N`, bool `BOOL`, null `NULL`, array `L`, object `M`.
+//! Escapes for the types plain JSON cannot express: `{"$binary": "<base64>"}` is `B` and
+//! `{"$set": [..]}` is `SS`/`NS`/`BS` (by element type; binary elements use `{"$binary":..}`).
+
+use std::time::{Instant, SystemTime};
+
+use anyhow::{Context, Result, anyhow, bail};
+use bytes::Bytes;
+use rigel_queues::aws::{AwsCredentials, Signer};
+use rigel_script::Header;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    Collector, Engine, Limits, Query, ResultSet, SchemaItem, SchemaKind, args_map, target,
+};
+
+/// Connection settings.
+#[derive(Clone)]
+pub struct DynamoConfig {
+    /// Region, e.g. `us-east-1`.
+    pub region: String,
+    /// Credentials (from env or profile via [`AwsCredentials::resolve`]).
+    pub creds: AwsCredentials,
+    /// Endpoint override (DynamoDB Local); default is `https://dynamodb.<region>.amazonaws.com`.
+    pub endpoint: Option<String>,
+    /// Refuse PutItem / UpdateItem / DeleteItem.
+    pub read_only: bool,
+    /// Row, byte and time limits.
+    pub limits: Limits,
+}
+
+impl std::fmt::Debug for DynamoConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamoConfig")
+            .field("region", &self.region)
+            .field("creds", &self.creds)
+            .field("endpoint", &self.endpoint)
+            .field("read_only", &self.read_only)
+            .finish()
+    }
+}
+
+/// DynamoDB driver.
+pub struct DynamoDb {
+    http: reqwest::Client,
+    signer: Signer,
+    endpoint: String,
+    read_only: bool,
+    limits: Limits,
+}
+
+impl std::fmt::Debug for DynamoDb {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DynamoDb")
+            .field("endpoint", &self.endpoint)
+            .field("signer", &self.signer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// True for PutItem / UpdateItem / DeleteItem.
+pub fn op_is_write(op: &str) -> bool {
+    matches!(
+        op.to_ascii_lowercase().as_str(),
+        "put_item" | "update_item" | "delete_item"
+    )
+}
+
+/// Plain JSON to DynamoDB JSON.
+pub fn to_dynamo(v: &Value) -> Result<Value> {
+    Ok(match v {
+        Value::Null => json!({"NULL": true}),
+        Value::Bool(b) => json!({"BOOL": b}),
+        Value::Number(n) => json!({"N": n.to_string()}),
+        Value::String(s) => json!({"S": s}),
+        Value::Array(a) => json!({"L": a.iter().map(to_dynamo).collect::<Result<Vec<_>>>()?}),
+        Value::Object(m) => {
+            if let Some(b) = m.get("$binary").filter(|_| m.len() == 1) {
+                let s = b.as_str().context("$binary must be a base64 string")?;
+                json!({"B": s})
+            } else if let Some(set) = m.get("$set").filter(|_| m.len() == 1) {
+                let items = set.as_array().context("$set must be an array")?;
+                match items.first() {
+                    Some(Value::String(_)) => json!({"SS": strs(items)?}),
+                    Some(Value::Number(_)) => {
+                        json!({"NS": items.iter().map(|x| match x {
+                            Value::Number(n) => Ok(n.to_string()),
+                            _ => bail!("mixed types in $set"),
+                        }).collect::<Result<Vec<_>>>()?})
+                    }
+                    Some(Value::Object(_)) => {
+                        json!({"BS": items.iter().map(|x| {
+                            x.get("$binary").and_then(Value::as_str).map(str::to_owned)
+                                .context("binary set elements must be {\"$binary\": ..}")
+                        }).collect::<Result<Vec<_>>>()?})
+                    }
+                    _ => bail!("$set must be a non-empty array of strings, numbers or binaries"),
+                }
+            } else {
+                json!({"M": to_dynamo_map(m)?})
+            }
+        }
+    })
+}
+
+fn strs(items: &[Value]) -> Result<Vec<String>> {
+    items
+        .iter()
+        .map(|x| match x {
+            Value::String(s) => Ok(s.clone()),
+            _ => bail!("mixed types in $set"),
+        })
+        .collect()
+}
+
+/// Plain JSON object to a DynamoDB attribute map.
+pub fn to_dynamo_map(m: &Map<String, Value>) -> Result<Map<String, Value>> {
+    m.iter()
+        .map(|(k, v)| Ok((k.clone(), to_dynamo(v)?)))
+        .collect()
+}
+
+fn parse_number(s: &str) -> Result<Value> {
+    serde_json::from_str::<Value>(s)
+        .ok()
+        .filter(Value::is_number)
+        .ok_or_else(|| anyhow!("bad DynamoDB number {s:?}"))
+}
+
+/// DynamoDB JSON to plain JSON.
+pub fn from_dynamo(v: &Value) -> Result<Value> {
+    let m = v.as_object().context("attribute value must be an object")?;
+    let (tag, inner) = m.iter().next().context("empty attribute value")?;
+    let text = || inner.as_str().context("attribute value must be a string");
+    Ok(match tag.as_str() {
+        "S" => Value::String(text()?.to_owned()),
+        "N" => parse_number(text()?)?,
+        "BOOL" => Value::Bool(inner.as_bool().context("BOOL must be a boolean")?),
+        "NULL" => Value::Null,
+        "B" => json!({"$binary": text()?}),
+        "L" => Value::Array(
+            inner
+                .as_array()
+                .context("L must be an array")?
+                .iter()
+                .map(from_dynamo)
+                .collect::<Result<_>>()?,
+        ),
+        "M" => Value::Object(from_dynamo_map(
+            inner.as_object().context("M must be an object")?,
+        )?),
+        "SS" => json!({"$set": inner}),
+        "NS" => {
+            let a = inner.as_array().context("NS must be an array")?;
+            json!({"$set": a.iter().map(|x| parse_number(x.as_str().unwrap_or_default()))
+                .collect::<Result<Vec<_>>>()?})
+        }
+        "BS" => {
+            let a = inner.as_array().context("BS must be an array")?;
+            json!({"$set": a.iter().map(|x| json!({"$binary": x})).collect::<Vec<_>>()})
+        }
+        other => bail!("unknown DynamoDB attribute type {other}"),
+    })
+}
+
+/// DynamoDB attribute map to a plain JSON object.
+pub fn from_dynamo_map(m: &Map<String, Value>) -> Result<Map<String, Value>> {
+    m.iter()
+        .map(|(k, v)| Ok((k.clone(), from_dynamo(v)?)))
+        .collect()
+}
+
+/// Copy `args[from]` into `req[to]`, converting an attribute map (`values`) when asked.
+fn put_map(
+    req: &mut Map<String, Value>,
+    args: &Map<String, Value>,
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    if let Some(v) = args.get(from) {
+        let m = v
+            .as_object()
+            .with_context(|| format!("`{from}` must be an object"))?;
+        req.insert(to.into(), Value::Object(to_dynamo_map(m)?));
+    }
+    Ok(())
+}
+
+fn put_raw(req: &mut Map<String, Value>, args: &Map<String, Value>, pairs: &[(&str, &str)]) {
+    for (from, to) in pairs {
+        if let Some(v) = args.get(*from) {
+            req.insert((*to).into(), v.clone());
+        }
+    }
+}
+
+impl DynamoDb {
+    /// Build the driver (no network traffic yet).
+    pub fn new(cfg: &DynamoConfig) -> Result<Self> {
+        let endpoint = cfg
+            .endpoint
+            .clone()
+            .unwrap_or_else(|| format!("https://dynamodb.{}.amazonaws.com", cfg.region));
+        let http = reqwest::Client::builder()
+            .user_agent(concat!("rigel/", env!("CARGO_PKG_VERSION")))
+            .timeout(cfg.limits.timeout)
+            .build()?;
+        Ok(Self {
+            http,
+            signer: Signer {
+                creds: cfg.creds.clone(),
+                region: cfg.region.clone(),
+                service: "dynamodb",
+            },
+            endpoint,
+            read_only: cfg.read_only,
+            limits: cfg.limits,
+        })
+    }
+
+    /// Signed `X-Amz-Target` call; returns the parsed JSON response.
+    async fn call(&self, action: &str, body: &Value) -> Result<Value> {
+        let payload = Bytes::from(serde_json::to_vec(body)?);
+        let headers = vec![
+            Header {
+                key: "Content-Type".into(),
+                value: "application/x-amz-json-1.0".into(),
+            },
+            Header {
+                key: "X-Amz-Target".into(),
+                value: format!("DynamoDB_20120810.{action}"),
+            },
+        ];
+        let signed =
+            self.signer
+                .sign_post(&self.endpoint, headers, payload.clone(), SystemTime::now())?;
+        let mut rb = self.http.post(&self.endpoint).body(payload);
+        for h in signed
+            .iter()
+            .filter(|h| !h.key.eq_ignore_ascii_case("host"))
+        {
+            rb = rb.header(&h.key, &h.value);
+        }
+        let mut resp = rb
+            .send()
+            .await
+            .with_context(|| format!("DynamoDB {action}"))?;
+        let status = resp.status().as_u16();
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            if buf.len() + chunk.len() > self.limits.max_bytes {
+                bail!(
+                    "DynamoDB response exceeds the {} byte limit",
+                    self.limits.max_bytes
+                );
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        let parsed: Value = serde_json::from_slice(&buf).unwrap_or(Value::Null);
+        if status != 200 {
+            let ty = parsed["__type"].as_str().unwrap_or("Error");
+            let ty = ty.rsplit('#').next().unwrap_or(ty);
+            let msg = parsed["message"]
+                .as_str()
+                .or_else(|| parsed["Message"].as_str())
+                .unwrap_or("");
+            bail!("DynamoDB {action} failed ({status}) {ty}: {msg}");
+        }
+        Ok(parsed)
+    }
+
+    /// Query/Scan with pagination until `max_rows`, the byte cap or the last page.
+    async fn paged(
+        &self,
+        action: &str,
+        mut req: Map<String, Value>,
+        args: &Map<String, Value>,
+    ) -> Result<ResultSet> {
+        let started = Instant::now();
+        let mut col = Collector::new(self.limits);
+        let mut next: Option<Value> = match args.get("start_key") {
+            Some(Value::Object(m)) => Some(Value::Object(to_dynamo_map(m)?)),
+            _ => None,
+        };
+        let user_limit = args
+            .get("limit")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let mut fetched = 0usize;
+        let mut next_page = None;
+        loop {
+            let want = col
+                .remaining()
+                .min(user_limit.map_or(usize::MAX, |l| l - fetched));
+            if want == 0 {
+                break;
+            }
+            req.insert("Limit".into(), json!(want));
+            match &next {
+                Some(k) => req.insert("ExclusiveStartKey".into(), k.clone()),
+                None => req.remove("ExclusiveStartKey"),
+            };
+            let resp = self.call(action, &Value::Object(req.clone())).await?;
+            if let Some(items) = resp["Items"].as_array() {
+                for it in items {
+                    let row = Value::Object(from_dynamo_map(
+                        it.as_object().context("item must be an object")?,
+                    )?);
+                    if !col.push(row) {
+                        break;
+                    }
+                    fetched += 1;
+                }
+            }
+            next = resp
+                .get("LastEvaluatedKey")
+                .filter(|k| !k.is_null())
+                .cloned();
+            if next.is_none() || col.truncated {
+                break;
+            }
+        }
+        if let Some(Value::Object(k)) = &next {
+            next_page = Some(Value::Object(from_dynamo_map(k)?));
+        }
+        let mut rs = col.finish(0, started);
+        rs.next_page = next_page;
+        Ok(rs)
+    }
+}
+
+impl Engine for DynamoDb {
+    async fn query(&self, q: &Query) -> Result<ResultSet> {
+        let op = q.op.to_ascii_lowercase();
+        let write = matches!(op.as_str(), "put_item" | "update_item" | "delete_item");
+        if write && self.read_only {
+            bail!("DynamoDB {op} is a write; this connection is read-only");
+        }
+        let table = target(q, "table name")?;
+        let args = args_map(q)?;
+        let started = Instant::now();
+        let mut req = Map::new();
+        req.insert("TableName".into(), json!(table));
+        match op.as_str() {
+            "get_item" => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_object)
+                    .context("get_item needs `key`")?;
+                req.insert("Key".into(), Value::Object(to_dynamo_map(key)?));
+                if let Some(c) = args.get("consistent_read") {
+                    req.insert("ConsistentRead".into(), c.clone());
+                }
+                put_raw(
+                    &mut req,
+                    &args,
+                    &[
+                        ("projection", "ProjectionExpression"),
+                        ("names", "ExpressionAttributeNames"),
+                    ],
+                );
+                let resp = self.call("GetItem", &Value::Object(req)).await?;
+                let mut col = Collector::new(self.limits);
+                if let Some(item) = resp.get("Item").and_then(Value::as_object) {
+                    col.push(Value::Object(from_dynamo_map(item)?));
+                }
+                Ok(col.finish(0, started))
+            }
+            "query" | "scan" => {
+                put_raw(
+                    &mut req,
+                    &args,
+                    &[
+                        ("key_condition", "KeyConditionExpression"),
+                        ("filter", "FilterExpression"),
+                        ("projection", "ProjectionExpression"),
+                        ("names", "ExpressionAttributeNames"),
+                        ("index", "IndexName"),
+                        ("consistent_read", "ConsistentRead"),
+                    ],
+                );
+                put_map(&mut req, &args, "values", "ExpressionAttributeValues")?;
+                if op == "query" {
+                    if !req.contains_key("KeyConditionExpression") {
+                        bail!("query needs `key_condition`");
+                    }
+                    if let Some(f) = args.get("forward") {
+                        req.insert("ScanIndexForward".into(), f.clone());
+                    }
+                }
+                self.paged(if op == "query" { "Query" } else { "Scan" }, req, &args)
+                    .await
+            }
+            "put_item" => {
+                let item = args
+                    .get("item")
+                    .and_then(Value::as_object)
+                    .context("put_item needs `item`")?;
+                req.insert("Item".into(), Value::Object(to_dynamo_map(item)?));
+                put_raw(
+                    &mut req,
+                    &args,
+                    &[
+                        ("condition", "ConditionExpression"),
+                        ("names", "ExpressionAttributeNames"),
+                    ],
+                );
+                put_map(&mut req, &args, "values", "ExpressionAttributeValues")?;
+                self.call("PutItem", &Value::Object(req)).await?;
+                Ok(Collector::new(self.limits).finish(1, started))
+            }
+            "update_item" | "delete_item" => {
+                let key = args
+                    .get("key")
+                    .and_then(Value::as_object)
+                    .context("needs `key`")?;
+                req.insert("Key".into(), Value::Object(to_dynamo_map(key)?));
+                put_raw(
+                    &mut req,
+                    &args,
+                    &[
+                        ("condition", "ConditionExpression"),
+                        ("names", "ExpressionAttributeNames"),
+                    ],
+                );
+                put_map(&mut req, &args, "values", "ExpressionAttributeValues")?;
+                let action = if op == "update_item" {
+                    let u = args.get("update").context("update_item needs `update`")?;
+                    req.insert("UpdateExpression".into(), u.clone());
+                    "UpdateItem"
+                } else {
+                    "DeleteItem"
+                };
+                self.call(action, &Value::Object(req)).await?;
+                Ok(Collector::new(self.limits).finish(1, started))
+            }
+            _ => bail!("unknown DynamoDB operation `{}`", q.op),
+        }
+    }
+
+    async fn ping(&self) -> Result<()> {
+        self.call("ListTables", &json!({"Limit": 1}))
+            .await
+            .map(|_| ())
+    }
+
+    async fn schema(&self) -> Result<Vec<SchemaItem>> {
+        let mut out = Vec::new();
+        let mut start: Option<String> = None;
+        loop {
+            let mut req = json!({});
+            if let Some(s) = &start {
+                req["ExclusiveStartTableName"] = json!(s);
+            }
+            let resp = self.call("ListTables", &req).await?;
+            for t in resp["TableNames"].as_array().into_iter().flatten() {
+                if let Some(n) = t.as_str() {
+                    out.push(SchemaItem {
+                        name: n.to_owned(),
+                        kind: SchemaKind::Table,
+                        detail: None,
+                    });
+                }
+            }
+            if out.len() >= self.limits.max_rows {
+                out.truncate(self.limits.max_rows);
+                break;
+            }
+            start = resp["LastEvaluatedTableName"].as_str().map(str::to_owned);
+            if start.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+
+    fn is_write(&self, q: &Query) -> Result<bool> {
+        Ok(op_is_write(&q.op))
+    }
+
+    fn database(&self) -> String {
+        "dynamodb".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hmac::{Hmac, KeyInit, Mac};
+    use sha2::{Digest, Sha256};
+    use wiremock::matchers::{header, method};
+    use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+    const SECRET: &str = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY";
+
+    fn hmac(key: &[u8], data: &str) -> Vec<u8> {
+        let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(key).unwrap();
+        m.update(data.as_bytes());
+        m.finalize().into_bytes().to_vec()
+    }
+
+    /// Independent SigV4 recomputation for a POST to `/`.
+    fn verify(req: &Request) -> Result<(), String> {
+        let h = |n: &str| {
+            req.headers
+                .get(n)
+                .map(|v| v.to_str().unwrap().trim().to_owned())
+        };
+        let auth = h("authorization").ok_or("no Authorization")?;
+        let signed = auth
+            .split("SignedHeaders=")
+            .nth(1)
+            .and_then(|s| s.split(',').next())
+            .ok_or("no SignedHeaders")?;
+        let sig = auth.split("Signature=").nth(1).ok_or("no Signature")?;
+        let amz_date = h("x-amz-date").ok_or("no x-amz-date")?;
+        let mut canon = String::from("POST\n/\n\n");
+        for name in signed.split(';') {
+            let v = h(name).ok_or(format!("missing signed header {name}"))?;
+            canon.push_str(&format!("{name}:{v}\n"));
+        }
+        canon.push_str(&format!(
+            "\n{signed}\n{}",
+            hex::encode(Sha256::digest(&req.body))
+        ));
+        let date = &amz_date[..8];
+        let sts = format!(
+            "AWS4-HMAC-SHA256\n{amz_date}\n{date}/us-east-1/dynamodb/aws4_request\n{}",
+            hex::encode(Sha256::digest(canon.as_bytes()))
+        );
+        let k = hmac(format!("AWS4{SECRET}").as_bytes(), date);
+        let k = hmac(&k, "us-east-1");
+        let k = hmac(&k, "dynamodb");
+        let k = hmac(&k, "aws4_request");
+        let want = hex::encode(hmac(&k, &sts));
+        if want == sig {
+            Ok(())
+        } else {
+            Err(format!("signature mismatch: want {want} got {sig}"))
+        }
+    }
+
+    /// Verifies the signature, then answers from `f(body)`.
+    struct Verified<F: Fn(&Value) -> Value + Send + Sync>(F);
+    impl<F: Fn(&Value) -> Value + Send + Sync> Respond for Verified<F> {
+        fn respond(&self, req: &Request) -> ResponseTemplate {
+            if let Err(e) = verify(req) {
+                return ResponseTemplate::new(403)
+                    .set_body_json(json!({"__type": "x#BadSig", "message": e}));
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            ResponseTemplate::new(200).set_body_json((self.0)(&body))
+        }
+    }
+
+    fn driver(server: &MockServer, read_only: bool, max_rows: usize) -> DynamoDb {
+        DynamoDb::new(&DynamoConfig {
+            region: "us-east-1".into(),
+            creds: AwsCredentials {
+                access_key: "AKIDEXAMPLE".into(),
+                secret_key: SECRET.into(),
+                session_token: None,
+            },
+            endpoint: Some(server.uri()),
+            read_only,
+            limits: Limits {
+                max_rows,
+                ..Limits::default()
+            },
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn converts_between_plain_and_dynamo_json() {
+        let plain = json!({"id": "a", "n": 1.5, "ok": true, "z": null, "l": [1, "x"],
+            "m": {"k": "v"}, "b": {"$binary": "aGk="}, "ss": {"$set": ["a", "b"]}, "ns": {"$set": [1, 2]}});
+        let d = to_dynamo(&plain).unwrap();
+        assert_eq!(d["M"]["id"], json!({"S": "a"}));
+        assert_eq!(d["M"]["n"], json!({"N": "1.5"}));
+        assert_eq!(d["M"]["b"], json!({"B": "aGk="}));
+        assert_eq!(d["M"]["ss"], json!({"SS": ["a", "b"]}));
+        assert_eq!(d["M"]["ns"], json!({"NS": ["1", "2"]}));
+        assert_eq!(from_dynamo(&d).unwrap(), plain);
+        assert!(from_dynamo(&json!({"Q": 1})).is_err());
+    }
+
+    #[tokio::test]
+    async fn get_item_is_signed_and_converted() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-amz-target", "DynamoDB_20120810.GetItem"))
+            .respond_with(Verified(|b| {
+                assert_eq!(b["Key"]["id"], json!({"S": "u1"}));
+                json!({"Item": {"id": {"S": "u1"}, "age": {"N": "30"}}})
+            }))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 100);
+        let q = Query::new("get_item", Some("Users")).with_args(json!({"key": {"id": "u1"}}));
+        let r = d.query(&q).await.unwrap();
+        assert_eq!(r.rows, [json!({"id": "u1", "age": 30})]);
+        assert_eq!(r.columns, ["id", "age"]);
+    }
+
+    #[tokio::test]
+    async fn query_paginates_until_last_page() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-amz-target", "DynamoDB_20120810.Query"))
+            .respond_with(Verified(|b| {
+                assert_eq!(b["ExpressionAttributeValues"][":p"], json!({"S": "a"}));
+                if b.get("ExclusiveStartKey").is_none() {
+                    json!({"Items": [{"id": {"S": "1"}}], "LastEvaluatedKey": {"id": {"S": "1"}}})
+                } else {
+                    assert_eq!(b["ExclusiveStartKey"]["id"], json!({"S": "1"}));
+                    json!({"Items": [{"id": {"S": "2"}}]})
+                }
+            }))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 100);
+        let q = Query::new("query", Some("T")).with_args(json!({
+            "key_condition": "pk = :p", "values": {":p": "a"}
+        }));
+        let r = d.query(&q).await.unwrap();
+        assert_eq!(r.rows, [json!({"id": "1"}), json!({"id": "2"})]);
+        assert!(r.next_page.is_none());
+    }
+
+    #[tokio::test]
+    async fn scan_stops_at_row_cap_and_returns_next_page() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(|b| {
+                assert_eq!(b["Limit"], json!(1));
+                json!({"Items": [{"id": {"S": "1"}}], "LastEvaluatedKey": {"id": {"S": "1"}}})
+            }))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 1);
+        let r = d.query(&Query::new("scan", Some("T"))).await.unwrap();
+        assert_eq!(r.rows.len(), 1);
+        assert_eq!(r.next_page, Some(json!({"id": "1"})));
+    }
+
+    #[tokio::test]
+    async fn writes_refused_in_read_only_and_sent_otherwise() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("x-amz-target", "DynamoDB_20120810.PutItem"))
+            .respond_with(Verified(|b| {
+                assert_eq!(b["Item"]["id"], json!({"S": "n"}));
+                json!({})
+            }))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let q = Query::new("put_item", Some("T")).with_args(json!({"item": {"id": "n"}}));
+        let ro = driver(&server, true, 10);
+        assert!(
+            ro.query(&q)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("read-only")
+        );
+        let rw = driver(&server, false, 10);
+        assert_eq!(rw.query(&q).await.unwrap().affected, 1);
+    }
+
+    #[tokio::test]
+    async fn errors_surface_type_and_message() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "__type": "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException",
+                "message": "Requested resource not found"
+            })))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 10);
+        let e = d.ping().await.unwrap_err().to_string();
+        assert!(
+            e.contains("ResourceNotFoundException") && e.contains("not found"),
+            "{e}"
+        );
+    }
+
+    #[tokio::test]
+    async fn schema_lists_tables_across_pages() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(Verified(|b| {
+                if b.get("ExclusiveStartTableName").is_none() {
+                    json!({"TableNames": ["A"], "LastEvaluatedTableName": "A"})
+                } else {
+                    json!({"TableNames": ["B"]})
+                }
+            }))
+            .mount(&server)
+            .await;
+        let d = driver(&server, true, 10);
+        let names: Vec<_> = d
+            .schema()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(names, ["A", "B"]);
+    }
+
+    #[test]
+    fn config_debug_hides_secret() {
+        let cfg = DynamoConfig {
+            region: "r".into(),
+            creds: AwsCredentials {
+                access_key: "AK".into(),
+                secret_key: "TOPSECRET".into(),
+                session_token: None,
+            },
+            endpoint: None,
+            read_only: true,
+            limits: Limits::default(),
+        };
+        assert!(!format!("{cfg:?}").contains("TOPSECRET"));
+    }
+}
