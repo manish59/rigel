@@ -435,7 +435,7 @@ pub struct HttpClient {
 }
 
 struct Inner {
-    jar: Arc<reqwest::cookie::Jar>,
+    jar: Arc<dyn reqwest::cookie::CookieStore>,
     clients: tokio::sync::Mutex<crate::net::ClientCache>,
     network: Mutex<Arc<NetworkSettings>>,
     base_dir: Mutex<PathBuf>,
@@ -453,9 +453,17 @@ impl Default for HttpClient {
 
 impl HttpClient {
     pub fn new(default_timeout: Option<Duration>) -> Self {
+        Self::with_cookie_store(default_timeout, Arc::new(reqwest::cookie::Jar::default()))
+    }
+
+    /// A client whose requests share the given cookie store (e.g. an editable app jar).
+    pub fn with_cookie_store(
+        default_timeout: Option<Duration>,
+        jar: Arc<dyn reqwest::cookie::CookieStore>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                jar: Arc::new(reqwest::cookie::Jar::default()),
+                jar,
                 clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
                 network: Mutex::new(Arc::new(NetworkSettings::default())),
                 base_dir: Mutex::new(PathBuf::from(".")),
@@ -501,8 +509,15 @@ impl HttpClient {
     }
 
     /// The cookie jar shared by every request this client sends.
-    pub fn cookie_jar(&self) -> &Arc<reqwest::cookie::Jar> {
+    pub fn cookie_jar(&self) -> &Arc<dyn reqwest::cookie::CookieStore> {
         &self.inner.jar
+    }
+
+    /// Store one `Set-Cookie` header value as if `url` had sent it.
+    pub fn add_cookie_str(&self, set_cookie: &str, url: &url::Url) {
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(set_cookie) {
+            self.inner.jar.set_cookies(&mut std::iter::once(&v), url);
+        }
     }
 
     async fn client(

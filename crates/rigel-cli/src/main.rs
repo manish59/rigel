@@ -320,6 +320,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         collection_overrides,
         max_steps_per_iteration: 10_000,
         network: None,
+        guard: None,
     };
 
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();

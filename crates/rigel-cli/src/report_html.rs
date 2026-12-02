@@ -217,7 +217,7 @@ pub fn html(s: &RunSummary) -> String {
             out.push_str("</div></details>\n");
         }
     }
-    let _ = write!(out, "<script>{JS}</script></main></body></html>\n");
+    let _ = writeln!(out, "<script>{JS}</script></main></body></html>");
     out
 }
 

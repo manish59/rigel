@@ -390,7 +390,10 @@ impl AppView {
             url_input,
             method_input,
             settings,
-            client: HttpClient::default(),
+            client: HttpClient::with_cookie_store(
+                None,
+                crate::panels::cookies::store::shared().clone(),
+            ),
             tokens: Arc::new(TokenCache::default()),
             focus,
             sidebar_open: true,

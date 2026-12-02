@@ -704,7 +704,6 @@ impl ScriptHost for RunnerHost {
     }
 
     fn cookies(&self, url: &str) -> Result<Vec<CookieEntry>, String> {
-        use reqwest::cookie::CookieStore;
         let url = Self::parse(url)?;
         let header = self.http.cookie_jar().cookies(&url);
         let line = header.as_ref().and_then(|h| h.to_str().ok()).unwrap_or("");
@@ -719,9 +718,7 @@ impl ScriptHost for RunnerHost {
     }
 
     fn set_cookie(&self, url: &str, set_cookie: &str) -> Result<(), String> {
-        self.http
-            .cookie_jar()
-            .add_cookie_str(set_cookie, &Self::parse(url)?);
+        self.http.add_cookie_str(set_cookie, &Self::parse(url)?);
         Ok(())
     }
 
@@ -737,7 +734,7 @@ impl ScriptHost for RunnerHost {
             paths.push(path.clone());
         }
         for p in paths {
-            self.http.cookie_jar().add_cookie_str(
+            self.http.add_cookie_str(
                 &format!("{name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path={p}"),
                 &url,
             );

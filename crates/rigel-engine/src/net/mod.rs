@@ -294,9 +294,25 @@ fn proxy_plan_with(
     }
 }
 
+/// Adapts a shared `dyn CookieStore` to reqwest's sized `cookie_provider`.
+struct DynJar(Arc<dyn reqwest::cookie::CookieStore>);
+
+impl reqwest::cookie::CookieStore for DynJar {
+    fn set_cookies(
+        &self,
+        headers: &mut dyn Iterator<Item = &reqwest::header::HeaderValue>,
+        url: &url::Url,
+    ) {
+        self.0.set_cookies(headers, url)
+    }
+    fn cookies(&self, url: &url::Url) -> Option<reqwest::header::HeaderValue> {
+        self.0.cookies(url)
+    }
+}
+
 /// Build a client for these settings. Reads CA/identity files.
 pub(crate) async fn build_client(
-    jar: Arc<reqwest::cookie::Jar>,
+    jar: Arc<dyn reqwest::cookie::CookieStore>,
     user_agent: &str,
     verify: bool,
     net: &NetworkSettings,
@@ -307,7 +323,7 @@ pub(crate) async fn build_client(
     let inputs = tls::load(net, cert, base_dir).await?;
     let tls_cfg = tls::config(net, verify, inputs)?;
     let mut b = reqwest::Client::builder()
-        .cookie_provider(jar)
+        .cookie_provider(Arc::new(DynJar(jar)))
         // Redirects are followed by `HttpClient::send` so credentials can be
         // stripped and the client certificate re-selected per hop.
         .redirect(reqwest::redirect::Policy::none())
