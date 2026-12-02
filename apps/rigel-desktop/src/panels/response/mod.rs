@@ -20,11 +20,14 @@ use crate::theme::{font, pal, radius, s};
 use crate::ui::{empty_state, icon_btn, pill};
 
 pub mod cookies;
+pub mod curl;
 pub mod error;
 pub mod headers;
 pub mod preview;
 pub mod tests;
 pub mod timeline;
+pub mod tree;
+pub mod tree_model;
 pub mod viewer;
 
 use viewer::Viewer;
@@ -44,13 +47,46 @@ pub enum RView {
     Tests,
     /// Rendered image or HTML.
     Preview,
+    /// Collapsible JSON tree with copy path / value and a JSONPath filter.
+    Tree,
     /// Phase timings, redirects and script steps.
     Timeline,
 }
 
 impl RView {
-    const ALL: [(RView, &'static str); 7] = [
+    /// Stable name used in the session sidecar.
+    pub fn name(self) -> &'static str {
+        match self {
+            RView::Pretty => "pretty",
+            RView::Raw => "raw",
+            RView::Headers => "headers",
+            RView::Cookies => "cookies",
+            RView::Tests => "tests",
+            RView::Preview => "preview",
+            RView::Tree => "tree",
+            RView::Timeline => "timeline",
+        }
+    }
+
+    /// Inverse of [`RView::name`].
+    pub fn from_name(n: &str) -> Option<RView> {
+        [
+            RView::Pretty,
+            RView::Raw,
+            RView::Headers,
+            RView::Cookies,
+            RView::Tests,
+            RView::Preview,
+            RView::Tree,
+            RView::Timeline,
+        ]
+        .into_iter()
+        .find(|v| v.name() == n)
+    }
+
+    pub(crate) const ALL: [(RView, &'static str); 8] = [
         (RView::Pretty, "Pretty"),
+        (RView::Tree, "Tree"),
         (RView::Raw, "Raw"),
         (RView::Headers, "Headers"),
         (RView::Cookies, "Cookies"),
@@ -69,6 +105,9 @@ pub struct ResponseView {
     raw_building: bool,
     tests: Option<Entity<tests::TestsView>>,
     preview: Option<AnyView>,
+    tree: Option<Entity<tree::TreeView>>,
+    /// View and scroll to apply when the response arrives (session restore).
+    restore: Option<(Option<RView>, f32)>,
     /// The failed-request details disclosure is open.
     error_details: bool,
     /// Transient message ("Copied", "Saved to ...").
@@ -86,6 +125,8 @@ impl ResponseView {
             raw_building: false,
             tests: None,
             preview: None,
+            tree: None,
+            restore: None,
             error_details: false,
             note: None,
         }
@@ -97,6 +138,7 @@ impl ResponseView {
         self.raw = None;
         self.raw_building = false;
         self.preview = None;
+        self.tree = None;
         if let RespState::Done(r) = &state {
             let doc = r.doc.clone();
             self.pretty = Some(cx.new(|cx| Viewer::new(doc, cx)));
@@ -110,6 +152,9 @@ impl ResponseView {
             t.update(cx, |t, cx| t.set_results(&[], cx));
         }
         self.state = state;
+        if matches!(self.state, RespState::Done(_)) {
+            self.apply_restore(cx);
+        }
         self.error_details = false;
         self.note = None;
         cx.notify();
@@ -216,6 +261,44 @@ impl ResponseView {
         .detach();
     }
 
+    /// View name and scroll offset (px) for session restore.
+    pub fn ui_state(&self, cx: &gpui::App) -> (String, f32) {
+        let y = self
+            .pretty_scroll(cx)
+            .map(|h| {
+                use gpui_component::PixelsExt as _;
+                use gpui_component::scroll::ScrollbarHandle as _;
+                -h.offset().y.as_f32()
+            })
+            .unwrap_or(0.0);
+        (self.view.name().to_owned(), y.max(0.0))
+    }
+
+    /// Re-apply a saved view and scroll offset; when the response has not
+    /// arrived yet (cache restore is asynchronous) it is applied on arrival.
+    pub fn restore_ui(&mut self, view: &str, scroll: f32, cx: &mut Context<Self>) {
+        self.restore = Some((RView::from_name(view), scroll));
+        if matches!(self.state, RespState::Done(_)) {
+            self.apply_restore(cx);
+        }
+    }
+
+    fn apply_restore(&mut self, cx: &mut Context<Self>) {
+        let Some((view, y)) = self.restore.take() else {
+            return;
+        };
+        if let Some(v) = view {
+            self.set_view(v, cx);
+        }
+        if y > 0.0
+            && let Some(h) = self.pretty_scroll(cx)
+        {
+            use gpui_component::scroll::ScrollbarHandle as _;
+            h.set_offset(gpui::point(px(0.), px(-y)));
+        }
+        cx.notify();
+    }
+
     fn set_view(&mut self, v: RView, cx: &mut Context<Self>) {
         self.view = v;
         if v == RView::Raw && self.raw.is_none() && !self.raw_building {
@@ -248,7 +331,12 @@ impl ResponseView {
         .detach();
     }
 
-    fn body(&mut self, r: &Arc<Resp>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn body(
+        &mut self,
+        r: &Arc<Resp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let p = pal(cx);
         match self.view {
             RView::Pretty => match &self.pretty {
@@ -259,6 +347,15 @@ impl ResponseView {
                 Some(v) => v.clone().into_any_element(),
                 None => empty_state("Preparing raw view…", "", p).into_any_element(),
             },
+            RView::Tree if r.doc.is_json => {
+                let text: Arc<str> = Arc::from(r.doc.text.as_str());
+                self.tree
+                    .get_or_insert_with(|| cx.new(|cx| tree::TreeView::new(text, window, cx)))
+                    .clone()
+                    .into_any_element()
+            }
+            RView::Tree => empty_state("No tree", "Only JSON responses have a tree view.", p)
+                .into_any_element(),
             RView::Headers => headers::view(&r.headers, p).into_any_element(),
             RView::Cookies => cookies::view(&r.headers, p),
             RView::Tests => self.tests_view(cx).into_any_element(),
@@ -293,7 +390,7 @@ impl Default for ResponseView {
 }
 
 impl Render for ResponseView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let shell = div()
             .flex()
@@ -309,7 +406,7 @@ impl Render for ResponseView {
         match &self.state {
             RespState::Idle => shell.child(empty_state(
                 "Ready when you are",
-                "Press Send (or ⌘↵) to run this request. The response appears here.",
+                "Press Send (or ⌘↵) to run this request. If the URL uses {{variables}}, pick an environment first.",
                 p,
             )),
             RespState::Loading => shell.child(empty_state(
@@ -340,6 +437,7 @@ impl Render for ResponseView {
                     .iter()
                     .filter(|(v, _)| *v != RView::Preview || previewable)
                     .filter(|(v, _)| *v != RView::Timeline || has_timeline)
+                    .filter(|(v, _)| *v != RView::Tree || resp.doc.is_json)
                     .map(|&(v, name)| {
                         let on = self.view == v;
                         let label = if v == RView::Headers {
@@ -437,11 +535,22 @@ impl Render for ResponseView {
                                 }),
                             )
                             .child(
+                                icon_btn(
+                                    "resp-curl",
+                                    "cURL",
+                                    "Copy the request as a cURL command",
+                                    p,
+                                )
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(crate::actions::CopyAsCurl), cx)
+                                }),
+                            )
+                            .child(
                                 icon_btn("resp-save", "Save", "Save body to a file", p)
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
                     );
-                let body = self.body(&resp, cx);
+                let body = self.body(&resp, window, cx);
                 shell
                     .child(header)
                     .child(div().flex_1().min_h_0().child(body))

@@ -379,6 +379,12 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &SaveExample, _, cx| this.save_response_as_example(cx)),
             )
+            .on_action(
+                cx.listener(|t, _: &OpenAppSettings, w, cx| {
+                    t.toggle_tool(Tool::AppSettings, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CopyAsCurl, _, cx| this.copy_active_as_curl(cx)))
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
@@ -509,6 +515,7 @@ impl AppView {
             "inbox" => Tool::Inbox,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
+            "app-settings" => Tool::AppSettings,
             "database" => Tool::Database,
             "realtime" => Tool::Realtime,
             "grpc" => Tool::Grpc,

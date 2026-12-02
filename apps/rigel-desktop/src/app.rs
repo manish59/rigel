@@ -452,6 +452,13 @@ impl AppView {
             async {}
         });
         this._subs.push(quit_sub);
+        if !ephemeral {
+            let prefs = crate::panels::app_settings::prefs::NetPrefs::load(
+                &crate::panels::app_settings::prefs::path(),
+            );
+            this.client.set_network(prefs.to_network());
+            crate::panels::app_settings::prefs::set_current(prefs);
+        }
         this.apply_theme(window, cx);
         if let Some(root) = root {
             this.open_workspace(root, window, cx);
@@ -1625,6 +1632,7 @@ impl AppView {
         if let Some((path, state)) = self.snapshot_session(cx) {
             self.writer.submit(path, state);
         }
+        self.save_ui_state(cx);
     }
 
     /// Snapshot and write synchronously (quit, window close, leaving a collection).
@@ -1690,6 +1698,7 @@ impl AppView {
             let ix = s.active.unwrap_or(0).min(self.tabs.len() - 1);
             // Only the active tab is parsed.
             self.activate(ix, window, cx);
+            self.restore_ui_state(window, cx);
         }
     }
 

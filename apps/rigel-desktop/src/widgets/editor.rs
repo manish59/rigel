@@ -153,6 +153,28 @@ impl CodeEditor {
         window.focus(&self.focus);
     }
 
+    /// The selected text (several selections joined by newlines), or `None`
+    /// when nothing is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        self.model.selected_text()
+    }
+
+    /// Select a byte range of [`CodeEditor::text`] (ignored when out of range
+    /// or not on character boundaries).
+    pub fn select_bytes(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        let text = self.model.text();
+        if range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return;
+        }
+        let chars = |b: usize| text[..b].chars().count();
+        self.model
+            .set_selection(chars(range.start), chars(range.end));
+        cx.notify();
+    }
+
     /// The primary caret as a byte offset into [`CodeEditor::text`].
     pub fn caret_byte(&self) -> usize {
         let head = self.model.selections().primary().head;

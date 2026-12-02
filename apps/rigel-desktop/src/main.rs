@@ -23,6 +23,7 @@ mod panels;
 mod render;
 mod request_bar;
 mod scene;
+mod session_ui;
 mod sidebar;
 mod sys;
 mod tabbar;

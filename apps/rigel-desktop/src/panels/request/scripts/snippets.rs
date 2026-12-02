@@ -140,7 +140,11 @@ mod tests {
             assert!(post.iter().any(|s| s.title.contains(want)), "{want}");
         }
         for s in post {
-            assert!(!s.code.contains("=>") && !s.code.contains("const "), "{}", s.title);
+            assert!(
+                !s.code.contains("=>") && !s.code.contains("const "),
+                "{}",
+                s.title
+            );
         }
         let js = for_phase(Phase::Post, ScriptLang::Js);
         assert!(js.iter().any(|s| s.code.contains("pm.messages.waitFor")));

@@ -373,6 +373,18 @@ impl Render for ScriptsPanel {
             .child(label("Language", p))
             .child(lang_pill("lang-js", "JavaScript", ScriptLang::Js))
             .child(lang_pill("lang-py", "Python", ScriptLang::Python))
+            .child(
+                crate::ui::icon_btn(
+                    "script-find",
+                    "Find / replace",
+                    "Find and replace in this script (Cmd+F, Cmd+Opt+F)",
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let ed = this.input(this.which).clone();
+                    ed.update(cx, |e, cx| e.open_replace(window, cx));
+                })),
+            )
             .child(toggle);
 
         let editor = div()
@@ -452,7 +464,7 @@ impl Render for ScriptsPanel {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.insert_snippet(code, window, cx)
                         }))
-                        .child(sn.title)
+                        .child(format!("+  {}", sn.title))
                 });
             div()
                 .flex()
@@ -473,8 +485,8 @@ impl Render for ScriptsPanel {
                 .child(
                     div()
                         .pt(s(6.))
-                        .text_size(s(font::XS))
-                        .text_color(p.c(p.faint))
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
                         .font_weight(FontWeight::NORMAL)
                         .child(if cur_lang == ScriptLang::Js {
                             "Type pm. for completions; Tab accepts."
