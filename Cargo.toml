@@ -25,6 +25,7 @@ rigel-codegen = { path = "crates/rigel-codegen" }
 rigel-mcp = { path = "crates/rigel-mcp" }
 rigel-stream = { path = "crates/rigel-stream" }
 rigel-capture = { path = "crates/rigel-capture" }
+rigel-messaging = { path = "crates/rigel-messaging" }
 
 anyhow = "1"
 thiserror = "2"
@@ -63,6 +64,9 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 rigel-secrets = { path = "crates/rigel-secrets" }
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 mail-parser = "0.11"
+rumqttc = { version = "0.25", default-features = false, features = ["use-rustls-no-provider"] }
+lapin = "4"
+async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "nkeys", "nuid", "server_2_10", "server_2_11", "server_2_12"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
 
 [profile.release]

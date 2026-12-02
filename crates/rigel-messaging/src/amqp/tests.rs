@@ -1,0 +1,403 @@
+//! Pure config/property tests plus a hand-rolled AMQP 0-9-1 fake broker.
+
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use super::*;
+
+#[test]
+fn url_parsing() {
+    let c = AmqpConfig::from_url("amqps://bob:p%40ss@mq.example.com:5671/%2fprod?heartbeat=10")
+        .unwrap();
+    assert_eq!(c.host, "mq.example.com");
+    assert_eq!(c.port, 5671);
+    assert_eq!(c.vhost, "/prod");
+    assert_eq!(c.username, "bob");
+    assert_eq!(c.password.as_deref(), Some("p@ss"));
+    assert!(c.tls.enabled);
+    assert_eq!(c.heartbeat_secs, 10);
+    let d = AmqpConfig::from_url("amqp://localhost").unwrap();
+    assert_eq!(
+        (d.port, d.vhost.as_str(), d.tls.enabled),
+        (5672, "/", false)
+    );
+    assert!(AmqpConfig::from_url("http://x").is_err());
+}
+
+#[test]
+fn uri_from_config_keeps_vhost_and_scheme() {
+    let c = AmqpConfig {
+        vhost: "my vhost".into(),
+        tls: TlsOptions {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let u = c.to_uri().unwrap();
+    assert_eq!(u.vhost, "my vhost");
+    assert!(matches!(u.scheme, AMQPScheme::AMQPS));
+    assert_eq!(u.query.heartbeat, Some(30));
+    assert!(
+        AmqpConfig {
+            host: " ".into(),
+            ..Default::default()
+        }
+        .to_uri()
+        .is_err()
+    );
+}
+
+#[test]
+fn message_properties() {
+    let p = AmqpPublish {
+        persistent: true,
+        content_type: Some("application/json".into()),
+        headers: vec![("k".into(), "v".into())],
+        reply_to: Some("rq".into()),
+        correlation_id: Some("c1".into()),
+        message_id: Some("m1".into()),
+        expiration_ms: Some(5000),
+        priority: Some(3),
+        ..Default::default()
+    };
+    let props = properties(&p);
+    assert_eq!(props.delivery_mode(), &Some(2));
+    assert_eq!(
+        props.content_type().as_ref().unwrap().as_str(),
+        "application/json"
+    );
+    assert_eq!(props.expiration().as_ref().unwrap().as_str(), "5000");
+    assert_eq!(props.priority(), &Some(3));
+    assert_eq!(props.correlation_id().as_ref().unwrap().as_str(), "c1");
+    let h = props.headers().as_ref().unwrap();
+    assert_eq!(h.inner().len(), 1);
+}
+
+#[test]
+fn tls_material_mapping() {
+    let insecure = crate::tls::TlsMaterial {
+        insecure: true,
+        ..Default::default()
+    };
+    assert!(tls_config(Some(&insecure)).is_err());
+    let m = crate::tls::TlsMaterial {
+        ca_pem: Some(b"CA".to_vec()),
+        cert_pem: Some(b"CERT".to_vec()),
+        key_pem: Some(b"KEY".to_vec()),
+        insecure: false,
+    };
+    let c = tls_config(Some(&m)).unwrap();
+    assert_eq!(c.cert_chain.as_deref(), Some("CA"));
+    assert!(c.identity.is_some());
+    assert!(tls_config(None).unwrap().identity.is_none());
+}
+
+#[test]
+fn exchange_type_parse_and_debug_redaction() {
+    assert_eq!(
+        "Topic".parse::<ExchangeType>().unwrap(),
+        ExchangeType::Topic
+    );
+    assert!("x".parse::<ExchangeType>().is_err());
+    let c = AmqpConfig {
+        password: Some("hunter2".into()),
+        ..Default::default()
+    };
+    assert!(!format!("{c:?}").contains("hunter2"));
+}
+
+// ---- fake broker --------------------------------------------------------------------------
+
+fn ss(s: &str) -> Vec<u8> {
+    let mut v = vec![s.len() as u8];
+    v.extend_from_slice(s.as_bytes());
+    v
+}
+
+fn ls(b: &[u8]) -> Vec<u8> {
+    let mut v = (b.len() as u32).to_be_bytes().to_vec();
+    v.extend_from_slice(b);
+    v
+}
+
+fn frame(kind: u8, chan: u16, payload: &[u8]) -> Vec<u8> {
+    let mut v = vec![kind];
+    v.extend_from_slice(&chan.to_be_bytes());
+    v.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    v.extend_from_slice(payload);
+    v.push(0xCE);
+    v
+}
+
+fn method(chan: u16, class: u16, m: u16, args: &[u8]) -> Vec<u8> {
+    let mut p = class.to_be_bytes().to_vec();
+    p.extend_from_slice(&m.to_be_bytes());
+    p.extend_from_slice(args);
+    frame(1, chan, &p)
+}
+
+fn read_ss(b: &[u8], i: &mut usize) -> String {
+    let n = usize::from(b[*i]);
+    let s = String::from_utf8_lossy(&b[*i + 1..*i + 1 + n]).into_owned();
+    *i += 1 + n;
+    s
+}
+
+#[derive(Default, Debug)]
+struct Seen {
+    plain_response: Vec<u8>,
+    vhost: String,
+    declared: Vec<String>,
+    bound: Vec<(String, String, String)>,
+    published: Vec<(String, String, Vec<u8>)>,
+    acked: Vec<u64>,
+    prefetch: Vec<u16>,
+}
+
+async fn read_frame(s: &mut TcpStream) -> Option<(u8, u16, Vec<u8>)> {
+    let mut h = [0u8; 7];
+    s.read_exact(&mut h).await.ok()?;
+    let size = u32::from_be_bytes([h[3], h[4], h[5], h[6]]) as usize;
+    let mut body = vec![0u8; size + 1];
+    s.read_exact(&mut body).await.ok()?;
+    body.pop();
+    Some((h[0], u16::from_be_bytes([h[1], h[2]]), body))
+}
+
+async fn serve(mut s: TcpStream, seen: Arc<Mutex<Seen>>) {
+    let mut hdr = [0u8; 8];
+    if s.read_exact(&mut hdr).await.is_err() || &hdr[..4] != b"AMQP" {
+        return;
+    }
+    let mut start = vec![0, 9];
+    start.extend_from_slice(&0u32.to_be_bytes()); // empty server-properties table
+    start.extend_from_slice(&ls(b"PLAIN"));
+    start.extend_from_slice(&ls(b"en_US"));
+    s.write_all(&method(0, 10, 10, &start)).await.unwrap();
+
+    let mut pending_publish: Option<(String, String, u64, Vec<u8>)> = None;
+    let mut publish_count = 0u64;
+    let mut consumer_chan = 0u16;
+    while let Some((kind, chan, body)) = read_frame(&mut s).await {
+        match kind {
+            1 => {
+                let class = u16::from_be_bytes([body[0], body[1]]);
+                let m = u16::from_be_bytes([body[2], body[3]]);
+                let a = &body[4..];
+                match (class, m) {
+                    (10, 11) => {
+                        // StartOk: client-properties table, mechanism, response, locale
+                        let tl = u32::from_be_bytes([a[0], a[1], a[2], a[3]]) as usize;
+                        let mut i = 4 + tl;
+                        let _mech = read_ss(a, &mut i);
+                        let rl = u32::from_be_bytes([a[i], a[i + 1], a[i + 2], a[i + 3]]) as usize;
+                        seen.lock().unwrap().plain_response = a[i + 4..i + 4 + rl].to_vec();
+                        let mut tune = 2047u16.to_be_bytes().to_vec();
+                        tune.extend_from_slice(&131072u32.to_be_bytes());
+                        tune.extend_from_slice(&0u16.to_be_bytes());
+                        s.write_all(&method(0, 10, 30, &tune)).await.unwrap();
+                    }
+                    (10, 31) => {}
+                    (10, 40) => {
+                        let mut i = 0;
+                        seen.lock().unwrap().vhost = read_ss(a, &mut i);
+                        s.write_all(&method(0, 10, 41, &ss(""))).await.unwrap();
+                    }
+                    (10, 50) => {
+                        s.write_all(&method(0, 10, 51, &[])).await.unwrap();
+                        return;
+                    }
+                    (20, 10) => {
+                        s.write_all(&method(chan, 20, 11, &ls(b""))).await.unwrap();
+                    }
+                    (20, 40) => {
+                        s.write_all(&method(chan, 20, 41, &[])).await.unwrap();
+                    }
+                    (85, 10) => {
+                        s.write_all(&method(chan, 85, 11, &[])).await.unwrap();
+                    }
+                    (50, 10) => {
+                        let mut i = 2;
+                        let name = read_ss(a, &mut i);
+                        seen.lock().unwrap().declared.push(name.clone());
+                        let mut ok = ss(&name);
+                        ok.extend_from_slice(&[0; 8]);
+                        s.write_all(&method(chan, 50, 11, &ok)).await.unwrap();
+                    }
+                    (50, 20) => {
+                        let mut i = 2;
+                        let q = read_ss(a, &mut i);
+                        let e = read_ss(a, &mut i);
+                        let k = read_ss(a, &mut i);
+                        seen.lock().unwrap().bound.push((q, e, k));
+                        s.write_all(&method(chan, 50, 21, &[])).await.unwrap();
+                    }
+                    (60, 10) => {
+                        let p = u16::from_be_bytes([a[4], a[5]]);
+                        seen.lock().unwrap().prefetch.push(p);
+                        s.write_all(&method(chan, 60, 11, &[])).await.unwrap();
+                    }
+                    (60, 20) => {
+                        let mut i = 2;
+                        let _queue = read_ss(a, &mut i);
+                        consumer_chan = chan;
+                        s.write_all(&method(chan, 60, 21, &ss("ctag-1")))
+                            .await
+                            .unwrap();
+                        // Deliver one message with a header property.
+                        let mut d = ss("ctag-1");
+                        d.extend_from_slice(&1u64.to_be_bytes());
+                        d.push(0);
+                        d.extend_from_slice(&ss("amq.topic"));
+                        d.extend_from_slice(&ss("a.b"));
+                        s.write_all(&method(chan, 60, 60, &d)).await.unwrap();
+                        let mut h = 60u16.to_be_bytes().to_vec();
+                        h.extend_from_slice(&0u16.to_be_bytes());
+                        h.extend_from_slice(&5u64.to_be_bytes());
+                        // flags: content-type (bit 15)
+                        h.extend_from_slice(&0x8000u16.to_be_bytes());
+                        h.extend_from_slice(&ss("text/plain"));
+                        s.write_all(&frame(2, chan, &h)).await.unwrap();
+                        s.write_all(&frame(3, chan, b"hello")).await.unwrap();
+                    }
+                    (60, 40) => {
+                        let mut i = 2;
+                        let ex = read_ss(a, &mut i);
+                        let rk = read_ss(a, &mut i);
+                        pending_publish = Some((ex, rk, 0, vec![]));
+                    }
+                    (60, 80) => {
+                        let tag = u64::from_be_bytes(a[..8].try_into().unwrap());
+                        seen.lock().unwrap().acked.push(tag);
+                    }
+                    _ => {}
+                }
+            }
+            2 => {
+                if let Some(p) = pending_publish.as_mut() {
+                    p.2 = u64::from_be_bytes(body[4..12].try_into().unwrap());
+                }
+            }
+            3 => {
+                if let Some(p) = pending_publish.as_mut() {
+                    p.3.extend_from_slice(&body);
+                    if p.3.len() as u64 >= p.2 {
+                        let (ex, rk, _, data) = pending_publish.take().unwrap();
+                        seen.lock().unwrap().published.push((ex, rk, data));
+                        publish_count += 1;
+                        let mut ack = publish_count.to_be_bytes().to_vec();
+                        ack.push(0);
+                        s.write_all(&method(chan, 60, 80, &ack)).await.unwrap();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let _ = consumer_chan;
+}
+
+async fn broker() -> (u16, Arc<Mutex<Seen>>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let s2 = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((sock, _)) = l.accept().await else {
+                break;
+            };
+            tokio::spawn(serve(sock, s2.clone()));
+        }
+    });
+    (port, seen)
+}
+
+fn cfg(port: u16) -> AmqpConfig {
+    AmqpConfig {
+        host: "127.0.0.1".into(),
+        port,
+        vhost: "/prod".into(),
+        username: "bob".into(),
+        password: Some("hunter2".into()),
+        connect_timeout: Duration::from_secs(5),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn publish_gets_confirm_and_sends_credentials() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    c.publish(
+        &AmqpPublish {
+            exchange: "amq.topic".into(),
+            routing_key: "a.b".into(),
+            content_type: Some("text/plain".into()),
+            ..Default::default()
+        },
+        b"payload!",
+    )
+    .await
+    .unwrap();
+    {
+        let s = seen.lock().unwrap();
+        assert_eq!(s.plain_response, b"\0bob\0hunter2");
+        assert_eq!(s.vhost, "/prod");
+        assert_eq!(
+            s.published,
+            vec![("amq.topic".into(), "a.b".into(), b"payload!".to_vec())]
+        );
+    }
+    c.close().await;
+}
+
+#[tokio::test]
+async fn declare_bind_consume_and_ack() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let sub = c
+        .consume(&AmqpConsume {
+            queue: "q1".into(),
+            declare: Some(QueueDeclare {
+                durable: true,
+                exclusive: false,
+                auto_delete: false,
+            }),
+            bindings: vec![Binding {
+                exchange: "amq.topic".into(),
+                declare_type: None,
+                routing_key: "a.#".into(),
+            }],
+            prefetch: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = sub.recv(Duration::from_secs(5)).await.unwrap().unwrap();
+    assert_eq!(m.text(), Some("hello"));
+    assert_eq!(m.destination, "a.b");
+    assert!(m.info.contains(&("exchange".into(), "amq.topic".into())));
+    assert!(
+        m.info
+            .contains(&("content_type".into(), "text/plain".into()))
+    );
+    // The ack is sent right after buffering.
+    for _ in 0..50 {
+        if !seen.lock().unwrap().acked.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let s = seen.lock().unwrap();
+    assert_eq!(s.declared, vec!["q1"]);
+    assert_eq!(
+        s.bound,
+        vec![("q1".into(), "amq.topic".into(), "a.#".into())]
+    );
+    assert_eq!(s.prefetch, vec![10]);
+    assert_eq!(s.acked, vec![1]);
+}

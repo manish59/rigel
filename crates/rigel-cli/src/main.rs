@@ -6,6 +6,7 @@ mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
+mod cmd_messaging;
 mod cmd_mock;
 mod cmd_ws;
 mod json_out;
@@ -97,6 +98,12 @@ enum Command {
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
     Capture(cmd_capture::CaptureArgs),
+    /// MQTT: publish and subscribe.
+    Mqtt(Box<cmd_messaging::MqttArgs>),
+    /// AMQP 0-9-1 (RabbitMQ): publish and consume.
+    Amqp(Box<cmd_messaging::AmqpArgs>),
+    /// NATS and JetStream: publish, subscribe, request.
+    Nats(Box<cmd_messaging::NatsArgs>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -610,6 +617,9 @@ async fn main() -> ExitCode {
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
         Command::Capture(a) => cmd_capture::run(a).await,
+        Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
+        Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),
+        Command::Nats(a) => cmd_messaging::nats(*a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -642,5 +652,8 @@ fn command_name(c: &Command) -> &'static str {
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
         Command::Capture(_) => "capture",
+        Command::Mqtt(_) => "mqtt",
+        Command::Amqp(_) => "amqp",
+        Command::Nats(_) => "nats",
     }
 }
