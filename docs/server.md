@@ -250,6 +250,53 @@ becomes a 500 (the mutation itself is already committed; logins hand out no
 cookie). The chain is unkeyed: anchor the head hash externally.
 Export as JSON or CSV (CSV cells are formula-injection-neutralised).
 
+### Audit compliance (lane S7)
+
+**Typed events.** Every record carries `event` (catalog name such as `team.create`),
+`category` (`auth`, `membership`, `roles`, `tokens`, `sso_config`, `policy`, `secrets`,
+`jobs`, `exports`, `admin`, `audit`), `outcome` (`success`, `denied`, `failure`), `target`,
+`user_agent` and `request_id` (the `x-request-id` header is echoed; a hostile value is
+replaced). The catalog is `src/audit/catalog.rs`; a test scans every `.route(` and fails when a
+mutating route has no entry. **A lane that adds a mutating route adds its catalog entry** (or
+lands under an existing `PREFIX_RULES` category). `GET .../audit/events` lists the catalog,
+`GET .../audit/search` filters by category, event, outcome, actor, request id and time. Records
+written before migration 0050 keep hash version 1 and still verify; new ones use version 2.
+
+**Verify.** `GET .../audit/verify`, or offline:
+`RIGEL_DATABASE_URL=... rigel-server audit verify [--org UUID] [--platform] [--expect SEQ:HASH]`
+(exit 0 clean, 1 tampered or anchor mismatch, 2 error). Detail values are sanitised (secret
+keys redacted, secret-looking strings replaced) before they are hashed or exported.
+
+**Throttle.** Failure records (any status >= 400) are budgeted per org, then per actor inside the
+org (20 per actor and 600 per org per minute; the platform chain has its own budget), so one tenant
+cannot exhaust another's. Drops are counted in a bounded table and written to the org chain as
+`audit.records_dropped` with the count.
+
+**SIEM sinks** (`/orgs/{org}/siem/sinks`, owner to change, owner/admin/auditor to read): `syslog`
+(RFC 5424, TCP+TLS, octet-counting, optional `ca_pem` for a private CA), `webhook`
+(`x-rigel-signature: sha256=HMAC(key, "<x-rigel-timestamp>.<body>")`, 3 retries with backoff by
+default), `splunk` (HEC), `otlp` (HTTP JSON logs, `<url>/v1/logs`) and `s3` (SigV4 PUT of one
+NDJSON object per batch, path-style, credentials JSON `{access_key_id, secret_access_key,
+session_token?}`). Credentials are AES-GCM encrypted and never returned. Destinations pass the
+same outbound rules as OIDC and GitHub (https and public hosts unless `RIGEL_OUTBOUND_ALLOW` /
+the dev flag). Delivery is from a transactional outbox written in the same transaction as the
+audit record, so the request path never waits on a sink; delivery is at-least-once, de-duplicate
+on `event_id` (`<org>:<seq>`). Failed batches back off (5 s doubling, capped at 1 h); after 8
+attempts events go to `siem_dead_letter` (`GET .../siem/dead-letters`, `POST
+.../siem/dead-letters/requeue`).
+
+**Retention** (`/orgs/{org}/retention`): audit (minimum 30 days), run history and artifacts, an
+optional export-before-purge (records are queued to the sinks in the purge transaction; with no
+enabled sink nothing is deleted), and a **legal hold** (`PUT/DELETE .../retention/legal-hold`)
+that blocks every deletion. A daily job (and `POST .../retention/purge`) deletes a prefix of
+the chain, never the newest record, and stores an anchor so the rest still verifies. Other lanes
+register run-history and artifact deletion with `audit::retention::register_target`.
+
+**Secret scanning** (`rigel-secretscan`, also `rigel scan secrets <dir>`): AWS, GitHub, Slack,
+Stripe, private keys, signed JWTs and high-entropy `Authorization` values, with file and line,
+redacted. Per-org mode `off | warn | block` (`PUT .../secret-scan/policy`); `POST
+.../secret-scan` is a dry run; upload and sync handlers call `audit::scanning::enforce`.
+
 ## Endpoints (`/api/v1`, OpenAPI at `/api/v1/openapi.json`)
 
 `/healthz`, `/readyz` (root). Auth: `POST auth/signup|login|logout`,

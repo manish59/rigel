@@ -29,6 +29,10 @@ async fn main() -> anyhow::Result<()> {
     if std::env::args().nth(1).as_deref() == Some("healthcheck") {
         return healthcheck();
     }
+    if std::env::args().nth(1).as_deref() == Some("audit") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        std::process::exit(rigel_server::audit::cli::run(&args).await);
+    }
     tracing_subscriber::fmt()
         .json()
         .with_env_filter(
