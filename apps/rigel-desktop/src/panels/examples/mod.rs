@@ -3,7 +3,6 @@
 //! The host calls [`ExamplesView::set_examples`] when the active request
 //! changes and applies [`ExamplesEvent::Changed`] to the request's draft.
 //! [`host`] adds the "Save response as example" command to `AppView`.
-#![allow(dead_code)] // Hosted by the lead after merge.
 
 pub mod host;
 pub mod logic;

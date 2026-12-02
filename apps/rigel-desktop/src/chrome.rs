@@ -24,6 +24,8 @@ enum Act {
     TogglePin(u64),
     CloseTab(u64),
     CloseOthers(u64),
+    Settings(Option<String>),
+    Tool(crate::panels::host::Tool),
 }
 
 fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
@@ -36,6 +38,17 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
         MenuTarget::Root => vec![
             ("New request".into(), Act::NewRequest(String::new()), false),
             ("New folder".into(), Act::NewFolder(String::new()), false),
+            ("Settings…".into(), Act::Settings(None), false),
+            (
+                "Import…  (Shift+Cmd+I)".into(),
+                Act::Tool(crate::panels::host::Tool::Import),
+                false,
+            ),
+            (
+                "Export collection…  (Shift+Cmd+E)".into(),
+                Act::Tool(crate::panels::host::Tool::Export),
+                false,
+            ),
         ],
         MenuTarget::Row {
             path,
@@ -44,6 +57,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
             ("New request".into(), Act::NewRequest(path.clone()), false),
             ("New folder".into(), Act::NewFolder(path.clone()), false),
             ("Rename".into(), Act::Rename(path.clone()), false),
+            ("Settings…".into(), Act::Settings(Some(path.clone())), false),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -521,6 +535,9 @@ impl AppView {
                     .text_size(s(font::M))
                     .text_color(if danger { p.c(p.err) } else { p.c(p.text) })
                     .hover(move |h| h.bg(p.c(p.raised)))
+                    // The overlay closes the menu on mouse-down; a click needs
+                    // its mouse-down on this row, so keep it from bubbling.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
                         this.run_act(act.clone(), window, cx);
@@ -561,6 +578,7 @@ impl AppView {
                             .border_1()
                             .border_color(p.c(p.border))
                             .shadow_lg()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .children(rows),
                     ),
             )
@@ -578,6 +596,12 @@ impl AppView {
             Act::Delete(path, is_folder) => self.ask_delete(&path, is_folder, cx),
             Act::Reveal(path) => self.reveal(&path, cx),
             Act::Open(path) => self.open_request(&path, window, cx),
+            Act::Tool(t) => self.toggle_tool(t, window, cx),
+            Act::Settings(folder) => {
+                use crate::panels::coll_settings::model::Target;
+                let t = folder.map_or(Target::Collection, Target::Folder);
+                self.open_coll_settings(t, window, cx)
+            }
             Act::TogglePin(id) => {
                 if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
                     self.toggle_pin(ix, cx);

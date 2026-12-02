@@ -35,6 +35,7 @@ pub struct RunnerView {
     collection: Arc<Collection>,
     base_dir: PathBuf,
     allow_outside_files: bool,
+    trust: rigel_engine::Trust,
     config: RunConfig,
     folders: Vec<model::FolderChoice>,
     data_file: Option<PathBuf>,
@@ -53,6 +54,7 @@ impl RunnerView {
         collection: Arc<Collection>,
         base_dir: PathBuf,
         allow_outside_files: bool,
+        trust: rigel_engine::Trust,
         default_env: Option<String>,
     ) -> Self {
         let folders = model::folder_choices(&collection);
@@ -60,6 +62,7 @@ impl RunnerView {
             collection,
             base_dir,
             allow_outside_files,
+            trust,
             config: RunConfig {
                 environment: default_env,
                 ..RunConfig::default()
@@ -113,6 +116,7 @@ impl RunnerView {
         let data_file = self.data_file.clone();
         let base_dir = self.base_dir.clone();
         let allow = self.allow_outside_files;
+        let trust = self.trust;
         let iterations = config.iterations;
         // The engine future is not `Send`: drive it on a blocking thread.
         runtime().spawn_blocking(move || {
@@ -137,7 +141,7 @@ impl RunnerView {
                 iterations,
                 data.len(),
             )));
-            let opts = config.to_options(&collection, data, &base_dir, allow);
+            let opts = config.to_options(&collection, data, &base_dir, allow, trust);
             let runner = Runner::default();
             let tx2 = tx.clone();
             tokio::runtime::Handle::current().block_on(async move {

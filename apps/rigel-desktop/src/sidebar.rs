@@ -111,6 +111,27 @@ impl AppView {
                             .flex()
                             .gap(s(2.))
                             .child(
+                                icon_btn("sb-import", "Import", "Import a collection (⇧⌘I)", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_tool(
+                                            crate::panels::host::Tool::Import,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                icon_btn("sb-settings", "⚙", "Collection settings", p).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.toggle_tool(
+                                            crate::panels::host::Tool::Settings,
+                                            window,
+                                            cx,
+                                        )
+                                    }),
+                                ),
+                            )
+                            .child(
                                 icon_btn("sb-new-req", "+ Req", "New request (⌘N)", p).on_click(
                                     cx.listener(|this, _, window, cx| {
                                         let f = this.default_folder();
@@ -374,6 +395,8 @@ impl AppView {
         let text = row.label.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         input.update(cx, |s, cx| s.focus(window, cx));
+        // Select the whole default name so typing replaces it.
+        window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
         let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
             _ => {}
@@ -394,7 +417,27 @@ impl AppView {
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };
-        if name.is_empty() {
+        // Siblings: rows with the same parent, except the one being renamed.
+        let parent = r.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let siblings: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|o| {
+                o.path != r.path && o.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("") == parent
+            })
+            .map(|o| o.label.as_str())
+            .collect();
+        let unchanged = self
+            .rows
+            .iter()
+            .any(|o| o.path == r.path && o.label == name);
+        if !unchanged && let Err(e) = ops::validate_name(&name, &siblings) {
+            // Keep the field open on the same text so the user can fix it.
+            self.rename = Some(r);
+            self.toast(e, cx);
+            return;
+        }
+        if unchanged {
             cx.notify();
             return;
         }

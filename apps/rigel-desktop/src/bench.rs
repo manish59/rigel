@@ -193,6 +193,7 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
             collection: None,
             path: String::new(),
             run_scripts: false,
+            trust: rigel_engine::Trust::Full,
         })
         .ok()?;
     let job = runtime().spawn(async move {

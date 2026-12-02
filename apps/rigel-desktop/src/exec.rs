@@ -91,6 +91,8 @@ pub struct Env {
     pub path: String,
     /// Run pre-request and test scripts.
     pub run_scripts: bool,
+    /// Workspace trust level (restricted skips scripts and risky settings).
+    pub trust: rigel_engine::Trust,
 }
 
 /// The shared script engines.
@@ -117,6 +119,7 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
         allow_outside_files: env.allow_outside_files,
         interactive: false,
         run_scripts: env.run_scripts,
+        trust: env.trust,
         tokens: Some(env.tokens.clone()),
         ..SendOptions::default()
     };

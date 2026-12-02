@@ -2,7 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Window, canvas, div, relative,
+    Context, FontWeight, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Window, canvas,
+    div, relative,
 };
 
 use gpui_component::PixelsExt as _;
@@ -10,7 +11,7 @@ use gpui_component::PixelsExt as _;
 use crate::actions::*;
 use crate::app::{AppView, DragKind, RENDERS};
 use crate::panels::host::Tool;
-use crate::theme::{font, pal, s};
+use crate::theme::{font, pal, radius, s};
 use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
@@ -55,6 +56,7 @@ impl AppView {
 
     fn render_center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = pal(cx);
+        let banner = self.render_trust_banner(cx);
         let tabs = self.render_tabs(cx).into_any_element();
         let body = if self.tabs.is_empty() {
             div()
@@ -150,9 +152,67 @@ impl AppView {
             .flex_1()
             .min_w_0()
             .h_full()
+            .children(banner)
             .child(tabs)
             .child(body)
             .into_any_element()
+    }
+}
+
+impl AppView {
+    /// Restricted-mode banner with the "Trust this collection" button.
+    fn render_trust_banner(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.ws.as_ref().filter(|w| w.trust.show_banner())?;
+        let p = pal(cx);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .flex_none()
+                .gap(s(10.))
+                .px(s(12.))
+                .py(s(6.))
+                .bg(p.c(p.warn).opacity(0.14))
+                .border_b_1()
+                .border_color(p.c(p.warn).opacity(0.5))
+                .text_size(s(font::S))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(p.c(p.text))
+                        .child(crate::trust::BANNER),
+                )
+                .child(
+                    div()
+                        .id("trust-btn")
+                        .flex_none()
+                        .px(s(10.))
+                        .py(s(3.))
+                        .rounded(s(radius::S))
+                        .cursor_pointer()
+                        .bg(p.c(p.accent))
+                        .text_color(p.c(p.on_accent))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |st| st.bg(p.c(p.accent_hi)))
+                        .on_click(cx.listener(|this, _, _, cx| this.trust_workspace(cx)))
+                        .child(crate::trust::TRUST_BUTTON),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The user clicked "Trust this collection".
+    fn trust_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        match ws.trust.trust_now() {
+            Ok(()) => self.toast(
+                "Collection trusted: scripts and request settings are active",
+                cx,
+            ),
+            Err(e) => self.toast(format!("Cannot trust this collection: {e}"), cx),
+        }
+        cx.notify();
     }
 }
 
@@ -285,6 +345,13 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
             )
+            .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SaveExample, _, cx| this.save_response_as_example(cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
@@ -401,6 +468,9 @@ impl AppView {
             "console" => Tool::Console,
             "import" => Tool::Import,
             "export" => Tool::Export,
+            "inbox" => Tool::Inbox,
+            "examples" => Tool::Examples,
+            "settings" => Tool::Settings,
             _ => Tool::Codegen,
         };
         cx.spawn_in(window, async move |this, cx| {
