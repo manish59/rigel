@@ -6,6 +6,7 @@
 //! top of that contract. A Python engine only needs to do the same.
 
 pub mod js;
+pub mod otp;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,6 +86,16 @@ pub struct ScriptInfo {
     pub iteration: u32,
     pub iteration_count: u32,
     pub environment_name: Option<String>,
+    /// Short id of the run (`pm.run.id`); empty outside a collection run.
+    #[serde(default)]
+    pub run_id: String,
+    /// Seed of `pm.faker` for this script (`None` seeds from the OS).
+    #[serde(default)]
+    pub seed: Option<u64>,
+    /// Which script of the run this is; mixed into the faker seed so scripts
+    /// draw different but reproducible values.
+    #[serde(default)]
+    pub stream: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +242,20 @@ pub trait ScriptHost: Send + Sync {
     /// Remove the cookie `name` that applies to `url`.
     fn remove_cookie(&self, _url: &str, _name: &str) -> Result<(), String> {
         Err("cookie jar is not available here".into())
+    }
+    /// Pause the script for `d` (used by `pm.eventually`). Embedders override
+    /// this to return `Err("cancelled")` when the run is cancelled.
+    fn sleep(&self, d: Duration) -> Result<(), String> {
+        std::thread::sleep(d);
+        Ok(())
+    }
+    /// A fixture by name (`pm.fixtures.get`), as JSON.
+    fn fixture(&self, _name: &str) -> Result<serde_json::Value, String> {
+        Err("fixtures are not available here".into())
+    }
+    /// Names of the available fixtures (`pm.fixtures.list`).
+    fn fixtures(&self) -> Result<Vec<String>, String> {
+        Ok(vec![])
     }
 }
 

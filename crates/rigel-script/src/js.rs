@@ -361,8 +361,24 @@ fn host_call(
 ) -> String {
     use serde_json::{Value, json};
     let run = || -> Result<Value, String> {
-        let host = host.ok_or("not available in this context")?;
         let arg: Value = serde_json::from_str(arg).map_err(|e| e.to_string())?;
+        // Operations that work without a host.
+        match op {
+            "remaining" => return Ok(json!(remaining.as_millis() as u64)),
+            "sleep" => {
+                // Never sleeps past the script's own deadline.
+                let ms = arg.get("ms").and_then(Value::as_u64).unwrap_or(0);
+                let d = Duration::from_millis(ms).min(remaining);
+                match host {
+                    Some(h) => h.sleep(d)?,
+                    None => std::thread::sleep(d),
+                }
+                return Ok(Value::Null);
+            }
+            "otp" => return crate::otp::compute(&arg).map(Value::from),
+            _ => {}
+        }
+        let host = host.ok_or("not available in this context")?;
         let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         match op {
             "send" => {
@@ -383,6 +399,8 @@ fn host_call(
             "set_cookie" => host
                 .set_cookie(&text("url"), &text("cookie"))
                 .map(|()| Value::Null),
+            "fixture" => host.fixture(&text("name")),
+            "fixtures" => host.fixtures().map(|v| json!(v)),
             "remove_cookie" => host
                 .remove_cookie(&text("url"), &text("name"))
                 .map(|()| Value::Null),
@@ -697,5 +715,91 @@ mod tests {
             err,
             Err(ScriptError::Unsupported(ScriptLang::Python))
         ));
+    }
+
+    #[test]
+    fn otp_matches_rfc_vectors() {
+        let out = run(
+            r#"
+            pm.test("hotp rfc4226", () => {
+                const b32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+                pm.expect(pm.otp.hotp(b32, 0)).to.equal("755224");
+                pm.expect(pm.otp.hotp(b32, 9)).to.equal("520489");
+                pm.expect(pm.otp.hotp("12345678901234567890", 1, { encoding: "ascii" })).to.equal("287082");
+            });
+            pm.test("totp rfc6238", () => {
+                const o = (algorithm, t) => ({ encoding: "ascii", digits: 8, algorithm, timestamp: t });
+                pm.expect(pm.otp.totp("12345678901234567890", o("SHA1", 59000))).to.equal("94287082");
+                pm.expect(pm.otp.totp("12345678901234567890123456789012", o("SHA256", 1111111109000))).to.equal("68084774");
+                pm.expect(pm.otp.totp("1234567890123456789012345678901234567890123456789012345678901234", o("SHA512", 20000000000000))).to.equal("47863826");
+                // Default: 6 digits, 30 s period, now.
+                pm.expect(pm.otp.totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")).to.match(/^\d{6}$/);
+            });
+            pm.test("bad input throws", () => {
+                pm.expect(() => pm.otp.totp("!!!")).to.throw(/base32/);
+                pm.expect(() => pm.otp.totp("GEZDGNBV", { digits: 0 })).to.throw(/digits/);
+            });
+            "#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error, None);
+        for t in &out.tests {
+            assert_eq!(t.status, TestStatus::Passed, "{t:?}");
+        }
+        assert_eq!(out.tests.len(), 3);
+    }
+
+    #[test]
+    fn faker_is_seeded_per_script_stream() {
+        let code = "pm.variables.set('v', [pm.faker.email(), pm.faker.int(1, 1e6), pm.faker.uuid(), pm.faker.name(), pm.faker.date()].join('|'));";
+        let with = |seed: Option<u64>, stream: u64| {
+            let mut i = input(Phase::PreRequest, None);
+            i.info.seed = seed;
+            i.info.stream = stream;
+            run(code, &i).variables.local["v"].clone()
+        };
+        assert_eq!(with(Some(5), 0), with(Some(5), 0));
+        assert_ne!(with(Some(5), 0), with(Some(6), 0));
+        assert_ne!(with(Some(5), 0), with(Some(5), 1));
+        assert_ne!(with(None, 0), with(None, 0), "unseeded draws differ");
+        let uuid = with(Some(5), 0).split('|').nth(2).unwrap().to_owned();
+        assert_eq!(uuid.len(), 36);
+        assert_eq!(&uuid[14..15], "4");
+    }
+
+    #[test]
+    fn run_info_and_eventually_without_a_host() {
+        let mut i = input(Phase::Test, Some(response()));
+        i.info.run_id = "ab12cd34".into();
+        let out = run(
+            r#"
+            pm.variables.set("id", pm.run.id);
+            pm.variables.set("mail", pm.run.email("bob"));
+            pm.test("retries a sync callback", async () => {
+                let n = 0;
+                const got = await pm.eventually(() => { if (++n < 3) throw new Error("not yet " + n); return n; },
+                    { timeout: 2000, interval: 5 });
+                pm.expect(got).to.equal(3);
+            });
+            pm.test("reports attempts and the last error", async () => {
+                await pm.eventually(() => { throw new Error("still no"); }, { timeout: 40, interval: 10 });
+            });
+            "#,
+            &i,
+        );
+        assert_eq!(out.variables.local["id"], "ab12cd34");
+        assert_eq!(out.variables.local["mail"], "run-ab12cd34+bob@test.local");
+        assert_eq!(
+            out.tests[0].status,
+            TestStatus::Passed,
+            "{:?}",
+            out.tests[0]
+        );
+        assert_eq!(out.tests[1].status, TestStatus::Failed);
+        let e = out.tests[1].error.as_deref().unwrap();
+        assert!(
+            e.contains("gave up after") && e.contains("attempts") && e.contains("still no"),
+            "{e}"
+        );
     }
 }

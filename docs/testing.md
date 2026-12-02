@@ -1,0 +1,157 @@
+# End-to-end test core
+
+Hooks, `pm.eventually`, fixtures, seeded data, run isolation, retries and OTP.
+Everything here is additive: collections that use none of it behave exactly as before.
+
+## Hooks
+
+Scripts under `[scripts]` in `rigel.toml` (collection) and `folder.toml` (folder) gain two keys:
+
+```toml
+[scripts.setup]
+code = "pm.collectionVariables.set('tenant', 'acme-' + pm.run.id);"
+
+[scripts.teardown]
+code = "pm.sendRequest({ method: 'DELETE', url: pm.variables.replaceIn('{{base}}/tenants/{{tenant}}') });"
+```
+
+Run-level hooks come from the embedder (`RunOptions::before_all` / `after_all`) or the CLI
+(`rigel run --before-all setup.js --after-all cleanup.js`).
+
+Order for one run:
+
+```
+before_all -> collection setup
+  per iteration: folder setup -> its requests -> folder teardown   (for each folder entered)
+collection teardown -> after_all
+```
+
+- Hook scripts see the same `pm.*` API as pre-request scripts (`pm.sendRequest`, variables,
+  `pm.fixtures`, `pm.eventually`, ...). Variables they set are visible to later requests and
+  to teardown, so a setup can store created ids for the teardown to delete.
+- A folder's setup runs when the run first enters the folder in an iteration; its teardown runs
+  when the run leaves it or the iteration ends. Collection setup/teardown and run hooks run
+  once per run, not per iteration.
+- **Teardown and `after_all` always run**: after failed requests, `--bail`, and cancellation.
+  They ignore the cancel flag.
+- If `before_all` or the collection setup fails, no request runs (teardown and `after_all`
+  still do). If a folder setup fails, that folder's requests are reported as skipped.
+- Every hook's outcome is in `summary.hooks` (JSON report key `hooks`) with its kind, scope,
+  error, tests and console, separate from request results. A failed hook fails the run
+  (`stats.hooks_failed`).
+
+## `pm.eventually(fn, { timeout, interval })`
+
+Retries `fn` until it stops throwing (or its promise stops rejecting) or `timeout` ms pass.
+`fn` may be sync or async, may call `pm.sendRequest`, and receives the attempt number.
+Defaults: `timeout` 5000 ms, `interval` 250 ms. Resolves with `fn`'s return value.
+
+```js
+pm.test("order reaches SHIPPED", async () => {
+  await pm.eventually(async () => {
+    const r = await pm.sendRequest(pm.variables.replaceIn("{{base}}/orders/{{id}}"));
+    pm.expect(r.json().status).to.equal("SHIPPED");
+  }, { timeout: 30000, interval: 500 });
+});
+```
+
+On failure the error reads `pm.eventually: gave up after N attempts in T ms (timeout X ms).
+Last error: <message>`. Notes:
+
+- Await it (inside `pm.test` for a named result). An un-awaited call that fails is still
+  reported, as a failed test named `pm.eventually`.
+- It never exceeds the script time limit (`--timeout-script`, default 5000 ms): the effective
+  timeout is capped to what is left. Raise `--timeout-script` for long waits. Each
+  `pm.sendRequest` still counts toward the per-script send limit.
+- Waiting sleeps through the host (no busy loop). Cancelling the run ends the wait with
+  `cancelled after N attempts`.
+
+## Fixtures
+
+```
+fixtures/
+  users.json           pm.fixtures.get("users")        parsed JSON
+  plans.csv            pm.fixtures.get("plans")        [{header: "value", ...}, ...] (strings)
+  billing/cards.json   pm.fixtures.get("billing/cards")
+```
+
+`pm.fixtures.list()` returns the names. Names may contain letters, digits, `-_./` and no
+`..`; files over 16 MB are refused. Per-run data supplied by the embedder
+(`RunOptions::fixture_data`, a name -> JSON map) takes precedence over files of the same name.
+To pass data from a setup hook to requests, store JSON in a variable:
+`pm.collectionVariables.set("created", JSON.stringify(ids))`.
+
+## Seeded data
+
+```sh
+rigel run . --seed 42
+```
+
+The seed drives `pm.faker`, the template helpers (`{{ random.int(1,9) }}`,
+`{{ faker.email() }}`) and `{{$guid}}` / `{{$randomInt}}`. Without `--seed` a random one is
+chosen. **Every report prints the seed** (`seed: N` in the CLI summary, `seed` in the JSON
+report); rerun with it to reproduce the data of a failing run. Seeds are `0..=2^53-1`.
+Within a seeded run each script draws from its own stream, so two scripts do not generate
+the same values, and the same run order gives the same values.
+
+`pm.faker`: `int(min,max)`, `float`, `bool`, `choice(list)`, `digits(n)`, `string(n)`,
+`uuid`, `firstName`, `lastName`, `name`, `username`, `email([domain])`, `phone`, `company`,
+`city`, `address`, `word`, `words(n)`, `sentence`, `ip`, `date` (2000-2030, from the seed).
+
+Dates and timestamps (`{{$timestamp}}`, `now()`) come from the clock and are not seeded.
+
+## Isolation
+
+Each run has a short unique id (8 hex chars): `pm.run.id`, `{{$runId}}`, and
+`run_id` in the JSON report. `pm.run.seed` is the run seed.
+
+Convention for test data so parallel CI runs never collide: put the run id in every
+identifier you create.
+
+- Emails: `run-<id>+alice@test.local`. `pm.run.email("alice")` builds it.
+- Names and slugs: `pm.run.name("tenant")` gives `tenant-<id>`; or write
+  `` `order-${pm.run.id}-1` ``.
+- Cleanup: delete by that prefix in teardown, so a crashed run's data is easy to find.
+
+## Flaky tests
+
+Per request, folder or collection (nearest wins, then the CLI default):
+
+```toml
+[scripts.retry]
+retries = 2        # extra attempts after a failure
+delay_ms = 500     # pause between attempts (optional)
+
+[scripts]
+tags = ["quarantine"]
+```
+
+- A request is retried only when it **failed** (a network/script error or a failed test);
+  skipped requests are not retried. Pre-request and test scripts run again on each attempt;
+  only the last attempt's tests and console are reported.
+- A request that passes after a retry is **flaky**: `attempts` and `flaky` are in its result,
+  and `stats.requests_flaky` counts them. A request that never passes keeps failing.
+- `quarantine` (on a request, or a folder to cover everything under it): failures are
+  reported (`quarantined: true`, `stats.requests_quarantined`) but do not fail the run, do not
+  trigger `--bail`, and appear as skipped in JUnit. `--no-quarantine` counts them normally.
+- CLI: `--retries N` (default for requests with no policy), `--retry-delay MS`,
+  `--no-quarantine`.
+
+### Timing history
+
+`rigel run --history` (automatic once `.rigel/history/` exists) records each request's time
+in `.rigel/history/<collection>.json` (last 20 passing samples, runs, flaky and failure
+counts). Later runs print `slower than usual` (over 2x the median and 50 ms more, after 3
+samples) and `flaky: ... needed a retry in K of N runs`. `.rigel/` gets a `.gitignore`
+containing `*`.
+
+## `pm.otp`
+
+```js
+pm.otp.totp(secret, { digits: 6, period: 30, algorithm: "SHA1", encoding: "base32", timestamp: Date.now() })
+pm.otp.hotp(secret, counter, { digits: 6, algorithm: "SHA1", encoding: "base32" })
+```
+
+RFC 6238 / RFC 4226. `secret` is base32 by default (what authenticator apps use; spaces and
+padding are ignored); `encoding` can be `"ascii"` or `"hex"`. `algorithm`: `SHA1`, `SHA256`,
+`SHA512`. `digits` 1-10. Returns a zero-padded string. `timestamp` is in ms (default: now).

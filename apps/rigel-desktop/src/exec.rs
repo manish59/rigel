@@ -347,6 +347,7 @@ mod tests {
                 scripts: Scripts {
                     pre_request: script("1"),
                     tests: None,
+                    ..Default::default()
                 },
                 ..Default::default()
             },

@@ -489,6 +489,9 @@ mod tests {
             error: None,
             skipped: false,
             visualizer: None,
+            attempts: 1,
+            flaky: false,
+            quarantined: false,
         }
     }
 
@@ -551,6 +554,10 @@ mod tests {
             },
             duration_ms: 42,
             variables: Default::default(),
+            seed: 0,
+            run_id: String::new(),
+            hooks: vec![],
+            cancelled: false,
         };
         s.finish(&summary);
         assert_eq!(s.phase, RunPhase::Finished);

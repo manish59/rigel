@@ -32,6 +32,7 @@ fn write_collection(root: &Path) {
             scripts: Scripts {
                 pre_request: js("pm.collectionVariables.set('calls', Number(pm.collectionVariables.get('calls') || 0) + 1);"),
                 tests: js("pm.test('no server error', () => pm.expect(pm.response.code).to.be.below(500));"),
+                ..Default::default()
             },
         },
     )

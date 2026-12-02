@@ -429,6 +429,7 @@ impl Cx {
         let scripts = Scripts {
             pre_request: mk(pre),
             tests: mk(combined),
+            ..Default::default()
         };
         if !scripts.is_empty() && !self.warned_api {
             self.warned_api = true;

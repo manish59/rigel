@@ -167,7 +167,46 @@ impl Drop for DepthGuard {
 fn with_ctx<R>(f: impl FnOnce(&TemplateCtx) -> R) -> R {
     SESSION.with(|s| match s.borrow().as_ref() {
         Some(sess) => f(&sess.ctx),
-        None => FALLBACK.with(f),
+        None => match RUN.try_with(|r| r.template.clone()) {
+            Ok(ctx) => f(&ctx),
+            Err(_) => FALLBACK.with(f),
+        },
+    })
+}
+
+/// State of the collection run that is executing the current task: the
+/// seeded random stream behind `random.*`, `faker.*` and `{{$guid}}`, and the
+/// run id behind `{{$runId}}`.
+#[derive(Debug, Clone)]
+pub struct RunContext {
+    /// Seeded stream shared by every template evaluation of the run.
+    pub template: TemplateCtx,
+    /// Short unique id of the run.
+    pub run_id: String,
+}
+
+tokio::task_local! {
+    static RUN: RunContext;
+}
+
+/// Run `fut` with `ctx` as the current run: template helpers and dynamic
+/// variables draw from its seeded stream. Survives `.await` and thread hops.
+pub async fn scope_run<F: std::future::Future>(ctx: RunContext, fut: F) -> F::Output {
+    RUN.scope(ctx, fut).await
+}
+
+/// Id of the current run, if the task is inside [`scope_run`].
+pub(crate) fn current_run_id() -> Option<String> {
+    RUN.try_with(|r| r.run_id.clone()).ok()
+}
+
+/// 128 seeded random bits when a run context or session is active.
+pub(crate) fn seeded_u128() -> Option<u128> {
+    let draw = |ctx: &TemplateCtx| (u128::from(ctx.next_u64()) << 64) | u128::from(ctx.next_u64());
+    SESSION.with(|s| match s.borrow().as_ref() {
+        Some(sess) if sess.ctx.seed.is_some() => Some(draw(&sess.ctx)),
+        Some(_) => None,
+        None => RUN.try_with(|r| draw(&r.template)).ok(),
     })
 }
 

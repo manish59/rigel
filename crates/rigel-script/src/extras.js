@@ -2,7 +2,7 @@
 // pm.cookies or the pm.request.url helpers. Wrapped as a library by js.rs.
 module.exports = function (env) {
   "use strict";
-  const { req, toStr, replaceIn, makeResponse, nativeHost, jsonParse, jsonStringify } = env;
+  const { req, toStr, replaceIn, makeResponse, nativeHost, jsonParse, jsonStringify, info, track } = env;
   // `pm.request.url`: a view over `req.url` whose mutators write back to it.
   const URL_RE = /^(?:([a-z][a-z0-9+.-]*):\/\/)?([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/i;
   function splitUrl() {
@@ -144,6 +144,134 @@ module.exports = function (env) {
     return deliver(() => makeResponse(hostCall("send", normalizeSendRequest(request))), cb);
   }
 
+
+  // ------------------------------------------------------- pm.eventually
+  function errText(e) {
+    if (e && typeof e === "object" && e.message !== undefined) {
+      const n = e.name && e.name !== "Error" ? e.name + ": " : "";
+      return n + e.message;
+    }
+    return String(e);
+  }
+  function eventually(fn, opts) {
+    if (typeof fn !== "function") throw new TypeError("pm.eventually: the first argument must be a function");
+    opts = opts && typeof opts === "object" ? opts : {};
+    const numOpt = (v, d) => (typeof v === "number" && isFinite(v) && v >= 0 ? v : d);
+    const budget = hostCall("remaining", {});
+    // Leave headroom so the failure is reported before the script limit hits.
+    const timeout = Math.min(numOpt(opts.timeout, 5000), Math.max(0, budget - 100));
+    const interval = Math.max(1, numOpt(opts.interval, 250));
+    const start = Date.now();
+    const entry = { handled: false, error: undefined, failed: false };
+    const run = async () => {
+      let attempts = 0, last, cancelled = false;
+      for (;;) {
+        attempts++;
+        try { return await fn(attempts); } catch (e) { last = e; }
+        const elapsed = Date.now() - start;
+        if (elapsed >= timeout) break;
+        try { hostCall("sleep", { ms: Math.min(interval, timeout - elapsed) }); } catch (_) { cancelled = true; break; }
+      }
+      const took = Date.now() - start;
+      throw new Error(`pm.eventually: ${cancelled ? "cancelled" : "gave up"} after ${attempts} attempt${attempts === 1 ? "" : "s"} in ${took}ms (timeout ${timeout}ms). Last error: ${errText(last)}`);
+    };
+    const p = run();
+    p.then(() => {}, (e) => { entry.failed = true; entry.error = errText(e); });
+    track(entry);
+    // Unawaited failures are reported as failed tests; awaiting marks it handled.
+    return {
+      then(a, b) { entry.handled = true; return p.then(a, b); },
+      catch(b) { entry.handled = true; return p.catch(b); },
+      finally(f) { entry.handled = true; return p.finally(f); },
+    };
+  }
+
+  // ---------------------------------------------------------------- pm.otp
+  function otpCall(kind, secret, o, extra) {
+    o = o && typeof o === "object" ? o : {};
+    const arg = Object.assign({ kind: kind, secret: String(secret), encoding: o.encoding || "base32", digits: o.digits === undefined ? 6 : Number(o.digits), algorithm: String(o.algorithm || "SHA1") }, extra);
+    return hostCall("otp", arg);
+  }
+  const otp = {
+    totp: (secret, o) => {
+      o = o && typeof o === "object" ? o : {};
+      const t = o.timestamp === undefined ? Date.now() : Number(o.timestamp);
+      return otpCall("totp", secret, o, { timestamp_ms: Math.floor(t), period: o.period === undefined ? 30 : Number(o.period) });
+    },
+    hotp: (secret, counter, o) => otpCall("hotp", secret, o, { counter: String(counter) }),
+  };
+
+  // ------------------------------------------------------------ pm.fixtures
+  const fixtures = {
+    get: (name) => hostCall("fixture", { name: String(name) }),
+    list: () => hostCall("fixtures", {}),
+  };
+
+  // -------------------------------------------------------------- pm.faker
+  function hashSeed(str) {
+    let h = 1779033703 ^ str.length;
+    for (let i = 0; i < str.length; i++) {
+      h = Math.imul(h ^ str.charCodeAt(i), 3432918353);
+      h = (h << 13) | (h >>> 19);
+    }
+    h = Math.imul(h ^ (h >>> 16), 2246822507);
+    h = Math.imul(h ^ (h >>> 13), 3266489909);
+    return (h ^ (h >>> 16)) >>> 0;
+  }
+  function makeFaker() {
+    let seedText = info.seed === null || info.seed === undefined ? "r" + Math.random() : String(info.seed);
+    let a = hashSeed(seedText + ":" + (info.stream || 0));
+    const next = () => { // mulberry32
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const int = (lo, hi) => {
+      lo = Math.ceil(Number(lo)); hi = Math.floor(Number(hi));
+      if (!(lo <= hi)) throw new Error("pm.faker.int: min is greater than max");
+      return lo + Math.floor(next() * (hi - lo + 1));
+    };
+    const choice = (list) => {
+      if (!Array.isArray(list) || list.length === 0) throw new Error("pm.faker.choice: expected a non-empty array");
+      return list[int(0, list.length - 1)];
+    };
+    const FIRST = ["Ava", "Liam", "Noah", "Emma", "Olivia", "Mason", "Sophia", "Lucas", "Mia", "Ethan", "Amelia", "Aarav", "Priya", "Chen", "Yuki", "Omar", "Sofia", "Mateo", "Zara", "Ivan"];
+    const LAST = ["Smith", "Johnson", "Brown", "Garcia", "Miller", "Davis", "Patel", "Kim", "Nguyen", "Rossi", "Tanaka", "Silva", "Khan", "Novak", "Larsen", "Ortiz", "Cohen", "Murphy", "Weber", "Ito"];
+    const WORDS = ["alpha", "bravo", "cedar", "delta", "ember", "falcon", "garnet", "harbor", "indigo", "juniper", "kepler", "lumen", "meadow", "nimbus", "onyx", "prairie", "quartz", "rapids", "summit", "tundra"];
+    const CITIES = ["Springfield", "Riverton", "Fairview", "Georgetown", "Madison", "Clinton", "Salem", "Ashland"];
+    const CO_A = ["Acme", "Globex", "Initech", "Umbrella", "Hooli", "Stark", "Wayne", "Vandelay"];
+    const CO_B = ["Systems", "Labs", "Industries", "Group", "Holdings", "Works", "Partners"];
+    const ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789";
+    const hex = (n) => { let o = ""; for (let i = 0; i < n; i++) o += "0123456789abcdef"[int(0, 15)]; return o; };
+    const digits = (n) => { let o = ""; for (let i = 0; i < n; i++) o += int(0, 9); return o; };
+    const word = () => choice(WORDS);
+    return {
+      int: int,
+      float: (lo, hi) => (lo === undefined ? 0 : Number(lo)) + next() * ((hi === undefined ? 1 : Number(hi)) - (lo === undefined ? 0 : Number(lo))),
+      bool: () => next() < 0.5,
+      choice: choice,
+      digits: digits,
+      string: (n) => { let o = ""; for (let i = 0; i < (n === undefined ? 8 : n); i++) o += ALNUM[int(0, ALNUM.length - 1)]; return o; },
+      uuid: () => hex(8) + "-" + hex(4) + "-4" + hex(3) + "-" + "89ab"[int(0, 3)] + hex(3) + "-" + hex(12),
+      firstName: () => choice(FIRST),
+      lastName: () => choice(LAST),
+      name: () => choice(FIRST) + " " + choice(LAST),
+      username: () => (choice(FIRST) + "." + choice(LAST)).toLowerCase() + int(0, 99),
+      email: (domain) => (choice(FIRST) + "." + choice(LAST)).toLowerCase() + int(0, 99) + "@" + (domain || "example.com"),
+      phone: () => "+1-" + int(200, 999) + "-" + int(200, 999) + "-" + digits(4),
+      company: () => choice(CO_A) + " " + choice(CO_B),
+      city: () => choice(CITIES),
+      address: () => int(1, 9999) + " " + choice(WORDS) + " St, " + choice(CITIES),
+      word: word,
+      words: (n) => { const o = []; for (let i = 0; i < (n === undefined ? 3 : n); i++) o.push(word()); return o.join(" "); },
+      sentence: () => { const n = int(4, 9), o = []; for (let i = 0; i < n; i++) o.push(word()); const t = o.join(" "); return t[0].toUpperCase() + t.slice(1) + "."; },
+      ip: () => int(1, 254) + "." + int(0, 255) + "." + int(0, 255) + "." + int(1, 254),
+      // A date in 2000-2030 (a pure function of the seed, not the clock).
+      date: () => new Date(Date.UTC(2000, 0, 1) + int(0, 30 * 365) * 86400000).toISOString().slice(0, 10),
+    };
+  }
+
   // ------------------------------------------------------------- pm.cookies
   const currentUrl = () => replaceIn(req.url);
   const urlOf = (u) => String(u && typeof u === "object" && u.toString ? u.toString() : u);
@@ -183,5 +311,5 @@ module.exports = function (env) {
     }),
   };
 
-  return { urlObject, sendRequest, cookies };
+  return { urlObject, sendRequest, cookies, eventually, otp, fixtures, makeFaker };
 };

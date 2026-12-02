@@ -158,6 +158,43 @@ struct RunArgs {
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
+    /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
+    /// the seed a report printed to reproduce its data (0..2^53).
+    #[arg(long, value_name = "N")]
+    seed: Option<u64>,
+    /// Retry failed requests up to N times (requests, folders and the
+    /// collection can set their own `retry`).
+    #[arg(long, value_name = "N")]
+    retries: Option<u32>,
+    /// Pause between retries, in milliseconds.
+    #[arg(long = "retry-delay", value_name = "MS")]
+    retry_delay: Option<u64>,
+    /// Count failures of `quarantine`-tagged requests like any other.
+    #[arg(long = "no-quarantine")]
+    no_quarantine: bool,
+    /// JS file run once before everything else (run-level setup).
+    #[arg(long = "before-all", value_name = "FILE")]
+    before_all: Option<PathBuf>,
+    /// JS file run once at the very end, even after failures.
+    #[arg(long = "after-all", value_name = "FILE")]
+    after_all: Option<PathBuf>,
+    /// Record timings in `.rigel/history/` to flag slow and flaky requests
+    /// (automatic once that directory exists).
+    #[arg(long)]
+    history: bool,
+}
+
+fn load_hook(path: &Option<PathBuf>) -> Result<Option<rigel_model::Script>> {
+    path.as_ref()
+        .map(|p| {
+            let code =
+                std::fs::read_to_string(p).with_context(|| format!("reading {}", p.display()))?;
+            Ok(rigel_model::Script {
+                lang: rigel_model::ScriptLang::Js,
+                code,
+            })
+        })
+        .transpose()
 }
 
 fn parse_kv(items: &[String]) -> Result<VarMap> {
@@ -308,6 +345,18 @@ async fn run(args: RunArgs) -> Result<bool> {
         collection_overrides,
         max_steps_per_iteration: 10_000,
         network: None,
+        seed: match args.seed {
+            Some(n) if n > rigel_engine::runner::MAX_SEED => {
+                bail!("--seed must be at most {}", rigel_engine::runner::MAX_SEED)
+            }
+            other => other,
+        },
+        retries: args.retries,
+        retry_delay: args.retry_delay.map(Duration::from_millis),
+        quarantine: !args.no_quarantine,
+        before_all: load_hook(&args.before_all)?,
+        after_all: load_hook(&args.after_all)?,
+        ..RunOptions::default()
     };
 
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
@@ -335,8 +384,21 @@ async fn run(args: RunArgs) -> Result<bool> {
         })
         .await;
 
+    let history_dir = args.collection.join(".rigel").join("history");
+    let mut history = (args.history || history_dir.is_dir())
+        .then(|| rigel_engine::history::History::load(&args.collection, &summary.collection));
+    let insights = history.as_ref().map(|h| h.report(&summary));
     if show_cli {
         printer.summary(&summary);
+        if let Some(rep) = &insights {
+            printer.history(rep);
+        }
+    }
+    if let Some(h) = history.as_mut() {
+        h.record(&summary);
+        if let Err(e) = h.save() {
+            eprintln!("warning: could not write run history: {e}");
+        }
     }
     if args.reporters.contains(&Reporter::Json) {
         std::fs::write(&args.report_json, serde_json::to_string_pretty(&summary)?)

@@ -195,6 +195,9 @@ mod tests {
             error: error.map(str::to_owned),
             skipped: false,
             visualizer: None,
+            attempts: 1,
+            flaky: false,
+            quarantined: false,
         }
     }
 
@@ -229,6 +232,10 @@ mod tests {
             results,
             duration_ms: 123,
             variables: Default::default(),
+            seed: 0,
+            run_id: String::new(),
+            hooks: vec![],
+            cancelled: false,
         }
     }
 
