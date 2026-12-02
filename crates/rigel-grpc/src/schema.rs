@@ -89,10 +89,24 @@ impl Schema {
         })
     }
 
+    /// Like [`Schema::from_reflection`] with an explicit overall deadline.
+    pub async fn from_reflection_with_timeout(
+        channel: &Channel,
+        timeout: std::time::Duration,
+    ) -> Result<Self, GrpcError> {
+        Ok(Self::from_pool(
+            crate::reflection::pool_from_reflection(channel, timeout).await?,
+        ))
+    }
+
     /// Load the schema from the server's reflection service (v1, then v1alpha).
     pub async fn from_reflection(channel: &Channel) -> Result<Self, GrpcError> {
         Ok(Self {
-            pool: crate::reflection::pool_from_reflection(channel).await?,
+            pool: crate::reflection::pool_from_reflection(
+                channel,
+                crate::reflection::DEFAULT_TIMEOUT,
+            )
+            .await?,
         })
     }
 

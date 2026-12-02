@@ -5,6 +5,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use prost_reflect::{DynamicMessage, MethodDescriptor, SerializeOptions};
 use serde_json::Value;
+use tokio::time::Instant;
 use tonic::client::Grpc;
 use tonic::metadata::{Ascii, Binary, KeyAndValueRef, MetadataKey, MetadataMap, MetadataValue};
 use tonic::transport::Channel;
@@ -29,12 +30,31 @@ pub struct CallOptions {
 pub struct CallOutput {
     /// Response headers (for unary calls this includes trailers).
     pub headers: Vec<(String, String)>,
-    /// Response messages as JSON, in arrival order.
+    /// Response messages as JSON, in arrival order (retention is capped at
+    /// 10 000 messages for streaming calls; later ones still reach `on_message`).
     pub messages: Vec<Value>,
     /// Trailing metadata (streaming calls).
     pub trailers: Vec<(String, String)>,
     /// Final status.
     pub status: StatusInfo,
+}
+
+/// Most streamed responses retained in [`CallOutput::messages`].
+const MAX_RETAINED: usize = 10_000;
+
+/// Run `f` until `deadline`; `None` means the deadline passed first.
+async fn within<T>(
+    deadline: Option<Instant>,
+    f: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    match deadline {
+        Some(d) => tokio::time::timeout_at(d, f).await.ok(),
+        None => Some(f.await),
+    }
+}
+
+fn expired() -> Status {
+    Status::deadline_exceeded("deadline exceeded")
 }
 
 fn md_to_vec(m: &MetadataMap) -> Vec<(String, String)> {
@@ -118,9 +138,18 @@ pub async fn call_with(
     let path = http_path(&path)?;
     let codec = DynCodec::new(method.output());
     let mut grpc = Grpc::new(channel.clone());
-    grpc.ready()
-        .await
-        .map_err(|e| GrpcError::Transport(e.to_string()))?;
+    let deadline = opts.timeout.and_then(|t| Instant::now().checked_add(t));
+    match within(deadline, grpc.ready()).await {
+        Some(r) => r.map_err(|e| GrpcError::Transport(e.to_string()))?,
+        None => {
+            return Ok(CallOutput {
+                headers: Vec::new(),
+                messages: Vec::new(),
+                trailers: Vec::new(),
+                status: StatusInfo::from_status(&expired(), schema.pool()),
+            });
+        }
+    }
     let pool = schema.pool();
 
     macro_rules! mk {
@@ -144,15 +173,19 @@ pub async fn call_with(
     // Unary shapes (single response).
     if !server_streaming {
         let result = if client_streaming {
-            grpc.client_streaming(mk!(tokio_stream::iter(msgs)), path, codec)
-                .await
+            within(
+                deadline,
+                grpc.client_streaming(mk!(tokio_stream::iter(msgs)), path, codec),
+            )
+            .await
         } else {
             let one = msgs
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| DynamicMessage::new(input.clone()));
-            grpc.unary(mk!(one), path, codec).await
-        };
+            within(deadline, grpc.unary(mk!(one), path, codec)).await
+        }
+        .unwrap_or_else(|| Err(expired()));
         return match result {
             Ok(resp) => {
                 let headers = md_to_vec(resp.metadata());
@@ -171,15 +204,19 @@ pub async fn call_with(
 
     // Streaming responses.
     let result = if client_streaming {
-        grpc.streaming(mk!(tokio_stream::iter(msgs)), path, codec)
-            .await
+        within(
+            deadline,
+            grpc.streaming(mk!(tokio_stream::iter(msgs)), path, codec),
+        )
+        .await
     } else {
         let one = msgs
             .into_iter()
             .next()
             .unwrap_or_else(|| DynamicMessage::new(input.clone()));
-        grpc.server_streaming(mk!(one), path, codec).await
-    };
+        within(deadline, grpc.server_streaming(mk!(one), path, codec)).await
+    }
+    .unwrap_or_else(|| Err(expired()));
     let resp = match result {
         Ok(r) => r,
         Err(s) => return Ok(fail(s)),
@@ -189,11 +226,16 @@ pub async fn call_with(
     let mut messages = Vec::new();
     let mut status = StatusInfo::ok();
     loop {
-        match stream.message().await {
+        match within(deadline, stream.message())
+            .await
+            .unwrap_or_else(|| Err(expired()))
+        {
             Ok(Some(m)) => {
                 let json = to_json(&m)?;
                 on_message(&json);
-                messages.push(json);
+                if messages.len() < MAX_RETAINED {
+                    messages.push(json);
+                }
             }
             Ok(None) => break,
             Err(s) => {
@@ -202,8 +244,8 @@ pub async fn call_with(
             }
         }
     }
-    let trailers = match stream.trailers().await {
-        Ok(Some(t)) => md_to_vec(&t),
+    let trailers = match within(deadline, stream.trailers()).await {
+        Some(Ok(Some(t))) => md_to_vec(&t),
         _ => Vec::new(),
     };
     Ok(CallOutput {
