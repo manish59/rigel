@@ -393,6 +393,7 @@ async fn runner_end_to_end() {
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "OAuth".into(),
             format: 1,
@@ -416,8 +417,10 @@ async fn runner_end_to_end() {
     let collection = rigel_model::fs::load_collection(dir.path()).unwrap();
     let opts = RunOptions {
         environment: Some(Environment {
+            color: Default::default(),
             name: "t".into(),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "base".into(),
                 value: server.uri(),
                 secret: false,
@@ -473,6 +476,7 @@ async fn runner_retries_401_when_token_already_expired() {
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "OAuth".into(),
             format: 1,

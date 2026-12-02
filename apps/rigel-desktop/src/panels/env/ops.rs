@@ -22,6 +22,7 @@ pub fn unique_name(existing: &[&str], base: &str) -> String {
 /// A copy of `env` named "<name> copy" (made unique among `existing`).
 pub fn duplicate(env: &Environment, existing: &[&str]) -> Environment {
     Environment {
+        color: Default::default(),
         name: unique_name(existing, &format!("{} copy", env.name)),
         variables: env.variables.clone(),
     }
@@ -121,6 +122,7 @@ mod tests {
 
     fn var(k: &str, v: &str, secret: bool) -> Variable {
         Variable {
+            description: Default::default(),
             key: k.into(),
             value: v.into(),
             secret,
@@ -133,6 +135,7 @@ mod tests {
         assert_eq!(unique_name(&["dev"], "prod"), "prod");
         assert_eq!(unique_name(&["dev", "Dev 2"], "dev"), "dev 3");
         let e = Environment {
+            color: Default::default(),
             name: "dev".into(),
             variables: vec![var("a", "1", false)],
         };
@@ -155,6 +158,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let st = MemoryStore::default();
         let env = Environment {
+            color: Default::default(),
             name: "dev".into(),
             variables: vec![var("host", "h", false), var("tok", "zzz", true)],
         };

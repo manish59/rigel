@@ -21,6 +21,7 @@ rigel-grpc.workspace = true
 rigel-realtime.workspace = true
 rigel-codegen.workspace = true
 rigel-mcp.workspace = true
+rigel-mock = { path = "../rigel-mock" }
 uuid.workspace = true
 rigel-stream.workspace = true
 anyhow.workspace = true

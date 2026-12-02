@@ -97,11 +97,13 @@ pub fn collection(port: u16) -> Collection {
         ],
     );
     let meta = CollectionMeta {
+        network: Default::default(),
         git: Default::default(),
         name: "Rigel Demo API".into(),
         format: rigel_model::FORMAT_VERSION,
         description: None,
         variables: vec![Variable {
+            description: Default::default(),
             key: "base_url".into(),
             value: format!("http://127.0.0.1:{port}"),
             secret: false,
@@ -111,6 +113,7 @@ pub fn collection(port: u16) -> Collection {
         scripts: Scripts::default(),
     };
     let var = |k: &str, v: &str, secret: bool| Variable {
+        description: Default::default(),
         key: k.into(),
         value: v.into(),
         secret,
@@ -128,6 +131,7 @@ pub fn collection(port: u16) -> Collection {
         meta,
         environments: vec![
             Environment {
+                color: Default::default(),
                 name: "local".into(),
                 variables: vec![
                     var("region", "eu-west-1", false),
@@ -135,6 +139,7 @@ pub fn collection(port: u16) -> Collection {
                 ],
             },
             Environment {
+                color: Default::default(),
                 name: "staging".into(),
                 variables: vec![var("region", "us-east-2", false)],
             },

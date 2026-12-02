@@ -22,12 +22,12 @@ fn js(code: &str) -> Option<Script> {
 fn write_collection(root: &Path) {
     save_collection_meta(
         root,
-        &CollectionMeta {
+        &CollectionMeta { network: Default::default(),
             git: Default::default(),
             name: "E2E".into(),
             format: 1,
             description: None,
-            variables: vec![Variable { key: "api".into(), value: "{{base}}/api".into(), secret: false, enabled: true }],
+            variables: vec![Variable { description: Default::default(), key: "api".into(), value: "{{base}}/api".into(), secret: false, enabled: true }],
             auth: Auth::Bearer { token: "{{token}}".into() },
             scripts: Scripts {
                 pre_request: js("pm.collectionVariables.set('calls', Number(pm.collectionVariables.get('calls') || 0) + 1);"),
@@ -119,8 +119,10 @@ async fn runs_collection_end_to_end() {
     let row = |u: &str| VarMap::from_iter([("user".to_string(), u.to_string())]);
     let opts = RunOptions {
         environment: Some(Environment {
+            color: Default::default(),
             name: "test".into(),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "base".into(),
                 value: server.uri(),
                 secret: false,
@@ -176,6 +178,7 @@ async fn set_next_request_and_transport_errors() {
     save_collection_meta(
         root,
         &CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "Flow".into(),
             format: 1,

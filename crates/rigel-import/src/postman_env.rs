@@ -59,6 +59,7 @@ impl Importer for PostmanEnvImporter {
                 ));
             }
             variables.push(Variable {
+                description: Default::default(),
                 key: key.to_owned(),
                 value: if secret { String::new() } else { value },
                 secret,
@@ -67,6 +68,7 @@ impl Importer for PostmanEnvImporter {
         }
         let mut collection = empty_collection(name);
         collection.environments.push(Environment {
+            color: Default::default(),
             name: name.to_owned(),
             variables,
         });

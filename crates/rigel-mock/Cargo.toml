@@ -1,0 +1,18 @@
+[package]
+name = "rigel-mock"
+publish = false
+description = "Mock server that serves a Rigel collection's saved examples"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+tokio = { workspace = true, features = ["net"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true

@@ -636,6 +636,7 @@ impl Conv {
 
         let (_servers, base_var) = self.base_url();
         collection.meta.variables.push(Variable {
+            description: Default::default(),
             key: "baseUrl".into(),
             value: base_var,
             secret: false,
@@ -681,6 +682,7 @@ impl Conv {
 
         for (name, secret) in self.vars.borrow().iter() {
             collection.meta.variables.push(Variable {
+                description: Default::default(),
                 key: (*name).into(),
                 value: String::new(),
                 secret: *secret,

@@ -5,10 +5,10 @@
 use std::collections::HashMap;
 
 use rigel_model::{
-    AkamaiAuth, ApiKeyLocation, AsapAuth, Auth, AwsSigV4Auth, Body, DigestAuth, Folder,
+    AkamaiAuth, ApiKeyLocation, AsapAuth, Auth, AwsSigV4Auth, Body, DigestAuth, Example, Folder,
     HawkAlgorithm, HawkAuth, Item, JwtAlgorithm, JwtAuth, KeyValue, MultipartPart, NtlmAuth,
     OAuth1Auth, OAuth1Placement, OAuth1SignatureMethod, OAuth2Auth, OAuth2ClientAuth, OAuth2Grant,
-    Request, RequestItem, Script, ScriptLang, Scripts, Variable,
+    Request, RequestItem, RequestSnapshot, Script, ScriptLang, Scripts, Variable,
 };
 use serde_json::Value;
 
@@ -69,12 +69,6 @@ impl Importer for PostmanImporter {
         collection.root.scripts = scripts;
         collection.root.items = cx.items(items);
 
-        if cx.examples > 0 {
-            cx.warnings.push(format!(
-                "{} saved response example(s) were not imported",
-                cx.examples
-            ));
-        }
         Ok(Imported {
             collection,
             warnings: cx.warnings,
@@ -92,7 +86,6 @@ fn invalid(message: impl Into<String>) -> ImportError {
 #[derive(Default)]
 struct Cx {
     warnings: Vec<String>,
-    examples: usize,
 }
 
 /// Stringify a JSON scalar the way a user would expect to see it.
@@ -129,6 +122,7 @@ fn description(v: &Value) -> Option<String> {
 fn variable(v: &Value) -> Option<Variable> {
     let key = v.get("key").and_then(Value::as_str)?;
     Some(Variable {
+        description: Default::default(),
         key: key.to_owned(),
         value: v.get("value").map(stringify).unwrap_or_default(),
         secret: false,
@@ -272,6 +266,52 @@ fn url_and_params(url: Option<&Value>) -> UrlParts {
     }
 }
 
+/// One Postman saved response -> [`Example`].
+fn example(v: &Value) -> Example {
+    let headers = key_values(v.get("header"));
+    let content_type = headers
+        .iter()
+        .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.clone());
+    let request_snapshot = v.get("originalRequest").filter(|o| o.is_object()).map(|o| {
+        let (url, params, _) = url_and_params(o.get("url"));
+        let mut url = url;
+        let q: Vec<String> = params
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| format!("{}={}", p.key, p.value))
+            .collect();
+        if !q.is_empty() {
+            url.push('?');
+            url.push_str(&q.join("&"));
+        }
+        RequestSnapshot {
+            method: non_empty(str_of(o, "method"))
+                .map_or_else(|| "GET".into(), |m| m.to_uppercase()),
+            url,
+            headers: key_values(o.get("header")),
+            body: o
+                .get("body")
+                .and_then(|b| b.get("raw"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        }
+    });
+    Example {
+        name: non_empty(str_of(v, "name")).unwrap_or_else(|| "Example".into()),
+        status: v
+            .get("code")
+            .and_then(Value::as_u64)
+            .and_then(|c| u16::try_from(c).ok())
+            .unwrap_or(200),
+        headers,
+        body: v.get("body").map(stringify).unwrap_or_default(),
+        content_type,
+        request_snapshot,
+        ..Default::default()
+    }
+}
+
 fn rebuild_url(u: &Value) -> String {
     let mut out = String::new();
     if let Some(p) = non_empty(str_of(u, "protocol")) {
@@ -349,9 +389,6 @@ impl Cx {
 
     fn request(&mut self, item: &Value, req: &Value, name: String, seq: u32) -> Request {
         let label = format!("request \"{name}\"");
-        if let Some(n) = item.get("response").and_then(Value::as_array) {
-            self.examples += n.len();
-        }
 
         let (method, url, params, fragment) = match req {
             Value::String(s) => {
@@ -374,6 +411,11 @@ impl Cx {
         r.params = params;
         r.scripts = scripts(item.get("event"));
         r.docs = item.get("description").and_then(description);
+        r.examples = item
+            .get("response")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(example).collect())
+            .unwrap_or_default();
         if !req.is_object() {
             return r;
         }

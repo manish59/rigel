@@ -68,6 +68,7 @@ fn js(code: &str) -> Option<Script> {
 
 fn var(key: &str, value: &str, secret: bool) -> Variable {
     Variable {
+        description: Default::default(),
         key: key.into(),
         value: value.into(),
         secret,
@@ -175,6 +176,7 @@ impl Fixture {
         save_collection_meta(
             &root,
             &CollectionMeta {
+                network: Default::default(),
                 git: Default::default(),
                 name: "Test API".into(),
                 format: rigel_model::FORMAT_VERSION,
@@ -189,6 +191,7 @@ impl Fixture {
             save_environment(
                 &root,
                 &Environment {
+                    color: Default::default(),
                     name: env.into(),
                     variables: vec![var("api_token", SECRET, true), var("region", "eu", false)],
                 },

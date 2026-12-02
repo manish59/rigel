@@ -7062,6 +7062,7 @@ dependencies = [
  "rigel-grpc",
  "rigel-import",
  "rigel-mcp",
+ "rigel-mock",
  "rigel-model",
  "rigel-realtime",
  "rigel-script",
@@ -7220,6 +7221,18 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "rigel-mock"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "reqwest 0.13.5",
+ "rigel-model",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

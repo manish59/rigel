@@ -5,6 +5,7 @@
 pub mod codegen;
 pub mod console;
 pub mod env;
+pub mod examples;
 pub mod export;
 pub mod git;
 pub mod github;
