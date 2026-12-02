@@ -12,6 +12,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 fn collection(meta_vars: Vec<Variable>, auth: Auth, reqs: Vec<Request>) -> Collection {
     Collection {
         meta: CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "R".into(),
             format: 1,
@@ -97,6 +98,7 @@ async fn collection_overrides_fill_secret_variables() {
     r.headers = vec![rigel_model::KeyValue::new("X-Key", "{{k}}")];
     let c = collection(
         vec![Variable {
+            description: Default::default(),
             key: "k".into(),
             value: String::new(),
             secret: true,

@@ -493,6 +493,7 @@ impl Cx {
                     other => other.to_string(),
                 };
                 out.push(Variable {
+                    description: Default::default(),
                     key,
                     value,
                     secret: false,
@@ -619,6 +620,7 @@ impl Cx {
                     ));
                 }
                 collection.environments.push(rigel_model::Environment {
+                    color: Default::default(),
                     name: match s(sub, "name") {
                         "" => "Environment".to_owned(),
                         n => n.to_owned(),
@@ -697,6 +699,7 @@ impl Cx {
             {
                 let label = format!("environment \"{}\"", s(sub, "name"));
                 collection.environments.push(rigel_model::Environment {
+                    color: Default::default(),
                     name: match s(sub, "name") {
                         "" => "Environment".to_owned(),
                         n => n.to_owned(),

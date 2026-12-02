@@ -73,6 +73,7 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
         .collect();
     Collection {
         meta: CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "Big API".into(),
             format: 1,
@@ -90,8 +91,10 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
             items,
         },
         environments: vec![Environment {
+            color: Default::default(),
             name: "dev".into(),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "base_url".into(),
                 value: "http://localhost".into(),
                 secret: false,

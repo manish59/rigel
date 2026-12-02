@@ -113,12 +113,17 @@ hosts = ["*.example.com"]
   cannot bypass `allowed_hosts`.
 - `confirm` uses elicitation when the client supports it, and **refuses** when
   it does not (or when the human declines).
-- `run_collection` checks every request it would send (URL, scheme-less URLs
-  and templated methods included). While the policy restricts hosts, methods
-  or confirmations it refuses runs containing **any** script (pre-request or
-  test, at request, folder or collection level): scripts can change a
-  request's host or method, call `pm.sendRequest`, or set variables, and the
-  server cannot vet that. Redirects are not followed in such runs.
+- `run_collection` checks every request it would send up front (URL,
+  scheme-less URLs and templated methods included), then runs it **with its
+  scripts**. The engine calls a policy hook before every network send: the
+  request itself (after any script edits to host, method or variables), each
+  redirect hop and every `pm.sendRequest`. A refused send fails with a clear
+  message, nothing reaches the network, and the denial is listed in
+  `policy_denials` and the audit log. Credential headers are dropped when a
+  redirect changes origin. A script's send that needs a `confirm` the human
+  did not approve for the run is refused.
+- Secrets that scripts put into variables marked secret, and every credential
+  header actually sent, are registered with the masker for that run.
 - `run_request` follows redirects itself: every hop is checked against the
   policy (an off-list `Location` is refused, nothing is sent), and credential
   headers are dropped when a hop changes origin.

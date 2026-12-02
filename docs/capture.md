@@ -1,0 +1,158 @@
+# Capture servers: test e-mail, webhooks, SMS and push
+
+End-to-end tests need to see what the app under test *sends*: the sign-up e-mail,
+the payment webhook, the one-time SMS code. Rigel ships local fakes for these and
+script APIs to wait for them. Nothing is relayed anywhere: mail stays in memory (or
+a local file), and every server binds to loopback by default.
+
+## Quick start
+
+```sh
+# Terminal 1: run the servers and watch what arrives (add --json for JSON lines).
+rigel capture serve
+
+# Or let a run manage them: starts the servers, enables pm.mail/pm.webhook/pm.sms,
+# stops them when the run ends.
+rigel run ./my-collection --capture
+```
+
+| Server | Default address | What it does |
+|---|---|---|
+| SMTP | `127.0.0.1:1025` | Accepts any mail, never relays. EHLO/HELO, MAIL, RCPT, DATA, RSET, NOOP, VRFY, QUIT, `AUTH PLAIN`/`LOGIN` (any credentials). |
+| HTTP | `127.0.0.1:8025` | `/hooks/**` webhook catcher; fake Twilio, AWS SNS and FCM v1 endpoints. |
+
+STARTTLS and TLS are **not** supported (the servers speak plain text on loopback). Turn
+TLS/STARTTLS off, or set "enable STARTTLS auto" to false, in the app's mail settings.
+
+With `rigel run --capture` these globals are set for the run, so a collection can use
+them in URLs, bodies and scripts: `{{rigel_run_id}}`, `{{rigel_smtp_host}}`,
+`{{rigel_smtp_port}}`, `{{rigel_http_base}}`.
+
+## Run ids: per-run inboxes
+
+Parallel and repeated runs must not see each other's mail. Every captured item is tagged
+with a run id taken from:
+
+* the recipient address: `run-<id>+anything@example.test` (mail),
+* the first path segment after `/hooks/`: `/hooks/run-<id>/stripe` (webhooks),
+* the `X-Rigel-Run-Id` header (webhooks, SMS/push, and mail),
+* for SMS/push, an account SID / project name of the form `run-<id>`.
+
+Use `runOnly: true` in a script filter to see only the current run's items. A good
+pattern is to sign up as `run-{{rigel_run_id}}+alice@example.test`.
+
+## Script API
+
+All calls return promises; `await` them inside `pm.test(name, async () => { ... })`.
+
+```js
+pm.test("welcome mail", async () => {
+  const mail = await pm.mail.waitFor(
+    { to: "alice@example.test", subject: "^Welcome", runOnly: true },
+    { timeout: 10000 });                     // ms, default 10000
+  pm.expect(mail.subject).to.include("Welcome");
+  const code = mail.code("code is (\\d{6})"); // first capture group, or whole match
+  pm.collectionVariables.set("otp", code);
+  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  pm.expect(mail.attachments[0].filename).to.eql("invoice.pdf");
+});
+
+const all = await pm.mail.list({ runOnly: true });  // oldest first
+await pm.mail.clear({ runOnly: true });             // forget this run's mail
+
+const hook = await pm.webhook.waitFor({ path: "/hooks/run-abc/*", method: "POST" });
+pm.expect(hook.json.status).to.eql("paid");
+
+const sms = await pm.sms.waitFor({ to: "+15550001111" });
+const otp = sms.code();                            // default: first 4-8 digit number
+```
+
+Filters (all optional, all must match): mail: `to` (To/Cc/Bcc/envelope, substring,
+case-insensitive), `from`, `subject` (regex); webhook: `path` (exact, or prefix when it
+ends with `*`), `method`; sms: `to`, `from`; any: `runOnly`, `runId`, `since`/`until`
+(epoch ms), `afterId`.
+
+Returned mail: `subject, from, fromName, to[], cc[], bcc[], envelopeFrom, envelopeTo[],
+date, text, html, headers{lowercase}, links[], attachments[{filename, contentType, size,
+content(base64)}], code(regex?)`. Webhook: `method, path, query, headers, body, json`.
+SMS/push: `provider (twilio|sns|fcm), to, from, body, raw, code(regex?)`.
+
+`waitFor` returns the oldest matching item that exists or arrives within the timeout; it
+wakes on arrival (no polling). On timeout it throws, which fails the test cleanly. The
+wait is capped by the script timeout (`--timeout-script`, default 5000 ms): raise it
+when you wait for slow mail. A running script cannot be cancelled mid-wait; it ends at
+its timeout.
+
+## SMTP settings for common frameworks
+
+Point the app at the catcher, no auth and no TLS needed.
+
+* **Rails**: `config.action_mailer.smtp_settings = { address: "127.0.0.1", port: 1025, enable_starttls_auto: false }`
+* **Django**: `EMAIL_HOST = "127.0.0.1"`, `EMAIL_PORT = 1025`, `EMAIL_USE_TLS = False`
+* **Node (nodemailer)**: `nodemailer.createTransport({ host: "127.0.0.1", port: 1025, secure: false, ignoreTLS: true })`
+* **Spring Boot**: `spring.mail.host=127.0.0.1`, `spring.mail.port=1025`, `spring.mail.properties.mail.smtp.starttls.enable=false`
+* **Laravel**: `MAIL_MAILER=smtp MAIL_HOST=127.0.0.1 MAIL_PORT=1025 MAIL_ENCRYPTION=null`
+* **Anything else**: `swaks --server 127.0.0.1:1025 --to run-abc+me@example.test` to try it.
+
+When the app runs in Docker, use the host's address (`host.docker.internal`) and start
+the servers with `--smtp 0.0.0.0:1025 --allow-remote`. Binding a non-loopback address
+prints a warning: anyone who can reach the port can push items into your store.
+
+## Webhooks
+
+Configure the app's webhook URL as `http://127.0.0.1:8025/hooks/run-<id>/<name>`. Any
+method and path under `/hooks/` is recorded (method, path, query, headers, body) and
+answered `200 {"ok":true}` unless a route says otherwise:
+
+```sh
+rigel capture serve \
+  --hook-route 'POST /hooks/run-abc/pay/*=503:200' \   # status 503 after a 200 ms delay
+  --hook-route '/hooks/flaky=500'
+```
+
+The rule is `[METHOD ]PATH=STATUS[:DELAY_MS]` (a trailing `*` makes PATH a prefix; there
+are no other wildcards); the first matching rule wins. Use it to
+test the sender's retry behaviour.
+
+## SMS and push
+
+Override the provider's base URL so the SDK talks to `http://127.0.0.1:8025`:
+
+* **Twilio** (`POST /2010-04-01/Accounts/{sid}/Messages.json`, form-encoded `To`, `From`
+  or `MessagingServiceSid`, `Body`): point the SDK's API base URL at
+  `http://127.0.0.1:8025` (most Twilio SDKs accept a custom base URL; otherwise route
+  `api.twilio.com` to the capture server). Returns `201` with a realistic message
+  resource (`sid`, `status: "queued"`, ...). Missing `To`/`Body` give Twilio's real
+  error codes (21201, 21602). Credentials are accepted and ignored.
+* **AWS SNS** (`Action=Publish`, form-encoded, `PhoneNumber`/`TopicArn`/`TargetArn` and
+  `Message`): set the SNS endpoint URL to `http://127.0.0.1:8025` (for example
+  `AWS_ENDPOINT_URL_SNS`). Returns the `PublishResponse` XML with a `MessageId`.
+* **FCM v1** (`POST /v1/projects/{project}/messages:send`, JSON `{"message": {...}}`
+  with `token`, `topic` or `condition`): override the FCM base URL. Returns
+  `{"name": "projects/{project}/messages/{id}"}`. Authorization headers are accepted
+  and ignored.
+
+Other SNS actions and other paths return `404`.
+
+## Faults for retry testing
+
+```sh
+rigel capture serve --fail-rcpt '^bounce@' --fail-rcpt-code 550   # permanent RCPT failure
+rigel capture serve --fail-rcpt '^slow@' --fail-rcpt-code 451     # temporary RCPT failure
+rigel capture serve --tempfail-first 2 --smtp-delay-ms 300        # 451 to the first two messages
+```
+
+Messages that fail with `451` are dropped, so a retrying app shows up as a later,
+successful capture.
+
+## Limits and persistence
+
+* `--max-items` (default 1000): the oldest items are evicted first.
+* `--max-size` (default 10 MiB): SMTP answers `552`, HTTP answers `413`.
+* `--persist DIR`: appends every item to `DIR/capture.jsonl` and reloads it on start.
+
+## Embedding (for UIs)
+
+`rigel-capture` exposes `CaptureStore::subscribe()`, a broadcast receiver of
+`Arc<Item>` for each new item, plus `list(&Filter)`, `clear(&Filter)` and
+`wait_for(&Filter, timeout)`. The desktop Inbox window is built on these.

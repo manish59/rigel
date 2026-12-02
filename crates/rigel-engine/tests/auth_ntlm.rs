@@ -64,6 +64,7 @@ async fn ntlm_handshake_succeeds() {
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "Ntlm".into(),
             format: 1,

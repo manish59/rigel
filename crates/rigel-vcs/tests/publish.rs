@@ -45,6 +45,7 @@ fn identity(dir: &Path) {
 
 fn meta() -> CollectionMeta {
     CollectionMeta {
+        network: Default::default(),
         name: "Team API".into(),
         format: 1,
         description: None,
@@ -125,8 +126,10 @@ fn prepare_generates_message_and_excludes_drafts_and_secrets() {
     edit(&w);
     // A hand-edited environment with a secret value must not be published.
     let env = Environment {
+        color: Default::default(),
         name: "prod".into(),
         variables: vec![Variable {
+            description: Default::default(),
             key: "api_key".into(),
             value: "hunter2".into(),
             secret: true,

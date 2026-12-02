@@ -576,6 +576,9 @@ const finish = (function () {
     iterationData: Object.assign(scope("data"), { set: undefined, unset: undefined, clear: undefined, toJSON: () => Object.assign({}, state.vars.data) }),
     get cookies() { return extras().cookies; },
     sendRequest: (r, cb) => extras().sendRequest(r, cb),
+    get mail() { return extras().mail; },
+    get webhook() { return extras().webhook; },
+    get sms() { return extras().sms; },
     visualizer: {
       set: (template, data, options) => {
         state.viz = { template: toStr(template), data: data === undefined ? null : data };

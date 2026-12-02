@@ -24,6 +24,7 @@ rigel-realtime = { path = "crates/rigel-realtime" }
 rigel-codegen = { path = "crates/rigel-codegen" }
 rigel-mcp = { path = "crates/rigel-mcp" }
 rigel-stream = { path = "crates/rigel-stream" }
+rigel-capture = { path = "crates/rigel-capture" }
 
 anyhow = "1"
 thiserror = "2"
@@ -60,6 +61,8 @@ rustls-native-certs = "0.8"
 serde-saphyr = "1"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 rigel-secrets = { path = "crates/rigel-secrets" }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+mail-parser = "0.11"
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
 
 [profile.release]

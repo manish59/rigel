@@ -5,9 +5,9 @@
 //! format cannot hold is reported in [`Exported::warnings`].
 
 use rigel_model::{
-    ApiKeyLocation, Auth, Body, Collection, Environment, Folder, HawkAlgorithm, Item, JwtAlgorithm,
-    KeyValue, OAuth1Placement, OAuth1SignatureMethod, OAuth2ClientAuth, OAuth2Grant, Request,
-    Script, ScriptLang, Scripts, Variable,
+    ApiKeyLocation, Auth, Body, Collection, Environment, Example, Folder, HawkAlgorithm, Item,
+    JwtAlgorithm, KeyValue, OAuth1Placement, OAuth1SignatureMethod, OAuth2ClientAuth, OAuth2Grant,
+    Request, Script, ScriptLang, Scripts, Variable,
 };
 use serde_json::{Map, Value, json};
 
@@ -239,7 +239,8 @@ impl Cx {
                 r.settings.disabled_auto_headers.join(", ")
             ));
         }
-        item.insert("response".into(), Value::Array(vec![]));
+        let responses: Vec<Value> = r.examples.iter().map(example).collect();
+        item.insert("response".into(), Value::Array(responses));
         Value::Object(item)
     }
 
@@ -557,6 +558,52 @@ fn raw_body(text: &str, lang: Option<&str>) -> Value {
 }
 
 /// Postman URL object: `raw` (with enabled query), split parts, query, variables.
+/// A saved example as a Postman `response` entry.
+fn example(e: &Example) -> Value {
+    // Only emitted when known, so import -> export -> import is lossless.
+    let orig = e.request_snapshot.as_ref().map(|s| {
+        let mut orig = Map::new();
+        orig.insert("method".into(), s.method.clone().into());
+        orig.insert("header".into(), kvs(&s.headers));
+        orig.insert("url".into(), json!({"raw": s.url}));
+        if let Some(b) = &s.body {
+            orig.insert("body".into(), raw_body(b, None));
+        }
+        Value::Object(orig)
+    });
+    let status = match e.status {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "",
+    };
+    let mut m = Map::new();
+    m.insert("name".into(), e.name.clone().into());
+    if let Some(o) = orig {
+        m.insert("originalRequest".into(), o);
+    }
+    m.insert("status".into(), status.into());
+    m.insert("code".into(), e.status.into());
+    m.insert("header".into(), kvs(&e.headers));
+    m.insert("cookie".into(), json!([]));
+    m.insert("body".into(), e.body.clone().into());
+    Value::Object(m)
+}
+
 fn url_value(r: &Request) -> Value {
     let mut raw = r.url.clone();
     let enabled: Vec<String> = r

@@ -314,8 +314,10 @@ async fn secret_from_env_var_is_masked_too() {
     // Secret left blank in the file and supplied via RIGEL_SECRET_<KEY>.
     let f = Fixture::new().await;
     let env = rigel_model::Environment {
+        color: Default::default(),
         name: "ci".into(),
         variables: vec![rigel_model::Variable {
+            description: Default::default(),
             key: "api_token".into(),
             value: String::new(),
             secret: true,
@@ -521,11 +523,15 @@ async fn run_collection_reports_failures_only() {
     f.write_policy("[denied_methods]\n\"*\" = [\"GET\"]\n");
     let (t, err) = s.call("run_collection", json!({"folder": "checks"})).await;
     assert!(err && t.contains("blocked by agent policy"), "{t}");
-    // A host allow-list refuses scripted runs (pre-request or test scripts
-    // could rewrite the host or call pm.sendRequest).
+    // A host allow-list no longer refuses scripted runs: scripts run and each
+    // network send they cause is checked at send time.
     f.write_policy("allowed_hosts = [\"127.0.0.1\"]\n");
-    let r = s.call("run_collection", json!({"folder": "checks"})).await;
-    assert!(r.1 && r.0.contains("has a script"), "{}", r.0);
+    let v = s
+        .call_json("run_collection", json!({"folder": "checks"}))
+        .await;
+    assert_eq!(v["requests"], 1, "{v}");
+    assert_eq!(v["tests"]["passed"], 1, "{v}");
+    assert_eq!(v["policy_denials"], json!([]), "{v}");
 }
 
 #[tokio::test]

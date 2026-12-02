@@ -1,0 +1,69 @@
+schema {
+  query: Query
+  mutation: Mutation
+}
+
+"A character in the saga"
+interface Character {
+  id: ID!
+  name: String!
+  friends: [Character]
+  appearsIn: [Episode]!
+}
+
+type Human implements Character {
+  id: ID!
+  name: String!
+  friends: [Character]
+  appearsIn: [Episode]!
+  homePlanet: String
+  height(unit: LengthUnit = METER): Float
+  mass: Float @deprecated(reason: "No longer tracked")
+}
+
+type Droid implements Character {
+  id: ID!
+  name: String!
+  friends: [Character]
+  appearsIn: [Episode]!
+  primaryFunction: String
+}
+
+enum Episode {
+  NEWHOPE
+  EMPIRE
+  JEDI
+}
+
+enum LengthUnit {
+  METER
+  FOOT
+}
+
+union SearchResult = Human | Droid
+
+input ReviewInput {
+  stars: Int!
+  commentary: String
+}
+
+type Review {
+  stars: Int!
+  commentary: String
+}
+
+type Query {
+  hero(episode: Episode): Character
+  human(id: ID!): Human
+  droid(id: ID!): Droid
+  search(text: String!): [SearchResult]
+  reviews(episode: Episode!): [Review]
+}
+
+type Mutation {
+  createReview(episode: Episode, review: ReviewInput!): Review
+}
+
+scalar Date
+
+directive @cached(ttl: Int = 60) on QUERY | FIELD

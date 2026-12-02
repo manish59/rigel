@@ -503,18 +503,21 @@ impl AppView {
                 .map(|(a, _)| a.to_owned())
                 .unwrap_or_default()
         };
+        let mut moved_to: Option<String> = None;
         let res: Result<(), String> = (|| {
             if target_is_folder {
                 // Dropping on a folder moves into it.
                 if parent_of(&d.path) != target {
-                    ops::move_into(&root, &d.path, target)?;
+                    moved_to = Some(ops::move_into(&root, &d.path, target)?);
                 }
                 return Ok(());
             }
             // Dropping on a request: place before it, moving into its folder first.
             let dest_parent = parent_of(target);
             let moved = if parent_of(&d.path) != dest_parent {
-                ops::move_into(&root, &d.path, &dest_parent)?
+                let m = ops::move_into(&root, &d.path, &dest_parent)?;
+                moved_to = Some(m.clone());
+                m
             } else {
                 d.path.clone()
             };
@@ -530,6 +533,10 @@ impl AppView {
             order.insert(at, (moved, d.is_folder));
             ops::reorder(&root, &order)
         })();
+        // Open tabs follow the file (a failed reorder after a move still moved it).
+        if let Some(to) = moved_to {
+            self.remap_tabs(&d.path, &to);
+        }
         match res {
             Ok(()) => self.revalidate(cx),
             Err(e) => self.toast(e, cx),

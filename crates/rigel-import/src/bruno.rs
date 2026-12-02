@@ -107,6 +107,7 @@ fn env(blocks: &[Block], name: String) -> Environment {
         .filter(|b| b.name == "vars")
         .flat_map(|b| dict(&b.lines))
         .map(|(key, value, enabled)| Variable {
+            description: Default::default(),
             key,
             value,
             secret: false,
@@ -124,6 +125,7 @@ fn env(blocks: &[Block], name: String) -> Environment {
                 None => (key, true),
             };
             variables.push(Variable {
+                description: Default::default(),
                 key: key.to_owned(),
                 value: String::new(),
                 secret: true,
@@ -131,7 +133,11 @@ fn env(blocks: &[Block], name: String) -> Environment {
             });
         }
     }
-    Environment { name, variables }
+    Environment {
+        color: Default::default(),
+        name,
+        variables,
+    }
 }
 
 fn list(dir: &Path) -> Result<Vec<std::path::PathBuf>, ImportError> {

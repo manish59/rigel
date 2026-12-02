@@ -107,6 +107,7 @@ mod tests {
         let root = folder("", "", root_auth, vec![Item::Folder(api)]);
         Collection {
             meta: CollectionMeta {
+                network: Default::default(),
                 name: "Shop".into(),
                 format: 1,
                 description: None,

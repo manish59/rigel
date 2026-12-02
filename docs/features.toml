@@ -26,15 +26,15 @@ features = [
   { id = "body.multipart", area = "Request engine", name = "Multipart form-data + file upload", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "body.graphql", area = "Request engine", name = "GraphQL body (query + variables)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "body.binary", area = "Request engine", name = "Binary file body", status = "done", verify = ["review"], task = "lead" },
-  { id = "http.redirects", area = "Request engine", name = "Follow/disable redirects", status = "done", verify = ["review"], defects = 1, task = "lead" },
-  { id = "http.timeout", area = "Request engine", name = "Request timeouts", status = "done", verify = ["review"], defects = 1, task = "lead" },
+  { id = "http.redirects", area = "Request engine", name = "Follow/disable redirects", status = "done", verify = ["review"], task = "lead" },
+  { id = "http.timeout", area = "Request engine", name = "Request timeouts", status = "done", verify = ["review"], task = "lead" },
   { id = "http.cookies", area = "Request engine", name = "Cookie jar across requests", status = "done", verify = ["review"], task = "lead" },
   { id = "http.tls-verify", area = "Request engine", name = "Disable TLS verification", status = "done", verify = ["review"], task = "lead" },
   { id = "http.decompress", area = "Request engine", name = "gzip/br/deflate/zstd decoding", status = "done", verify = ["live", "review"], task = "lead" },
   { id = "http.http2", area = "Request engine", name = "HTTP/2", status = "partial", verify = ["review"], task = "lead" },
   { id = "http.http3", area = "Request engine", name = "HTTP/3", status = "todo" },
-  { id = "http.mtls", area = "Request engine", name = "Client certificates (mTLS)", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "net" },
-  { id = "http.custom-ca", area = "Request engine", name = "Custom CA certificates", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "net" },
+  { id = "http.mtls", area = "Request engine", name = "Client certificates (mTLS)", status = "done", verify = ["unit", "mock", "review"], task = "net" },
+  { id = "http.custom-ca", area = "Request engine", name = "Custom CA certificates", status = "done", verify = ["unit", "mock", "review"], task = "net" },
   { id = "http.proxy", area = "Request engine", name = "Proxy (HTTP/SOCKS/PAC/system)", status = "partial", verify = ["unit", "mock", "review"], defects = 1, task = "net" },
   { id = "http.timing", area = "Request engine", name = "Timing breakdown (DNS/TCP/TLS/TTFB)", status = "partial", verify = ["review"], task = "lead" },
   { id = "vars.scopes", area = "Request engine", name = "Variable scopes + precedence", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
@@ -70,12 +70,12 @@ features = [
   { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD subset)", status = "partial", verify = ["unit", "review"], task = "lead" },
   { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
-  { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], defects = 1, task = "lead" },
-  { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], defects = 1, task = "lead" },
+  { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], task = "lead" },
+  { id = "script.sandbox", area = "Scripting & tests", name = "Sandbox: no host access, memory cap, timeout", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.console", area = "Scripting & tests", name = "console.log capture", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.send-request", area = "Scripting & tests", name = "pm.sendRequest", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "scripting-plus" },
   { id = "script.require", area = "Scripting & tests", name = "require(): crypto-js, lodash, moment, uuid, ajv, xml2js…", status = "done", verify = ["unit", "mock"], task = "scripting-plus" },
-  { id = "script.cookies", area = "Scripting & tests", name = "pm.cookies", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "scripting-plus" },
+  { id = "script.cookies", area = "Scripting & tests", name = "pm.cookies", status = "done", verify = ["unit", "mock", "review"], task = "scripting-plus" },
   { id = "script.visualizer", area = "Scripting & tests", name = "pm.visualizer", status = "partial", verify = ["unit"], task = "scripting-plus" },
   { id = "script.vault", area = "Scripting & tests", name = "pm.vault", status = "todo" },
   { id = "script.library", area = "Scripting & tests", name = "Shared script library (package library)", status = "todo" },
@@ -89,52 +89,94 @@ features = [
   { id = "run.folder", area = "Runner & automation", name = "Run a folder / single request", status = "done", verify = ["review"], task = "lead" },
   { id = "run.bail-delay", area = "Runner & automation", name = "Bail on failure, delay between requests", status = "done", verify = ["review"], task = "lead" },
   { id = "run.reporters", area = "Runner & automation", name = "Reporters: CLI, JSON, JUnit", status = "done", verify = ["live", "review"], task = "lead" },
-  { id = "run.html-report", area = "Runner & automation", name = "HTML reporter", status = "todo" },
+  { id = "run.html-report", area = "Runner & automation", name = "HTML reporter", status = "done", verify = ["unit"], task = "wave7-cli" },
   { id = "run.export-env", area = "Runner & automation", name = "Export environment after run", status = "done", verify = ["review"], task = "lead" },
   { id = "run.monitors", area = "Runner & automation", name = "Scheduled monitors", status = "todo" },
   { id = "run.perf", area = "Runner & automation", name = "Performance / load testing", status = "todo" },
-  { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "todo" },
+  { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "partial", verify = ["unit"], task = "wave6-action" },
+  { id = "run.bench", area = "Runner & automation", name = "Reproducible benchmarks vs Postman/Newman, Bruno, Hurl, k6 (startup, memory, throughput, import)", status = "todo" },
+
+  # ---- End-to-end testing
+  { id = "test.hooks", area = "End-to-end testing", name = "Setup / teardown hooks (collection, folder, run); teardown always runs", status = "todo" },
+  { id = "test.eventually", area = "End-to-end testing", name = "pm.eventually: retry an assertion until it passes or times out (async systems)", status = "todo" },
+  { id = "test.fixtures", area = "End-to-end testing", name = "Test data fixtures (SQL / JSON / CSV) loaded and cleaned up per run", status = "todo" },
+  { id = "test.datagen", area = "End-to-end testing", name = "Seeded fake data generation (reproducible runs)", status = "todo" },
+  { id = "test.isolation", area = "End-to-end testing", name = "Per-run IDs and namespaces so parallel CI runs never collide", status = "todo" },
+  { id = "test.flaky", area = "End-to-end testing", name = "Retries, quarantine tag, flaky detection and timing trends across runs", status = "todo" },
+  { id = "test.report", area = "End-to-end testing", name = "One report for API, database, message, mail and webhook steps (HTML + JUnit)", status = "todo" },
+  { id = "test.contract", area = "End-to-end testing", name = "Contract testing: validate responses against OpenAPI; consumer/provider contracts", status = "todo" },
+  { id = "test.mock-verify", area = "End-to-end testing", name = "Mock call verification (called N times with X) + fault injection (slow, error, garbage)", status = "todo" },
+  { id = "test.messages", area = "End-to-end testing", name = "Message assertions: expect a message on a topic/queue matching X within T", status = "todo" },
+  { id = "test.storage", area = "End-to-end testing", name = "File storage assertions (S3 / MinIO / GCS / Azure Blob)", status = "todo" },
+  { id = "test.observability", area = "End-to-end testing", name = "Log and trace assertions (Loki, Elasticsearch, OpenTelemetry spans)", status = "todo" },
+  { id = "test.browser", area = "End-to-end testing", name = "Browser step: run a Playwright script inside a collection, result in the same report", status = "todo" },
+  { id = "test.otp", area = "End-to-end testing", name = "TOTP / HOTP code generation for MFA flows", status = "todo" },
+  { id = "capture.mail", area = "End-to-end testing", name = "Email capture: local SMTP catcher, inbox UI, pm.mail.waitFor, links/OTP extraction, per-run inboxes", status = "todo" },
+  { id = "capture.webhook", area = "End-to-end testing", name = "Webhook catcher: local URL records incoming calls, pm.webhook.waitFor", status = "todo" },
+  { id = "capture.sms", area = "End-to-end testing", name = "SMS and push capture (fake Twilio / SNS / FCM endpoints) with OTP extraction", status = "todo" },
+
+  { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "todo" },
+  { id = "test.parallel", area = "End-to-end testing", name = "Parallel collection runs (--parallel N) with deterministic report order", status = "todo" },
+  { id = "test.send", area = "End-to-end testing", name = "Run a single request from the CLI (rigel send <path>) with the same engine", status = "todo" },
+  { id = "test.network", area = "End-to-end testing", name = "Infrastructure checks: DNS records, TCP ports, TLS certificate expiry/chain/protocols, health endpoints", status = "todo" },
+  { id = "test.auth-security", area = "End-to-end testing", name = "Auth testing: missing/expired/wrong-scope tokens, cross-user access (IDOR), JWT claim checks", status = "todo" },
+  { id = "test.code-first", area = "End-to-end testing", name = "Code-first tests: JS/TS test files in the repo run by the same engine (rigel test ./tests), interchangeable with visual collections", status = "todo" },
+  { id = "vars.external-secrets", area = "End-to-end testing", name = "Pull secrets at run time from Vault, AWS Secrets Manager, Azure Key Vault, GCP Secret Manager (local, no server)", status = "todo" },
+
+  # ---- Databases & plugins
+  { id = "db.core", area = "Databases & plugins", name = "Database connections in collections: read-only by default, prod write confirm, timeouts, row caps, SSH tunnel, TLS", status = "todo" },
+  { id = "db.postgres", area = "Databases & plugins", name = "PostgreSQL driver", status = "todo" },
+  { id = "db.mysql", area = "Databases & plugins", name = "MySQL / MariaDB driver", status = "todo" },
+  { id = "db.sqlite", area = "Databases & plugins", name = "SQLite driver", status = "todo" },
+  { id = "db.mssql", area = "Databases & plugins", name = "SQL Server driver", status = "todo" },
+  { id = "db.mongodb", area = "Databases & plugins", name = "MongoDB driver", status = "todo" },
+  { id = "db.redis", area = "Databases & plugins", name = "Redis data browsing and commands", status = "todo" },
+  { id = "db.dynamodb", area = "Databases & plugins", name = "DynamoDB (SigV4, no AWS SDK)", status = "todo" },
+  { id = "db.gui", area = "Databases & plugins", name = "Database window: connection tree, schema browser, query editor with completion, results grid, export", status = "todo" },
+  { id = "db.scripts", area = "Databases & plugins", name = "pm.db.query / pm.db.find in scripts; database assertions in collection runs", status = "todo" },
+  { id = "ext.plugins", area = "Databases & plugins", name = "WASM plugin system: drivers, protocols, auth, importers, codegen, script libraries; signed, permissioned", status = "todo" },
 
   # ---- Import / export / codegen
   { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman" },
   { id = "import.curl", area = "Import / export / codegen", name = "Import cURL", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-curl" },
-  { id = "import.openapi", area = "Import / export / codegen", name = "Import OpenAPI 3 / Swagger 2", status = "done", verify = ["unit", "review"], defects = 1, task = "import-openapi" },
+  { id = "import.openapi", area = "Import / export / codegen", name = "Import OpenAPI 3 / Swagger 2", status = "done", verify = ["unit", "review"], task = "import-openapi" },
   { id = "import.har", area = "Import / export / codegen", name = "Import HAR", status = "done", verify = ["unit"], task = "import-export" },
-  { id = "import.insomnia", area = "Import / export / codegen", name = "Import Insomnia", status = "done", verify = ["unit", "review"], defects = 1, task = "import-export" },
-  { id = "import.bruno", area = "Import / export / codegen", name = "Import Bruno", status = "done", verify = ["unit", "review"], defects = 1, task = "import-export" },
+  { id = "import.insomnia", area = "Import / export / codegen", name = "Import Insomnia", status = "done", verify = ["unit", "review"], task = "import-export" },
+  { id = "import.bruno", area = "Import / export / codegen", name = "Import Bruno", status = "done", verify = ["unit", "review"], task = "import-export" },
   { id = "import.postman-env", area = "Import / export / codegen", name = "Import Postman environments/globals", status = "done", verify = ["unit"], task = "import-export" },
   { id = "import.wsdl", area = "Import / export / codegen", name = "Import WSDL / RAML / GraphQL schema", status = "todo" },
   { id = "export.postman", area = "Import / export / codegen", name = "Export to Postman v2.1", status = "done", verify = ["unit"], task = "import-export" },
-  { id = "export.openapi", area = "Import / export / codegen", name = "Export to OpenAPI", status = "todo" },
-  { id = "codegen.curl", area = "Import / export / codegen", name = "Codegen: cURL", status = "done", verify = ["unit", "live", "review"], defects = 4, task = "codegen" },
+  { id = "export.openapi", area = "Import / export / codegen", name = "Export to OpenAPI", status = "done", verify = ["unit"], task = "wave7-cli" },
+  { id = "codegen.curl", area = "Import / export / codegen", name = "Codegen: cURL", status = "done", verify = ["unit", "live", "review"], task = "codegen" },
   { id = "codegen.python", area = "Import / export / codegen", name = "Codegen: Python (requests, httpx)", status = "done", verify = ["unit", "live"], task = "codegen" },
   { id = "codegen.js", area = "Import / export / codegen", name = "Codegen: JavaScript (fetch, axios, Node)", status = "done", verify = ["unit", "live"], task = "codegen" },
   { id = "codegen.go", area = "Import / export / codegen", name = "Codegen: Go", status = "done", verify = ["unit"], task = "codegen" },
   { id = "codegen.rust", area = "Import / export / codegen", name = "Codegen: Rust (reqwest)", status = "done", verify = ["unit"], task = "codegen" },
   { id = "codegen.java", area = "Import / export / codegen", name = "Codegen: Java (OkHttp, HttpClient)", status = "done", verify = ["unit"], task = "codegen" },
-  { id = "codegen.csharp", area = "Import / export / codegen", name = "Codegen: C# (HttpClient)", status = "done", verify = ["unit", "review"], defects = 1, task = "codegen" },
-  { id = "codegen.other", area = "Import / export / codegen", name = "Codegen: PHP, Ruby, Swift, Kotlin, PowerShell", status = "done", verify = ["unit", "review"], defects = 2, task = "codegen" },
+  { id = "codegen.csharp", area = "Import / export / codegen", name = "Codegen: C# (HttpClient)", status = "done", verify = ["unit", "review"], task = "codegen" },
+  { id = "codegen.other", area = "Import / export / codegen", name = "Codegen: PHP, Ruby, Swift, Kotlin, PowerShell", status = "done", verify = ["unit", "review"], task = "codegen" },
 
   # ---- Protocols
-  { id = "proto.graphql-introspection", area = "Protocols", name = "GraphQL schema introspection + autocomplete", status = "todo" },
-  { id = "proto.websocket", area = "Protocols", name = "WebSocket", status = "done", verify = ["unit", "mock", "review"], defects = 3, task = "realtime" },
-  { id = "proto.socketio", area = "Protocols", name = "Socket.IO", status = "done", verify = ["unit", "mock", "review"], defects = 3, task = "realtime" },
-  { id = "proto.sse", area = "Protocols", name = "Server-Sent Events", status = "done", verify = ["unit", "mock", "review"], defects = 3, task = "realtime" },
-  { id = "proto.grpc", area = "Protocols", name = "gRPC (reflection + .proto, all streaming modes)", status = "done", verify = ["unit", "mock", "review"], defects = 4, task = "grpc" },
+  { id = "proto.graphql-introspection", area = "Protocols", name = "GraphQL schema introspection + autocomplete", status = "done", verify = ["unit", "mock"], task = "wave7-graphql" },
+  { id = "proto.websocket", area = "Protocols", name = "WebSocket", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "realtime" },
+  { id = "proto.socketio", area = "Protocols", name = "Socket.IO", status = "done", verify = ["unit", "mock", "review"], task = "realtime" },
+  { id = "proto.sse", area = "Protocols", name = "Server-Sent Events", status = "done", verify = ["unit", "mock", "review"], task = "realtime" },
+  { id = "proto.grpc", area = "Protocols", name = "gRPC (reflection + .proto, all streaming modes)", status = "done", verify = ["unit", "mock", "review"], task = "grpc" },
   { id = "proto.mqtt", area = "Protocols", name = "MQTT", status = "todo" },
   { id = "proto.soap", area = "Protocols", name = "SOAP", status = "todo" },
-  { id = "proto.kafka", area = "Protocols", name = "Kafka client: browse topics/partitions, consume (from offset/time, filters), produce (key, headers), consumer-group lag", status = "done", verify = ["unit", "mock", "live", "review"], defects = 3, task = "kafka" },
-  { id = "proto.kafka-schema", area = "Protocols", name = "Kafka Schema Registry: Avro / Protobuf / JSON Schema decode + encode", status = "done", verify = ["unit", "mock", "live", "review"], defects = 5, task = "kafka" },
-  { id = "proto.kafka-auth", area = "Protocols", name = "Kafka security: SASL PLAIN/SCRAM/OAUTHBEARER, mTLS, AWS MSK IAM", status = "partial", verify = ["unit", "review"], defects = 5, task = "kafka" },
+  { id = "proto.kafka", area = "Protocols", name = "Kafka client: browse topics/partitions, consume (from offset/time, filters), produce (key, headers), consumer-group lag", status = "done", verify = ["unit", "mock", "live", "review"], task = "kafka" },
+  { id = "proto.kafka-schema", area = "Protocols", name = "Kafka Schema Registry: Avro / Protobuf / JSON Schema decode + encode", status = "done", verify = ["unit", "mock", "live", "review"], task = "kafka" },
+  { id = "proto.kafka-auth", area = "Protocols", name = "Kafka security: SASL PLAIN/SCRAM/OAUTHBEARER, mTLS, AWS MSK IAM", status = "partial", verify = ["unit", "review"], defects = 1, task = "kafka" },
   { id = "proto.amqp", area = "Protocols", name = "RabbitMQ / AMQP 0-9-1", status = "todo" },
   { id = "proto.nats", area = "Protocols", name = "NATS + JetStream", status = "todo" },
   { id = "proto.redis-pubsub", area = "Protocols", name = "Redis pub/sub + streams", status = "todo" },
   { id = "proto.cloud-queues", area = "Protocols", name = "SQS / SNS / Google Pub/Sub / Azure Service Bus", status = "todo" },
-  { id = "proto.graphql-subs", area = "Protocols", name = "GraphQL subscriptions (graphql-ws)", status = "done", verify = ["unit", "mock", "review"], defects = 1, task = "realtime" },
+  { id = "proto.graphql-subs", area = "Protocols", name = "GraphQL subscriptions (graphql-ws)", status = "done", verify = ["unit", "mock", "review"], task = "realtime" },
 
   # ---- API lifecycle
   { id = "api.spec-editor", area = "API lifecycle", name = "OpenAPI editor", status = "todo" },
   { id = "api.lint", area = "API lifecycle", name = "Spec linting / governance rules", status = "todo" },
+  { id = "api.breaking", area = "API lifecycle", name = "Spec diff and breaking-change detection (rigel spec diff), usable as a CI gate", status = "todo" },
   { id = "api.mock", area = "API lifecycle", name = "Mock servers", status = "todo" },
   { id = "api.docs", area = "API lifecycle", name = "Documentation generation + publishing", status = "todo" },
   { id = "api.flows", area = "API lifecycle", name = "Visual flows", status = "todo" },
@@ -143,72 +185,74 @@ features = [
   # ---- Desktop GUI
   { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
-  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit", "review"], defects = 1, task = "workspace-fast-open" },
+  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "done", verify = ["bench"], task = "gui-spike-gpui" },
-  { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "done", verify = ["unit", "live", "review"], defects = 10, task = "desktop-foundation" },
+  { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "done", verify = ["unit", "live", "review"], defects = 7, task = "desktop-foundation" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "partial", verify = ["unit", "live", "review"], defects = 1, task = "desktop-foundation" },
-  { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "done", verify = ["live", "review"], defects = 6, task = "desktop-foundation" },
-  { id = "gui.environments", area = "Desktop GUI", name = "Environment & variable editor", status = "todo" },
-  { id = "gui.env-color", area = "Desktop GUI", name = "Color-coded environments (prod = red accent bar, confirm before send)", status = "todo" },
-  { id = "gui.env-diff", area = "Desktop GUI", name = "Environment diff (dev vs prod: missing/different variables)", status = "todo" },
-  { id = "gui.var-usages", area = "Desktop GUI", name = "Find all usages of a variable across the collection", status = "todo" },
-  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service)", status = "todo" },
-  { id = "gui.history", area = "Desktop GUI", name = "History", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.cookies", area = "Desktop GUI", name = "Cookie manager", status = "todo" },
-  { id = "gui.console", area = "Desktop GUI", name = "Console (network + script logs)", status = "todo" },
-  { id = "gui.runner", area = "Desktop GUI", name = "Collection runner UI", status = "todo" },
+  { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "done", verify = ["live", "review"], defects = 1, task = "desktop-foundation" },
+  { id = "gui.environments", area = "Desktop GUI", name = "Environment & variable editor", status = "done", verify = ["unit"], task = "wave6-env" },
+  { id = "gui.env-color", area = "Desktop GUI", name = "Color-coded environments (prod = red accent bar, confirm before send)", status = "done", verify = ["unit"], task = "wave6-env" },
+  { id = "gui.env-diff", area = "Desktop GUI", name = "Environment diff (dev vs prod: missing/different variables)", status = "done", verify = ["unit"], task = "wave6-env" },
+  { id = "gui.var-usages", area = "Desktop GUI", name = "Find all usages of a variable across the collection", status = "done", verify = ["unit"], task = "wave6-env" },
+  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service)", status = "partial", verify = ["unit"], task = "wave6-secrets" },
+  { id = "gui.history", area = "Desktop GUI", name = "History", status = "partial", verify = ["unit"], task = "wave6-runner" },
+  { id = "gui.cookies", area = "Desktop GUI", name = "Cookie manager", status = "done", verify = ["unit"], task = "wave7-cookies-compare" },
+  { id = "gui.console", area = "Desktop GUI", name = "Console (network + script logs)", status = "partial", verify = ["unit"], task = "wave6-runner" },
+  { id = "gui.runner", area = "Desktop GUI", name = "Collection runner UI", status = "partial", verify = ["unit"], task = "wave6-runner" },
   { id = "gui.search", area = "Desktop GUI", name = "Search + command palette + shortcuts", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.themes", area = "Desktop GUI", name = "Themes (light/dark) + accessibility", status = "done", verify = ["unit", "live"], task = "desktop-foundation" },
   { id = "gui.interceptor", area = "Desktop GUI", name = "Proxy capture / interceptor", status = "todo" },
   { id = "gui.params-table", area = "Desktop GUI", name = "Params table: enable toggles, bulk edit, two-way sync with URL", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.headers-editor", area = "Desktop GUI", name = "Headers editor: auto-generated headers visible, presets, bulk edit", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.body-modes", area = "Desktop GUI", name = "Body mode selector: none, form-data, urlencoded, raw (JSON/XML/Text/HTML/JS), binary, GraphQL", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.beautify", area = "Desktop GUI", name = "Beautify body (JSON/XML/HTML/GraphQL)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
-  { id = "gui.find-replace", area = "Desktop GUI", name = "Find, replace, replace all (match case, whole word, regex) in body + script editors", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
+  { id = "gui.headers-editor", area = "Desktop GUI", name = "Headers editor: auto-generated headers visible, presets, bulk edit", status = "partial", verify = ["unit"], task = "wave6-panels" },
+  { id = "gui.body-modes", area = "Desktop GUI", name = "Body mode selector: none, form-data, urlencoded, raw (JSON/XML/Text/HTML/JS), binary, GraphQL", status = "done", verify = ["unit"], task = "wave6-body" },
+  { id = "gui.beautify", area = "Desktop GUI", name = "Beautify body (JSON/XML/HTML/GraphQL)", status = "done", verify = ["unit", "bench"], task = "wave6-body" },
+  { id = "gui.find-replace", area = "Desktop GUI", name = "Find, replace, replace all (match case, whole word, regex) in body + script editors", status = "partial", verify = ["unit", "bench"], task = "wave6-body" },
   { id = "gui.response-find", area = "Desktop GUI", name = "Find in response (incl. 50 MB bodies)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
-  { id = "gui.auth-editor", area = "Desktop GUI", name = "Auth tab with a form for every auth type + inherit preview", status = "todo" },
-  { id = "gui.scripts-editor", area = "Desktop GUI", name = "Script editor: pm.* autocomplete, snippets, lint", status = "todo" },
-  { id = "gui.test-results", area = "Desktop GUI", name = "Test results panel", status = "todo" },
-  { id = "gui.response-tabs", area = "Desktop GUI", name = "Response views: pretty, raw, preview (HTML/image/PDF), visualize", status = "todo" },
+  { id = "gui.auth-editor", area = "Desktop GUI", name = "Auth tab with a form for every auth type + inherit preview", status = "done", verify = ["unit"], task = "wave6-auth" },
+  { id = "gui.scripts-editor", area = "Desktop GUI", name = "Script editor: pm.* autocomplete, snippets, lint", status = "partial", verify = ["unit"], task = "wave6-scripts" },
+  { id = "gui.test-results", area = "Desktop GUI", name = "Test results panel", status = "partial", verify = ["unit"], task = "wave6-scripts" },
+  { id = "gui.response-tabs", area = "Desktop GUI", name = "Response views: pretty, raw, preview (HTML/image/PDF), visualize", status = "partial", verify = ["unit"], task = "wave6-import-export" },
   { id = "gui.response-meta", area = "Desktop GUI", name = "Response headers, cookies, timing breakdown, size", status = "partial", verify = ["live"], task = "desktop-foundation" },
   { id = "gui.json-folding", area = "Desktop GUI", name = "JSON folding / tree view, copy path, filter (JSONPath)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
   { id = "gui.var-highlight", area = "Desktop GUI", name = "{{var}} highlighting: hover shows value + scope, unresolved flagged", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.env-quicklook", area = "Desktop GUI", name = "Environment selector + quick look", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit", "review"], defects = 2, task = "app-core-state" },
-  { id = "gui.save", area = "Desktop GUI", name = "Save / save as / autosave drafts", status = "todo" },
-  { id = "gui.codegen-panel", area = "Desktop GUI", name = "Code snippet panel", status = "todo" },
-  { id = "gui.import-dialog", area = "Desktop GUI", name = "Import: drag-drop files, paste cURL, from URL/GitHub", status = "todo" },
+  { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit", "review"], task = "app-core-state" },
+  { id = "gui.save", area = "Desktop GUI", name = "Save / save as / autosave drafts", status = "done", verify = ["unit"], task = "wave7-desktop-core" },
+  { id = "gui.codegen-panel", area = "Desktop GUI", name = "Code snippet panel", status = "partial", verify = ["unit"], task = "wave6-import-export" },
+  { id = "gui.import-dialog", area = "Desktop GUI", name = "Import: drag-drop files, paste cURL, from URL/GitHub", status = "partial", verify = ["unit"], task = "wave6-import-export" },
   { id = "gui.response-download", area = "Desktop GUI", name = "Save / download response, copy as cURL", status = "partial", verify = ["live"], task = "desktop-foundation" },
-  { id = "gui.settings", area = "Desktop GUI", name = "Settings (proxy, certs, TLS, timeouts, editor)", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.docs", area = "Desktop GUI", name = "Collection/request docs (Markdown)", status = "todo" },
+  { id = "gui.settings", area = "Desktop GUI", name = "Settings (proxy, certs, TLS, timeouts, editor)", status = "partial", verify = ["unit"], task = "wave6-panels" },
+  { id = "gui.docs", area = "Desktop GUI", name = "Collection/request docs (Markdown)", status = "done", verify = ["unit"], task = "wave6-panels" },
   { id = "gui.zoom", area = "Desktop GUI", name = "Zoom: UI scale + editor font zoom (Cmd/Ctrl +, -, 0) with toolbar buttons, persisted", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.diff", area = "Desktop GUI", name = "Compare responses / requests side by side", status = "todo" },
+  { id = "gui.diff", area = "Desktop GUI", name = "Compare responses / requests side by side", status = "done", verify = ["unit", "bench"], task = "wave7-cookies-compare" },
   { id = "gui.trace", area = "Desktop GUI", name = "OpenTelemetry: inject traceparent, link to trace in Jaeger/Tempo/Honeycomb", status = "todo" },
-  { id = "ai.mcp", area = "AI-native", name = "MCP server (rigel mcp, stdio + HTTP): list/run requests and collections, read history", status = "done", verify = ["unit", "mock", "review"], defects = 2, task = "mcp" },
-  { id = "ai.compact", area = "AI-native", name = "Token-saving responses: status + schema/shape summary + handle; agent queries fields with JSONPath/jq instead of reading full bodies", status = "done", verify = ["unit", "mock", "review"], defects = 5, task = "mcp" },
-  { id = "ai.secrets", area = "AI-native", name = "Secret-blind agents: auth injected by Rigel, tokens never enter the model context or transcript", status = "done", verify = ["unit", "mock", "review"], defects = 5, task = "mcp" },
-  { id = "ai.policy", area = "AI-native", name = "Agent guardrails: host allow-lists, method/environment rules (e.g. no DELETE on prod), approval prompts, rate limits", status = "done", verify = ["unit", "mock", "review"], defects = 8, task = "mcp" },
+  { id = "ai.mcp", area = "AI-native", name = "MCP server (rigel mcp, stdio + HTTP): list/run requests and collections, read history", status = "done", verify = ["unit", "mock", "review"], task = "mcp" },
+  { id = "ai.compact", area = "AI-native", name = "Token-saving responses: status + schema/shape summary + handle; agent queries fields with JSONPath/jq instead of reading full bodies", status = "done", verify = ["unit", "mock", "review"], task = "mcp" },
+  { id = "ai.secrets", area = "AI-native", name = "Secret-blind agents: auth injected by Rigel, tokens never enter the model context or transcript", status = "done", verify = ["unit", "mock", "review"], task = "mcp" },
+  { id = "ai.policy", area = "AI-native", name = "Agent guardrails: host allow-lists, method/environment rules (e.g. no DELETE on prod), approval prompts, rate limits", status = "done", verify = ["unit", "mock", "review"], defects = 2, task = "mcp" },
   { id = "ai.observe", area = "AI-native", name = "Agent observability: every agent call recorded with agent identity, replayable + diffable in the GUI, audit-logged", status = "partial", verify = ["unit", "mock", "review"], defects = 1, task = "mcp" },
   { id = "ai.author", area = "AI-native", name = "Agents author collections/tests as files (from OpenAPI, code, traffic); humans review in the GUI or a PR", status = "todo" },
   { id = "ai.assistant", area = "AI-native", name = "In-app assistant (opt-in, BYO key or local model): explain response, write tests, generate requests", status = "todo" },
-  { id = "ai.cli-json", area = "AI-native", name = "Machine-friendly CLI: stable JSON output + exit codes for every command", status = "todo" },
+  { id = "ai.cli-json", area = "AI-native", name = "Machine-friendly CLI: stable JSON output + exit codes for every command", status = "partial", verify = ["unit"], task = "wave7-cli" },
+  { id = "ai.mcp-tests", area = "AI-native", name = "MCP tools to validate OpenAPI specs and generate test definitions", status = "todo" },
   { id = "ai.benchmark", area = "AI-native", name = "Measured token/cost benchmark: agent tasks via raw curl vs via Rigel MCP", status = "done", verify = ["unit", "mock"], task = "mcp" },
-  { id = "gui.vcs-panel", area = "Desktop GUI", name = "Git panel: clone, pull with request-level changes, commit, push, branch", status = "todo" },
-  { id = "gui.installers", area = "Desktop GUI", name = "Signed installers (MSI, PKG, deb/rpm) + auto-update", status = "todo" },
-  { id = "dist.linux", area = "Desktop GUI", name = "Linux packages: .deb, .rpm, .tar.gz, AppImage, Flatpak; x86_64 + arm64", status = "todo" },
-  { id = "dist.macos", area = "Desktop GUI", name = "macOS: signed + notarized .dmg (universal), Homebrew cask", status = "todo" },
-  { id = "dist.windows", area = "Desktop GUI", name = "Windows: signed MSI + winget + portable zip", status = "todo" },
-  { id = "dist.cli", area = "Desktop GUI", name = "CLI packages: Homebrew, apt/rpm repos, cargo install, static musl tarball, Docker image", status = "todo" },
+  { id = "gui.vcs-panel", area = "Desktop GUI", name = "Git panel: clone, pull with request-level changes, commit, push, branch", status = "done", verify = ["unit"], task = "wave6-vcs-panel" },
+  { id = "gui.installers", area = "Desktop GUI", name = "Signed installers (MSI, PKG, deb/rpm) + auto-update", status = "partial", task = "wave6-packaging" },
+  { id = "dist.linux", area = "Desktop GUI", name = "Linux packages: .deb, .rpm, .tar.gz, AppImage, Flatpak; x86_64 + arm64", status = "partial", task = "wave6-packaging" },
+  { id = "dist.macos", area = "Desktop GUI", name = "macOS: signed + notarized .dmg (universal), Homebrew cask", status = "partial", task = "wave6-packaging" },
+  { id = "dist.windows", area = "Desktop GUI", name = "Windows: signed MSI + winget + portable zip", status = "partial", task = "wave6-packaging" },
+  { id = "dist.cli", area = "Desktop GUI", name = "CLI packages: Homebrew, apt/rpm repos, cargo install, static musl tarball, Docker image", status = "partial", task = "wave6-packaging" },
   { id = "dist.update", area = "Desktop GUI", name = "Auto-update with signature verification; enterprise can disable/pin via policy", status = "todo" },
+  { id = "dist.sbom", area = "Desktop GUI", name = "SBOM, signed release artifacts and build provenance", status = "todo" },
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github" },
   { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github" },
   { id = "vcs.github-repos", area = "Version control", name = "List GitHub / GHE repos with token or gh CLI", status = "done", verify = ["mock", "review"], task = "vcs-github" },
-  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "partial", verify = ["unit", "review"], task = "vcs-github" },
-  { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "todo" },
+  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "done", verify = ["unit", "review"], task = "vcs-github" },
+  { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "done", verify = ["unit"], task = "wave6-vcs-panel" },
   { id = "vcs.merge", area = "Version control", name = "Merge + conflict resolution UI", status = "todo" },
   { id = "vcs.providers", area = "Version control", name = "GitHub / GitLab / Bitbucket / Azure DevOps", status = "todo" },
   { id = "vcs.pr", area = "Version control", name = "Pull request review view", status = "todo" },
@@ -221,6 +265,13 @@ features = [
   { id = "srv.comments", area = "Server & web", name = "Comments + activity feed", status = "todo" },
   { id = "srv.agents", area = "Server & web", name = "Runner agents (private networks)", status = "todo" },
   { id = "srv.notify", area = "Server & web", name = "Slack / Microsoft Teams / email / webhooks", status = "todo" },
+  { id = "srv.signin", area = "Server & web", name = "Sign in with GitHub / Google / Microsoft (operator-configured) + GitHub org/team-mapped access", status = "todo" },
+  { id = "srv.invitations", area = "Server & web", name = "Invitations the invitee accepts; membership, ownership, leave", status = "todo" },
+  { id = "srv.history", area = "Server & web", name = "Version history, conflict detection and resolution for shared collections", status = "todo" },
+  { id = "srv.review", area = "Server & web", name = "Review and approval workflows for collection and environment changes", status = "todo" },
+  { id = "srv.service-accounts", area = "Server & web", name = "Service accounts, machine identities, session management, token revocation", status = "todo" },
+  { id = "srv.jobs", area = "Server & web", name = "Control plane: authorized execution jobs, scheduling, status, cancellation, sanitized results, job history", status = "todo" },
+  { id = "srv.runner-security", area = "Server & web", name = "Private runner registration and identity, mTLS to control plane, isolation, network policy, resource limits, health", status = "todo" },
 
   # ---- Enterprise
   { id = "ent.oidc", area = "Enterprise", name = "SSO: OIDC", status = "done", verify = ["unit", "mock", "live", "review"], defects = 3, task = "server-foundation" },
@@ -238,6 +289,15 @@ features = [
   { id = "ent.catalog", area = "Enterprise", name = "Private API catalog + partner workspaces", status = "todo" },
   { id = "ent.crypto", area = "Enterprise", name = "BYOK + FIPS 140-3 mode", status = "todo" },
   { id = "ent.ops", area = "Enterprise", name = "HA, Helm, air-gapped install, backup/restore", status = "todo" },
+  { id = "ent.groups", area = "Enterprise", name = "Group sync from the identity provider + MFA policy enforcement", status = "todo" },
+  { id = "ent.resource-perms", area = "Enterprise", name = "Predefined roles (owner, admin, team admin, developer, viewer, auditor, service account) + deny-by-default resource permissions", status = "todo" },
+  { id = "ent.tenancy", area = "Enterprise", name = "Multi-organization tenant isolation with cross-tenant access tests", status = "todo" },
+  { id = "ent.secret-rotation", area = "Enterprise", name = "Secret rotation workflows, environment-scoped secret access, secret access auditing", status = "todo" },
+  { id = "ent.retention", area = "Enterprise", name = "Audit search, retention configuration and administrative reporting", status = "todo" },
+  { id = "ent.governance", area = "Enterprise", name = "Policy engine enforced on server and runners (prod access, allowed domains, timeouts, approvals, OpenAPI validation, breaking-change gates, execution locations)", status = "todo" },
+  { id = "ent.deploy", area = "Enterprise", name = "Docker Compose, Kubernetes manifests and Helm chart", status = "todo" },
+  { id = "ent.airgap", area = "Enterprise", name = "Air-gapped installs: offline bundles, private registries, manual update packages, integrity verification, offline docs", status = "todo" },
+  { id = "ent.diagnostics", area = "Enterprise", name = "System health, usage metrics, version management, diagnostic bundles", status = "todo" },
 ]
 
 # ---------------------------------------------------------------- build tasks
@@ -490,3 +550,82 @@ note = "gpui app on stable: shell, sidebar, tabs, request bar, params, response 
 model = "opus-5.5"
 tokens = 991000
 note = "Six independent reviews (net/realtime/gRPC, MCP, import/codegen/script, Kafka, server, desktop), 2026-12-02. Open defects recorded per feature; fixes in flight (reports: session scratchpad reviews/*.md)"
+
+
+# ------------------------------------------------------------------- wave 6
+# Tokens were not recorded for these lanes; model only.
+[tasks.wave6-integration]
+model = "sonnet-5.5"
+note = "Lane 1: send_one single-request API, runner reuse, ws --file, OpenAPI relative refs"
+
+[tasks.wave6-auth]
+model = "sonnet-5.5"
+note = "Lane 2: Authorization panel with per-scheme forms and inherit preview"
+
+[tasks.wave6-panels]
+model = "sonnet-5.5"
+note = "Lane 3: Headers, Settings and Docs panels"
+
+[tasks.wave6-body]
+model = "sonnet-5.5"
+note = "Lane 4: Body panel + CodeEditor widget (beautify, find/replace, zoom)"
+
+[tasks.wave6-scripts]
+model = "sonnet-5.5"
+note = "Lane 5: Scripts panel (pm.* completion, snippets) + Tests results view"
+
+[tasks.wave6-env]
+model = "sonnet-5.5"
+note = "Lane 6: environment editor, color + prod guard, diff, usages, hover"
+
+[tasks.wave6-secrets]
+model = "sonnet-5.5"
+note = "Lane 7: rigel-secrets (KeychainStore, MemoryStore); not yet used by the env editor"
+
+[tasks.wave6-vcs-panel]
+model = "sonnet-5.5"
+note = "Lane 8: Git panel, publish flow, [git] publish policy"
+
+[tasks.wave6-github]
+model = "sonnet-5.5"
+note = "Lane 9: GitHub device-flow sign-in, repo browser, keychain token store"
+
+[tasks.wave6-action]
+model = "sonnet-5.5"
+note = "Lane 10: GitHub Action + markdown reporter"
+
+[tasks.wave6-runner]
+model = "sonnet-5.5"
+note = "Lane 11: Runner, History, Console panels (not yet hosted in AppView)"
+
+[tasks.wave6-import-export]
+model = "sonnet-5.5"
+note = "Lane 12: Import/Export dialogs, codegen panel, response preview"
+
+[tasks.wave6-templating]
+model = "sonnet-5.5"
+note = "Lane 13: Jinja-style templating (minijinja) for {{ ... }} expressions"
+
+[tasks.wave6-packaging]
+model = "sonnet-5.5"
+note = "Packaging scripts and release workflow; the workflow has never run"
+
+[tasks.fix-kafka]
+model = "sonnet-5.5"
+note = "Commit c4a69e1: Kafka review fixes (registry hardening, OAuth priming, profile trust, until-end)"
+
+[tasks.fix-script-import-codegen]
+model = "sonnet-5.5"
+note = "Commits 2b5379b, 5400b9d, b9214f3: script job drain, import confinement, codegen quoting"
+
+[tasks.fix-mcp]
+model = "sonnet-5.5"
+note = "Commit e86f6a0: MCP security fixes (redirects, vars, scripts, masking, caps)"
+
+[tasks.fix-realtime-grpc]
+model = "sonnet-5.5"
+note = "Commits 7aa775e, 3d18cc8, 2ad505e: realtime and gRPC bounds, timeouts, Debug redaction"
+
+[tasks.fix-desktop-a]
+model = "sonnet-5.5"
+note = "Commit 6d08103: desktop review part A (panics, quadratic prettify, folder.toml clobber, raw mode)"

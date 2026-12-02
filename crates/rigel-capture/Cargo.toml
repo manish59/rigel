@@ -1,0 +1,29 @@
+[package]
+name = "rigel-capture"
+publish = false
+description = "Local capture servers for end-to-end tests: SMTP mail catcher, webhook catcher, fake Twilio/SNS/FCM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-script.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+base64.workspace = true
+url.workspace = true
+uuid.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt"] }
+axum.workspace = true
+mail-parser.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "macros"] }
+rigel-engine.workspace = true
+rigel-model.workspace = true
+wiremock.workspace = true

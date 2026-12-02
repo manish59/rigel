@@ -221,6 +221,7 @@ mod tests {
 
     fn var(key: &str, value: &str, secret: bool) -> Variable {
         Variable {
+            description: Default::default(),
             key: key.into(),
             value: value.into(),
             secret,

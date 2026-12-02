@@ -21,11 +21,14 @@ rigel-grpc.workspace = true
 rigel-realtime.workspace = true
 rigel-codegen.workspace = true
 rigel-mcp.workspace = true
+rigel-mock = { path = "../rigel-mock" }
 uuid.workspace = true
 rigel-stream.workspace = true
 anyhow.workspace = true
 clap.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+rigel-capture.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 csv.workspace = true

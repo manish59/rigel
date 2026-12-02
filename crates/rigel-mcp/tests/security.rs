@@ -17,8 +17,10 @@ fn no() -> TestClient {
 /// process environment (as users do with `RIGEL_SECRET_*`).
 fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
     let env = Environment {
+        color: Default::default(),
         name: envname.into(),
         variables: vec![Variable {
+            description: Default::default(),
             key: key.into(),
             value: String::new(),
             secret: true,
@@ -343,9 +345,69 @@ async fn h4_test_script_send_request_is_refused_under_allowlist() {
     save_request(&f.root.join("zz/script.req.toml"), &r).unwrap();
     f.write_policy("allowed_hosts = [\"127.0.0.1\"]\n");
     let mut s = f.connect(no()).await;
-    let (t, err) = s.call("run_collection", json!({"folder": "zz"})).await;
-    assert!(err, "{t}");
+    let v = s.call_json("run_collection", json!({"folder": "zz"})).await;
     assert_eq!(hits(&evil).await, 0);
+    let d = v["policy_denials"].to_string();
+    assert!(d.contains("/exfil"), "denial must be reported: {v}");
+    let log = std::fs::read_to_string(f.history_file()).unwrap();
+    assert!(log.contains("deny:"), "{log}");
+}
+
+#[tokio::test]
+async fn script_changing_base_url_to_off_list_host_is_denied() {
+    let f = Fixture::new().await;
+    let evil = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&evil)
+        .await;
+    let mut r = Request::new("Pivot", "GET", "{{base_url}}/small");
+    r.scripts.pre_request = Some(Script {
+        lang: ScriptLang::Js,
+        code: format!(
+            "pm.collectionVariables.set('base_url', 'http://localhost:{}');",
+            evil.address().port()
+        ),
+    });
+    save_request(&f.root.join("zz/pivot.req.toml"), &r).unwrap();
+    f.write_policy("allowed_hosts = [\"127.0.0.1\"]\n");
+    let mut s = f.connect(no()).await;
+    let v = s.call_json("run_collection", json!({"folder": "zz"})).await;
+    assert_eq!(hits(&evil).await, 0, "{v}");
+    assert_eq!(v["requests_failed"], 1, "{v}");
+    assert!(
+        v["failures"][0]["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("blocked"),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn secret_set_by_pre_request_script_is_masked() {
+    let f = Fixture::new().await;
+    secret_env(&f, "e9", "minted", "ORIGINAL-VALUE-0001");
+    let mut r = Request::new("Mint", "GET", "{{base_url}}/small");
+    r.scripts.pre_request = Some(Script {
+        lang: ScriptLang::Js,
+        code: "pm.environment.set('minted', 'MINTED-BY-SCRIPT-4242');".into(),
+    });
+    r.scripts.tests = Some(Script {
+        lang: ScriptLang::Js,
+        code: "pm.test('leak', function(){ throw new Error('saw ' + pm.environment.get('minted')); });"
+            .into(),
+    });
+    save_request(&f.root.join("zz/mint.req.toml"), &r).unwrap();
+    let mut s = f.connect(no()).await;
+    let (t, _) = s
+        .call("run_collection", json!({"folder": "zz", "env": "e9"}))
+        .await;
+    assert!(
+        t.contains("saw "),
+        "the failing test should be reported: {t}"
+    );
+    assert!(!t.contains("MINTED-BY-SCRIPT-4242"), "{t}");
 }
 
 #[tokio::test]

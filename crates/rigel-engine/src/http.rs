@@ -1,6 +1,5 @@
 //! Turning a model [`Request`] into bytes on the wire, and back.
 
-use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -436,9 +435,12 @@ pub struct HttpClient {
 }
 
 struct Inner {
-    jar: Arc<reqwest::cookie::Jar>,
-    clients: tokio::sync::Mutex<HashMap<u64, reqwest::Client>>,
+    jar: Arc<dyn reqwest::cookie::CookieStore>,
+    clients: tokio::sync::Mutex<crate::net::ClientCache>,
     network: Mutex<Arc<NetworkSettings>>,
+    base_dir: Mutex<PathBuf>,
+    max_response_bytes: std::sync::atomic::AtomicU64,
+    connect_timeout_ms: std::sync::atomic::AtomicU64,
     default_timeout: Option<Duration>,
     user_agent: String,
 }
@@ -451,11 +453,24 @@ impl Default for HttpClient {
 
 impl HttpClient {
     pub fn new(default_timeout: Option<Duration>) -> Self {
+        Self::with_cookie_store(default_timeout, Arc::new(reqwest::cookie::Jar::default()))
+    }
+
+    /// A client whose requests share the given cookie store (e.g. an editable app jar).
+    pub fn with_cookie_store(
+        default_timeout: Option<Duration>,
+        jar: Arc<dyn reqwest::cookie::CookieStore>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
-                jar: Arc::new(reqwest::cookie::Jar::default()),
-                clients: tokio::sync::Mutex::new(HashMap::new()),
+                jar,
+                clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
                 network: Mutex::new(Arc::new(NetworkSettings::default())),
+                base_dir: Mutex::new(PathBuf::from(".")),
+                max_response_bytes: std::sync::atomic::AtomicU64::new(DEFAULT_MAX_RESPONSE_BYTES),
+                connect_timeout_ms: std::sync::atomic::AtomicU64::new(
+                    DEFAULT_CONNECT_TIMEOUT.as_millis() as u64,
+                ),
                 default_timeout,
                 user_agent: format!("Rigel/{}", env!("CARGO_PKG_VERSION")),
             }),
@@ -468,32 +483,75 @@ impl HttpClient {
         *self.inner.network.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(network);
     }
 
+    /// Directory that relative CA/certificate/key paths resolve against
+    /// (the collection root). Defaults to the current directory.
+    pub fn set_base_dir(&self, dir: PathBuf) {
+        *self
+            .inner
+            .base_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = dir;
+    }
+
+    /// Cap on the (decoded) response body size; larger bodies fail the
+    /// request. Default 512 MiB.
+    pub fn set_max_response_bytes(&self, max: u64) {
+        self.inner
+            .max_response_bytes
+            .store(max, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// TCP connect timeout for clients built from now on. Default 30 s.
+    pub fn set_connect_timeout(&self, t: Duration) {
+        self.inner
+            .connect_timeout_ms
+            .store(t.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// The cookie jar shared by every request this client sends.
-    pub fn cookie_jar(&self) -> &Arc<reqwest::cookie::Jar> {
+    pub fn cookie_jar(&self) -> &Arc<dyn reqwest::cookie::CookieStore> {
         &self.inner.jar
+    }
+
+    /// Store one `Set-Cookie` header value as if `url` had sent it.
+    pub fn add_cookie_str(&self, set_cookie: &str, url: &url::Url) {
+        if let Ok(v) = reqwest::header::HeaderValue::from_str(set_cookie) {
+            self.inner.jar.set_cookies(&mut std::iter::once(&v), url);
+        }
     }
 
     async fn client(
         &self,
-        follow_redirects: bool,
         verify_tls: bool,
         net: &NetworkSettings,
         url: &reqwest::Url,
     ) -> Result<reqwest::Client, HttpError> {
+        let base_dir = self
+            .inner
+            .base_dir
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         let cert = crate::net::select_cert(net, url);
-        let key = crate::net::cache_key(follow_redirects, verify_tls, net, cert).await;
+        let key = crate::net::cache_key(verify_tls, net, cert, &base_dir).await;
         // Held across the build so concurrent misses build once.
         let mut clients = self.inner.clients.lock().await;
         if let Some(c) = clients.get(&key) {
-            return Ok(c.clone());
+            return Ok(c);
         }
+        let connect_timeout = Duration::from_millis(
+            self.inner
+                .connect_timeout_ms
+                .load(std::sync::atomic::Ordering::Relaxed),
+        );
         let client = crate::net::build_client(
             self.inner.jar.clone(),
             &self.inner.user_agent,
-            follow_redirects,
             verify_tls,
             net,
             cert,
+            &base_dir,
+            connect_timeout,
         )
         .await
         .map_err(HttpError::Transport)?;
@@ -506,6 +564,18 @@ impl HttpClient {
         req: &PreparedRequest,
         settings: &RequestSettings,
     ) -> Result<HttpResponse, HttpError> {
+        self.send_hooked(req, settings, &|_, _, _| Ok(())).await
+    }
+
+    /// Like [`send`](Self::send), calling `hook(method, url, headers)` before
+    /// every network send, redirect hops included (with the headers that hop
+    /// will carry). An `Err` aborts the send with that reason.
+    pub async fn send_hooked(
+        &self,
+        req: &PreparedRequest,
+        settings: &RequestSettings,
+        hook: &HopHook<'_>,
+    ) -> Result<HttpResponse, HttpError> {
         let method = reqwest::Method::from_bytes(req.method.as_bytes())
             .map_err(|_| HttpError::Invalid(format!("invalid method {:?}", req.method)))?;
         let url = reqwest::Url::parse(&req.url)
@@ -517,29 +587,6 @@ impl HttpClient {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let net = settings.network.as_ref().unwrap_or(&default_net);
-        let client = self
-            .client(settings.follow_redirects, settings.verify_tls, net, &url)
-            .await?;
-
-        let mut builder = client.request(method, url);
-        for h in &req.headers {
-            builder = builder.header(h.key.as_str(), h.value.as_str());
-        }
-        builder = match &req.body {
-            PreparedBody::None => builder,
-            PreparedBody::Bytes(b) => builder.body(b.clone()),
-            PreparedBody::Multipart(parts) => {
-                let mut form = reqwest::multipart::Form::new();
-                for p in parts {
-                    let mut part = reqwest::multipart::Part::stream(p.value.clone());
-                    if let Some(name) = &p.file_name {
-                        part = part.file_name(name.clone());
-                    }
-                    form = form.part(p.key.clone(), part);
-                }
-                builder.multipart(form)
-            }
-        };
         let timeout = settings
             .timeout_ms
             .map(Duration::from_millis)
@@ -548,14 +595,110 @@ impl HttpClient {
         let recorder = Arc::new(crate::net::timing::Recorder::default());
         let start = Instant::now();
         let rec = recorder.clone();
+        let max_bytes = self
+            .inner
+            .max_response_bytes
+            .load(std::sync::atomic::Ordering::Relaxed);
         let fut = crate::net::timing::CURRENT.scope(rec, async {
-            let resp = builder.send().await?;
+            let mut method = method;
+            let mut url = url;
+            let mut headers = req.headers.clone();
+            let mut drop_body = false;
+            let mut hops = 0usize;
+            let resp = loop {
+                // Per-hop client: the mTLS identity is chosen for this hop's
+                // host only, so it is never offered to a foreign redirect target.
+                hook(method.as_str(), url.as_str(), &headers)
+                    .map_err(|e| HttpError::Invalid(format!("blocked by send policy: {e}")))?;
+                let client = self.client(settings.verify_tls, net, &url).await?;
+                let mut builder = client.request(method.clone(), url.clone());
+                for h in &headers {
+                    builder = builder.header(h.key.as_str(), h.value.as_str());
+                }
+                if !drop_body {
+                    builder = match &req.body {
+                        PreparedBody::None => builder,
+                        PreparedBody::Bytes(b) => builder.body(b.clone()),
+                        PreparedBody::Multipart(parts) => {
+                            let mut form = reqwest::multipart::Form::new();
+                            for p in parts {
+                                let mut part = reqwest::multipart::Part::stream(p.value.clone());
+                                if let Some(name) = &p.file_name {
+                                    part = part.file_name(name.clone());
+                                }
+                                form = form.part(p.key.clone(), part);
+                            }
+                            builder.multipart(form)
+                        }
+                    };
+                }
+                let resp = builder.send().await.map_err(transport)?;
+                let status = resp.status();
+                let location = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok());
+                let next = match (
+                    settings.follow_redirects && status.is_redirection(),
+                    location,
+                ) {
+                    (true, Some(loc)) if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) => {
+                        Some(
+                            resp.url().join(loc).map_err(|e| {
+                                HttpError::Transport(format!("invalid redirect: {e}"))
+                            })?,
+                        )
+                    }
+                    _ => None,
+                };
+                let Some(next) = next else { break resp };
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(HttpError::Transport("too many redirects".into()));
+                }
+                if !matches!(next.scheme(), "http" | "https") {
+                    return Err(HttpError::Transport(format!(
+                        "redirect to unsupported scheme {}",
+                        next.scheme()
+                    )));
+                }
+                if !same_origin(&url, &next) {
+                    let had_credentials = !url.username().is_empty()
+                        || headers.iter().any(|h| is_credential_header(&h.key));
+                    if url.scheme() == "https" && next.scheme() == "http" && had_credentials {
+                        return Err(HttpError::Transport(
+                            "refusing to follow a redirect from https to http while \
+                             credentials are attached"
+                                .into(),
+                        ));
+                    }
+                    headers.retain(|h| !is_credential_header(&h.key));
+                }
+                let s = status.as_u16();
+                if (s == 303 && method != reqwest::Method::HEAD)
+                    || (matches!(s, 301 | 302) && method == reqwest::Method::POST)
+                {
+                    method = reqwest::Method::GET;
+                    drop_body = true;
+                    headers.retain(|h| {
+                        ![
+                            "content-type",
+                            "content-length",
+                            "content-encoding",
+                            "transfer-encoding",
+                        ]
+                        .iter()
+                        .any(|n| h.key.eq_ignore_ascii_case(n))
+                    });
+                }
+                url = next;
+            };
             let headers_d = start.elapsed();
             let headers_ms = headers_d.as_millis() as u64;
             let status = resp.status();
             let http_version = format!("{:?}", resp.version());
             let final_url = resp.url().to_string();
-            let headers = resp
+            let resp_headers = resp
                 .headers()
                 .iter()
                 .map(|(k, v)| Header {
@@ -563,17 +706,17 @@ impl HttpClient {
                     value: String::from_utf8_lossy(v.as_bytes()).into_owned(),
                 })
                 .collect();
-            let body = resp.bytes().await?;
+            let body = read_capped(resp, max_bytes).await?;
             let total = start.elapsed();
             let ph = recorder.phases();
             let ms = |d: Duration| d.as_secs_f64() * 1000.0;
             let connect = ph.dns + ph.tcp + ph.tls;
-            Ok::<_, reqwest::Error>(HttpResponse {
+            Ok::<_, HttpError>(HttpResponse {
                 status: status.as_u16(),
                 status_text: status.canonical_reason().unwrap_or("").to_owned(),
                 http_version,
                 final_url,
-                headers,
+                headers: resp_headers,
                 body,
                 timing: Timing {
                     headers_ms,
@@ -588,15 +731,73 @@ impl HttpClient {
             })
         });
 
-        let result = match timeout {
+        match timeout {
             Some(t) => tokio::time::timeout(t, fut)
                 .await
                 .map_err(|_| HttpError::Timeout(t.as_millis() as u64))?,
             None => fut.await,
-        };
-        // `without_url`: the URL may carry query credentials (API key, JWT, OAuth 1.0).
-        result.map_err(|e| HttpError::Transport(error_chain(&e.without_url())))
+        }
     }
+}
+
+/// Callback run before each network send: `(method, url, headers)`.
+pub type HopHook<'a> = dyn Fn(&str, &str, &[Header]) -> Result<(), String> + Sync + 'a;
+
+/// Default cap on a response body.
+const DEFAULT_MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;
+/// Default TCP connect timeout.
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Redirects followed before giving up.
+const MAX_REDIRECTS: usize = 10;
+
+/// `without_url`: the URL may carry query credentials (API key, JWT, OAuth 1.0).
+fn transport(e: reqwest::Error) -> HttpError {
+    HttpError::Transport(error_chain(&e.without_url()))
+}
+
+/// Stream the body, failing as soon as it exceeds `max` bytes.
+async fn read_capped(mut resp: reqwest::Response, max: u64) -> Result<Bytes, HttpError> {
+    let too_big = || HttpError::Transport(format!("response body exceeds the {max} byte limit"));
+    if resp.content_length().is_some_and(|n| n > max) {
+        return Err(too_big());
+    }
+    let mut buf = bytes::BytesMut::with_capacity(
+        resp.content_length().unwrap_or(0).min(max).min(1 << 20) as usize,
+    );
+    while let Some(chunk) = resp.chunk().await.map_err(transport)? {
+        if buf.len() as u64 + chunk.len() as u64 > max {
+            return Err(too_big());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf.freeze())
+}
+
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().map(str::to_ascii_lowercase) == b.host_str().map(str::to_ascii_lowercase)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// Headers that carry credentials (added by auth or by the user): these are
+/// never forwarded to a different origin on redirect.
+fn is_credential_header(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("x-amz-")
+        || [
+            "auth",
+            "token",
+            "key",
+            "secret",
+            "password",
+            "passwd",
+            "signature",
+            "credential",
+            "session",
+            "cookie",
+        ]
+        .iter()
+        .any(|w| n.contains(w))
 }
 
 /// Flatten an error and its sources into one readable line.

@@ -106,12 +106,14 @@ fn postman_export_warns_about_unrepresentable_things() {
         request: r,
     }));
     c.meta.variables.push(Variable {
+        description: Default::default(),
         key: "tok".into(),
         value: "topsecret".into(),
         secret: true,
         enabled: true,
     });
     c.environments.push(Environment {
+        color: Default::default(),
         name: "e".into(),
         variables: vec![],
     });
@@ -137,21 +139,25 @@ fn postman_export_warns_about_unrepresentable_things() {
 #[test]
 fn postman_environment_round_trip() {
     let env = Environment {
+        color: Default::default(),
         name: "Prod".into(),
         variables: vec![
             Variable {
+                description: Default::default(),
                 key: "a".into(),
                 value: "1".into(),
                 secret: false,
                 enabled: true,
             },
             Variable {
+                description: Default::default(),
                 key: "b".into(),
                 value: "off".into(),
                 secret: false,
                 enabled: false,
             },
             Variable {
+                description: Default::default(),
                 key: "key".into(),
                 value: "hunter2".into(),
                 secret: true,
@@ -300,4 +306,20 @@ fn har_collection_export_and_reimport() {
     assert_eq!(n, c.flatten().len());
     let back = HarImporter.import(&text).unwrap();
     assert_eq!(back.collection.flatten().len(), n);
+}
+
+#[test]
+fn postman_examples_export_and_round_trip() {
+    let c = PostmanImporter.import(V21).unwrap().collection;
+    let text = export::postman(&c);
+    assert!(text.contains("\"code\": 204"));
+    let b = PostmanImporter.import(&text).unwrap().collection;
+    let got: Vec<_> = b
+        .flatten()
+        .into_iter()
+        .flat_map(|(_, r)| r.request.examples.clone())
+        .collect();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].name, "ok");
+    assert_eq!(got[1].status, 204);
 }

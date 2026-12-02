@@ -328,6 +328,7 @@ mod tests {
         save_collection_meta(
             root,
             &CollectionMeta {
+                network: Default::default(),
                 name: "C".into(),
                 format: 1,
                 description: None,

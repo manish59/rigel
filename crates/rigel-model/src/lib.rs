@@ -62,6 +62,9 @@ pub struct Variable {
     pub secret: bool,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Free-text note shown in the variables editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -544,7 +547,7 @@ impl NetworkSettings {
 }
 
 /// Proxy selection.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProxySettings {
     #[serde(default)]
     pub mode: ProxyMode,
@@ -560,6 +563,18 @@ pub struct ProxySettings {
     /// (`localhost,.corp.example,10.0.0.0/8`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub no_proxy: String,
+}
+
+impl std::fmt::Debug for ProxySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxySettings")
+            .field("mode", &self.mode)
+            .field("url", &self.url)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("no_proxy", &self.no_proxy)
+            .finish()
+    }
 }
 
 impl ProxySettings {
@@ -614,7 +629,7 @@ pub enum TlsVersion {
 }
 
 /// A client certificate for hosts matching a pattern.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientCert {
     /// Host pattern: exact (`api.example.com`), wildcard (`*.example.com`)
     /// or `*` for all hosts. An optional `:port` suffix restricts the port.
@@ -627,6 +642,20 @@ pub struct ClientCert {
     /// PKCS#12 password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for ClientCert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientCert")
+            .field("host", &self.host)
+            .field("cert_path", &self.cert_path)
+            .field("key_path", &self.key_path)
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// HTTP protocol version policy.
@@ -679,6 +708,57 @@ pub struct Request {
     pub settings: RequestSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docs: Option<String>,
+    /// Saved example responses (`[[examples]]` tables in the request's own
+    /// TOML file; large bodies can be kept beside it via `Example::body_file`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<Example>,
+}
+
+/// A saved example response for a request; also what the mock server serves.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Example {
+    pub name: String,
+    /// HTTP status code (default 200).
+    #[serde(default = "default_status")]
+    pub status: u16,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// Inline response body text.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub body: String,
+    /// When set, the body is read from this file (relative to the collection
+    /// root) instead of `body`; use it for large payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// The request that produced this response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_snapshot: Option<RequestSnapshot>,
+    /// Mock: only match when these query parameters are present (exact values).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_query: Vec<KeyValue>,
+    /// Mock: only match when these request headers are present (name case-insensitive).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub match_headers: Vec<KeyValue>,
+    /// Mock: delay before responding, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_ms: Option<u64>,
+}
+
+fn default_status() -> u16 {
+    200
+}
+
+/// The request an [`Example`] was captured from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestSnapshot {
+    pub method: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 impl Request {
@@ -696,6 +776,7 @@ impl Request {
             scripts: Scripts::default(),
             settings: RequestSettings::default(),
             docs: None,
+            examples: vec![],
         }
     }
 }
@@ -771,6 +852,9 @@ pub struct CollectionMeta {
     /// Git publish settings (`[git]` table).
     #[serde(default, skip_serializing_if = "GitSettings::is_default")]
     pub git: GitSettings,
+    /// Collection-wide network settings (proxy, TLS, HTTP version).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<NetworkSettings>,
 }
 
 /// How "Publish" shares local changes.
@@ -867,6 +951,9 @@ impl Collection {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     pub name: String,
+    /// Display colour tag (e.g. `#ff8800`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
 }

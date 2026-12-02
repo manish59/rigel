@@ -1,12 +1,16 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_capture;
 mod cmd_codegen;
 mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
+mod cmd_mock;
 mod cmd_ws;
+mod json_out;
 mod report;
+mod report_html;
 mod report_md;
 mod vcs;
 
@@ -34,6 +38,12 @@ use rigel_script::{Engines, Limits, VarMap};
     about = "Fast, git-friendly API client — command-line runner"
 )]
 struct Cli {
+    /// Print one stable JSON document and use documented exit codes
+    /// (0 ok, 1 test failures, 2 usage, 3 network/IO, 4 config). Accepted
+    /// anywhere on the command line; `ws`/`sse` keep their own NDJSON `--json`.
+    #[arg(long = "json")]
+    #[allow(dead_code)] // consumed before parsing by `json_out::take_json_flag`
+    json_output: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -81,8 +91,12 @@ enum Command {
     Codegen(cmd_codegen::CodegenArgs),
     /// Serve collections to AI agents over MCP (stdio, or --http).
     Mcp(cmd_mcp::McpArgs),
+    /// Serve a collection's saved examples as a mock HTTP server.
+    Mock(cmd_mock::MockArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
+    /// Capture mail, webhooks and SMS locally for end-to-end tests.
+    Capture(cmd_capture::CaptureArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -91,6 +105,7 @@ enum Reporter {
     Json,
     Junit,
     Markdown,
+    Html,
 }
 
 #[derive(clap::Args)]
@@ -155,9 +170,19 @@ struct RunArgs {
     /// Never start browser or device-code logins (CI).
     #[arg(long = "no-interactive")]
     no_interactive: bool,
+    /// Where to write the HTML report.
+    #[arg(long, value_name = "PATH", default_value = "rigel-report.html")]
+    report_html: PathBuf,
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
+    /// Start the capture servers (SMTP, webhooks, fake Twilio/SNS/FCM) for the duration
+    /// of the run and enable `pm.mail` / `pm.webhook` / `pm.sms`. Sets the globals
+    /// `rigel_run_id`, `rigel_smtp_host`, `rigel_smtp_port` and `rigel_http_base`.
+    #[arg(long)]
+    capture: bool,
+    #[command(flatten)]
+    capture_server: cmd_capture::ServerArgs,
 }
 
 fn parse_kv(items: &[String]) -> Result<VarMap> {
@@ -227,7 +252,7 @@ fn secret_env_name(key: &str) -> String {
     format!("RIGEL_SECRET_{k}")
 }
 
-async fn run(args: RunArgs) -> Result<bool> {
+async fn run(args: RunArgs, json: bool) -> Result<bool> {
     let collection = load_collection(&args.collection)?;
 
     let environment = match &args.environment {
@@ -285,10 +310,31 @@ async fn run(args: RunArgs) -> Result<bool> {
     secret_keys.extend(env_vars.keys().cloned());
     overrides.extend(env_vars);
 
+    let mut globals = parse_kv(&args.global_vars)?;
+    // Held until the run ends; dropping it stops the capture servers.
+    let capture = if args.capture {
+        let cap = cmd_capture::start(&args.capture_server).await?;
+        let run_id = rigel_capture::new_run_id();
+        let smtp = cap.smtp_addr.unwrap_or(rigel_capture::DEFAULT_SMTP);
+        let http = cap.http_addr.unwrap_or(rigel_capture::DEFAULT_HTTP);
+        globals.insert("rigel_run_id".into(), run_id.clone());
+        globals.insert("rigel_smtp_host".into(), smtp.ip().to_string());
+        globals.insert("rigel_smtp_port".into(), smtp.port().to_string());
+        globals.insert("rigel_http_base".into(), format!("http://{http}"));
+        eprintln!("capture: SMTP {smtp}, HTTP {http}, run id {run_id}");
+        let handler = cap.handler(Some(run_id));
+        Some((cap, handler))
+    } else {
+        None
+    };
+
     let opts = RunOptions {
+        capture: capture
+            .as_ref()
+            .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
         environment: environment.clone(),
         environment_overrides: overrides,
-        globals: parse_kv(&args.global_vars)?,
+        globals,
         iterations: args.iterations,
         data: match &args.data {
             Some(p) => load_data(p)?,
@@ -308,6 +354,7 @@ async fn run(args: RunArgs) -> Result<bool> {
         collection_overrides,
         max_steps_per_iteration: 10_000,
         network: None,
+        guard: None,
     };
 
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
@@ -315,7 +362,7 @@ async fn run(args: RunArgs) -> Result<bool> {
         color,
         verbose: args.verbose,
     };
-    let show_cli = args.reporters.contains(&Reporter::Cli);
+    let show_cli = !json && args.reporters.contains(&Reporter::Cli);
     if show_cli {
         printer.header(
             &collection.meta.name,
@@ -350,8 +397,13 @@ async fn run(args: RunArgs) -> Result<bool> {
         std::fs::write(&args.report_markdown, report_md::markdown(&summary))
             .with_context(|| format!("writing {}", args.report_markdown.display()))?;
     }
+    if args.reporters.contains(&Reporter::Html) {
+        std::fs::write(&args.report_html, report_html::html(&summary))
+            .with_context(|| format!("writing {}", args.report_html.display()))?;
+    }
     if let Some(dir) = &args.export_environment {
         let template = environment.unwrap_or(Environment {
+            color: Default::default(),
             name: "exported".into(),
             variables: vec![],
         });
@@ -359,12 +411,14 @@ async fn run(args: RunArgs) -> Result<bool> {
             secret_keys.contains(k) || template.variables.iter().any(|v| v.key == k && v.secret)
         };
         let exported = Environment {
+            color: Default::default(),
             name: template.name.clone(),
             variables: summary
                 .variables
                 .environment
                 .iter()
                 .map(|(k, v)| Variable {
+                    description: Default::default(),
                     key: k.clone(),
                     value: v.clone(),
                     secret: secret(k),
@@ -375,10 +429,13 @@ async fn run(args: RunArgs) -> Result<bool> {
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
+    if json {
+        json_out::emit("run", summary.success(), &summary, &[]);
+    }
     Ok(summary.success())
 }
 
-fn new_collection(path: &Path, name: Option<String>) -> Result<()> {
+fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
     if path.join(rigel_model::fs::COLLECTION_FILE).exists() {
         bail!("{} already contains a collection", path.display());
     }
@@ -390,6 +447,7 @@ fn new_collection(path: &Path, name: Option<String>) -> Result<()> {
     save_collection_meta(
         path,
         &CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name,
             format: rigel_model::FORMAT_VERSION,
@@ -397,6 +455,7 @@ fn new_collection(path: &Path, name: Option<String>) -> Result<()> {
                 "Created by `rigel new`. One file per request — commit it to git.".into(),
             ),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "base_url".into(),
                 value: "https://httpbin.org".into(),
                 secret: false,
@@ -440,8 +499,10 @@ pm.test("server received our JSON", () => {
     save_environment(
         path,
         &Environment {
+            color: Default::default(),
             name: "local".into(),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "api_token".into(),
                 value: String::new(),
                 secret: true,
@@ -449,11 +510,20 @@ pm.test("server received our JSON", () => {
             }],
         },
     )?;
-    println!(
-        "Created collection in {}\nRun it with: rigel run {}",
-        path.display(),
-        path.display()
-    );
+    if json {
+        json_out::emit(
+            "new",
+            true,
+            &serde_json::json!({ "path": path.display().to_string() }),
+            &[],
+        );
+    } else {
+        println!(
+            "Created collection in {}\nRun it with: rigel run {}",
+            path.display(),
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -482,13 +552,22 @@ fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Impor
     Ok(rigel_import::import(&text, format)?)
 }
 
-fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
+fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<()> {
     if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
         bail!("{} already contains a collection", out.display());
     }
     let imported = load_import(input, format)?;
     rigel_model::fs::save_collection(out, &imported.collection)?;
     let count = imported.collection.flatten().len();
+    if json {
+        json_out::emit(
+            "import",
+            true,
+            &serde_json::json!({ "out": out.display().to_string(), "requests": count }),
+            &imported.warnings,
+        );
+        return Ok(());
+    }
     println!("Imported {count} request(s) into {}", out.display());
     for w in &imported.warnings {
         eprintln!("warning: {w}");
@@ -498,14 +577,26 @@ fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    let result = match cli.command {
-        Command::Run(args) => run(*args).await,
-        Command::New { path, name } => new_collection(&path, name).map(|()| true),
-        Command::Import { input, out, format } => {
-            import(&input, &out, format.as_deref()).map(|()| true)
+    let (argv, json) = json_out::take_json_flag(std::env::args_os().collect());
+    let cli = match Cli::try_parse_from(argv) {
+        Ok(c) => c,
+        Err(e) if json && e.use_stderr() => {
+            return json_out::emit_error_kind(
+                "rigel",
+                json_out::ErrorKind::Usage,
+                e.render().to_string(),
+            );
         }
-        Command::Export(a) => cmd_export::run(a).map(|()| true),
+        Err(e) => e.exit(),
+    };
+    let name = command_name(&cli.command);
+    let result = match cli.command {
+        Command::Run(args) => run(*args, json).await,
+        Command::New { path, name } => new_collection(&path, name, json).map(|()| true),
+        Command::Import { input, out, format } => {
+            import(&input, &out, format.as_deref(), json).map(|()| true)
+        }
+        Command::Export(a) => cmd_export::run(a, json).map(|()| true),
         Command::Clone(a) => vcs::clone(a).await.map(|()| true),
         Command::Pull(a) => vcs::pull(a).await,
         Command::Status(a) => vcs::status(a).await.map(|()| true),
@@ -516,14 +607,40 @@ async fn main() -> ExitCode {
         Command::Sse(a) => cmd_ws::sse(a).await,
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
+        Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Capture(a) => cmd_capture::run(a).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
+        Ok(false) => ExitCode::from(json_out::exit::TEST_FAILURES),
+        Err(e) if json => json_out::emit_error(name, &e),
         Err(e) => {
             eprintln!("error: {e:#}");
-            ExitCode::from(2)
+            ExitCode::from(json_out::classify(&e).exit_code())
         }
+    }
+}
+
+/// Subcommand name as typed, for the JSON envelope.
+fn command_name(c: &Command) -> &'static str {
+    match c {
+        Command::Run(_) => "run",
+        Command::Import { .. } => "import",
+        Command::Export(_) => "export",
+        Command::New { .. } => "new",
+        Command::Clone(_) => "clone",
+        Command::Pull(_) => "pull",
+        Command::Status(_) => "status",
+        Command::Push(_) => "push",
+        Command::Grpc(_) => "grpc",
+        Command::Repos(_) => "repos",
+        Command::Ws(_) => "ws",
+        Command::Sse(_) => "sse",
+        Command::Codegen(_) => "codegen",
+        Command::Mcp(_) => "mcp",
+        Command::Kafka(_) => "kafka",
+        Command::Mock(_) => "mock",
+        Command::Capture(_) => "capture",
     }
 }
