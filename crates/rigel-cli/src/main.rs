@@ -7,6 +7,7 @@ mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_ws;
 mod report;
+mod report_md;
 mod vcs;
 
 use std::collections::HashSet;
@@ -89,6 +90,7 @@ enum Reporter {
     Cli,
     Json,
     Junit,
+    Markdown,
 }
 
 #[derive(clap::Args)]
@@ -135,6 +137,9 @@ struct RunArgs {
     /// Where to write the JUnit XML report.
     #[arg(long, value_name = "PATH", default_value = "rigel-report.xml")]
     report_junit: PathBuf,
+    /// Where to write the markdown report (GitHub step summary / PR comment).
+    #[arg(long, value_name = "PATH", default_value = "rigel-report.md")]
+    report_markdown: PathBuf,
     /// Write the final environment (secrets blanked) to this directory's environments/.
     #[arg(long, value_name = "COLLECTION_DIR")]
     export_environment: Option<PathBuf>,
@@ -339,6 +344,10 @@ async fn run(args: RunArgs) -> Result<bool> {
     if args.reporters.contains(&Reporter::Junit) {
         std::fs::write(&args.report_junit, report::junit(&summary)?)
             .with_context(|| format!("writing {}", args.report_junit.display()))?;
+    }
+    if args.reporters.contains(&Reporter::Markdown) {
+        std::fs::write(&args.report_markdown, report_md::markdown(&summary))
+            .with_context(|| format!("writing {}", args.report_markdown.display()))?;
     }
     if let Some(dir) = &args.export_environment {
         let template = environment.unwrap_or(Environment {

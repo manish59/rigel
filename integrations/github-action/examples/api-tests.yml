@@ -1,0 +1,23 @@
+name: API tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write # only needed for comment-on-pr
+
+jobs:
+  api-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: manish59/rigel/integrations/github-action@v0.1.0
+        with:
+          version: "0.1.0"
+          collection: ./api
+          environment: staging
+          comment-on-pr: "true"
+          fail-on-test-failure: "true"
