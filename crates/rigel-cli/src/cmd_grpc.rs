@@ -72,6 +72,9 @@ struct Conn {
     /// PEM client key (mTLS).
     #[arg(long)]
     key: Option<PathBuf>,
+    /// Skip server certificate verification (INSECURE).
+    #[arg(long)]
+    insecure: bool,
     /// TLS server name override.
     #[arg(long)]
     domain: Option<String>,
@@ -89,7 +92,14 @@ async fn read(p: &Option<PathBuf>) -> Result<Option<Vec<u8>>> {
 }
 
 async fn open(addr: &str, c: &Conn) -> Result<(tonic_channel::Channel, Schema)> {
+    if c.insecure {
+        eprintln!(
+            "WARNING: --insecure disables TLS server certificate verification; \
+             the connection is open to man-in-the-middle attacks."
+        );
+    }
     let opts = ConnectOptions {
+        insecure: c.insecure,
         plaintext: c.plaintext,
         ca_pem: read(&c.ca).await?,
         client_cert_pem: read(&c.cert).await?,
