@@ -1,0 +1,29 @@
+:root { color-scheme: dark; --bg:#14161a; --panel:#1b1e24; --line:#2b2f38; --fg:#d7dae0; --dim:#7d8590; --acc:#4f8cff; }
+* { box-sizing: border-box; }
+html, body { margin:0; height:100%; background:var(--bg); color:var(--fg); font:13px -apple-system, system-ui, sans-serif; overflow:hidden; }
+#app { display:grid; grid-template-columns:240px 1fr; height:100vh; }
+#sidebar { background:var(--panel); border-right:1px solid var(--line); overflow:auto; }
+.side-h { padding:10px 12px; color:var(--dim); text-transform:uppercase; font-size:11px; letter-spacing:.06em; }
+.node { padding:4px 12px; cursor:pointer; white-space:nowrap; }
+.node:hover { background:#252a33; }
+.node .m { display:inline-block; width:44px; font-size:10px; font-weight:700; color:#5fd38d; }
+.node.folder { color:var(--dim); }
+main { display:flex; flex-direction:column; min-width:0; height:100vh; }
+#tabs { display:flex; overflow-x:auto; background:var(--panel); border-bottom:1px solid var(--line); flex:none; scrollbar-width:thin; }
+.tab { flex:none; display:flex; align-items:center; gap:8px; padding:7px 10px; border-right:1px solid var(--line); cursor:pointer; color:var(--dim); white-space:nowrap; }
+.tab.active { color:var(--fg); background:var(--bg); box-shadow:inset 0 -2px var(--acc); }
+.tab .x { opacity:.6; padding:0 3px; border-radius:3px; }
+.tab .x:hover { background:#333a46; opacity:1; }
+#reqbar { display:flex; gap:8px; padding:10px; flex:none; }
+#reqbar select, #reqbar input, #reqbar button { background:#20242b; color:var(--fg); border:1px solid var(--line); border-radius:5px; padding:7px 10px; font:inherit; }
+#url { flex:1; font-family:ui-monospace, Menlo, monospace; }
+#send { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; cursor:pointer; padding:7px 18px; }
+#status { padding:6px 12px; color:var(--dim); border-top:1px solid var(--line); border-bottom:1px solid var(--line); flex:none; }
+#status b { color:#5fd38d; }
+#status b.err { color:#ff6b6b; }
+#viewer { flex:1; min-height:0; overflow-y:scroll; overflow-x:hidden; position:relative; background:var(--bg); contain:strict; }
+#spacer { width:1px; position:absolute; top:0; left:0; }
+#pane { position:sticky; top:0; left:0; height:100%; overflow:hidden; font:12px/18px ui-monospace, "SF Mono", Menlo, monospace; contain:strict; }
+.row { height:18px; white-space:pre; display:flex; }
+.ln { flex:none; width:68px; padding-right:12px; text-align:right; color:#555c68; user-select:none; }
+.tx { flex:1; overflow:hidden; }

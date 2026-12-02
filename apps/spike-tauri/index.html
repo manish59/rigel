@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Rigel</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar"><div class="side-h">Collections</div><div id="tree"></div></aside>
+      <main>
+        <div id="tabs"></div>
+        <div id="reqbar">
+          <select id="method"><option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option></select>
+          <input id="url" spellcheck="false" placeholder="https://…" />
+          <button id="send">Send</button>
+        </div>
+        <div id="status">Response</div>
+        <div id="viewer"><div id="spacer"></div><div id="pane"></div></div>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

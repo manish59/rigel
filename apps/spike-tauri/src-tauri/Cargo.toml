@@ -1,0 +1,33 @@
+[package]
+name = "rigel-spike-tauri"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[features]
+# serve the embedded frontend instead of the Vite dev URL
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde-transcode = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+rigel-engine = { path = "../../../crates/rigel-engine" }
+rigel-model = { path = "../../../crates/rigel-model" }
+rigel-script = { path = "../../../crates/rigel-script" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = 3
