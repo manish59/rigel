@@ -17,6 +17,15 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+/// OAuth client credentials of an operator-configured login provider.
+#[derive(Clone, Debug)]
+pub struct ProviderCreds {
+    /// OAuth client id.
+    pub client_id: String,
+    /// OAuth client secret (redacted in `Debug`).
+    pub client_secret: Secret,
+}
+
 /// Runtime configuration.
 #[derive(Clone)]
 pub struct Config {
@@ -50,6 +59,22 @@ pub struct Config {
     /// Optional owner-role connection used only to run migrations; lets the runtime
     /// role (`database_url`) be least-privilege (no DDL, no audit-log rewrite).
     pub migrate_database_url: Option<Secret>,
+    /// GitHub OAuth app (enables "Sign in with GitHub").
+    pub github: Option<ProviderCreds>,
+    /// GitHub base URL (`https://github.com`, or a GitHub Enterprise Server URL).
+    pub github_url: String,
+    /// Google OAuth client (enables Google sign-in).
+    pub google: Option<ProviderCreds>,
+    /// Google issuer (fixed; overridable only in tests).
+    pub google_issuer: String,
+    /// Microsoft Entra ID client (enables Microsoft sign-in).
+    pub microsoft: Option<ProviderCreds>,
+    /// Microsoft issuer for the configured tenant (fixed; overridable only in tests).
+    pub microsoft_issuer: String,
+    /// Whether email+password login and signup are available.
+    pub password_login: bool,
+    /// Per-org OIDC and DNS-verified domains (enterprise feature, off by default).
+    pub enterprise_org_sso: bool,
 }
 
 impl std::fmt::Debug for Config {
@@ -83,6 +108,14 @@ impl Config {
             login_window: Duration::from_secs(900),
             allow_insecure_idp: true,
             migrate_database_url: None,
+            github: None,
+            github_url: "https://github.com".into(),
+            google: None,
+            google_issuer: "https://accounts.google.com".into(),
+            microsoft: None,
+            microsoft_issuer: String::new(),
+            password_login: true,
+            enterprise_org_sso: true,
         }
     }
 
@@ -92,7 +125,48 @@ impl Config {
         let secret_key = decode_key(&req("RIGEL_SECRET_KEY")?)?;
         let public_url = var("RIGEL_PUBLIC_URL")?.unwrap_or_else(|| "http://localhost:8080".into());
         let cookie_secure = flag("RIGEL_COOKIE_SECURE", public_url.starts_with("https://"))?;
+        let creds = |p: &str| -> Result<Option<ProviderCreds>> {
+            match (var(&format!("RIGEL_{p}_CLIENT_ID"))?, var(&format!("RIGEL_{p}_CLIENT_SECRET"))?) {
+                (Some(client_id), Some(secret)) => Ok(Some(ProviderCreds {
+                    client_id,
+                    client_secret: Secret(secret),
+                })),
+                (None, None) => Ok(None),
+                _ => bail!("RIGEL_{p}_CLIENT_ID and RIGEL_{p}_CLIENT_SECRET must be set together"),
+            }
+        };
+        let github = creds("GITHUB")?;
+        let google = creds("GOOGLE")?;
+        let microsoft = creds("MICROSOFT")?;
+        let microsoft_issuer = if microsoft.is_some() {
+            let tenant = var("RIGEL_MICROSOFT_TENANT")?
+                .context("RIGEL_MICROSOFT_TENANT is required for Microsoft sign-in")?;
+            if tenant.is_empty()
+                || !tenant
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+                || matches!(tenant.as_str(), "common" | "organizations" | "consumers")
+            {
+                bail!("RIGEL_MICROSOFT_TENANT must be a specific tenant id or domain");
+            }
+            format!("https://login.microsoftonline.com/{tenant}/v2.0")
+        } else {
+            String::new()
+        };
+        let any_provider = github.is_some() || google.is_some() || microsoft.is_some();
+        let github_url = var("RIGEL_GITHUB_URL")?
+            .unwrap_or_else(|| "https://github.com".into())
+            .trim_end_matches('/')
+            .to_string();
         Ok(Config {
+            github,
+            github_url,
+            google,
+            google_issuer: "https://accounts.google.com".into(),
+            microsoft,
+            microsoft_issuer,
+            password_login: flag("RIGEL_PASSWORD_LOGIN", !any_provider)?,
+            enterprise_org_sso: flag("RIGEL_ENTERPRISE_ORG_SSO", false)?,
             bind: var("RIGEL_BIND")?
                 .unwrap_or_else(|| "0.0.0.0:8080".into())
                 .parse()

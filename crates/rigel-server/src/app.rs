@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::dns::{DnsResolver, UnconfiguredResolver};
 use crate::error::AppError;
 use crate::ratelimit::{FailureLimiter, Throttle};
-use crate::{auth, oidc, openapi, orgs};
+use crate::{auth, oidc, openapi, orgs, providers};
 
 /// Shared server state.
 pub struct AppState {
@@ -249,6 +249,16 @@ pub fn router(st: Shared) -> Router {
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/me", get(auth::me))
+        .route("/auth/providers", get(providers::providers))
+        .route("/auth/identities", get(providers::list_identities))
+        .route("/auth/identities/{id}", delete(providers::unlink_identity))
+        .route("/auth/github/token", post(providers::github_token))
+        .route("/auth/{provider}/login", get(providers::login))
+        .route("/auth/{provider}/connect", post(providers::connect))
+        .route("/auth/{provider}/callback", get(providers::callback))
+        .route("/orgs/{org_id}/github-rules", get(providers::list_rules).post(providers::create_rule))
+        .route("/orgs/{org_id}/github-rules/sync", post(providers::sync_rules))
+        .route("/orgs/{org_id}/github-rules/{id}", delete(providers::delete_rule))
         .route("/auth/oidc/callback", get(oidc::callback))
         .route("/auth/oidc/{org_slug}/login", get(oidc::login))
         .route("/auth/oidc/{org_slug}/connect", post(oidc::connect))

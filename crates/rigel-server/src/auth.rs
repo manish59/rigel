@@ -425,7 +425,7 @@ fn check_password(pw: &str) -> ApiResult<()> {
 // ---------------------------------------------------------------- handlers
 
 /// Advisory-lock key serialising account creation.
-const SIGNUP_LOCK: i64 = 0x5249_4745_4c01;
+pub(crate) const SIGNUP_LOCK: i64 = 0x5249_4745_4c01;
 
 /// Signup request.
 #[derive(Debug, Deserialize, ToSchema)]
@@ -456,6 +456,9 @@ pub async fn signup(
     State(st): State<Shared>,
     Json(req): Json<SignupReq>,
 ) -> ApiResult<(StatusCode, Json<UserOut>)> {
+    if !st.cfg.password_login {
+        return Err(AppError::forbidden("password signup is disabled; use a sign-in provider"));
+    }
     let email = normalize_email(&req.email)?;
     check_password(&req.password)?;
     let name = req.name.trim().to_string();
@@ -528,6 +531,9 @@ pub async fn login(
     axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
     Json(req): Json<LoginReq>,
 ) -> ApiResult<Response> {
+    if !st.cfg.password_login {
+        return Err(AppError::forbidden("password login is disabled; use a sign-in provider"));
+    }
     let email = req.email.trim().to_lowercase();
     let (ip_key, acct_key) = (format!("ip:{ip}"), format!("acct:{email}"));
     slot.update(|a| {

@@ -11,6 +11,7 @@ pub mod error;
 pub mod oidc;
 pub mod openapi;
 pub mod orgs;
+pub mod providers;
 pub mod ratelimit;
 pub mod rbac;
 

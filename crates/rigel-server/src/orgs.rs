@@ -717,6 +717,9 @@ pub async fn list_domains(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<DomainOut>>> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
     let rows = sqlx::query(
         "SELECT domain, challenge, verified_at IS NOT NULL AS verified FROM org_domains WHERE org_id = $1 ORDER BY domain",
@@ -744,6 +747,9 @@ pub async fn add_domain(
     Path(org): Path<Uuid>,
     Json(req): Json<AddDomainReq>,
 ) -> ApiResult<(StatusCode, Json<DomainOut>)> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
     let domain = normalize_domains(std::slice::from_ref(&req.domain))?
         .pop()
@@ -780,6 +786,9 @@ pub async fn verify_domain(
     ctx: AuthCtx,
     Path((org, domain)): Path<(Uuid, String)>,
 ) -> ApiResult<Json<DomainOut>> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
     let domain = domain.to_lowercase();
     let challenge: String =
@@ -826,6 +835,9 @@ pub async fn delete_domain(
     ctx: AuthCtx,
     Path((org, domain)): Path<(Uuid, String)>,
 ) -> ApiResult<StatusCode> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
     let domain = domain.to_lowercase();
     let mut tx = st.db.begin().await?;

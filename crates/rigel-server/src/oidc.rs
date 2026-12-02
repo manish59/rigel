@@ -184,7 +184,7 @@ impl<'c> AsyncHttpClient<'c> for Guarded {
     }
 }
 
-fn guard(st: &Shared, cfg: &OrgOidc) -> ApiResult<Guarded> {
+pub(crate) fn guard(st: &Shared, cfg: &OrgOidc) -> ApiResult<Guarded> {
     Ok(Guarded {
         inner: st.http.clone(),
         issuer: url::Url::parse(&cfg.issuer)
@@ -218,7 +218,7 @@ impl IdpCache {
     }
 }
 
-fn redirect_uri(st: &Shared) -> String {
+pub(crate) fn redirect_uri(st: &Shared) -> String {
     format!(
         "{}/api/v1/auth/oidc/callback",
         st.cfg.public_url.trim_end_matches('/')
@@ -226,12 +226,12 @@ fn redirect_uri(st: &Shared) -> String {
 }
 
 /// Stored OIDC settings of an org.
-struct OrgOidc {
-    issuer: String,
-    client_id: String,
-    client_secret: String,
-    jit_role: OrgRole,
-    jit_enabled: bool,
+pub(crate) struct OrgOidc {
+    pub(crate) issuer: String,
+    pub(crate) client_id: String,
+    pub(crate) client_secret: String,
+    pub(crate) jit_role: OrgRole,
+    pub(crate) jit_enabled: bool,
 }
 
 async fn load_cfg(st: &Shared, org: Uuid) -> ApiResult<OrgOidc> {
@@ -250,7 +250,7 @@ async fn load_cfg(st: &Shared, org: Uuid) -> ApiResult<OrgOidc> {
     })
 }
 
-type ConfiguredClient = openidconnect::core::CoreClient<
+pub(crate) type ConfiguredClient = openidconnect::core::CoreClient<
     openidconnect::EndpointSet,
     openidconnect::EndpointNotSet,
     openidconnect::EndpointNotSet,
@@ -259,7 +259,12 @@ type ConfiguredClient = openidconnect::core::CoreClient<
     openidconnect::EndpointMaybeSet,
 >;
 
-async fn build_client(st: &Shared, org: Uuid, cfg: &OrgOidc) -> ApiResult<ConfiguredClient> {
+pub(crate) async fn build_client(
+    st: &Shared,
+    org: Uuid,
+    cfg: &OrgOidc,
+    redirect_to: String,
+) -> ApiResult<ConfiguredClient> {
     let meta = match st.idp_cache.get(org, &cfg.issuer) {
         Some(m) => m,
         None => {
@@ -278,7 +283,7 @@ async fn build_client(st: &Shared, org: Uuid, cfg: &OrgOidc) -> ApiResult<Config
             m
         }
     };
-    let redirect = RedirectUrl::new(redirect_uri(st))
+    let redirect = RedirectUrl::new(redirect_to)
         .map_err(|_| AppError::Internal("bad redirect uri".into()))?;
     Ok(CoreClient::from_provider_metadata(
         meta,
@@ -310,7 +315,7 @@ async fn start_flow(
         return Err(AppError::TooManyRequests);
     }
     let cfg = load_cfg(st, org).await?;
-    let client = build_client(st, org, &cfg).await?;
+    let client = build_client(st, org, &cfg, redirect_uri(st)).await?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (url, state, nonce) = client
         .authorize_url(
@@ -359,6 +364,9 @@ pub async fn login(
     axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
     Path(slug): Path<String>,
 ) -> ApiResult<Response> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     let org: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
         .bind(&slug)
         .fetch_optional(&st.db)
@@ -391,6 +399,9 @@ pub async fn connect(
     axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
     Path(slug): Path<String>,
 ) -> ApiResult<Response> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.require_session()?;
     let org: Uuid = sqlx::query_scalar(
         "SELECT o.id FROM orgs o JOIN org_members m ON m.org_id = o.id
@@ -423,7 +434,7 @@ pub struct CallbackQuery {
     pub error: Option<String>,
 }
 
-fn deny(slot: &AuditSlot, reason: &str, forbidden: bool) -> AppError {
+pub(crate) fn deny(slot: &AuditSlot, reason: &str, forbidden: bool) -> AppError {
     tracing::warn!(reason, "oidc login denied");
     slot.update(|a| a.detail = Some(serde_json::json!({ "reason": reason })));
     if forbidden {
@@ -446,6 +457,9 @@ pub async fn callback(
     headers: HeaderMap,
     Query(q): Query<CallbackQuery>,
 ) -> ApiResult<Response> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     slot.update(|a| {
         a.force = true;
         a.action = Some("auth.login.oidc.failed".into());
@@ -485,59 +499,22 @@ pub async fn callback(
     }
 
     let cfg = load_cfg(&st, org).await?;
-    let client = build_client(&st, org, &cfg).await?;
+    let client = build_client(&st, org, &cfg, redirect_uri(&st)).await?;
     let g = guard(&st, &cfg)?;
-    let verifier = PkceCodeVerifier::new(flow.try_get::<String, _>("pkce_verifier")?);
-    let nonce = Nonce::new(flow.try_get::<String, _>("nonce")?);
-
-    let tokens = client
-        .exchange_code(AuthorizationCode::new(code))
-        .map_err(|_| AppError::Internal("token endpoint missing".into()))?
-        .set_pkce_verifier(verifier)
-        .request_async(&g)
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = %e, "oidc token exchange failed");
-            deny(&slot, "token_exchange_failed", false)
-        })?;
-    let id_token = tokens
-        .id_token()
-        .ok_or_else(|| deny(&slot, "no_id_token", false))?;
-    let id_verifier = client.id_token_verifier();
-    let claims = id_token.claims(&id_verifier, &nonce).map_err(|e| {
-        tracing::warn!(error = %e, "id token rejected");
-        deny(&slot, "id_token_invalid", false)
-    })?;
-    if let Some(expected_hash) = claims.access_token_hash() {
-        let alg = id_token
-            .signing_alg()
-            .map_err(|_| deny(&slot, "at_hash_alg", false))?;
-        let key = id_token
-            .signing_key(&id_verifier)
-            .map_err(|_| deny(&slot, "at_hash_key", false))?;
-        let actual = AccessTokenHash::from_token(tokens.access_token(), alg, key)
-            .map_err(|_| deny(&slot, "at_hash_compute", false))?;
-        if actual != *expected_hash {
-            return Err(deny(&slot, "at_hash_mismatch", false));
-        }
-    }
-
-    let sub = claims.subject().as_str().to_string();
-    let email_raw = claims
-        .email()
-        .map(|e| e.as_str().to_string())
-        .ok_or_else(|| deny(&slot, "no_email", true))?;
-    if claims.email_verified() != Some(true) {
-        return Err(deny(&slot, "email_not_verified", true));
-    }
-    let email = auth::normalize_email(&email_raw).map_err(|_| deny(&slot, "bad_email", true))?;
-    let display = claims
-        .name()
-        .and_then(|n| n.get(None))
-        .map(|n| n.as_str().to_string())
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| email.clone());
-    slot.update(|a| a.actor = Some(email.clone()));
+    let Verified {
+        sub,
+        email,
+        display,
+    } = exchange_and_verify(
+        &st,
+        &slot,
+        &client,
+        &g,
+        code,
+        flow.try_get::<String, _>("pkce_verifier")?,
+        flow.try_get::<String, _>("nonce")?,
+    )
+    .await?;
 
     let uid = if let Some(uid) = connect_user {
         finish_connect(&st, &slot, org, &cfg, uid, &sub).await?;
@@ -596,6 +573,81 @@ pub async fn callback(
         ),
     );
     Ok(resp)
+}
+
+/// Identity asserted by a validated ID token.
+pub(crate) struct Verified {
+    pub(crate) sub: String,
+    pub(crate) email: String,
+    pub(crate) display: String,
+}
+
+/// Exchange the code (PKCE) and fully validate the ID token; requires a verified email.
+pub(crate) async fn exchange_and_verify(
+    _st: &Shared,
+    slot: &AuditSlot,
+    client: &ConfiguredClient,
+    g: &Guarded,
+    code: String,
+    verifier: String,
+    nonce: String,
+) -> ApiResult<Verified> {
+    let verifier = PkceCodeVerifier::new(verifier);
+    let nonce = Nonce::new(nonce);
+
+    let tokens = client
+        .exchange_code(AuthorizationCode::new(code))
+        .map_err(|_| AppError::Internal("token endpoint missing".into()))?
+        .set_pkce_verifier(verifier)
+        .request_async(g)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "oidc token exchange failed");
+            deny(slot, "token_exchange_failed", false)
+        })?;
+    let id_token = tokens
+        .id_token()
+        .ok_or_else(|| deny(slot, "no_id_token", false))?;
+    let id_verifier = client.id_token_verifier();
+    let claims = id_token.claims(&id_verifier, &nonce).map_err(|e| {
+        tracing::warn!(error = %e, "id token rejected");
+        deny(slot, "id_token_invalid", false)
+    })?;
+    if let Some(expected_hash) = claims.access_token_hash() {
+        let alg = id_token
+            .signing_alg()
+            .map_err(|_| deny(slot, "at_hash_alg", false))?;
+        let key = id_token
+            .signing_key(&id_verifier)
+            .map_err(|_| deny(slot, "at_hash_key", false))?;
+        let actual = AccessTokenHash::from_token(tokens.access_token(), alg, key)
+            .map_err(|_| deny(slot, "at_hash_compute", false))?;
+        if actual != *expected_hash {
+            return Err(deny(slot, "at_hash_mismatch", false));
+        }
+    }
+
+    let sub = claims.subject().as_str().to_string();
+    let email_raw = claims
+        .email()
+        .map(|e| e.as_str().to_string())
+        .ok_or_else(|| deny(slot, "no_email", true))?;
+    if claims.email_verified() != Some(true) {
+        return Err(deny(slot, "email_not_verified", true));
+    }
+    let email = auth::normalize_email(&email_raw).map_err(|_| deny(slot, "bad_email", true))?;
+    let display = claims
+        .name()
+        .and_then(|n| n.get(None))
+        .map(|n| n.as_str().to_string())
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| email.clone());
+    slot.update(|a| a.actor = Some(email.clone()));
+    Ok(Verified {
+        sub,
+        email,
+        display,
+    })
 }
 
 /// Bind the IdP identity `(issuer, sub)` to the account that started a connect flow.
@@ -787,6 +839,9 @@ pub async fn get_config(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<OidcOut>> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OidcManage, None).await?;
     Ok(Json(out(&st, &load_cfg(&st, org).await?)))
 }
@@ -800,6 +855,9 @@ pub async fn put_config(
     Path(org): Path<Uuid>,
     Json(req): Json<PutOidcReq>,
 ) -> ApiResult<Json<OidcOut>> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OidcManage, None).await?;
     if !issuer_ok(&req.issuer, st.cfg.allow_insecure_idp) {
         return Err(AppError::bad(
@@ -849,6 +907,9 @@ pub async fn delete_config(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
+    if !st.cfg.enterprise_org_sso {
+        return Err(AppError::NotFound);
+    }
     ctx.authorize(&st, org, Action::OidcManage, None).await?;
     let mut tx = st.db.begin().await?;
     sqlx::query("UPDATE orgs SET enforce_sso = false WHERE id = $1")

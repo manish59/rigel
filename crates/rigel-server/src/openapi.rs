@@ -4,7 +4,7 @@ use axum::Json;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
-use crate::{audit, auth, oidc, orgs, rbac};
+use crate::{audit, auth, oidc, orgs, providers, rbac};
 
 struct Security;
 
@@ -33,7 +33,7 @@ impl Modify for Security {
     info(title = "Rigel Team Server", version = "0.1.0",
         description = "Orgs, RBAC, tokens, OIDC SSO and a tamper-evident audit log. Cookie sessions must send X-CSRF-Token on mutating requests."),
     paths(
-        auth::signup, auth::login, auth::logout, auth::me, auth::create_token, auth::list_tokens, auth::revoke_token,
+        auth::signup, providers::providers, providers::login, providers::connect, providers::callback, providers::list_identities, providers::unlink_identity, providers::github_token, providers::list_rules, providers::create_rule, providers::delete_rule, providers::sync_rules, auth::login, auth::logout, auth::me, auth::create_token, auth::list_tokens, auth::revoke_token,
         oidc::login, oidc::connect, oidc::callback, oidc::get_config, oidc::put_config, oidc::delete_config,
         orgs::create_org, orgs::list_orgs, orgs::get_org, orgs::update_org,
         orgs::list_members, orgs::add_member, orgs::list_invitations, orgs::revoke_invitation, orgs::my_invitations, orgs::accept_invitation, orgs::decline_invitation, orgs::leave_org, orgs::list_domains, orgs::add_domain, orgs::verify_domain, orgs::delete_domain, orgs::set_member_role, orgs::remove_member,
@@ -45,7 +45,7 @@ impl Modify for Security {
     components(schemas(
         auth::SignupReq, auth::UserOut, auth::LoginReq, auth::LoginResp, auth::MeResp, auth::MyOrg,
         auth::CreateTokenReq, auth::TokenOut, auth::CreatedToken,
-        oidc::PutOidcReq, oidc::OidcOut, oidc::ConnectOut, orgs::InviteOut, orgs::MyInvitation, orgs::AcceptReq, orgs::DomainOut, orgs::AddDomainReq,
+        providers::ProvidersOut, providers::ConnectOut, providers::IdentityOut, providers::GithubTokenReq, providers::RuleOut, providers::RuleReq, providers::SyncOut, oidc::PutOidcReq, oidc::OidcOut, oidc::ConnectOut, orgs::InviteOut, orgs::MyInvitation, orgs::AcceptReq, orgs::DomainOut, orgs::AddDomainReq,
         orgs::OrgOut, orgs::CreateOrgReq, orgs::UpdateOrgReq, orgs::MemberOut, orgs::AddMemberReq, orgs::SetRoleReq,
         orgs::TeamOut, orgs::NameReq, orgs::WorkspaceOut, orgs::CreateWorkspaceReq, orgs::UpdateWorkspaceReq, orgs::GrantReq,
         audit::AuditRecord, audit::VerifyResult, rbac::OrgRole, rbac::WsRole, rbac::Scope,
