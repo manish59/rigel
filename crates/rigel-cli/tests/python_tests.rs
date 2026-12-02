@@ -57,7 +57,11 @@ def test_fails_on_purpose():
         ),
     )
     .unwrap();
-    std::fs::write(tests.join("helper.py"), "raise Exception('not a test file')").unwrap();
+    std::fs::write(
+        tests.join("helper.py"),
+        "raise Exception('not a test file')",
+    )
+    .unwrap();
     let xml = dir.path().join("out.xml");
     let o = rigel(v(&[
         "test",
@@ -77,10 +81,19 @@ def test_fails_on_purpose():
         String::from_utf8_lossy(&o.stderr)
     );
     let xml = std::fs::read_to_string(xml).unwrap();
-    for name in ["test_pongs", "test_pairs[1-2]", "test_pairs[3-4]", "test_fails_on_purpose"] {
+    for name in [
+        "test_pongs",
+        "test_pairs[1-2]",
+        "test_pairs[3-4]",
+        "test_fails_on_purpose",
+    ] {
         assert!(xml.contains(name), "{name} missing: {xml}");
     }
-    assert!(xml.contains("expected &quot;a&quot; to equal &quot;b&quot;") || xml.contains("expected \"a\" to equal \"b\""), "{xml}");
+    assert!(
+        xml.contains("expected &quot;a&quot; to equal &quot;b&quot;")
+            || xml.contains("expected \"a\" to equal \"b\""),
+        "{xml}"
+    );
     assert!(xml.contains("(line "), "{xml}");
     assert!(!xml.contains("helper.py"));
 }

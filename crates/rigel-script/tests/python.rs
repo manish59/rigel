@@ -11,7 +11,9 @@ use rigel_script::{
 
 fn input() -> ScriptInput {
     let mut variables = VariableScopes::default();
-    variables.environment.insert("base".into(), "http://env".into());
+    variables
+        .environment
+        .insert("base".into(), "http://env".into());
     ScriptInput {
         phase: Phase::Test,
         variables,
@@ -119,7 +121,9 @@ pm.test("increase", lambda: e(lambda: d.update(n=d["n"] + 1)).to.increase(d, "n"
 
 #[test]
 fn failures_carry_line_numbers() {
-    let out = run("pm.test(\"fails\", lambda: pm.expect(1).to.equal(2))\n\n\ndef boom():\n    x = 1\n    assert x == 2\n\npm.test(\"plain\", boom)\n");
+    let out = run(
+        "pm.test(\"fails\", lambda: pm.expect(1).to.equal(2))\n\n\ndef boom():\n    x = 1\n    assert x == 2\n\npm.test(\"plain\", boom)\n",
+    );
     assert_eq!(*status_of(&out, "fails"), TestStatus::Failed);
     let err = out.tests[0].error.as_deref().unwrap();
     assert!(err.contains("expected 1 to equal 2"), "{err}");
@@ -201,7 +205,10 @@ for m in ("os", "posix", "_io", "io", "socket", "subprocess", "_socket", "nt"):
     // RustPython may panic on class-hierarchy walks; that is contained, and
     // nothing dangerous is reachable either way.
     let err = out.error.unwrap_or_default();
-    assert!(!err.contains("reachable") && !err.contains("loaded"), "{err}");
+    assert!(
+        !err.contains("reachable") && !err.contains("loaded"),
+        "{err}"
+    );
     // The real `sys` and the stdio objects are out of reach.
     let out = run(r#"
 import sys
@@ -222,8 +229,15 @@ fn infinite_loop_is_stopped() {
         ..Limits::default()
     };
     let start = Instant::now();
-    let out = run_with("pm.test('before', lambda: None)\nwhile True:\n    pass\n", &limits);
-    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    let out = run_with(
+        "pm.test('before', lambda: None)\nwhile True:\n    pass\n",
+        &limits,
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
     assert!(out.error.unwrap().contains("timed out"));
     assert_eq!(out.tests.len(), 1);
 }
@@ -239,7 +253,11 @@ fn infinite_loop_that_swallows_the_interrupt_is_abandoned() {
         "while True:\n    try:\n        while True:\n            pass\n    except BaseException:\n        pass\n",
         &limits,
     );
-    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
     assert!(out.error.unwrap().contains("timed out"));
 }
 
@@ -255,7 +273,11 @@ fn memory_cap_is_enforced() {
         "pm.test('before', lambda: None)\nx = []\nwhile True:\n    x.append('y' * 100000)\n",
         &limits,
     );
-    assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
     let err = out.error.unwrap();
     assert!(err.contains("memory"), "{err}");
     assert_eq!(out.tests.len(), 1);

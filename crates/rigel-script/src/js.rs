@@ -726,7 +726,8 @@ mod tests {
     }
 
     #[test]
-    fn python_is_reported_unsupported() {
+    #[cfg(not(feature = "python"))]
+    fn python_is_reported_unsupported_without_the_feature() {
         let engines = crate::Engines::default();
         let err = engines.run(
             ScriptLang::Python,

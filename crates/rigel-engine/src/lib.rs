@@ -4,7 +4,6 @@
 pub mod auth;
 pub mod checks;
 pub mod codefirst;
-pub mod script_lib;
 pub mod fixtures;
 pub mod graphql;
 pub mod history;
@@ -12,6 +11,7 @@ pub mod hooks;
 pub mod http;
 pub mod net;
 pub mod runner;
+pub mod script_lib;
 pub mod secret_refs;
 pub mod single;
 pub mod soap;

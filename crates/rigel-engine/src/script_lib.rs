@@ -33,7 +33,9 @@ pub fn read(dir: &Path, rel: &str) -> Result<String, String> {
     }
     let meta = std::fs::metadata(&full).map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.len() > MAX_BYTES {
-        return Err(format!("library module `{rel}` is not a readable file under 1 MiB"));
+        return Err(format!(
+            "library module `{rel}` is not a readable file under 1 MiB"
+        ));
     }
     std::fs::read_to_string(&full).map_err(|e| format!("library module `{rel}`: {e}"))
 }
@@ -51,7 +53,12 @@ mod tests {
         std::fs::write(tmp.path().join("secret.js"), "nope").unwrap();
         let dir = tmp.path().join("scripts");
         assert_eq!(read(&dir, "lib/x.js").unwrap(), "module.exports = 1;");
-        for bad in ["../secret.js", "/etc/passwd.js", "lib/../../secret.js", "lib/x.txt"] {
+        for bad in [
+            "../secret.js",
+            "/etc/passwd.js",
+            "lib/../../secret.js",
+            "lib/x.txt",
+        ] {
             assert!(read(&dir, bad).is_err(), "{bad}");
         }
         assert!(read(&dir, "lib/missing.js").is_err());

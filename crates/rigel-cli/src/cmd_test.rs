@@ -145,7 +145,10 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         });
     }
     if files.is_empty() && shard.is_none() {
-        bail!("no test files (*.test.js, *_test.py, test_*.py) found under {}", roots[0].display());
+        bail!(
+            "no test files (*.test.js, *_test.py, test_*.py) found under {}",
+            roots[0].display()
+        );
     }
 
     let coll_dir = args.collection.clone().or_else(|| {

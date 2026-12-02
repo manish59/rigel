@@ -106,8 +106,5 @@ fn walk(vm: &VirtualMachine, o: &PyObjectRef, depth: usize) -> PyResult<Value> {
         }
         return Ok(Value::Object(map));
     }
-    Err(vm.new_type_error(format!(
-        "{} is not JSON serializable",
-        o.class().name()
-    )))
+    Err(vm.new_type_error(format!("{} is not JSON serializable", o.class().name())))
 }

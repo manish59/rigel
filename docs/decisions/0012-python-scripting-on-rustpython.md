@@ -1,0 +1,38 @@
+# 0012. Python scripting on RustPython
+
+Status: accepted
+
+## Context
+
+Users want to write tests in Python (`lang = "python"` scripts and `*_test.py`
+code-first files) with the same sandbox guarantees as the QuickJS engine.
+
+## Decision
+
+- `rigel-script` gains cargo feature `python` (default on) using `rustpython-vm`
+  **0.4.0** (pure Rust). 0.5/0.6 need rustc 1.95+/1.97; the workspace is on 1.93.
+- The interpreter is built without the RustPython standard library crate. The
+  `pm` API is a Python prelude (`src/python/prelude.py`) over the same host
+  operations as JS (`host_call`), so the runner is unchanged.
+- No stdlib means no `os`/`socket`/`io` modules. RustPython still registers a few
+  native modules (`posix`, `_io`, ...) unconditionally, so the prelude scrubs
+  `sys.modules`, the std streams and `builtins.open`, hides the real `sys` behind
+  a stub and replaces `__import__` (only `json`, `rigel`, `lib.*` resolve).
+- Limits: wall-clock deadline and heap cap are enforced by a watcher thread that
+  raises an exception in the script (RustPython checks signals per instruction);
+  a script that swallows the exception is abandoned after a grace period. The
+  heap cap uses a counting global allocator (per-thread counters, flag only).
+- Recursion limit 200; interpreter runs on its own 48 MiB-stack thread.
+
+## Consequences
+
+- No `re`, `math`, `datetime`, `collections` (pure-Python stdlib is not bundled);
+  `pm.expect(...).to.match` falls back to substring until a native `re` exists.
+- Escape resistance is weaker than QuickJS (a large attack surface in a VM that
+  was not built for untrusted code); the engine is covered by the same trust
+  gate as JS (untrusted workspaces run no scripts). Class-hierarchy walks such as
+  `object.__subclasses__()` panic inside RustPython; the panic is contained.
+- A single huge allocation (`"a" * 10**10`) can exceed the cap before the watcher
+  reacts; incremental growth is stopped.
+- The heap counter makes `rigel-script` install a global allocator; binaries
+  that want their own must disable the feature or wrap it.

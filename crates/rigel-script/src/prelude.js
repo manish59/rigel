@@ -74,6 +74,7 @@ const finish = (function () {
     if (Array.isArray(v)) return "array";
     if (v instanceof RegExp) return "regexp";
     if (v instanceof Date) return "date";
+    if (typeof v === "object") return Object.prototype.toString.call(v).slice(8, -1).toLowerCase();
     return typeof v;
   }
 
@@ -156,7 +157,7 @@ const finish = (function () {
     }
   }
 
-  const CHAINS = ["to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does", "still"];
+  const CHAINS = ["to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does", "still", "also", "it"];
 
   function Assertion(obj, flags) {
     this._obj = obj;
@@ -178,6 +179,9 @@ const finish = (function () {
   Object.defineProperty(Assertion.prototype, "any", { get() { this._any = true; return this; } });
   Object.defineProperty(Assertion.prototype, "nested", { get() { this._nested = true; return this; } });
   Object.defineProperty(Assertion.prototype, "all", { get() { this._any = false; return this; } });
+  Object.defineProperty(Assertion.prototype, "ordered", { get() { this._ordered = true; return this; } });
+  Object.defineProperty(Assertion.prototype, "own", { get() { this._own = true; return this; } });
+  Object.defineProperty(Assertion.prototype, "itself", { get() { this._itself = true; return this; } });
 
   Assertion.prototype._assert = function (cond, msg, negMsg) {
     const pass = this._neg ? !cond : !!cond;
@@ -203,7 +207,8 @@ const finish = (function () {
       `expected ${e(this._obj)} to not deeply equal ${e(v)}`);
   };
 
-  function numOf(a) { return a._len ? (a._obj == null ? undefined : a._obj.length) : a._obj; }
+  function lenOf(o) { return o == null ? undefined : o instanceof Set || o instanceof Map ? o.size : o.length; }
+  function numOf(a) { return a._len ? lenOf(a._obj) : a._obj; }
   function above(n) { return this._assert(numOf(this) > n, `expected ${e(numOf(this))} to be above ${e(n)}`, `expected ${e(numOf(this))} to be at most ${e(n)}`); }
   function below(n) { return this._assert(numOf(this) < n, `expected ${e(numOf(this))} to be below ${e(n)}`, `expected ${e(numOf(this))} to be at least ${e(n)}`); }
   function least(n) { return this._assert(numOf(this) >= n, `expected ${e(numOf(this))} to be at least ${e(n)}`, `expected ${e(numOf(this))} to be below ${e(n)}`); }
@@ -221,18 +226,26 @@ const finish = (function () {
     return this._assert(Math.abs(o - v) <= delta, `expected ${e(o)} to be close to ${v} ±${delta}`, `expected ${e(o)} to not be close to ${v} ±${delta}`);
   };
 
-  P.a = P.an = function (type) {
+  function aFn(type) {
     const t = typeOf(this._obj);
     const want = String(type).toLowerCase();
     return this._assert(t === want, `expected ${e(this._obj)} to be a ${want} but got ${t}`, `expected ${e(this._obj)} to not be a ${want}`);
-  };
+  }
+  for (const n of ["a", "an"]) Object.defineProperty(P, n, { get() { return callable(this, aFn); } });
 
   function include(v) {
     const o = this._obj;
     let ok;
     if (typeof o === "string") ok = o.includes(v);
     else if (Array.isArray(o)) ok = o.some((x) => (typeof v === "object" ? deepEqual(x, v) : x === v));
-    else if (o && typeof o === "object" && v && typeof v === "object") ok = Object.keys(v).every((k) => deepEqual(o[k], v[k]));
+    else if (o instanceof Set) ok = o.has(v) || (this._deep && [...o].some((x) => deepEqual(x, v)));
+    else if (o instanceof Map) ok = [...o.values()].some((x) => x === v || (this._deep && deepEqual(x, v)));
+    else if (o && typeof o === "object" && v && typeof v === "object") {
+      ok = Object.keys(v).every((k) => {
+        if (this._nested) { const r = nestedGet(o, k); return r.has && deepEqual(r.val, v[k]); }
+        return deepEqual(o[k], v[k]);
+      });
+    }
     else ok = false;
     return this._assert(ok, `expected ${e(o)} to include ${e(v)}`, `expected ${e(o)} to not include ${e(v)}`);
   }
@@ -248,20 +261,24 @@ const finish = (function () {
     Object.defineProperty(P, n, { get() { this._include = true; return callable(this, include); } });
   }
 
+  function nestedGet(o, name) {
+    const parts = String(name).replace(/\[(\d+)\]/g, ".$1").split(".");
+    let cur = o;
+    for (const part of parts) {
+      if (cur === null || cur === undefined || !(part in Object(cur))) return { has: false, val: undefined };
+      cur = cur[part];
+    }
+    return { has: true, val: cur };
+  }
   P.property = function (name, value) {
     const o = this._obj;
     let has, val;
     if (this._nested) {
-      const parts = String(name).replace(/\[(\d+)\]/g, ".$1").split(".");
-      let cur = o;
-      has = true;
-      for (const part of parts) {
-        if (cur === null || cur === undefined || !(part in Object(cur))) { has = false; break; }
-        cur = cur[part];
-      }
-      val = cur;
+      const r = nestedGet(o, name);
+      has = r.has;
+      val = r.val;
     } else {
-      has = o !== null && o !== undefined && name in Object(o);
+      has = o !== null && o !== undefined && (this._own ? Object.prototype.hasOwnProperty.call(o, name) : name in Object(o));
       val = has ? o[name] : undefined;
     }
     if (arguments.length > 1) {
@@ -280,11 +297,10 @@ const finish = (function () {
   };
 
   function lengthOf(n) {
-    const len = this._obj == null ? undefined : this._obj.length;
+    const len = lenOf(this._obj);
     return this._assert(len === n, `expected ${e(this._obj)} to have length ${n} but got ${len}`, `expected ${e(this._obj)} to not have length ${n}`);
   }
-  P.lengthOf = lengthOf;
-  Object.defineProperty(P, "length", { get() { this._len = true; return callable(this, lengthOf); } });
+  for (const n of ["length", "lengthOf"]) Object.defineProperty(P, n, { get() { this._len = true; return callable(this, lengthOf); } });
 
   P.match = P.matches = function (re) {
     return this._assert(re.test(String(this._obj)), `expected ${e(this._obj)} to match ${re}`, `expected ${e(this._obj)} not to match ${re}`);
@@ -311,12 +327,42 @@ const finish = (function () {
 
   P.members = function (list) {
     const o = this._obj;
-    const ok = Array.isArray(o) && (this._include || o.length === list.length) && list.every((x) => o.some((y) => deepEqual(x, y)));
+    let ok = Array.isArray(o);
+    if (ok && this._ordered) {
+      ok = this._include ? list.length <= o.length && list.every((x, i) => deepEqual(o[i], x)) : o.length === list.length && list.every((x, i) => deepEqual(o[i], x));
+    } else if (ok) {
+      ok = list.every((x) => o.some((y) => deepEqual(x, y))) && (this._include || (o.length === list.length && o.every((y) => list.some((x) => deepEqual(x, y)))));
+    }
     return this._assert(ok, `expected ${e(o)} to have ${this._include ? "members including" : "the same members as"} ${e(list)}`, `expected ${e(o)} to not have the same members as ${e(list)}`);
   };
 
   P.satisfy = P.satisfies = function (fn) {
     return this._assert(fn(this._obj), `expected ${e(this._obj)} to satisfy ${fn}`, `expected ${e(this._obj)} to not satisfy ${fn}`);
+  };
+
+  P.respondTo = P.respondsTo = function (m) {
+    const o = this._obj;
+    const target = this._itself || typeof o !== "function" ? o : o.prototype;
+    return this._assert(target != null && typeof target[m] === "function", `expected ${e(o)} to respond to ${e(m)}`, `expected ${e(o)} to not respond to ${e(m)}`);
+  };
+
+  // increase / decrease / change (+ .by): `expect(fn).to.increase(obj, "prop")`.
+  function changeAssert(word, test) {
+    return function (subject, prop) {
+      const read = typeof subject === "function" && prop === undefined ? subject : () => subject[prop];
+      const before = read();
+      this._obj();
+      const after = read();
+      this._delta = Math.abs(after - before);
+      this._byOk = true;
+      return this._assert(test(before, after), `expected the value to ${word} (${e(before)} -> ${e(after)})`, `expected the value to not ${word} (${e(before)} -> ${e(after)})`);
+    };
+  }
+  P.increase = P.increases = changeAssert("increase", (a, b) => b > a);
+  P.decrease = P.decreases = changeAssert("decrease", (a, b) => b < a);
+  P.change = P.changes = changeAssert("change", (a, b) => a !== b);
+  P.by = function (n) {
+    return this._assert(this._delta === n, `expected the change to be by ${e(n)} but it was ${e(this._delta)}`, `expected the change to not be by ${e(n)}`);
   };
 
   P.instanceOf = P.instanceof = function (ctor) {

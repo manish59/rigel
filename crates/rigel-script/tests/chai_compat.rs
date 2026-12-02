@@ -3,8 +3,7 @@
 
 use rigel_script::js::QuickJsEngine;
 use rigel_script::{
-    Limits, Phase, ScriptEngine, ScriptInfo, ScriptInput, ScriptRequest, TestStatus,
-    VariableScopes,
+    Limits, Phase, ScriptEngine, ScriptInfo, ScriptInput, ScriptRequest, TestStatus, VariableScopes,
 };
 
 fn run(code: &str) -> Vec<(String, TestStatus, Option<String>)> {
@@ -15,9 +14,7 @@ fn run(code: &str) -> Vec<(String, TestStatus, Option<String>)> {
         response: None,
         info: ScriptInfo::default(),
     };
-    let out = QuickJsEngine
-        .run(code, &input, &Limits::default())
-        .unwrap();
+    let out = QuickJsEngine.run(code, &input, &Limits::default()).unwrap();
     assert_eq!(out.error, None);
     out.tests
         .into_iter()
@@ -125,7 +122,7 @@ const PASSING: &[&str] = &[
     "expect('').to.be.empty",
     "expect(new Set()).to.be.empty",
     "expect([1]).to.not.be.empty",
-    "expect(1).to.be.an.instanceof(Number) || expect(new Number(1)).to.be.an.instanceof(Number)",
+    "expect(new Number(1)).to.be.an.instanceof(Number)",
     "expect([]).to.be.an.instanceOf(Array)",
     "expect(new Error('x')).to.be.instanceof(Error)",
     "expect(1).to.be.oneOf([1,2,3])",
@@ -228,11 +225,9 @@ const FAILING: &[&str] = &[
 
 #[test]
 fn chai_forms_pass() {
-    let mut code = String::from("const should = (function(){ const o = {}; return o; })();\n");
-    // Provide Chai's should via the bundled library.
-    code.push_str("const chai = require('chai'); chai.should();\nconst should2 = chai.should();\n");
-    let _ = code;
-    let mut script = String::from("const chai = require('chai');\nconst expect = pm.expect;\nconst should = chai.should();\n");
+    let mut script = String::from(
+        "const chai = require('chai');\nconst expect = pm.expect;\nconst should = chai.should();\n",
+    );
     for (i, s) in PASSING.iter().enumerate() {
         script.push_str(&format!(
             "pm.test({:?}, () => {{ {} }});\n",
@@ -247,12 +242,19 @@ fn chai_forms_pass() {
         .filter(|(_, st, _)| *st != TestStatus::Passed)
         .map(|(n, _, e)| format!("{n} -> {}", e.clone().unwrap_or_default()))
         .collect();
-    assert!(failed.is_empty(), "{} failing:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} failing:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }
 
 #[test]
 fn chai_forms_fail_when_they_should() {
-    let mut script = String::from("const chai = require('chai');\nconst expect = pm.expect;\nconst should = chai.should();\n");
+    let mut script = String::from(
+        "const chai = require('chai');\nconst expect = pm.expect;\nconst should = chai.should();\n",
+    );
     for (i, s) in FAILING.iter().enumerate() {
         script.push_str(&format!(
             "pm.test({:?}, () => {{ {} }});\n",
@@ -266,5 +268,9 @@ fn chai_forms_fail_when_they_should() {
         .filter(|(_, st, _)| *st == TestStatus::Passed)
         .map(|(n, _, _)| n.clone())
         .collect();
-    assert!(passed.is_empty(), "should have failed:\n{}", passed.join("\n"));
+    assert!(
+        passed.is_empty(),
+        "should have failed:\n{}",
+        passed.join("\n")
+    );
 }

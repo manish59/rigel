@@ -213,7 +213,14 @@ fn run_interpreter(
     // them when dropped. Keep one reference forever so neither the sandbox
     // scrub nor tearing the interpreter down closes the host's stdio.
     interp.enter(|vm| {
-        for name in ["stdin", "stdout", "stderr", "__stdin__", "__stdout__", "__stderr__"] {
+        for name in [
+            "stdin",
+            "stdout",
+            "stderr",
+            "__stdin__",
+            "__stdout__",
+            "__stderr__",
+        ] {
             if let Ok(obj) = vm.sys_module.get_attr(name, vm) {
                 std::mem::forget(obj);
             }
