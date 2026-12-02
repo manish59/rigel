@@ -24,6 +24,7 @@ rigel-spec.workspace = true
 rigel-mcp.workspace = true
 rigel-workspace.workspace = true
 rigel-policy.workspace = true
+rigel-runner = { path = "../rigel-runner" }
 rigel-mock = { path = "../rigel-mock" }
 uuid.workspace = true
 rigel-stream.workspace = true

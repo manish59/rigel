@@ -274,3 +274,53 @@ Unit tests run everywhere. Postgres integration tests (including OIDC against
 a wiremock IdP, which needs the `openssl` CLI to mint throwaway RSA keys) run
 with `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server`; they start a
 `postgres:16-alpine` container and remove it afterwards.
+
+## Jobs, runners and artifacts (`srv.jobs`, `srv.agents`, `srv.runner-security`, `srv.artifacts`)
+
+Code: `crates/rigel-server/src/jobs/**`, binary `crates/rigel-runner`, CLI `rigel run --remote`.
+
+**Jobs.** A job is a content-addressed snapshot (a JSON bundle `{"files": {"rigel.toml": "...", ...}}`
+uploaded to `POST orgs/{org}/workspaces/{ws}/job-snapshots`, at most 8 MB, text files only), an
+environment name and options. States: `queued`, `claimed`, `running`, `succeeded`, `failed`,
+`cancelled`, `timed_out`. The queue is the `jobs` table claimed with `FOR UPDATE SKIP LOCKED`.
+Per-org concurrency (`PUT orgs/{org}/job-settings`), per-attempt deadlines, retries with
+exponential backoff (`max_attempts`, `backoff_secs`; infrastructure errors always retry, failed
+tests only with `options.retry_failed`), idempotency keys, cancellation and cron schedules
+(`job-schedules`, UTC 5-field cron, polled by `jobs::maintenance::tick`, which `serve()` runs every
+10 s and which also rides on runner polling) are server side. A schedule runs with its creator's
+authority and disables itself when they lose access. Submitting needs `CollectionRun` and
+`RunnerUse` on the workspace (plus `SecretUse` for secret refs); if matching runners exist but
+runner grants exclude the caller, submission is refused.
+
+**Runner identity (decision).** The server sits behind a TLS-terminating proxy, so a per-org mTLS
+CA inside the server could not be enforced end to end. Runners instead use an opaque bearer token
+(`rgr_...`, 256-bit, stored SHA-256 hashed) obtained by redeeming a one-time, org-scoped,
+expiring registration token (`rgt_...`, `POST orgs/{org}/runner-tokens`, label-bound). The token
+is checked against the database on every request, so revocation (`DELETE orgs/{org}/runners/{id}`)
+takes effect on the next call and requeues the runner's jobs. Operators who want mTLS can require
+it at the proxy for `/api/v1/runner/*`. Runner routes live outside the per-request audit layer
+(polling would flood it); register, claim and finish are written to the org audit chain.
+
+**Runner security.** The org always comes from the runner's row. A runner only claims jobs of its
+org whose labels are covered by its own, can fetch only the snapshot of a job it holds, and every
+report is fenced on the attempt number (a stale runner gets 409). Leases (60 s) are extended by
+heartbeats and progress; expired leases requeue (or fail on the last attempt). Draining or disabled
+runners get no work. Secrets (`PUT .../runner-secrets/{name}`, AES-GCM at rest, write-only) are
+resolved at claim time and appear only in that claim response; the server scrubs logs, summaries
+and artifacts against the job's secret values before storing and the runner redacts before
+uploading. `jobs::secrets::set_resolver` lets the secrets lane (S6) replace the built-in store.
+Runners run each job in a fresh temp dir with a fresh HTTP client and cookie jar, with
+`Trust::Restricted` unless the workspace is marked trusted (`PUT .../runner-trust`, needs
+workspace manage). The org policy (`policy_toml` in job settings) and `rigel-runner run --policy`
+files are merged and evaluated with `Location::Runner(label)` before anything is sent, and enforced
+on every send; confirmations are refused. OS-level sandboxing is not provided: run the runner in a
+container or VM. Uploads are capped (artifact 8 MB, 10 per attempt, 20k log lines, 4 KB per line).
+
+**Artifacts.** `report.json`, `junit.xml`, `report.html` per attempt, stored in Postgres or, with
+`RIGEL_ARTIFACT_DIR`, as files; deleted after `artifact_retention_days` (default 30). Download needs
+workspace read and is served as an attachment.
+
+**CLI.** `rigel-runner register --url U --token rgt_... --labels a,b` then `rigel-runner run
+[--policy file] [--once]`. `rigel run --remote U --org O --workspace W --server-token rgl_...
+--runner-label x [--remote-secret NAME]` uploads the collection, streams the log and writes the
+requested reports.

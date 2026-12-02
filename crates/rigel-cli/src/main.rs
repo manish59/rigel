@@ -12,6 +12,7 @@ mod cmd_messaging;
 mod cmd_mock;
 mod cmd_policy;
 mod cmd_queues;
+mod cmd_remote;
 mod cmd_spec;
 mod cmd_trust;
 mod cmd_ws;
@@ -250,6 +251,8 @@ struct RunArgs {
     history: bool,
     #[command(flatten)]
     policy: cmd_policy::PolicyOpts,
+    #[command(flatten)]
+    remote: cmd_remote::RemoteOpts,
 }
 
 fn load_hook(path: &Option<PathBuf>) -> Result<Option<rigel_model::Script>> {
@@ -333,6 +336,9 @@ fn secret_env_name(key: &str) -> String {
 }
 
 async fn run(args: RunArgs, json: bool) -> Result<bool> {
+    if args.remote.remote.is_some() {
+        return cmd_remote::run(&args, json).await;
+    }
     let collection = load_collection(&args.collection)?;
 
     let environment = match &args.environment {

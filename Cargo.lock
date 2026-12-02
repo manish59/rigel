@@ -7872,6 +7872,7 @@ dependencies = [
  "rigel-policy",
  "rigel-queues",
  "rigel-realtime",
+ "rigel-runner",
  "rigel-script",
  "rigel-secrets",
  "rigel-spec",
@@ -8194,6 +8195,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigel-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "reqwest 0.13.5",
+ "rigel-engine",
+ "rigel-model",
+ "rigel-policy",
+ "rigel-script",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "rigel-script"
 version = "0.1.0"
 dependencies = [
@@ -8234,6 +8255,8 @@ dependencies = [
  "jsonwebtoken",
  "openidconnect",
  "rand 0.9.5",
+ "rigel-model",
+ "rigel-runner",
  "serde",
  "serde_json",
  "sha2 0.10.9",

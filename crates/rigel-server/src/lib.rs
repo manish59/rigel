@@ -8,6 +8,7 @@ pub mod config;
 pub mod crypto;
 pub mod dns;
 pub mod error;
+pub mod jobs;
 pub mod oidc;
 pub mod openapi;
 pub mod orgs;

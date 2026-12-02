@@ -46,3 +46,5 @@ http-body-util = "0.1"
 jsonwebtoken = { version = ">=10.3", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true
+rigel-runner = { path = "../rigel-runner" }
+rigel-model.workspace = true

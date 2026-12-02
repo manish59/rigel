@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::dns::{DnsResolver, UnconfiguredResolver};
 use crate::error::AppError;
 use crate::ratelimit::{FailureLimiter, Throttle};
-use crate::{auth, oidc, openapi, orgs, providers, rbac};
+use crate::{auth, jobs, oidc, openapi, orgs, providers, rbac};
 
 /// Shared server state.
 pub struct AppState {
@@ -356,7 +356,10 @@ pub fn router(st: Shared) -> Router {
         .route("/orgs/{org_id}/audit", get(orgs::list_audit))
         .route("/orgs/{org_id}/audit/verify", get(orgs::verify_audit))
         .route("/orgs/{org_id}/audit/export", get(orgs::export_audit))
-        .layer(from_fn_with_state(st.clone(), audit_mw));
+        .merge(jobs::routes())
+        .layer(from_fn_with_state(st.clone(), audit_mw))
+        // Runner credentials, outside the per-request audit layer (polling would flood it).
+        .merge(jobs::runner_routes());
 
     let mut app = Router::new()
         .route("/healthz", get(healthz))
@@ -459,6 +462,7 @@ pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow:
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let bind = cfg.bind;
     let st = build_state(cfg).await?;
+    jobs::maintenance::spawn(st.clone());
     let app = router(st).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %listener.local_addr()?, "rigel-server listening");
