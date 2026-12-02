@@ -14,6 +14,7 @@ use rigel_script::{Engines, Limits, VarMap};
 use crate::cmd_check::{fill_secrets, pick_env, secret_env_name};
 use crate::cmd_send::find_collection_root;
 use crate::{Reporter, json_out, report, report_html, report_md};
+use crate::{cmd_policy, cmd_trust};
 
 /// Arguments of `rigel test <path>` (without a subcommand).
 #[derive(Args)]
@@ -64,6 +65,12 @@ pub struct FilesArgs {
     /// Show console output from tests.
     #[arg(short, long)]
     verbose: bool,
+    /// Trust the collection for this invocation only (also `RIGEL_TRUST=1`).
+    /// Test files are scripts, so the collection must be trusted.
+    #[arg(long)]
+    trust: bool,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
 }
 
 /// Collect test files below `path` (a file is taken as is), sorted.
@@ -152,6 +159,15 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         Some(d) => load_collection(d)?,
         None => rigel_engine::codefirst::empty_collection(),
     };
+    // Test files are code: refuse to run them from an untrusted directory.
+    let trust_dir = coll_dir.clone().unwrap_or_else(|| roots[0].clone());
+    if cmd_trust::decide(&trust_dir, args.trust) != rigel_engine::Trust::Full {
+        bail!(
+            "workspace not trusted: code-first tests run scripts. Trust it with `rigel trust {}` \
+             (or pass --trust for this run only)",
+            trust_dir.display()
+        );
+    }
     let environment = match &args.environment {
         Some(sel) => {
             let mut e = pick_env(&collection, sel)?;
@@ -178,7 +194,23 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             collection_overrides.insert(v.key.clone(), val);
         }
     }
+    let policy = cmd_policy::load(&args.policy, &trust_dir)?.map(std::sync::Arc::new);
+    let env_name = environment.as_ref().map(|e| e.name.clone());
+    let mut limits = rigel_policy::Limits::default();
+    let mut policy_guard = None;
+    if let Some(p) = &policy {
+        limits = p.limits(env_name.as_deref(), Some(&collection.meta.name));
+        policy_guard = Some(cmd_policy::guard(
+            p,
+            env_name.as_deref(),
+            &collection.meta.name,
+            args.policy.policy_approve,
+        ));
+    }
     let opts = RunOptions {
+        guard: policy_guard
+            .clone()
+            .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         environment: environment.clone(),
         environment_overrides: overrides,
         collection_overrides,
@@ -205,10 +237,15 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             environment.as_ref().map(|e| e.name.as_str()),
         );
     }
-    let runner = Runner::new(
-        HttpClient::new(args.timeout_request.map(Duration::from_millis)),
-        Engines::default(),
-    );
+    let timeout = match (args.timeout_request, limits.max_timeout_ms) {
+        (Some(t), Some(m)) => Some(t.min(m)),
+        (t, m) => t.or(m),
+    };
+    let http = HttpClient::new(timeout.map(Duration::from_millis));
+    if let Some(b) = limits.max_response_bytes {
+        http.set_max_response_bytes(b);
+    }
+    let runner = Runner::new(http, Engines::default());
     let summary = runner
         .run_test_files(&collection, &files, &opts, args.grep.as_deref(), |r| {
             if show_cli {
@@ -241,8 +278,16 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         &args.report_html,
         Ok(report_html::html(&summary)),
     )?;
-    if json {
-        json_out::emit("test", summary.success(), &summary, &[]);
+    let mut ok = summary.success();
+    if let Some(g) = &policy_guard {
+        let denied = g.denials();
+        if !denied.is_empty() {
+            ok = false;
+            eprintln!("policy: {} send(s) refused", denied.len());
+        }
     }
-    Ok(summary.success())
+    if json {
+        json_out::emit("test", ok, &summary, &[]);
+    }
+    Ok(ok)
 }

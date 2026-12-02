@@ -1,4 +1,4 @@
-//! Authentication (sessions, API tokens, CSRF) and the single authorization entry point.
+//! Authentication (sessions, API tokens, CSRF). Authorization lives in `rbac::authorize`.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Path, State};
@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::app::{AuditSlot, ClientIp, Shared};
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{self, Action, OrgRole, Scope, WsRole};
+use crate::rbac::{OrgRole, Scope};
 
 /// How the caller authenticated.
 #[derive(Debug, Clone)]
@@ -55,15 +55,6 @@ pub struct AuthCtx {
     pub via: Via,
     /// Audit context for this request.
     pub slot: AuditSlot,
-}
-
-/// Result of a successful authorization check.
-#[derive(Debug, Clone, Copy)]
-pub struct Authz {
-    /// Caller's org role.
-    pub org_role: OrgRole,
-    /// Caller's effective grant on the target workspace.
-    pub ws_role: Option<WsRole>,
 }
 
 /// Name of the session cookie (`__Host-` prefixed when Secure).
@@ -248,115 +239,6 @@ impl AuthCtx {
             )),
         }
     }
-
-    /// The single authorization gate: resolves the caller's org role (and workspace
-    /// grant), enforces SSO and token scope, then applies the RBAC policy.
-    /// Non-members get 404 so org ids cannot be probed.
-    pub async fn authorize(
-        &self,
-        st: &Shared,
-        org: Uuid,
-        action: Action,
-        ws: Option<Uuid>,
-    ) -> ApiResult<Authz> {
-        let row = sqlx::query(
-            "SELECT m.role, o.enforce_sso, oo.issuer AS org_issuer
-             FROM org_members m JOIN orgs o ON o.id = m.org_id
-             LEFT JOIN org_oidc oo ON oo.org_id = o.id
-             WHERE m.org_id = $1 AND m.user_id = $2",
-        )
-        .bind(org)
-        .bind(self.user_id)
-        .fetch_optional(&st.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-        let org_role = OrgRole::parse(&row.try_get::<String, _>("role")?)
-            .ok_or_else(|| AppError::Internal("bad role in db".into()))?;
-        let enforce_sso: bool = row.try_get("enforce_sso")?;
-        // Only members may write into the org's audit chain; outsiders land on the
-        // platform chain (set nothing).
-        self.slot.update(|a| a.chains = vec![org]);
-
-        if enforce_sso {
-            // The credential must have been minted by *this org's* IdP.
-            let org_issuer: Option<String> = row.try_get("org_issuer")?;
-            let (method, issuer) = match &self.via {
-                Via::Session {
-                    auth_method,
-                    oidc_issuer,
-                    ..
-                }
-                | Via::Token {
-                    auth_method,
-                    oidc_issuer,
-                    ..
-                } => (auth_method.as_str(), oidc_issuer.as_deref()),
-            };
-            if method != "oidc" || org_issuer.is_none() || issuer != org_issuer.as_deref() {
-                return Err(AppError::forbidden("this organization requires SSO login"));
-            }
-        }
-        if let Via::Token { id, .. } = &self.via {
-            let blocked: Option<i32> = sqlx::query_scalar(
-                "SELECT 1 FROM token_sso_blocks WHERE token_id = $1 AND org_id = $2",
-            )
-            .bind(id)
-            .bind(org)
-            .fetch_optional(&st.db)
-            .await?;
-            if blocked.is_some() {
-                return Err(AppError::forbidden(
-                    "this token predates SSO enforcement for the organization; create a new one after SSO login",
-                ));
-            }
-        }
-        if matches!(&self.via, Via::Token { scope, .. } if !rbac::scope_allows(*scope, action)) {
-            return Err(AppError::forbidden("token scope is insufficient"));
-        }
-
-        let ws_role = match ws {
-            None => None,
-            Some(w) => {
-                let exists = sqlx::query("SELECT 1 FROM workspaces WHERE id = $1 AND org_id = $2")
-                    .bind(w)
-                    .bind(org)
-                    .fetch_optional(&st.db)
-                    .await?;
-                if exists.is_none() {
-                    return Err(AppError::NotFound);
-                }
-                effective_ws_role(st, w, self.user_id).await?
-            }
-        };
-
-        if rbac::allowed(org_role, ws_role, action) {
-            Ok(Authz { org_role, ws_role })
-        } else if ws.is_some() && action == Action::WorkspaceRead {
-            Err(AppError::NotFound)
-        } else {
-            Err(AppError::forbidden("insufficient permissions"))
-        }
-    }
-}
-
-/// Highest workspace role the user holds directly or through a team.
-pub async fn effective_ws_role(st: &Shared, ws: Uuid, user: Uuid) -> ApiResult<Option<WsRole>> {
-    let row = sqlx::query(
-        "SELECT max(CASE role WHEN 'editor' THEN 2 ELSE 1 END) AS r FROM (
-            SELECT role FROM workspace_members WHERE workspace_id = $1 AND user_id = $2
-            UNION ALL
-            SELECT wt.role FROM workspace_teams wt JOIN team_members tm ON tm.team_id = wt.team_id
-            WHERE wt.workspace_id = $1 AND tm.user_id = $2) g",
-    )
-    .bind(ws)
-    .bind(user)
-    .fetch_one(&st.db)
-    .await?;
-    Ok(match row.try_get::<Option<i32>, _>("r")? {
-        Some(2) => Some(WsRole::Editor),
-        Some(_) => Some(WsRole::Viewer),
-        None => None,
-    })
 }
 
 /// Create a session and return `(cookie value, csrf token)`.

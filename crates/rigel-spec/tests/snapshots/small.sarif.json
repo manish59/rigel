@@ -1,0 +1,450 @@
+{
+  "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "rigel-lint",
+          "informationUri": "https://github.com/manish59/rigel",
+          "rules": [
+            {
+              "id": "parse-error",
+              "shortDescription": {
+                "text": "The document is valid JSON or YAML."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "spec-version",
+              "shortDescription": {
+                "text": "`openapi` (3.x) or `swagger` (2.0) is present and supported."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "required-field",
+              "shortDescription": {
+                "text": "Fields the specification requires are present."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "invalid-type",
+              "shortDescription": {
+                "text": "Fields have the type the specification requires."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "path-format",
+              "shortDescription": {
+                "text": "Paths start with `/`."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "duplicate-path",
+              "shortDescription": {
+                "text": "No two paths differ only in their parameter names."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "unknown-path-item-key",
+              "shortDescription": {
+                "text": "Path items contain only known keys."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "unresolved-ref",
+              "shortDescription": {
+                "text": "Every `$ref` resolves (local, or a file inside the spec directory)."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "ref-alias-cycle",
+              "shortDescription": {
+                "text": "`$ref` aliases do not loop."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "circular-ref",
+              "shortDescription": {
+                "text": "Recursive schemas are reported for awareness."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "duplicate-operation-id",
+              "shortDescription": {
+                "text": "`operationId` values are unique."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "path-param-undeclared",
+              "shortDescription": {
+                "text": "Every `{param}` in a path is declared as a path parameter."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "path-param-not-in-template",
+              "shortDescription": {
+                "text": "Declared path parameters appear in the path template."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "path-param-required",
+              "shortDescription": {
+                "text": "Path parameters are `required: true`."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "duplicate-parameter",
+              "shortDescription": {
+                "text": "A parameter is not declared twice with the same name and location."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "invalid-parameter-location",
+              "shortDescription": {
+                "text": "`in` is a valid parameter location."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "invalid-response-code",
+              "shortDescription": {
+                "text": "Response keys are status codes, `1XX`-`5XX` ranges or `default`."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "component-name",
+              "shortDescription": {
+                "text": "Component names use only `A-Za-z0-9._-`."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "security-scheme-undefined",
+              "shortDescription": {
+                "text": "Security requirements name declared security schemes."
+              },
+              "defaultConfiguration": {
+                "level": "error"
+              }
+            },
+            {
+              "id": "duplicate-tag",
+              "shortDescription": {
+                "text": "Global tag names are unique."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "operation-summary",
+              "shortDescription": {
+                "text": "Operations have a summary."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "operation-description",
+              "shortDescription": {
+                "text": "Operations have a description."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "operation-operationId",
+              "shortDescription": {
+                "text": "Operations have an operationId."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "operation-tags",
+              "shortDescription": {
+                "text": "Operations have at least one tag."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "operation-tag-defined",
+              "shortDescription": {
+                "text": "Operation tags are defined in the global `tags`."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "operation-success-response",
+              "shortDescription": {
+                "text": "Operations define a 2xx or 3xx response."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "parameter-description",
+              "shortDescription": {
+                "text": "Parameters have a description."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "info-description",
+              "shortDescription": {
+                "text": "`info.description` is present."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "info-contact",
+              "shortDescription": {
+                "text": "`info.contact` is present."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "servers-not-empty",
+              "shortDescription": {
+                "text": "`servers` is not an empty list."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "unused-component",
+              "shortDescription": {
+                "text": "Every component is referenced."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "example-schema-mismatch",
+              "shortDescription": {
+                "text": "Examples validate against their schema."
+              },
+              "defaultConfiguration": {
+                "level": "warning"
+              }
+            },
+            {
+              "id": "path-case",
+              "shortDescription": {
+                "text": "Path segments follow a naming style (option `style`, default kebab)."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            },
+            {
+              "id": "operation-id-case",
+              "shortDescription": {
+                "text": "operationIds follow a naming style (option `style`, default camel)."
+              },
+              "defaultConfiguration": {
+                "level": "note"
+              }
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "info-contact",
+          "level": "note",
+          "message": {
+            "text": "`info.contact` is missing"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "specs/small.yaml"
+                },
+                "region": {
+                  "startLine": 2,
+                  "startColumn": 1
+                }
+              }
+            }
+          ],
+          "ruleIndex": 28
+        },
+        {
+          "ruleId": "info-description",
+          "level": "note",
+          "message": {
+            "text": "`info.description` is missing"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "specs/small.yaml"
+                },
+                "region": {
+                  "startLine": 2,
+                  "startColumn": 1
+                }
+              }
+            }
+          ],
+          "ruleIndex": 27
+        },
+        {
+          "ruleId": "operation-description",
+          "level": "warning",
+          "message": {
+            "text": "GET /things/{id} has no description"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "specs/small.yaml"
+                },
+                "region": {
+                  "startLine": 7,
+                  "startColumn": 5
+                }
+              }
+            }
+          ],
+          "ruleIndex": 21
+        },
+        {
+          "ruleId": "operation-operationId",
+          "level": "warning",
+          "message": {
+            "text": "GET /things/{id} has no operationId"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "specs/small.yaml"
+                },
+                "region": {
+                  "startLine": 7,
+                  "startColumn": 5
+                }
+              }
+            }
+          ],
+          "ruleIndex": 22
+        },
+        {
+          "ruleId": "operation-tags",
+          "level": "warning",
+          "message": {
+            "text": "GET /things/{id} has no tags"
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "specs/small.yaml"
+                },
+                "region": {
+                  "startLine": 7,
+                  "startColumn": 5
+                }
+              }
+            }
+          ],
+          "ruleIndex": 23
+        },
+        {
+          "ruleId": "path-param-undeclared",
+          "level": "error",
+          "message": {
+            "text": "path \"/things/{id}\" uses `{id}` but the operation declares no path parameter named \"id\""
+          },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": {
+                  "uri": "specs/small.yaml"
+                },
+                "region": {
+                  "startLine": 7,
+                  "startColumn": 5
+                }
+              }
+            }
+          ],
+          "ruleIndex": 11
+        }
+      ]
+    }
+  ]
+}

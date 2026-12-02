@@ -1,0 +1,124 @@
+//! `rigel db` end to end against a SQLite file connection.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+fn rigel(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rigel"))
+        .args(args)
+        .env_remove("RIGEL_SECRET_DB_PASSWORD")
+        .output()
+        .unwrap()
+}
+
+fn setup(dir: &Path) -> String {
+    std::fs::write(dir.join("rigel.toml"), "name = \"t\"\n").unwrap();
+    std::fs::create_dir_all(dir.join("databases")).unwrap();
+    let db = dir.join("app.db");
+    std::fs::write(
+        dir.join("databases/local.toml"),
+        format!("kind = \"sqlite\"\ndatabase = \"{}\"\n", db.display()),
+    )
+    .unwrap();
+    dir.to_string_lossy().into_owned()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+#[test]
+fn list_query_schema_and_write_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = setup(dir.path());
+
+    let o = rigel(&["db", "list", &c]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(out(&o).contains("local\tsqlite"), "{}", out(&o));
+
+    // The database does not exist yet and a read-only connection never creates files.
+    let o = rigel(&["db", "query", &c, "local", "--sql", "SELECT 1"]);
+    assert!(!o.status.success());
+
+    // --allow-writes creates and fills it.
+    for sql in [
+        "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT)",
+        "INSERT INTO t (n) VALUES ('a'), ('b'), ('c')",
+    ] {
+        let o = rigel(&["db", "query", &c, "local", "--sql", sql, "--allow-writes"]);
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    let o = rigel(&[
+        "db",
+        "query",
+        &c,
+        "local",
+        "--sql",
+        "SELECT id, n FROM t WHERE id > ? ORDER BY id",
+        "--param",
+        "1",
+    ]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(out(&o), "id | n\n---+--\n2  | b\n3  | c\n");
+
+    let o = rigel(&[
+        "db",
+        "query",
+        &c,
+        "local",
+        "--sql",
+        "SELECT id, n FROM t ORDER BY id",
+        "--format",
+        "csv",
+        "--max-rows",
+        "2",
+    ]);
+    assert_eq!(out(&o), "id,n\n1,a\n2,b\n");
+    assert!(String::from_utf8_lossy(&o.stderr).is_empty() || o.status.success());
+
+    let o = rigel(&[
+        "--json",
+        "db",
+        "query",
+        &c,
+        "local",
+        "--sql",
+        "SELECT n FROM t ORDER BY id",
+        "--max-rows",
+        "2",
+    ]);
+    let v: serde_json::Value = serde_json::from_str(&out(&o)).unwrap();
+    assert_eq!(v["ok"], true);
+    assert_eq!(v["data"]["rows"][1]["n"], "b");
+    assert_eq!(v["data"]["truncated"], true);
+
+    let o = rigel(&["db", "schema", &c, "local"]);
+    let s = out(&o);
+    assert!(s.contains("table t") && s.contains("id [pk]"), "{s}");
+
+    // writes stay refused without the flag
+    let o = rigel(&["db", "query", &c, "local", "--sql", "DELETE FROM t"]);
+    assert!(!o.status.success());
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("read-only"),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}
+
+#[test]
+fn secrets_in_connection_files_are_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = setup(dir.path());
+    std::fs::write(
+        dir.path().join("databases/bad.toml"),
+        "kind = \"postgres\"\npassword = \"hunter2\"\n",
+    )
+    .unwrap();
+    let o = rigel(&["db", "query", &c, "bad", "--sql", "SELECT 1"]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("never stored"), "{err}");
+    assert!(!err.contains("hunter2"), "{err}");
+}

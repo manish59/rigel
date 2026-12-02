@@ -16,7 +16,7 @@ use rigel_script::{Engines, Limits, TestStatus, VarMap};
 use serde::Serialize;
 
 use crate::cmd_check::{fill_secrets, pick_env, secret_env_name};
-use crate::json_out;
+use crate::{cmd_policy, cmd_trust, json_out};
 
 /// Arguments of `rigel send`.
 #[derive(Args)]
@@ -61,6 +61,13 @@ pub struct SendArgs {
     /// Print response headers too.
     #[arg(short, long)]
     verbose: bool,
+    /// Trust the collection of a request file for this invocation only (also
+    /// `RIGEL_TRUST=1`); otherwise the trust store decides and untrusted
+    /// collections run restricted (no scripts). Ad-hoc URLs need no trust.
+    #[arg(long)]
+    trust: bool,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
 }
 
 // ---------------------------------------------------------------------------
@@ -647,7 +654,45 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             collection_overrides.insert(v.key.clone(), val);
         }
     }
-    let http = HttpClient::new(args.timeout_request.map(Duration::from_millis));
+    let trust_dir = built
+        .collection_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("."));
+    // Only a request file brings the collection's scripts and file reads along.
+    let trust = if built.path.is_empty() {
+        rigel_engine::Trust::Full
+    } else {
+        cmd_trust::decide(&trust_dir, args.trust)
+    };
+    let mut notices: Vec<String> = Vec::new();
+    if trust == rigel_engine::Trust::Restricted {
+        let n = cmd_trust::notice(&trust_dir);
+        if !json {
+            eprintln!("warning: {n}");
+        }
+        notices.push(n);
+    }
+    let policy = cmd_policy::load(&args.policy, &trust_dir)?.map(std::sync::Arc::new);
+    let env_name = environment.as_ref().map(|e| e.name.clone());
+    let mut limits = rigel_policy::Limits::default();
+    let mut policy_guard = None;
+    if let Some(p) = &policy {
+        limits = p.limits(env_name.as_deref(), Some(&collection.meta.name));
+        policy_guard = Some(cmd_policy::guard(
+            p,
+            env_name.as_deref(),
+            &collection.meta.name,
+            args.policy.policy_approve,
+        ));
+    }
+    let timeout = match (args.timeout_request, limits.max_timeout_ms) {
+        (Some(t), Some(m)) => Some(t.min(m)),
+        (t, m) => t.or(m),
+    };
+    let http = HttpClient::new(timeout.map(Duration::from_millis));
+    if let Some(b) = limits.max_response_bytes {
+        http.set_max_response_bytes(b);
+    }
     let engines = Arc::new(Engines::default());
     let opts = SendOptions {
         environment,
@@ -665,9 +710,12 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         },
         interactive: std::io::stdin().is_terminal(),
         run_scripts: !args.no_scripts,
+        trust,
         network: None,
         tokens: None,
-        guard: None,
+        guard: policy_guard
+            .clone()
+            .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         capture: None,
     };
     let out = send_one(
@@ -679,6 +727,21 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         &opts,
     )
     .await?;
+    if let Some(g) = &policy_guard {
+        let denied = g.denials();
+        if !denied.is_empty() {
+            let mut msg = String::from("policy refused this send");
+            for d in &denied {
+                msg.push_str(&format!(
+                    "\n  {} {}: {}",
+                    d.method,
+                    d.url,
+                    d.reason.as_deref().unwrap_or(&d.decision)
+                ));
+            }
+            return Err(cmd_policy::PolicyViolation(msg).into());
+        }
+    }
     let Some(res) = out.response else {
         // Transport failures exit with the network/IO code.
         let msg = out.result.error.unwrap_or_else(|| "request failed".into());
@@ -720,7 +783,7 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             tests,
             expectations,
         };
-        json_out::emit("send", ok, &data, &[]);
+        json_out::emit("send", ok, &data, &notices);
         return Ok(ok);
     }
 

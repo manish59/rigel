@@ -262,6 +262,7 @@ impl Runner {
             tokens: Some(self.tokens.clone()),
             guard: opts.guard.clone(),
             capture: opts.capture.clone(),
+            trust: opts.trust,
         };
         let handle = tokio::runtime::Handle::current();
         let jobs: Vec<BoxFut<'_, RequestResult>> = files

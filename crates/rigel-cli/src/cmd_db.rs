@@ -1,0 +1,468 @@
+//! `rigel db`: list connections, run SQL, show the schema.
+
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Subcommand, ValueEnum};
+use rigel_db::{
+    ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, Registry,
+    ResolveContext, SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
+};
+use rigel_model::fs::{load_collection, load_environment};
+use rigel_script::VariableScopes;
+use serde_json::json;
+
+#[derive(clap::Args)]
+pub struct DbArgs {
+    #[command(subcommand)]
+    command: DbCommand,
+}
+
+#[derive(Subcommand)]
+enum DbCommand {
+    /// List the connections in `<collection>/databases/`.
+    List {
+        /// Collection directory.
+        #[arg(default_value = ".")]
+        collection: PathBuf,
+    },
+    /// Run a SQL statement (read-only unless the connection or `--allow-writes` permits writes).
+    Query(Box<QueryArgs>),
+    /// Print databases, schemas, tables, columns and indexes.
+    Schema(Box<SchemaArgs>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Format {
+    Table,
+    Json,
+    Csv,
+}
+
+#[derive(clap::Args)]
+struct Common {
+    /// Collection directory (contains rigel.toml).
+    collection: PathBuf,
+    /// Connection name (file stem in `databases/`).
+    connection: String,
+    /// Environment name or file, for `{{variables}}` and secrets.
+    #[arg(short, long)]
+    environment: Option<String>,
+    /// Set a variable: KEY=VALUE (repeatable).
+    #[arg(long = "env-var", value_name = "KEY=VALUE")]
+    env_vars: Vec<String>,
+    /// Treat the target as production: writes ask for confirmation on the terminal.
+    #[arg(long)]
+    production: bool,
+    /// Override the per-query timeout, in milliseconds.
+    #[arg(long, value_name = "MS")]
+    timeout_ms: Option<u64>,
+    /// Override the row cap.
+    #[arg(long, value_name = "N")]
+    max_rows: Option<usize>,
+    /// Output format (ignored with --json).
+    #[arg(long, value_enum, default_value_t = Format::Table)]
+    format: Format,
+}
+
+#[derive(clap::Args)]
+struct QueryArgs {
+    #[command(flatten)]
+    common: Common,
+    /// SQL text.
+    #[arg(long, conflicts_with = "file")]
+    sql: Option<String>,
+    /// Read SQL from a file (`-` for stdin).
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// Bind a positional parameter (repeatable). `null`, `true`/`false`, numbers are typed;
+    /// prefix with `s:` to force text.
+    #[arg(long = "param", value_name = "VALUE")]
+    params: Vec<String>,
+    /// Permit writing statements even though the connection file says `allow_writes = false`.
+    #[arg(long)]
+    allow_writes: bool,
+}
+
+#[derive(clap::Args)]
+struct SchemaArgs {
+    #[command(flatten)]
+    common: Common,
+}
+
+pub async fn run(args: DbArgs, json: bool) -> Result<bool> {
+    match args.command {
+        DbCommand::List { collection } => list(&collection, json),
+        DbCommand::Query(a) => query(*a, json).await,
+        DbCommand::Schema(a) => schema(*a, json).await,
+    }
+}
+
+fn list(collection: &Path, json: bool) -> Result<bool> {
+    let conns = list_connections(collection)?;
+    if json {
+        let items: Vec<_> = conns
+            .iter()
+            .map(|(n, c)| {
+                json!({
+                    "name": n, "kind": c.kind, "host": c.host, "database": c.database,
+                    "allow_writes": c.allow_writes,
+                })
+            })
+            .collect();
+        crate::json_out::emit("db", true, &items, &[]);
+        return Ok(true);
+    }
+    if conns.is_empty() {
+        eprintln!(
+            "no connections (add files under {}/databases/)",
+            collection.display()
+        );
+    }
+    for (name, c) in conns {
+        println!(
+            "{name}\t{}\t{}\t{}",
+            c.kind,
+            c.host.as_deref().or(c.database.as_deref()).unwrap_or("-"),
+            if c.allow_writes {
+                "read-write"
+            } else {
+                "read-only"
+            }
+        );
+    }
+    Ok(true)
+}
+
+/// Open the named connection with variables and secrets resolved.
+async fn open(
+    c: &Common,
+    allow_writes: bool,
+    confirm: bool,
+) -> Result<(Database, ConnectionConfig)> {
+    let collection = load_collection(&c.collection)?;
+    let mut config = load_connection(&c.collection, &c.connection)?;
+    config.allow_writes |= allow_writes;
+    if let Some(t) = c.timeout_ms {
+        config.timeout_ms = t;
+    }
+    if let Some(m) = c.max_rows {
+        config.max_rows = m;
+    }
+
+    let mut vars = VariableScopes::default();
+    for v in collection.meta.variables.iter().filter(|v| v.enabled) {
+        vars.collection.insert(v.key.clone(), v.value.clone());
+    }
+    let mut env_name = None;
+    if let Some(sel) = &c.environment {
+        let env = if Path::new(sel).is_file() {
+            load_environment(Path::new(sel))?
+        } else {
+            collection
+                .environment(sel)
+                .cloned()
+                .with_context(|| format!("no environment named {sel:?}"))?
+        };
+        env_name = Some(env.name.clone());
+        for v in env.variables.iter().filter(|v| v.enabled) {
+            vars.environment.insert(v.key.clone(), v.value.clone());
+        }
+    }
+    for kv in &c.env_vars {
+        let (k, v) = kv
+            .split_once('=')
+            .with_context(|| format!("--env-var expects KEY=VALUE, got {kv:?}"))?;
+        vars.environment.insert(k.to_owned(), v.to_owned());
+    }
+
+    let root = std::fs::canonicalize(&c.collection)?;
+    let scope = rigel_secrets::scope_for_root(&root);
+    let keychain = rigel_secrets::KeychainStore::new();
+    let ctx = ResolveContext {
+        vars: &vars,
+        store: Some(&keychain),
+        scope: &scope,
+        environment: env_name.as_deref(),
+    };
+    let spec = config.resolve(&ctx)?;
+    let hook: Option<ConfirmHook> = confirm.then(|| {
+        let h: ConfirmHook = Arc::new(prompt_confirm);
+        h
+    });
+    let policy = WritePolicy {
+        allow_writes: spec.allow_writes,
+        env_is_production: c.production,
+        confirm: hook,
+    };
+    let db = Database::open(&Registry::with_builtin(), &spec, policy).await?;
+    Ok((db, config))
+}
+
+/// Ask on the terminal before a production write; non-interactive runs decline.
+fn prompt_confirm(req: &WriteRequest) -> bool {
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    eprintln!("PRODUCTION write ({}):\n  {}", req.reason, req.sql);
+    eprint!("type 'yes' to run it: ");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).is_ok() && line.trim() == "yes"
+}
+
+fn parse_param(s: &str) -> DbValue {
+    if let Some(t) = s.strip_prefix("s:") {
+        return DbValue::Text(t.to_owned());
+    }
+    match s {
+        "null" | "NULL" => return DbValue::Null,
+        "true" => return DbValue::Bool(true),
+        "false" => return DbValue::Bool(false),
+        _ => {}
+    }
+    if let Ok(i) = s.parse::<i64>()
+        && i.to_string() == s
+    {
+        return DbValue::Int(i);
+    }
+    if let Ok(f) = s.parse::<f64>()
+        && f.is_finite()
+        && s.contains(['.', 'e', 'E'])
+        && s.chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | 'e' | 'E' | '+'))
+    {
+        return DbValue::Float(f);
+    }
+    DbValue::Text(s.to_owned())
+}
+
+async fn query(args: QueryArgs, json: bool) -> Result<bool> {
+    let sql = match (&args.sql, &args.file) {
+        (Some(s), _) => s.clone(),
+        (None, Some(f)) if f == Path::new("-") => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s)?;
+            s
+        }
+        (None, Some(f)) => {
+            std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?
+        }
+        (None, None) => bail!("give the statement with --sql or --file"),
+    };
+    let params: Vec<DbValue> = args.params.iter().map(|p| parse_param(p)).collect();
+    let (db, config) = open(&args.common, args.allow_writes, args.common.production).await?;
+    let opts = QueryOptions {
+        timeout: Duration::from_millis(config.timeout_ms),
+        max_rows: config.max_rows,
+    };
+    let result = db.query(&sql, &params, Some(opts)).await;
+    let _ = db.close().await;
+    let result = result?;
+    if json {
+        crate::json_out::emit("db", true, &result_json(&result), &[]);
+    } else {
+        print_result(&result, args.common.format)?;
+    }
+    Ok(true)
+}
+
+fn result_json(r: &QueryResult) -> serde_json::Value {
+    let rows: Vec<serde_json::Value> = r
+        .rows
+        .iter()
+        .map(|row| {
+            let mut m = serde_json::Map::new();
+            for (c, v) in r.columns.iter().zip(row) {
+                m.insert(c.name.clone(), v.to_json());
+            }
+            serde_json::Value::Object(m)
+        })
+        .collect();
+    json!({
+        "columns": r.columns,
+        "rows": rows,
+        "truncated": r.truncated,
+        "elapsed_ms": r.elapsed_ms,
+    })
+}
+
+fn print_result(r: &QueryResult, format: Format) -> Result<()> {
+    match format {
+        Format::Json => println!("{}", serde_json::to_string_pretty(&result_json(r))?),
+        Format::Csv => {
+            let mut w = csv::Writer::from_writer(std::io::stdout().lock());
+            w.write_record(r.columns.iter().map(|c| c.name.as_str()))?;
+            for row in &r.rows {
+                w.write_record(row.iter().map(|v| match v {
+                    DbValue::Null => String::new(),
+                    other => other.display(),
+                }))?;
+            }
+            w.flush()?;
+        }
+        Format::Table => {
+            print!("{}", render_table(r));
+            eprintln!(
+                "({} row{}{}, {} ms)",
+                r.rows.len(),
+                if r.rows.len() == 1 { "" } else { "s" },
+                if r.truncated {
+                    ", truncated at the row cap"
+                } else {
+                    ""
+                },
+                r.elapsed_ms
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cell(v: &DbValue) -> String {
+    let mut s = v.display().replace('\n', "\\n").replace('\t', " ");
+    if s.chars().count() > 60 {
+        s = s.chars().take(59).collect::<String>() + "…";
+    }
+    s
+}
+
+fn render_table(r: &QueryResult) -> String {
+    let header: Vec<String> = r.columns.iter().map(|c| c.name.clone()).collect();
+    let body: Vec<Vec<String>> = r
+        .rows
+        .iter()
+        .map(|row| row.iter().map(cell).collect())
+        .collect();
+    let mut widths: Vec<usize> = header.iter().map(|h| h.chars().count()).collect();
+    for row in &body {
+        for (i, c) in row.iter().enumerate() {
+            if let Some(w) = widths.get_mut(i) {
+                *w = (*w).max(c.chars().count());
+            }
+        }
+    }
+    let line = |cells: &[String]| {
+        let parts: Vec<String> = cells
+            .iter()
+            .zip(&widths)
+            .map(|(c, w)| format!("{c:<w$}", w = *w))
+            .collect();
+        format!("{}\n", parts.join(" | ").trim_end())
+    };
+    let mut out = line(&header);
+    out.push_str(
+        &widths
+            .iter()
+            .map(|w| "-".repeat(*w))
+            .collect::<Vec<_>>()
+            .join("-+-"),
+    );
+    out.push('\n');
+    for row in &body {
+        out.push_str(&line(row));
+    }
+    out
+}
+
+async fn schema(args: SchemaArgs, json: bool) -> Result<bool> {
+    let (db, _) = open(&args.common, false, false).await?;
+    let schema = db.schema().await;
+    let _ = db.close().await;
+    let schema = schema?;
+    if json || args.common.format == Format::Json {
+        if json {
+            crate::json_out::emit("db", true, &schema, &[]);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&schema)?);
+        }
+    } else {
+        print!("{}", render_schema(&schema));
+    }
+    Ok(true)
+}
+
+fn render_schema(s: &SchemaInfo) -> String {
+    let mut out = format!("databases: {}\n", s.databases.join(", "));
+    for sc in &s.schemas {
+        out.push_str(&format!("\nschema {}\n", sc.name));
+        for t in &sc.tables {
+            let kind = match t.kind {
+                rigel_db::core::TableKind::Table => "table",
+                rigel_db::core::TableKind::View => "view",
+            };
+            out.push_str(&format!("  {kind} {}\n", t.name));
+            for c in &t.columns {
+                out.push_str(&format!(
+                    "    {}{} {}{}{}\n",
+                    c.name,
+                    if c.primary_key { " [pk]" } else { "" },
+                    c.data_type,
+                    if c.nullable { "" } else { " not null" },
+                    c.default
+                        .as_deref()
+                        .map_or(String::new(), |d| format!(" default {d}")),
+                ));
+            }
+            for i in &t.indexes {
+                out.push_str(&format!(
+                    "    index {}{} ({})\n",
+                    i.name,
+                    if i.unique { " unique" } else { "" },
+                    i.columns.join(", ")
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rigel_db::Column;
+
+    #[test]
+    fn params_are_typed() {
+        assert_eq!(parse_param("42"), DbValue::Int(42));
+        assert_eq!(parse_param("007"), DbValue::Text("007".into()));
+        assert_eq!(parse_param("1.5"), DbValue::Float(1.5));
+        assert_eq!(parse_param("null"), DbValue::Null);
+        assert_eq!(parse_param("true"), DbValue::Bool(true));
+        assert_eq!(parse_param("s:42"), DbValue::Text("42".into()));
+        assert_eq!(parse_param("ada"), DbValue::Text("ada".into()));
+        assert_eq!(parse_param("1-2"), DbValue::Text("1-2".into()));
+    }
+
+    #[test]
+    fn table_rendering_aligns_columns() {
+        let r = QueryResult {
+            columns: vec![
+                Column {
+                    name: "id".into(),
+                    type_name: "INT".into(),
+                },
+                Column {
+                    name: "name".into(),
+                    type_name: "TEXT".into(),
+                },
+            ],
+            rows: vec![
+                vec![DbValue::Int(1), DbValue::Text("ada".into())],
+                vec![DbValue::Int(22), DbValue::Null],
+            ],
+            truncated: false,
+            elapsed_ms: 1,
+        };
+        assert_eq!(
+            render_table(&r),
+            "id | name\n---+-----\n1  | ada\n22 | NULL\n"
+        );
+        let j = result_json(&r);
+        assert_eq!(j["rows"][0]["name"], "ada");
+        assert!(j["rows"][1]["name"].is_null());
+    }
+}

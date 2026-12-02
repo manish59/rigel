@@ -39,6 +39,7 @@ async fn rigel(dir: &Path, args: &[&str]) -> std::process::Output {
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
     tokio::task::spawn_blocking(move || {
         Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .env("RIGEL_TRUST", "1")
             .arg("run")
             .arg(&dir)
             .args(["--no-interactive", "-r", "cli"])

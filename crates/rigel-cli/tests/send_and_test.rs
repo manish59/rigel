@@ -228,6 +228,7 @@ describe("ping", () => {{
     let o = rigel(v(&[
         "test",
         tests.to_str().unwrap(),
+        "--trust",
         "-r",
         "junit",
         "--report-junit",
@@ -247,6 +248,7 @@ describe("ping", () => {{
     let o = rigel(v(&[
         "test",
         tests.to_str().unwrap(),
+        "--trust",
         "--grep",
         "pongs",
         "--json",
@@ -254,6 +256,11 @@ describe("ping", () => {{
     .await;
     assert_eq!(code(&o), 0, "{}", String::from_utf8_lossy(&o.stdout));
     assert_eq!(envelope(&o)["data"]["stats"]["tests_passed"], 1);
+
+    // Without trust, test files (which are scripts) refuse to run.
+    let o = rigel(v(&["test", tests.to_str().unwrap()])).await;
+    assert_eq!(code(&o), 4, "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not trusted"));
 
     // `rigel test auth` is still a subcommand.
     let o = rigel(v(&["test", "auth", "--help"])).await;

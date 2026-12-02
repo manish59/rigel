@@ -23,10 +23,13 @@ rigel-grpc = { path = "crates/rigel-grpc" }
 rigel-realtime = { path = "crates/rigel-realtime" }
 rigel-codegen = { path = "crates/rigel-codegen" }
 rigel-mcp = { path = "crates/rigel-mcp" }
+rigel-policy = { path = "crates/rigel-policy" }
 rigel-stream = { path = "crates/rigel-stream" }
 rigel-capture = { path = "crates/rigel-capture" }
 rigel-messaging = { path = "crates/rigel-messaging" }
 rigel-queues = { path = "crates/rigel-queues" }
+rigel-db = { path = "crates/rigel-db" }
+rigel-spec = { path = "crates/rigel-spec" }
 
 anyhow = "1"
 thiserror = "2"
@@ -70,6 +73,8 @@ lapin = "4"
 async-nats = { version = "0.53", default-features = false, features = ["aws-lc-rs", "jetstream", "nkeys", "nuid", "server_2_10", "server_2_11", "server_2_12"] }
 redis = { version = "1.8", default-features = false, features = ["aio", "tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure", "streams"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "mysql", "sqlite", "uuid", "chrono", "json"] }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
 
 [profile.release]
 lto = "thin"

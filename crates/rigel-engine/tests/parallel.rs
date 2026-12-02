@@ -70,7 +70,9 @@ async fn delayed_server() -> MockServer {
         // The first request is the slowest, so completion order is reversed.
         Mock::given(method("GET"))
             .and(path(format!("/p/{i}")))
-            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_millis(400 - i * 50)))
+            .respond_with(
+                ResponseTemplate::new(200).set_delay(Duration::from_millis(1000 - i * 100)),
+            )
             .mount(&server)
             .await;
     }
@@ -108,8 +110,8 @@ async fn parallel_folder_is_deterministic_and_faster() {
     assert_eq!(names, ["r1", "r2", "r3", "r4", "r5", "r6"]);
     assert_eq!(*seen.borrow(), ["r1", "r2", "r3", "r4", "r5", "r6"]);
     assert!(summary.success(), "{summary:?}");
-    // Sequential would take 350+300+250+200+150+100 = 1350 ms.
-    assert!(elapsed < Duration::from_millis(1100), "took {elapsed:?}");
+    // Sequential would take 900+800+700+600+500+400 = 3900 ms.
+    assert!(elapsed < Duration::from_millis(2800), "took {elapsed:?}");
 
     // Later request order wins; every request's own variable is merged.
     let env = &summary.variables.environment;
@@ -140,7 +142,7 @@ async fn folder_without_opt_in_stays_sequential_unless_scope_is_collection() {
             |_| {},
         )
         .await;
-    assert!(started.elapsed() >= Duration::from_millis(1300));
+    assert!(started.elapsed() >= Duration::from_millis(3800));
     assert_eq!(summary.variables.environment["shared"], "r6");
 
     let started = Instant::now();
@@ -155,7 +157,7 @@ async fn folder_without_opt_in_stays_sequential_unless_scope_is_collection() {
             |_| {},
         )
         .await;
-    assert!(started.elapsed() < Duration::from_millis(1100));
+    assert!(started.elapsed() < Duration::from_millis(2800));
     assert_eq!(summary.variables.environment["shared"], "r6");
     assert_eq!(summary.results.len(), 6);
 }

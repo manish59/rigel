@@ -14,7 +14,7 @@ use crate::app::Shared;
 use crate::audit::{self, AuditRecord, VerifyResult};
 use crate::auth::{AuthCtx, MyOrg, normalize_email};
 use crate::error::{ApiResult, AppError};
-use crate::rbac::{Action, OrgRole, Scope, WsRole};
+use crate::rbac::{self, Action, OrgRole, ResourceRef, Scope, WsRole};
 
 fn name_ok(s: &str, max: usize) -> ApiResult<String> {
     let t = s.trim();
@@ -85,7 +85,7 @@ pub fn can_assign(caller: OrgRole, current: Option<OrgRole>, new: Option<OrgRole
     if new == Some(OrgRole::Owner) || current == Some(OrgRole::Owner) {
         caller == OrgRole::Owner
     } else {
-        caller >= OrgRole::Admin
+        matches!(caller, OrgRole::Owner | OrgRole::Admin)
     }
 }
 
@@ -218,7 +218,7 @@ pub async fn get_org(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<OrgOut>> {
-    let z = ctx.authorize(&st, org, Action::OrgRead, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::OrgRead, &ResourceRef::org(org)).await?;
     Ok(Json(load_org(&st, org, z.org_role).await?))
 }
 
@@ -246,7 +246,7 @@ pub async fn update_org(
     Path(org): Path<Uuid>,
     Json(req): Json<UpdateOrgReq>,
 ) -> ApiResult<Json<OrgOut>> {
-    let z = ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let name = req.name.as_deref().map(|n| name_ok(n, 100)).transpose()?;
     let domains = req
         .allowed_domains
@@ -363,7 +363,7 @@ pub async fn list_members(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<MemberOut>>> {
-    ctx.authorize(&st, org, Action::MemberRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberRead, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT u.id, u.email, u.name, m.role FROM org_members m JOIN users u ON u.id = m.user_id
          WHERE m.org_id = $1 ORDER BY u.email",
@@ -420,7 +420,7 @@ pub async fn add_member(
     Path(org): Path<Uuid>,
     Json(req): Json<AddMemberReq>,
 ) -> ApiResult<(StatusCode, Json<InviteOut>)> {
-    let z = ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     if !can_assign(z.org_role, None, Some(req.role)) {
         return Err(AppError::forbidden(
             "only an owner can grant the owner role",
@@ -499,7 +499,7 @@ pub async fn list_invitations(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<InviteOut>>> {
-    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT id, email, role, expires_at FROM org_invitations
          WHERE org_id = $1 AND status = 'pending' AND expires_at > now() ORDER BY created_at",
@@ -529,7 +529,7 @@ pub async fn revoke_invitation(
     ctx: AuthCtx,
     Path((org, id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let z = ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     let role: String = sqlx::query_scalar(
         "SELECT role FROM org_invitations WHERE id = $1 AND org_id = $2 AND status = 'pending'",
     )
@@ -769,7 +769,7 @@ pub async fn list_domains(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT domain, challenge, verified_at IS NOT NULL AS verified FROM org_domains WHERE org_id = $1 ORDER BY domain",
     )
@@ -799,7 +799,7 @@ pub async fn add_domain(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let domain = normalize_domains(std::slice::from_ref(&req.domain))?
         .pop()
         .ok_or_else(|| AppError::bad("domain required"))?;
@@ -838,7 +838,7 @@ pub async fn verify_domain(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let domain = domain.to_lowercase();
     let challenge: String =
         sqlx::query_scalar("SELECT challenge FROM org_domains WHERE org_id = $1 AND domain = $2")
@@ -887,7 +887,7 @@ pub async fn delete_domain(
     if !st.cfg.enterprise_org_sso {
         return Err(AppError::NotFound);
     }
-    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    rbac::authorize(&st, &ctx, Action::OrgUpdate, &ResourceRef::org(org)).await?;
     let domain = domain.to_lowercase();
     let mut tx = st.db.begin().await?;
     let r = sqlx::query("DELETE FROM org_domains WHERE org_id = $1 AND domain = $2")
@@ -952,7 +952,7 @@ pub async fn set_member_role(
     Path((org, user)): Path<(Uuid, Uuid)>,
     Json(req): Json<SetRoleReq>,
 ) -> ApiResult<StatusCode> {
-    let z = ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     let mut tx = st.db.begin().await?;
     let (cur, other_owners) = lock_owner_guard(&mut tx, org, user).await?;
     let cur = cur.ok_or(AppError::NotFound)?;
@@ -986,7 +986,7 @@ pub async fn remove_member(
     ctx: AuthCtx,
     Path((org, user)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let z = ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
     let mut tx = st.db.begin().await?;
     let (cur, other_owners) = lock_owner_guard(&mut tx, org, user).await?;
     let cur = cur.ok_or(AppError::NotFound)?;
@@ -1042,7 +1042,7 @@ pub async fn list_teams(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<TeamOut>>> {
-    ctx.authorize(&st, org, Action::TeamRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamRead, &ResourceRef::org(org)).await?;
     let rows = sqlx::query(
         "SELECT t.id, t.name, COALESCE(array_agg(tm.user_id) FILTER (WHERE tm.user_id IS NOT NULL), '{}') AS members
          FROM teams t LEFT JOIN team_members tm ON tm.team_id = t.id
@@ -1078,7 +1078,7 @@ pub async fn create_team(
     Path(org): Path<Uuid>,
     Json(req): Json<NameReq>,
 ) -> ApiResult<(StatusCode, Json<TeamOut>)> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let name = name_ok(&req.name, 100)?;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO teams (id, org_id, name) VALUES ($1,$2,$3)")
@@ -1106,7 +1106,7 @@ pub async fn delete_team(
     ctx: AuthCtx,
     Path((org, team)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(&st, &ctx, Action::TeamManage, &ResourceRef::org(org)).await?;
     let r = sqlx::query("DELETE FROM teams WHERE id = $1 AND org_id = $2")
         .bind(team)
         .bind(org)
@@ -1127,7 +1127,13 @@ pub async fn add_team_member(
     ctx: AuthCtx,
     Path((org, team, user)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::TeamMemberManage,
+        &ResourceRef::team(org, team),
+    )
+    .await?;
     let r = sqlx::query(
         "INSERT INTO team_members (team_id, user_id)
          SELECT t.id, m.user_id FROM teams t JOIN org_members m ON m.org_id = t.org_id
@@ -1164,7 +1170,13 @@ pub async fn remove_team_member(
     ctx: AuthCtx,
     Path((org, team, user)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::TeamManage, None).await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::TeamMemberManage,
+        &ResourceRef::team(org, team),
+    )
+    .await?;
     let r = sqlx::query(
         "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2
          AND team_id IN (SELECT id FROM teams WHERE org_id = $3)",
@@ -1218,9 +1230,9 @@ pub async fn list_workspaces(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<WorkspaceOut>>> {
-    let z = ctx.authorize(&st, org, Action::OrgRead, None).await?;
+    let z = rbac::authorize(&st, &ctx, Action::OrgRead, &ResourceRef::org(org)).await?;
     ctx.require_scope(Scope::Read)?;
-    let sees_all = z.org_role >= OrgRole::Admin || z.org_role == OrgRole::Viewer;
+    let sees_all = rbac::sees_all_workspaces(z.org_role);
     let rows = sqlx::query(
         "SELECT w.id, w.name, w.git_remote, w.description FROM workspaces w
          WHERE w.org_id = $1 AND ($3
@@ -1261,8 +1273,7 @@ pub async fn create_workspace(
     Path(org): Path<Uuid>,
     Json(req): Json<CreateWorkspaceReq>,
 ) -> ApiResult<(StatusCode, Json<WorkspaceOut>)> {
-    ctx.authorize(&st, org, Action::WorkspaceCreate, None)
-        .await?;
+    rbac::authorize(&st, &ctx, Action::WorkspaceCreate, &ResourceRef::org(org)).await?;
     let name = name_ok(&req.name, 100)?;
     if req.git_remote.as_deref().is_some_and(|g| !git_remote_ok(g)) {
         return Err(AppError::bad(
@@ -1312,9 +1323,13 @@ pub async fn get_workspace(
     ctx: AuthCtx,
     Path((org, ws)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<WorkspaceOut>> {
-    let z = ctx
-        .authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
+    let z = rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
     let r = sqlx::query(
         "SELECT id, name, git_remote, description FROM workspaces WHERE id = $1 AND org_id = $2",
     )
@@ -1353,9 +1368,14 @@ pub async fn update_workspace(
         Action::WorkspaceWrite
     };
     // Callers who cannot even read the workspace get 404 rather than 403.
-    ctx.authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
-    let z = ctx.authorize(&st, org, action, Some(ws)).await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    let z = rbac::authorize(&st, &ctx, action, &ResourceRef::workspace(org, ws)).await?;
     let name = req.name.as_deref().map(|n| name_ok(n, 100)).transpose()?;
     let remote_set = req.git_remote.is_some();
     let remote = match req.git_remote.as_deref() {
@@ -1400,10 +1420,20 @@ pub async fn delete_workspace(
     ctx: AuthCtx,
     Path((org, ws)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
-    ctx.authorize(&st, org, Action::WorkspaceManage, Some(ws))
-        .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceDelete,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
     sqlx::query("DELETE FROM workspaces WHERE id = $1 AND org_id = $2")
         .bind(ws)
         .bind(org)
@@ -1429,10 +1459,26 @@ pub async fn grant_workspace_user(
     Path((org, ws, user)): Path<(Uuid, Uuid, Uuid)>,
     Json(req): Json<GrantReq>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
-    ctx.authorize(&st, org, Action::WorkspaceManage, Some(ws))
-        .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceManage,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    if req.role == WsRole::Admin {
+        return Err(AppError::bad(
+            "workspace admin is granted to a team, never to a single user",
+        ));
+    }
+
     let r = sqlx::query(
         "INSERT INTO workspace_members (workspace_id, user_id, role)
          SELECT $1, user_id, $4 FROM org_members WHERE org_id = $2 AND user_id = $3
@@ -1463,10 +1509,20 @@ pub async fn revoke_workspace_user(
     ctx: AuthCtx,
     Path((org, ws, user)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
-    ctx.authorize(&st, org, Action::WorkspaceManage, Some(ws))
-        .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceManage,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
     let r = sqlx::query("DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2")
         .bind(ws)
         .bind(user)
@@ -1488,10 +1544,27 @@ pub async fn grant_workspace_team(
     Path((org, ws, team)): Path<(Uuid, Uuid, Uuid)>,
     Json(req): Json<GrantReq>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
-    ctx.authorize(&st, org, Action::WorkspaceManage, Some(ws))
-        .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    let z = rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceManage,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    // Elevating a team to workspace admin is an org-admin decision.
+    if req.role == WsRole::Admin && !matches!(z.org_role, OrgRole::Owner | OrgRole::Admin) {
+        return Err(AppError::forbidden(
+            "only org owners and admins can grant workspace admin",
+        ));
+    }
+
     let r = sqlx::query(
         "INSERT INTO workspace_teams (workspace_id, team_id, role)
          SELECT $1, id, $4 FROM teams WHERE org_id = $2 AND id = $3
@@ -1522,10 +1595,20 @@ pub async fn revoke_workspace_team(
     ctx: AuthCtx,
     Path((org, ws, team)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    ctx.authorize(&st, org, Action::WorkspaceRead, Some(ws))
-        .await?;
-    ctx.authorize(&st, org, Action::WorkspaceManage, Some(ws))
-        .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceRead,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
+    rbac::authorize(
+        &st,
+        &ctx,
+        Action::WorkspaceManage,
+        &ResourceRef::workspace(org, ws),
+    )
+    .await?;
     let r = sqlx::query("DELETE FROM workspace_teams WHERE workspace_id = $1 AND team_id = $2")
         .bind(ws)
         .bind(team)
@@ -1558,7 +1641,7 @@ pub async fn list_audit(
     Path(org): Path<Uuid>,
     Query(q): Query<AuditQuery>,
 ) -> ApiResult<Json<Vec<AuditRecord>>> {
-    ctx.authorize(&st, org, Action::AuditRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::AuditRead, &ResourceRef::org(org)).await?;
     Ok(Json(
         audit::list(&st.db, org, q.before_seq, q.limit.unwrap_or(100)).await?,
     ))
@@ -1572,7 +1655,7 @@ pub async fn verify_audit(
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<VerifyResult>> {
-    ctx.authorize(&st, org, Action::AuditRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::AuditRead, &ResourceRef::org(org)).await?;
     Ok(Json(audit::verify(&st.db, org).await?))
 }
 
@@ -1593,7 +1676,7 @@ pub async fn export_audit(
     Path(org): Path<Uuid>,
     Query(q): Query<ExportQuery>,
 ) -> ApiResult<Response> {
-    ctx.authorize(&st, org, Action::AuditRead, None).await?;
+    rbac::authorize(&st, &ctx, Action::AuditRead, &ResourceRef::org(org)).await?;
     let fmt = q.format.as_deref().unwrap_or("json");
     if fmt != "json" && fmt != "csv" {
         return Err(AppError::bad("format must be json or csv"));
@@ -1672,10 +1755,10 @@ mod tests {
     fn owner_changes_need_owner() {
         use OrgRole::*;
         assert!(!can_assign(Admin, None, Some(Owner)));
-        assert!(!can_assign(Admin, Some(Owner), Some(Member)));
+        assert!(!can_assign(Admin, Some(Owner), Some(Developer)));
         assert!(!can_assign(Admin, Some(Owner), None));
-        assert!(can_assign(Owner, Some(Owner), Some(Member)));
-        assert!(can_assign(Admin, Some(Member), Some(Admin)));
-        assert!(!can_assign(Member, Some(Viewer), Some(Member)));
+        assert!(can_assign(Owner, Some(Owner), Some(Developer)));
+        assert!(can_assign(Admin, Some(Developer), Some(Admin)));
+        assert!(!can_assign(Developer, Some(Viewer), Some(Developer)));
     }
 }

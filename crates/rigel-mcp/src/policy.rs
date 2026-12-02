@@ -1,11 +1,17 @@
 //! Agent guardrails: `agent-policy.toml` in the collection (`.rigel/`) and in
 //! the user config dir. Multiple files combine restrictively.
+//!
+//! The file format is unchanged; each file is translated into `rigel-policy`
+//! rules and every decision is made there (see `docs/policy.md`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use rigel_policy::{HostEntry, Level, RuleSpec, SendContext, Target};
 use serde::Deserialize;
+
+pub use rigel_policy::glob_match;
 
 /// A `[[confirm]]` rule: matching requests need a human's approval.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -53,14 +59,14 @@ pub struct Policy {
 /// The combined effect of every policy file that applies.
 #[derive(Debug, Clone, Default)]
 pub struct EffectivePolicy {
-    host_lists: Vec<Vec<String>>,
-    denied: Vec<(String, Vec<String>)>,
-    denied_by_host: Vec<(String, Vec<String>)>,
+    rules: rigel_policy::Policy,
+    /// One allow-list per file, kept for the origin queries below.
+    host_lists: Vec<Vec<HostEntry>>,
+    files: usize,
     /// Smallest `max_response_bytes` across files.
     pub max_response_bytes: Option<usize>,
     /// Smallest rate limit across files.
     pub rate_limit_per_minute: Option<u32>,
-    confirm: Vec<ConfirmRule>,
     /// Files that were loaded, for display.
     pub sources: Vec<String>,
 }
@@ -93,38 +99,12 @@ impl Origin {
             && self.port == other.port
             && self.host.eq_ignore_ascii_case(&other.host)
     }
-}
 
-/// One `allowed_hosts` entry: `[scheme://]host-glob[:port]`.
-fn entry_matches(entry: &str, o: &Origin) -> bool {
-    let (scheme, rest) = match entry.split_once("://") {
-        Some((s, r)) => (Some(s.to_ascii_lowercase()), r),
-        None => (None, entry),
-    };
-    let rest = rest.split('/').next().unwrap_or(rest);
-    let (host, port) = match rest.rsplit_once(':') {
-        Some((h, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
-            (h, p.parse::<u16>().ok())
-        }
-        _ => (rest, None),
-    };
-    if !glob_match(host, &o.host) {
-        return false;
-    }
-    if let Some(s) = &scheme
-        && o.scheme.as_deref() != Some(s.as_str())
-    {
-        return false;
-    }
-    let default_port = match scheme.as_deref() {
-        Some("https") => Some(443),
-        Some("http") => Some(80),
-        _ => None,
-    };
-    let want_port = port.or(default_port);
-    match want_port {
-        Some(p) => o.port == Some(p),
-        None => true,
+    fn target(&self) -> Option<Target> {
+        let mut t = Target::from_host(&self.host)?;
+        t.scheme = self.scheme.clone();
+        t.port = self.port;
+        Some(t)
     }
 }
 
@@ -150,32 +130,11 @@ impl Decision {
     }
 }
 
-/// Glob match with `*` (any run of characters), case-insensitive.
-pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.to_lowercase().chars().collect();
-    let t: Vec<char> = text.to_lowercase().chars().collect();
-    let (mut pi, mut ti) = (0, 0);
-    let (mut star, mut mark) = (None, 0);
-    while ti < t.len() {
-        if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            mark = ti;
-            pi += 1;
-        } else if pi < p.len() && p[pi] == t[ti] {
-            pi += 1;
-            ti += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            mark += 1;
-            ti = mark;
-        } else {
-            return false;
-        }
+fn merge_min<T: Ord + Copy>(a: Option<T>, b: Option<T>) -> Option<T> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
 }
 
 impl EffectivePolicy {
@@ -191,36 +150,76 @@ impl EffectivePolicy {
             };
             let p: Policy = toml::from_str(&text)
                 .map_err(|e| format!("invalid policy {}: {e}", path.display()))?;
-            eff.add(p);
+            eff.add(p)
+                .map_err(|e| format!("invalid policy {}: {e}", path.display()))?;
             eff.sources.push(path.display().to_string());
         }
         Ok(eff)
     }
 
     /// Combine one more policy (always more restrictive, never less).
-    pub fn add(&mut self, p: Policy) {
-        if !p.allowed_hosts.is_empty() {
-            self.host_lists.push(p.allowed_hosts);
-        }
-        for (host, methods) in p.denied_methods_by_host {
-            self.denied_by_host
-                .push((host, methods.iter().map(|m| m.to_uppercase()).collect()));
-        }
-        for (env, methods) in p.denied_methods {
-            self.denied.push((
-                env.to_lowercase(),
-                methods.iter().map(|m| m.to_uppercase()).collect(),
-            ));
-        }
-        self.max_response_bytes = match (self.max_response_bytes, p.max_response_bytes) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+    pub fn add(&mut self, p: Policy) -> Result<(), String> {
+        let n = self.files;
+        let mut specs = Vec::new();
+        let spec = |id: String| RuleSpec {
+            id,
+            ..RuleSpec::default()
         };
-        self.rate_limit_per_minute = match (self.rate_limit_per_minute, p.rate_limit_per_minute) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
+        for (i, (env, methods)) in p.denied_methods.iter().enumerate() {
+            if methods.is_empty() {
+                continue;
+            }
+            specs.push(RuleSpec {
+                envs: vec![env.clone()],
+                deny_methods: methods.clone(),
+                description: Some(format!("denied_methods.{env}")),
+                ..spec(format!("f{n}.denied_methods.{i}"))
+            });
+        }
+        for (i, (host, methods)) in p.denied_methods_by_host.iter().enumerate() {
+            if methods.is_empty() {
+                continue;
+            }
+            specs.push(RuleSpec {
+                hosts: vec![host.clone()],
+                deny_methods: methods.clone(),
+                description: Some(format!("denied_methods_by_host.{host}")),
+                ..spec(format!("f{n}.denied_methods_by_host.{i}"))
+            });
+        }
+        let allow = if p.allowed_hosts.is_empty() {
+            None
+        } else {
+            let list = p
+                .allowed_hosts
+                .iter()
+                .map(|h| HostEntry::parse(h))
+                .collect::<Result<Vec<_>, _>>()?;
+            specs.push(RuleSpec {
+                allow_hosts: Some(p.allowed_hosts.clone()),
+                description: Some("allowed_hosts".into()),
+                ..spec(format!("f{n}.allowed_hosts"))
+            });
+            Some(list)
         };
-        self.confirm.extend(p.confirm);
+        for (i, c) in p.confirm.iter().enumerate() {
+            specs.push(RuleSpec {
+                envs: c.envs.clone(),
+                methods: c.methods.clone(),
+                hosts: c.hosts.clone(),
+                confirm: true,
+                description: Some("confirm".into()),
+                ..spec(format!("f{n}.confirm.{i}"))
+            });
+        }
+        let compiled =
+            rigel_policy::Policy::from_rules(Level::Local, &specs).map_err(|e| e.to_string())?;
+        self.rules.merge_in(compiled);
+        self.host_lists.extend(allow);
+        self.files += 1;
+        self.max_response_bytes = merge_min(self.max_response_bytes, p.max_response_bytes);
+        self.rate_limit_per_minute = merge_min(self.rate_limit_per_minute, p.rate_limit_per_minute);
+        Ok(())
     }
 
     /// True if any host restriction is configured.
@@ -231,39 +230,27 @@ impl EffectivePolicy {
     /// True if the policy has any rule an agent-controlled script could
     /// sidestep by changing the request (hosts, methods, confirmations).
     pub fn is_restrictive(&self) -> bool {
-        self.restricts_hosts()
-            || !self.denied.is_empty()
-            || !self.denied_by_host.is_empty()
-            || !self.confirm.is_empty()
+        !self.rules.rules().is_empty()
     }
 
     /// Is `origin` allowed by every allow-list?
     pub fn origin_allowed(&self, o: &Origin) -> bool {
+        let Some(t) = o.target() else {
+            return self.host_lists.is_empty();
+        };
         self.host_lists
             .iter()
-            .all(|list| list.iter().any(|g| entry_matches(g, o)))
+            .all(|list| list.iter().any(|e| e.matches(&t)))
     }
 
     /// Is `host` (ignoring scheme and port) allowed by every allow-list?
     pub fn host_allowed(&self, host: &str) -> bool {
-        self.host_lists.iter().all(|list| {
-            list.iter().any(|g| {
-                let h = g.split_once("://").map_or(g.as_str(), |(_, r)| r);
-                let h = h.split(['/', ':']).next().unwrap_or(h);
-                glob_match(h, host)
-            })
-        })
-    }
-
-    fn denies(&self, env: Option<&str>, method: &str, host: Option<&str>) -> bool {
-        let env = env.unwrap_or("").to_lowercase();
-        let method = method.to_uppercase();
-        self.denied.iter().any(|(e, methods)| {
-            (e == "*" || (!env.is_empty() && *e == env)) && methods.contains(&method)
-        }) || self
-            .denied_by_host
+        let Some(t) = Target::from_host(host) else {
+            return self.host_lists.is_empty();
+        };
+        self.host_lists
             .iter()
-            .any(|(g, methods)| methods.contains(&method) && host.is_none_or(|h| glob_match(g, h)))
+            .all(|list| list.iter().any(|e| e.matches_host_only(&t)))
     }
 
     /// Decide one request to `url`. An unparsable URL has no known origin.
@@ -288,51 +275,19 @@ impl EffectivePolicy {
         method: &str,
         origin: Option<&Origin>,
     ) -> Decision {
-        let host = origin.map(|o| o.host.as_str());
-        if self.denies(env, method, host) {
-            return Decision::Deny(format!(
-                "method {} is denied in environment {:?} by agent policy",
+        let mut ctx =
+            SendContext::for_host(method, None).with_target(origin.and_then(Origin::target));
+        ctx.environment = env;
+        match self.rules.evaluate_send(&ctx) {
+            rigel_policy::Decision::Allow => Decision::Allow,
+            rigel_policy::Decision::Deny(r) => Decision::Deny(r.to_string()),
+            rigel_policy::Decision::Confirm(_) => Decision::Confirm(format!(
+                "Agent wants to send {} to {} (environment {})",
                 method.to_uppercase(),
-                env.unwrap_or("(none)")
-            ));
+                origin.map_or("(unknown host)", |o| o.host.as_str()),
+                env.unwrap_or("none")
+            )),
         }
-        if self.restricts_hosts() {
-            match origin {
-                None => {
-                    return Decision::Deny(
-                        "request host could not be determined and an allowed_hosts policy is set"
-                            .into(),
-                    );
-                }
-                Some(o) if !self.origin_allowed(o) => {
-                    return Decision::Deny(format!(
-                        "{}://{}:{} is not in allowed_hosts",
-                        o.scheme.as_deref().unwrap_or("?"),
-                        o.host,
-                        o.port.map_or_else(|| "?".into(), |p| p.to_string())
-                    ));
-                }
-                Some(_) => {}
-            }
-        }
-        let env_l = env.unwrap_or("").to_lowercase();
-        for r in &self.confirm {
-            let env_ok =
-                r.envs.is_empty() || r.envs.iter().any(|e| e == "*" || e.to_lowercase() == env_l);
-            let method_ok =
-                r.methods.is_empty() || r.methods.iter().any(|m| m.eq_ignore_ascii_case(method));
-            let host_ok = r.hosts.is_empty()
-                || host.is_some_and(|h| r.hosts.iter().any(|g| glob_match(g, h)));
-            if env_ok && method_ok && host_ok {
-                return Decision::Confirm(format!(
-                    "Agent wants to send {} to {} (environment {})",
-                    method.to_uppercase(),
-                    host.unwrap_or("(unknown host)"),
-                    env.unwrap_or("none")
-                ));
-            }
-        }
-        Decision::Allow
     }
 }
 
@@ -396,7 +351,7 @@ mod tests {
 
     fn policy(text: &str) -> EffectivePolicy {
         let mut e = EffectivePolicy::default();
-        e.add(toml::from_str(text).unwrap());
+        e.add(toml::from_str(text).unwrap()).unwrap();
         e
     }
 
@@ -421,6 +376,16 @@ mod tests {
     }
 
     #[test]
+    fn denial_text_names_method_and_rule() {
+        let p = policy("[denied_methods]\nprod = [\"DELETE\"]\n");
+        let Decision::Deny(r) = p.decide(Some("prod"), "DELETE", Some("x")) else {
+            panic!()
+        };
+        assert!(r.starts_with("method DELETE is denied"), "{r}");
+        assert!(r.contains("[rule local/f0.denied_methods.0]"), "{r}");
+    }
+
+    #[test]
     fn host_allowlist_fails_closed() {
         let p = policy("allowed_hosts = [\"api.example.com\"]");
         assert_eq!(
@@ -440,10 +405,15 @@ mod tests {
         p.add(
             toml::from_str("allowed_hosts = [\"api.example.com\"]\nmax_response_bytes = 100")
                 .unwrap(),
-        );
+        )
+        .unwrap();
         assert!(p.host_allowed("api.example.com"));
         assert!(!p.host_allowed("www.example.com"));
         assert_eq!(p.max_response_bytes, Some(100));
+        assert!(matches!(
+            p.decide(None, "GET", Some("www.example.com")),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]
@@ -515,5 +485,14 @@ mod tests {
     #[test]
     fn unknown_keys_are_rejected() {
         assert!(toml::from_str::<Policy>("alowed_hosts = []").is_err());
+    }
+
+    #[test]
+    fn invalid_entries_fail_closed() {
+        let mut e = EffectivePolicy::default();
+        assert!(
+            e.add(toml::from_str("allowed_hosts = [\"10.0.0.0/8\"]").unwrap())
+                .is_err()
+        );
     }
 }

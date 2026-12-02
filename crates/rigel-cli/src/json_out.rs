@@ -128,6 +128,19 @@ pub fn classify(err: &anyhow::Error) -> ErrorKind {
                 _ => ErrorKind::Config,
             };
         }
+        if cause
+            .downcast_ref::<crate::cmd_policy::PolicyViolation>()
+            .is_some()
+            || cause.downcast_ref::<rigel_policy::PolicyError>().is_some()
+        {
+            return ErrorKind::Config;
+        }
+        if let Some(sp) = cause.downcast_ref::<rigel_spec::SpecError>() {
+            return match sp {
+                rigel_spec::SpecError::Io { .. } => ErrorKind::Io,
+                rigel_spec::SpecError::Invalid(_) => ErrorKind::Config,
+            };
+        }
         if cause.downcast_ref::<rigel_import::ImportError>().is_some() {
             return ErrorKind::Config;
         }
@@ -148,6 +161,7 @@ pub fn classify(err: &anyhow::Error) -> ErrorKind {
         ErrorKind::Io
     } else if [
         "no environment named",
+        "workspace not trusted",
         "not a collection",
         "already contains",
     ]

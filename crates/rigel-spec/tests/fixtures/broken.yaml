@@ -1,0 +1,76 @@
+openapi: 3.0.3
+info:
+  title: Broken
+  version: 1.0
+servers: []
+tags:
+  - name: pets
+  - name: pets
+security:
+  - missing_scheme: []
+paths:
+  /Pets/{id}:
+    get:
+      operationId: dup
+      parameters:
+        - name: id
+          in: path
+        - name: q
+          in: nowhere
+          schema:
+            type: string
+        - name: q
+          in: nowhere
+          schema:
+            type: string
+      responses:
+        '200':
+          content: {}
+        '99':
+          description: bad code
+  /pets/{other}:
+    post:
+      tags: [undefined-tag]
+      operationId: dup
+      parameters:
+        - name: extra
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        description: no content
+      responses:
+        '404':
+          description: not found
+    patch:
+      summary: ''
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Missing'
+  noslash:
+    get:
+      responses:
+        '200':
+          description: ok
+    GET:
+      summary: wrong case
+  /pets/{another}:
+    summary: same template as /pets/{other}
+components:
+  schemas:
+    Bad name:
+      type: object
+    Unused:
+      type: object
+    Thing:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: integer
+          example: not-a-number
