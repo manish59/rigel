@@ -237,12 +237,14 @@ fn convert(req: &Value, url: &str, n: usize, warnings: &mut Vec<String>) -> Requ
                             text(p, "name")
                         ));
                     }
-                    MultipartPart {
-                        key: text(p, "name").to_owned(),
-                        value: text(p, "value").to_owned(),
-                        file: file.map(str::to_owned),
-                        enabled: true,
-                    }
+                    let mut part = MultipartPart::text(text(p, "name"), text(p, "value"));
+                    part.file = file.map(str::to_owned);
+                    part.content_type = p
+                        .get("contentType")
+                        .and_then(Value::as_str)
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_owned);
+                    part
                 })
                 .collect();
             Body::Multipart { parts }

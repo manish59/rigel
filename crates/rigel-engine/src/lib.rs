@@ -9,6 +9,7 @@ pub mod graphql;
 pub mod history;
 pub mod hooks;
 pub mod http;
+pub mod multipart;
 pub mod net;
 pub mod runner;
 pub mod script_lib;

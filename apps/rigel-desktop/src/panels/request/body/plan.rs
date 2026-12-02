@@ -127,6 +127,7 @@ mod tests {
             value: v.into(),
             file: None,
             enabled: true,
+            ..MultipartPart::text("", "")
         }
     }
 

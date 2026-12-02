@@ -325,6 +325,7 @@ impl BodyPanel {
                         value: text(&r.value, cx),
                         file: r.file.clone(),
                         enabled: r.enabled,
+                        ..MultipartPart::text("", "")
                     })
                     .collect(),
             },
@@ -366,6 +367,7 @@ impl BodyPanel {
                 value: String::new(),
                 file: r.file.take(),
                 enabled: true,
+                ..MultipartPart::text("", "")
             };
             let was_file = part.file.is_some();
             set_part_kind(&mut part, !was_file);
@@ -933,6 +935,7 @@ mod tests {
             value: String::new(),
             file: f.map(str::to_owned),
             enabled: true,
+            ..MultipartPart::text("", "")
         };
         let b = Body::Multipart {
             parts: vec![
@@ -964,6 +967,7 @@ mod tests {
             value: String::new(),
             file: Some(f.into()),
             enabled: true,
+            ..MultipartPart::text("", "")
         };
         let b = Body::Multipart {
             parts: vec![part(""), part("gone.bin")],

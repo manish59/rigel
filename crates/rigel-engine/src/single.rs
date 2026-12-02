@@ -304,7 +304,9 @@ pub fn restricted_file_use(body: &rigel_model::Body) -> Option<&'static str> {
     match body {
         rigel_model::Body::Binary { .. } => Some("binary file body"),
         rigel_model::Body::Multipart { parts }
-            if parts.iter().any(|p| p.enabled && p.file.is_some()) =>
+            if parts
+                .iter()
+                .any(|p| p.enabled && p.all_files().next().is_some()) =>
         {
             Some("file body part")
         }

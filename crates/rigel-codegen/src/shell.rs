@@ -121,21 +121,31 @@ pub(crate) fn curl(n: &Norm, o: &CodegenOptions, f: Flavor) -> String {
         NBody::Multipart(parts) => {
             for p in parts {
                 match &p.kind {
-                    PartKind::Text(v) => args.push(format!(
-                        "--form-string {}",
-                        q(&format!("{}={}", form_key(&p.key), v))
-                    )),
+                    PartKind::Text(v) => match &p.content_type {
+                        Some(ct) => args.push(format!(
+                            "--form {}",
+                            q(&format!(
+                                "{}=\"{}\";type={ct}",
+                                form_key(&p.key),
+                                v.replace('\\', "\\\\").replace('"', "\\\"")
+                            ))
+                        )),
+                        None => args.push(format!(
+                            "--form-string {}",
+                            q(&format!("{}={}", form_key(&p.key), v))
+                        )),
+                    },
                     PartKind::File(path) if f == Flavor::Cmd => {
                         args.push(format!(
                             "--form {}",
-                            q(&format!("{}=@{path}", form_key(&p.key)))
+                            q(&format!("{}=@{path}{}", form_key(&p.key), type_opt(p)))
                         ));
                     }
                     PartKind::File(path) => {
                         let path = path.replace('\\', "\\\\").replace('"', "\\\"");
                         args.push(format!(
                             "--form {}",
-                            q(&format!("{}=@\"{path}\"", form_key(&p.key)))
+                            q(&format!("{}=@\"{path}\"{}", form_key(&p.key), type_opt(p)))
                         ));
                     }
                 }
@@ -216,9 +226,12 @@ pub(crate) fn httpie(n: &Norm, o: &CodegenOptions) -> String {
         for p in parts {
             match &p.kind {
                 PartKind::Text(v) => args.push(q(&format!("{}={}", item_esc(&p.key), v))),
-                PartKind::File(path) => {
-                    args.push(q(&format!("{}@{}", item_esc(&p.key), item_esc(path))))
-                }
+                PartKind::File(path) => args.push(q(&format!(
+                    "{}@{}{}",
+                    item_esc(&p.key),
+                    item_esc(path),
+                    type_opt(p)
+                ))),
             }
         }
     }
@@ -261,4 +274,12 @@ pub(crate) fn wget(n: &Norm, o: &CodegenOptions) -> String {
         args.push(q(&n.url));
     }
     join_lines(first, args, " \\", o)
+}
+
+/// `;type=...` suffix for a form part, when it has an explicit content type.
+fn type_opt(p: &crate::Part) -> String {
+    p.content_type
+        .as_deref()
+        .map(|ct| format!(";type={ct}"))
+        .unwrap_or_default()
 }

@@ -504,6 +504,7 @@ impl Cx {
                 {
                     Some(src) => Body::Binary {
                         path: stringify(src),
+                        content_type: None,
                     },
                     None => {
                         self.warnings
@@ -516,36 +517,29 @@ impl Cx {
         }
     }
 
-    fn part(&mut self, p: &Value, label: &str) -> Option<MultipartPart> {
+    fn part(&mut self, p: &Value, _label: &str) -> Option<MultipartPart> {
         let key = p.get("key").filter(|k| !k.is_null()).map(stringify)?;
-        let enabled = !flag(p, "disabled");
-        if p.get("type").and_then(Value::as_str) == Some("file") {
-            let file = match p.get("src") {
-                Some(Value::Array(list)) => {
-                    if list.len() > 1 {
-                        self.warnings.push(format!(
-                            "{label}: form field \"{key}\" has {} files, only the first was imported",
-                            list.len()
-                        ));
-                    }
-                    list.first().map(stringify)
-                }
-                Some(v) if !v.is_null() => Some(stringify(v)),
-                _ => None,
+        let mut part = if p.get("type").and_then(Value::as_str) == Some("file") {
+            let mut files: Vec<String> = match p.get("src") {
+                Some(Value::Array(list)) => list.iter().map(stringify).collect(),
+                Some(v) if !v.is_null() => vec![stringify(v)],
+                _ => Vec::new(),
             };
-            return Some(MultipartPart {
-                key,
-                value: String::new(),
-                file: Some(file.unwrap_or_default()),
-                enabled,
-            });
-        }
-        Some(MultipartPart {
-            key,
-            value: str_of(p, "value").unwrap_or_default(),
-            file: None,
-            enabled,
-        })
+            let first = if files.is_empty() {
+                String::new()
+            } else {
+                files.remove(0)
+            };
+            let mut part = MultipartPart::file(key, first);
+            part.more_files = files;
+            part
+        } else {
+            MultipartPart::text(key, str_of(p, "value").unwrap_or_default())
+        };
+        part.enabled = !flag(p, "disabled");
+        part.content_type = non_empty(str_of(p, "contentType"));
+        part.description = non_empty(str_of(p, "description"));
+        Some(part)
     }
 
     fn auth(&mut self, auth: &Value, label: &str) -> Auth {

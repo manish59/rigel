@@ -1090,6 +1090,7 @@ impl Conv {
                             },
                             file: file.then(String::new),
                             enabled: required,
+                            ..MultipartPart::text("", "")
                         })
                     })
                     .collect();
@@ -1157,6 +1158,7 @@ impl Conv {
                             value: if is_file { String::new() } else { scalar(v) },
                             file: is_file.then(String::new),
                             enabled: enabled(k),
+                            ..MultipartPart::text("", "")
                         }
                     })
                     .collect();

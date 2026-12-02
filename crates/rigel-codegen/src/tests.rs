@@ -40,12 +40,13 @@ fn multipart_req() -> PreparedRequest {
             PreparedPart {
                 key: "title".into(),
                 value: "hello \"world\" $x".as_bytes().to_vec().into(),
-                file_name: None,
+                ..PreparedPart::default()
             },
             PreparedPart {
                 key: "file".into(),
                 value: vec![1u8, 2, 3].into(),
                 file_name: Some("data.bin".into()),
+                ..PreparedPart::default()
             },
         ]),
     }
@@ -192,4 +193,24 @@ fn binary_and_empty_bodies() {
     req.method = "GET".into();
     let out = generate(&req, Target::CurlBash, &CodegenOptions::default());
     assert!(!out.contains("--request") && !out.contains("--data"));
+}
+
+#[test]
+fn part_content_types_are_emitted() {
+    let mut r = multipart_req();
+    if let PreparedBody::Multipart(parts) = &mut r.body {
+        parts[0].content_type = Some("application/json".into());
+        parts[1].content_type = Some("image/png".into());
+    }
+    let o = CodegenOptions::default();
+    let curl = generate(&r, Target::CurlBash, &o);
+    assert!(curl.contains(";type=application/json"), "{curl}");
+    assert!(curl.contains(";type=image/png"), "{curl}");
+    for id in ["nodejs-fetch", "python-http", "rust-reqwest"] {
+        if let Some(t) = Target::from_id(id) {
+            let code = generate(&r, t, &o);
+            assert!(code.contains("application/json"), "{id}: {code}");
+            assert!(code.contains("image/png"), "{id}: {code}");
+        }
+    }
 }

@@ -78,7 +78,7 @@ pub fn apply(cfg: &HawkAuth, req: &mut PreparedRequest) -> Result<(), AuthError>
         let body: &[u8] = match &req.body {
             PreparedBody::None => b"",
             PreparedBody::Bytes(b) => b,
-            PreparedBody::Multipart(_) => {
+            PreparedBody::Multipart(_) | PreparedBody::File { .. } => {
                 return Err(AuthError::Config(
                     "Hawk: payload hash is not supported for multipart bodies".into(),
                 ));

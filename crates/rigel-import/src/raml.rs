@@ -610,6 +610,7 @@ impl Cx<'_> {
                             value: param_value(p),
                             file: None,
                             enabled: true,
+                            ..MultipartPart::text("", "")
                         })
                         .collect(),
                 };

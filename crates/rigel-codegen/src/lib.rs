@@ -231,6 +231,8 @@ pub(crate) enum PartKind {
 pub(crate) struct Part {
     pub key: String,
     pub kind: PartKind,
+    /// Explicit per-part `Content-Type`, when set.
+    pub content_type: Option<String>,
 }
 
 pub(crate) enum NBody {
@@ -294,18 +296,21 @@ fn normalize(req: &PreparedRequest, o: &CodegenOptions) -> Norm {
             Ok(s) => NBody::Text(s.to_owned()),
             Err(_) => NBody::Binary,
         },
+        PreparedBody::File { .. } => NBody::Binary,
         PreparedBody::Multipart(parts) => NBody::Multipart(
             parts
                 .iter()
                 .map(|p| {
                     let kind = match (&p.file_name, std::str::from_utf8(&p.value)) {
                         (Some(f), _) => PartKind::File(f.clone()),
+                        (None, _) if p.path.is_some() => PartKind::File(p.key.clone()),
                         (None, Ok(s)) => PartKind::Text(s.to_owned()),
                         (None, Err(_)) => PartKind::File(p.key.clone()),
                     };
                     Part {
                         key: p.key.clone(),
                         kind,
+                        content_type: p.content_type.clone(),
                     }
                 })
                 .collect(),

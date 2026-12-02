@@ -553,6 +553,7 @@ impl Cx {
                             value: if file.is_some() { String::new() } else { value },
                             file,
                             enabled,
+                            ..MultipartPart::text("", "")
                         }
                     })
                     .collect();
@@ -567,7 +568,10 @@ impl Cx {
                     })
                 });
                 match path {
-                    Some(path) => Body::Binary { path },
+                    Some(path) => Body::Binary {
+                        path,
+                        content_type: None,
+                    },
                     None => {
                         self.warnings
                             .push(format!("{label}: file body has no path, body dropped"));
