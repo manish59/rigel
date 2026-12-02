@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn s3_adds_content_sha256() {
         let mut r = req("PUT", "https://bucket.s3.amazonaws.com/key", &[]);
-        r.body = PreparedBody::Bytes(b"hello".to_vec());
+        r.body = PreparedBody::Bytes(b"hello".as_slice().into());
         sign(&cfg("s3"), &mut r, t()).unwrap();
         assert_eq!(
             header(&r, "x-amz-content-sha256"),
@@ -477,7 +477,7 @@ mod tests {
         let mut r = req("POST", "https://example.amazonaws.com/", &[]);
         r.body = PreparedBody::Multipart(vec![PreparedPart {
             key: "f".into(),
-            value: b"x".to_vec(),
+            value: b"x".as_slice().into(),
             file_name: None,
         }]);
         sign(&cfg("s3"), &mut r, t()).unwrap();

@@ -2,6 +2,7 @@
 
 mod report;
 
+use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -106,6 +107,11 @@ struct RunArgs {
     /// Write the final environment (secrets blanked) to this directory's environments/.
     #[arg(long, value_name = "COLLECTION_DIR")]
     export_environment: Option<PathBuf>,
+    /// Allow file uploads from paths outside the collection directory
+    /// (absolute paths, `..`). Off by default: a shared collection could
+    /// otherwise upload files such as ~/.ssh/id_rsa.
+    #[arg(long = "allow-files-outside-collection")]
+    allow_files_outside_collection: bool,
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
@@ -207,6 +213,9 @@ async fn run(args: RunArgs) -> Result<bool> {
 
     // Secrets are never stored in files: take them from RIGEL_SECRET_<KEY>.
     let mut overrides = VarMap::new();
+    let mut collection_overrides = VarMap::new();
+    // Keys whose values must be blanked on `--export-environment`.
+    let mut secret_keys: HashSet<String> = HashSet::new();
     if let Some(env) = &environment {
         for v in env
             .variables
@@ -215,10 +224,23 @@ async fn run(args: RunArgs) -> Result<bool> {
         {
             if let Ok(val) = std::env::var(secret_env_name(&v.key)) {
                 overrides.insert(v.key.clone(), val);
+                secret_keys.insert(v.key.clone());
             }
         }
     }
-    overrides.extend(parse_kv(&args.env_vars)?);
+    for v in collection
+        .meta
+        .variables
+        .iter()
+        .filter(|v| v.secret && v.value.is_empty())
+    {
+        if let Ok(val) = std::env::var(secret_env_name(&v.key)) {
+            collection_overrides.insert(v.key.clone(), val);
+        }
+    }
+    let env_vars = parse_kv(&args.env_vars)?;
+    secret_keys.extend(env_vars.keys().cloned());
+    overrides.extend(env_vars);
 
     let opts = RunOptions {
         environment: environment.clone(),
@@ -237,6 +259,9 @@ async fn run(args: RunArgs) -> Result<bool> {
             ..Default::default()
         },
         base_dir: args.collection.clone(),
+        allow_outside_files: args.allow_files_outside_collection,
+        collection_overrides,
+        max_steps_per_iteration: 10_000,
     };
 
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
@@ -280,7 +305,9 @@ async fn run(args: RunArgs) -> Result<bool> {
             name: "exported".into(),
             variables: vec![],
         });
-        let secret = |k: &str| template.variables.iter().any(|v| v.key == k && v.secret);
+        let secret = |k: &str| {
+            secret_keys.contains(k) || template.variables.iter().any(|v| v.key == k && v.secret)
+        };
         let exported = Environment {
             name: template.name.clone(),
             variables: summary

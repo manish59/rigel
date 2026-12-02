@@ -10,45 +10,89 @@ const MAX_DEPTH: usize = 10;
 /// Replace `{{name}}` with its value from `vars`. Unknown names are left
 /// untouched so the user can see what failed to resolve. Values may
 /// reference other variables (up to [`MAX_DEPTH`] levels).
+///
+/// Each call has a budget ([`MAX_SUBSTITUTIONS`], [`MAX_OUTPUT_BYTES`]); once
+/// exhausted, remaining `{{…}}` tokens are left literal.
 pub fn interpolate(text: &str, vars: &VariableScopes) -> String {
-    interpolate_depth(text, vars, 0)
-}
-
-fn interpolate_depth(text: &str, vars: &VariableScopes, depth: usize) -> String {
     if !text.contains("{{") {
         return text.to_owned();
     }
+    let mut budget = Budget {
+        substitutions: MAX_SUBSTITUTIONS,
+        bytes: MAX_OUTPUT_BYTES,
+    };
     let mut out = String::with_capacity(text.len());
+    interpolate_depth(text, vars, 0, &mut budget, &mut out);
+    out
+}
+
+/// Maximum variable substitutions per [`interpolate`] call.
+const MAX_SUBSTITUTIONS: usize = 10_000;
+/// Maximum output size per [`interpolate`] call.
+const MAX_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+struct Budget {
+    substitutions: usize,
+    bytes: usize,
+}
+
+impl Budget {
+    fn exhausted(&self) -> bool {
+        self.substitutions == 0 || self.bytes == 0
+    }
+}
+
+/// Append `s` to `out`, charging the byte budget (literal text is always
+/// kept, but the budget saturates at zero).
+fn emit(out: &mut String, s: &str, budget: &mut Budget) {
+    out.push_str(s);
+    budget.bytes = budget.bytes.saturating_sub(s.len());
+}
+
+fn interpolate_depth(
+    text: &str,
+    vars: &VariableScopes,
+    depth: usize,
+    budget: &mut Budget,
+    out: &mut String,
+) {
     let mut rest = text;
     while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
+        if budget.exhausted() {
+            break;
+        }
+        emit(out, &rest[..start], budget);
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else {
-            out.push_str(&rest[start..]);
-            return out;
+            emit(out, &rest[start..], budget);
+            return;
         };
         let name = after[..end].trim();
         // `{{` inside the name means the first `{{` was literal text.
         if name.is_empty() || name.contains("{{") || name.contains('}') {
-            out.push_str("{{");
+            emit(out, "{{", budget);
             rest = after;
             continue;
         }
         match lookup(name, vars) {
-            Some(value) if depth < MAX_DEPTH => {
-                out.push_str(&interpolate_depth(&value, vars, depth + 1))
+            Some(value) => {
+                budget.substitutions -= 1;
+                if depth < MAX_DEPTH {
+                    interpolate_depth(&value, vars, depth + 1, budget, out);
+                } else {
+                    emit(out, &value, budget);
+                }
             }
-            Some(value) => out.push_str(&value),
             None => {
-                out.push_str("{{");
-                out.push_str(&after[..end]);
-                out.push_str("}}");
+                emit(out, "{{", budget);
+                emit(out, &after[..end], budget);
+                emit(out, "}}", budget);
             }
         }
         rest = &after[end + 2..];
     }
-    out.push_str(rest);
-    out
+    // Remaining text (including unexpanded tokens when the budget ran out).
+    emit(out, rest, budget);
 }
 
 fn lookup(name: &str, vars: &VariableScopes) -> Option<String> {
@@ -144,6 +188,27 @@ mod tests {
         v.local.insert("a".into(), "x{{a}}".into());
         let out = interpolate("{{a}}", &v);
         assert!(out.starts_with("xxxxxxxxxx"));
+    }
+
+    #[test]
+    fn exponential_expansion_is_bounded() {
+        let mut v = VariableScopes::default();
+        v.local
+            .insert("a".into(), "{{a}}{{a}}{{a}}{{a}}{{a}}{{a}}".into());
+        let start = std::time::Instant::now();
+        let out = interpolate("{{a}}", &v);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        assert!(out.len() <= MAX_OUTPUT_BYTES);
+        assert!(out.contains("{{a}}"));
+    }
+
+    #[test]
+    fn substitution_count_is_bounded() {
+        let mut v = VariableScopes::default();
+        v.local.insert("x".into(), "y".into());
+        let out = interpolate(&"{{x}}".repeat(MAX_SUBSTITUTIONS + 5), &v);
+        assert_eq!(out.matches('y').count(), MAX_SUBSTITUTIONS);
+        assert_eq!(out.matches("{{x}}").count(), 5);
     }
 
     #[test]

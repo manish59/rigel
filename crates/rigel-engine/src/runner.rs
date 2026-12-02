@@ -40,6 +40,13 @@ pub struct RunOptions {
     pub script_limits: Limits,
     /// Collection root, for resolving file uploads.
     pub base_dir: PathBuf,
+    /// Allow upload paths that are absolute or resolve outside `base_dir`.
+    pub allow_outside_files: bool,
+    /// Collection variable values that override the collection file
+    /// (resolved secrets).
+    pub collection_overrides: VarMap,
+    /// Cap on executed requests per iteration (guards `setNextRequest` loops).
+    pub max_steps_per_iteration: usize,
 }
 
 impl Default for RunOptions {
@@ -55,6 +62,9 @@ impl Default for RunOptions {
             delay: None,
             script_limits: Limits::default(),
             base_dir: PathBuf::from("."),
+            allow_outside_files: false,
+            collection_overrides: VarMap::new(),
+            max_steps_per_iteration: MAX_STEPS_PER_ITERATION,
         }
     }
 }
@@ -182,6 +192,7 @@ impl Runner {
             data: VarMap::new(),
             local: VarMap::new(),
         };
+        vars.collection.extend(opts.collection_overrides.clone());
         vars.environment.extend(opts.environment_overrides.clone());
 
         let iterations = match (opts.iterations, opts.data.len()) {
@@ -206,7 +217,34 @@ impl Runner {
             let mut steps = 0;
             while idx < flat.len() {
                 steps += 1;
-                if steps > MAX_STEPS_PER_ITERATION {
+                if steps > opts.max_steps_per_iteration {
+                    let (ancestors, item) = &flat[idx];
+                    let result = RequestResult {
+                        iteration,
+                        path: item.path.clone(),
+                        name: item.request.name.clone(),
+                        folders: ancestors.iter().skip(1).map(|f| f.name.clone()).collect(),
+                        method: item.request.method.to_uppercase(),
+                        url: item.request.url.clone(),
+                        status: None,
+                        status_text: String::new(),
+                        time_ms: 0,
+                        size: 0,
+                        tests: vec![],
+                        console: vec![],
+                        error: Some(format!(
+                            "setNextRequest loop exceeded {} steps",
+                            opts.max_steps_per_iteration
+                        )),
+                        skipped: false,
+                    };
+                    stats.requests += 1;
+                    stats.requests_failed += 1;
+                    on_result(&result);
+                    results.push(result);
+                    if opts.bail {
+                        break 'outer;
+                    }
                     break;
                 }
                 if (idx > 0 || iteration > 0)
@@ -261,7 +299,7 @@ impl Runner {
     async fn run_script(
         &self,
         script: &Script,
-        input: ScriptInput,
+        input: Arc<ScriptInput>,
         limits: Limits,
     ) -> Result<ScriptOutput, ScriptError> {
         let engines = self.engines.clone();
@@ -317,13 +355,13 @@ impl Runner {
             .chain(req.scripts.pre_request.as_ref())
             .collect();
         for script in pre {
-            let input = ScriptInput {
+            let input = Arc::new(ScriptInput {
                 phase: Phase::PreRequest,
                 variables: vars.clone(),
                 request: view.clone(),
                 response: None,
                 info: info.clone(),
-            };
+            });
             match self.run_script(script, input, opts.script_limits).await {
                 Ok(out) => {
                     *vars = out.variables;
@@ -355,7 +393,16 @@ impl Runner {
 
         // ---- send
         let effective_auth = Collection::effective_auth(ancestors, req);
-        let mut prepared = match prepare(req, &view, effective_auth, vars, &opts.base_dir) {
+        let (mut prepared, display_url) = match prepare(
+            req,
+            &view,
+            effective_auth,
+            vars,
+            &opts.base_dir,
+            opts.allow_outside_files,
+        )
+        .await
+        {
             Ok(p) => p,
             Err(e) => {
                 result.error = Some(e.to_string());
@@ -372,7 +419,8 @@ impl Runner {
             return (result, flow_of(next));
         }
         result.method = prepared.method.clone();
-        result.url = prepared.url.clone();
+        // Report the URL as it was before credentials were added to the query.
+        result.url = display_url;
 
         let mut response = match self.http.send(&prepared, &req.settings).await {
             Ok(r) => r,
@@ -412,7 +460,7 @@ impl Runner {
             .chain(req.scripts.tests.as_ref())
             .collect();
         if !tests.is_empty() {
-            let script_response = ScriptResponse {
+            let response_view = ScriptResponse {
                 code: response.status,
                 status: response.status_text.clone(),
                 headers: response.headers.clone(),
@@ -420,16 +468,21 @@ impl Runner {
                 response_time_ms: response.timing.total_ms,
                 size: response.body.len() as u64,
             };
-            let script_request = request_view(&prepared);
+            // Built once; only `variables` changes between scripts.
+            let mut input = Arc::new(ScriptInput {
+                phase: Phase::Test,
+                variables: vars.clone(),
+                request: request_view(&prepared),
+                response: Some(response_view),
+                info: info.clone(),
+            });
             for script in tests {
-                let input = ScriptInput {
-                    phase: Phase::Test,
-                    variables: vars.clone(),
-                    request: script_request.clone(),
-                    response: Some(script_response.clone()),
-                    info: info.clone(),
-                };
-                match self.run_script(script, input, opts.script_limits).await {
+                // The previous script's Arc clone is gone, so this never copies.
+                Arc::make_mut(&mut input).variables = vars.clone();
+                match self
+                    .run_script(script, input.clone(), opts.script_limits)
+                    .await
+                {
                     Ok(out) => {
                         *vars = out.variables;
                         result.console.extend(out.console);

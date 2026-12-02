@@ -117,7 +117,7 @@ async fn fetch_token(
         method: "POST".into(),
         url: cfg.token_url.clone(),
         headers,
-        body: PreparedBody::Bytes(form.finish().into_bytes()),
+        body: PreparedBody::Bytes(form.finish().into_bytes().into()),
     };
     let resp = ctx
         .http
