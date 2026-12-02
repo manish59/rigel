@@ -1,5 +1,30 @@
 # Rigel requirements
 
+## Product focus (decided 2026-12-02)
+
+**Rigel is one tool for end-to-end testing of full-stack applications.** A single collection
+can seed data, call the API, wait for the async effects, and check every place the app writes
+to: the database, message queues, email, webhooks, SMS, file storage, logs and traces. The run
+then cleans up and produces one report, in the desktop app, the CLI and CI.
+
+Rules every feature is judged against:
+- **Testing first.** Build in depth what an end-to-end test needs (connect, act, capture,
+  assert, clean up), not full admin tools. For example: database queries and assertions, not
+  ER diagrams or migrations.
+- **Integrate, don't rebuild.** Use best-of-breed tools where they exist (e.g. Playwright for
+  browser steps), and fold their results into Rigel's report.
+- **Capture what the app sends out.** Mail, webhooks, SMS and push are caught locally and
+  exposed to tests (`pm.mail.waitFor`, `pm.webhook.waitFor`, ...).
+- **Fast and native stays non-negotiable.** Startup, idle memory and binary size budgets in
+  `ARCHITECTURE.md` are enforced; new modules load lazily; niche drivers and protocols ship
+  as WASM plugins.
+- **Safe by default.** Credentials only in the keychain or secret variables; database
+  connections read-only unless enabled; production environments confirm writes; capture
+  servers bind to loopback.
+- **Out of scope for now:** the team server and enterprise features (`srv.*`, `ent.*`) wait
+  for a separate discussion.
+
+
 Status: ✅ done · 🚧 in progress · ⬜ planned
 
 ## Functional
@@ -30,6 +55,17 @@ Status: ✅ done · 🚧 in progress · ⬜ planned
 ### Automation
 - ✅ CLI runner: iterations, CSV/JSON data, folder filter, bail, delay, reporters (CLI/JSON/JUnit)
 - ⬜ Server-scheduled monitors, distributed runner agents, CI templates
+
+### End-to-end testing
+- ⬜ Setup/teardown hooks, `pm.eventually`, fixtures, seeded fake data, per-run isolation
+- ⬜ Retries, quarantine, flaky detection; one report across API, DB, messages, mail, webhooks
+- ⬜ Contract testing (OpenAPI validation, consumer/provider), mock call verification, fault injection
+- ⬜ Message, file-storage, log and trace assertions; TOTP codes; Playwright browser step
+- ⬜ Capture: email (local SMTP catcher, inbox, `pm.mail`), webhooks, SMS and push
+
+### Databases & plugins
+- ⬜ PostgreSQL, MySQL, SQLite, SQL Server, MongoDB, Redis, DynamoDB; `pm.db.*`; database window
+- ⬜ WASM plugin system (drivers, protocols, auth, importers, codegen, script libraries)
 
 ### Import / export / codegen
 - ✅ Import: Postman v2.0/v2.1, cURL

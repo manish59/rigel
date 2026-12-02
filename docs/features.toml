@@ -95,6 +95,38 @@ features = [
   { id = "run.perf", area = "Runner & automation", name = "Performance / load testing", status = "todo" },
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "partial", verify = ["unit"], task = "wave6-action" },
 
+  # ---- End-to-end testing
+  { id = "test.hooks", area = "End-to-end testing", name = "Setup / teardown hooks (collection, folder, run); teardown always runs", status = "todo" },
+  { id = "test.eventually", area = "End-to-end testing", name = "pm.eventually: retry an assertion until it passes or times out (async systems)", status = "todo" },
+  { id = "test.fixtures", area = "End-to-end testing", name = "Test data fixtures (SQL / JSON / CSV) loaded and cleaned up per run", status = "todo" },
+  { id = "test.datagen", area = "End-to-end testing", name = "Seeded fake data generation (reproducible runs)", status = "todo" },
+  { id = "test.isolation", area = "End-to-end testing", name = "Per-run IDs and namespaces so parallel CI runs never collide", status = "todo" },
+  { id = "test.flaky", area = "End-to-end testing", name = "Retries, quarantine tag, flaky detection and timing trends across runs", status = "todo" },
+  { id = "test.report", area = "End-to-end testing", name = "One report for API, database, message, mail and webhook steps (HTML + JUnit)", status = "todo" },
+  { id = "test.contract", area = "End-to-end testing", name = "Contract testing: validate responses against OpenAPI; consumer/provider contracts", status = "todo" },
+  { id = "test.mock-verify", area = "End-to-end testing", name = "Mock call verification (called N times with X) + fault injection (slow, error, garbage)", status = "todo" },
+  { id = "test.messages", area = "End-to-end testing", name = "Message assertions: expect a message on a topic/queue matching X within T", status = "todo" },
+  { id = "test.storage", area = "End-to-end testing", name = "File storage assertions (S3 / MinIO / GCS / Azure Blob)", status = "todo" },
+  { id = "test.observability", area = "End-to-end testing", name = "Log and trace assertions (Loki, Elasticsearch, OpenTelemetry spans)", status = "todo" },
+  { id = "test.browser", area = "End-to-end testing", name = "Browser step: run a Playwright script inside a collection, result in the same report", status = "todo" },
+  { id = "test.otp", area = "End-to-end testing", name = "TOTP / HOTP code generation for MFA flows", status = "todo" },
+  { id = "capture.mail", area = "End-to-end testing", name = "Email capture: local SMTP catcher, inbox UI, pm.mail.waitFor, links/OTP extraction, per-run inboxes", status = "todo" },
+  { id = "capture.webhook", area = "End-to-end testing", name = "Webhook catcher: local URL records incoming calls, pm.webhook.waitFor", status = "todo" },
+  { id = "capture.sms", area = "End-to-end testing", name = "SMS and push capture (fake Twilio / SNS / FCM endpoints) with OTP extraction", status = "todo" },
+
+  # ---- Databases & plugins
+  { id = "db.core", area = "Databases & plugins", name = "Database connections in collections: read-only by default, prod write confirm, timeouts, row caps, SSH tunnel, TLS", status = "todo" },
+  { id = "db.postgres", area = "Databases & plugins", name = "PostgreSQL driver", status = "todo" },
+  { id = "db.mysql", area = "Databases & plugins", name = "MySQL / MariaDB driver", status = "todo" },
+  { id = "db.sqlite", area = "Databases & plugins", name = "SQLite driver", status = "todo" },
+  { id = "db.mssql", area = "Databases & plugins", name = "SQL Server driver", status = "todo" },
+  { id = "db.mongodb", area = "Databases & plugins", name = "MongoDB driver", status = "todo" },
+  { id = "db.redis", area = "Databases & plugins", name = "Redis data browsing and commands", status = "todo" },
+  { id = "db.dynamodb", area = "Databases & plugins", name = "DynamoDB (SigV4, no AWS SDK)", status = "todo" },
+  { id = "db.gui", area = "Databases & plugins", name = "Database window: connection tree, schema browser, query editor with completion, results grid, export", status = "todo" },
+  { id = "db.scripts", area = "Databases & plugins", name = "pm.db.query / pm.db.find in scripts; database assertions in collection runs", status = "todo" },
+  { id = "ext.plugins", area = "Databases & plugins", name = "WASM plugin system: drivers, protocols, auth, importers, codegen, script libraries; signed, permissioned", status = "todo" },
+
   # ---- Import / export / codegen
   { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman" },
   { id = "import.curl", area = "Import / export / codegen", name = "Import cURL", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-curl" },

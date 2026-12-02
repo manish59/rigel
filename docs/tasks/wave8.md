@@ -76,3 +76,23 @@ Plugin rules:
   UI, scripts and runner treat them the same.
 - Ship one example plugin in `examples/plugins/` (e.g. a ClickHouse HTTP driver or a custom
   auth scheme) plus `docs/plugins.md` (author guide).
+
+## Added 2026-12-02: end-to-end testing lanes
+
+Rigel's product focus is now end-to-end testing (see `REQUIREMENTS.md`). Three more lanes:
+
+| # | Lane | Features | Owns | Allowed deps |
+|---|---|---|---|---|
+| P | Test core, **after wave-7 L3** | test.hooks, test.eventually, test.fixtures, test.datagen, test.isolation, test.flaky, test.otp | `crates/rigel-engine/src/{runner.rs,hooks.rs,fixtures.rs}`, `crates/rigel-script` (`pm.eventually`, `pm.otp`), model fields for hooks/retries (add-only) | none (TOTP over the existing HMAC/sha code) |
+| Q | Capture servers | capture.mail, capture.webhook, capture.sms | new `crates/rigel-capture` (SMTP receiver, HTTP catcher, fake Twilio/SNS/FCM endpoints; shared store with per-run inboxes; loopback by default), `pm.mail/webhook/sms.waitFor`, CLI `rigel capture serve`, desktop Inbox window (after L5/L6) | `mail-parser` (MIME) |
+| R | E2E assertions + report | test.contract, test.mock-verify, test.messages, test.storage, test.observability, test.browser, test.report | `crates/rigel-engine/src/contract.rs`, `crates/rigel-mock` additions (verification, fault injection) after wave-7 L7, message waits over lanes A/B clients, storage via SigV4/OAuth HTTP, Loki/Elastic/OTLP queries over HTTP, Playwright step via a subprocess (`npx playwright test --reporter=json`), `crates/rigel-cli/src/report_html.rs` extensions after wave-7 L10 | none |
+
+### Launch order (priority)
+
+1. Wave 7 (running).
+2. **P test core** and **Q capture**: the heart of end-to-end testing.
+3. **N1 database core + SQL**, **N2 non-SQL**, **A/B messaging** (A running).
+4. **R e2e assertions + report**, **N3 database UI + `pm.db`**.
+5. **O plugin system**.
+6. **I desktop polish**, **G engine partials**, **H scripting**, **M distribution**, **C SOAP/imports**, **F perf/monitors**, **K VCS**.
+7. Last: **D API design**, **E visual flows**, **J interceptor**, **L AI assistant**, Python scripting.
