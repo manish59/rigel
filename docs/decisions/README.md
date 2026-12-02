@@ -1,0 +1,20 @@
+# Architecture decision records
+
+Short records of the decisions that shape Rigel: the context, the choice, and what follows
+from it. `ARCHITECTURE.md` (design and decisions log) and `REQUIREMENTS.md` (scope and product
+focus) remain the sources of truth. These records explain *why*, and link back to them.
+
+Format: `NNNN-title.md` with **Status**, **Context**, **Decision** and **Consequences**. A
+superseded decision keeps its file and gets `Status: superseded by NNNN`.
+
+| # | Decision | Status |
+|---|---|---|
+| [0001](0001-gui-toolkit-gpui.md) | Desktop UI toolkit: gpui, not Tauri or iced | accepted |
+| [0002](0002-toml-on-disk-format.md) | On-disk format: TOML, one file per request | accepted |
+| [0003](0003-quickjs-scripting.md) | Scripting: QuickJS with a Postman-compatible `pm.*` API | accepted |
+| [0004](0004-apache-2-fully-open-source.md) | Apache-2.0, fully open source, no paid edition | accepted |
+| [0005](0005-end-to-end-testing-focus.md) | Product focus: end-to-end testing of full-stack apps | accepted |
+| [0006](0006-defer-server-and-enterprise.md) | Team server and enterprise features deferred | accepted |
+| [0007](0007-github-sign-in-server-auth.md) | GitHub sign-in as the default server login | accepted, paused |
+| [0008](0008-aws-lc-rs-tls-provider.md) | TLS: rustls with the aws-lc-rs provider | accepted |
+| [0009](0009-wasm-plugin-system.md) | Extensions as sandboxed WASM plugins | accepted, not built |
