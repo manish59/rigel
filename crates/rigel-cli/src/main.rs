@@ -8,6 +8,7 @@ mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_policy;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -92,6 +93,8 @@ enum Command {
     Codegen(cmd_codegen::CodegenArgs),
     /// Serve collections to AI agents over MCP (stdio, or --http).
     Mcp(cmd_mcp::McpArgs),
+    /// Validate governance policy files and explain what they would block.
+    Policy(cmd_policy::PolicyArgs),
     /// Serve a collection's saved examples as a mock HTTP server.
     Mock(cmd_mock::MockArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
@@ -214,6 +217,8 @@ struct RunArgs {
     /// (automatic once that directory exists).
     #[arg(long)]
     history: bool,
+    #[command(flatten)]
+    policy: cmd_policy::PolicyOpts,
 }
 
 fn load_hook(path: &Option<PathBuf>) -> Result<Option<rigel_model::Script>> {
@@ -372,6 +377,37 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         None
     };
 
+    // Governance: refuse the whole run up front when a policy forbids it, then
+    // enforce the policy on every send (redirect hops included).
+    let collection_name = collection.meta.name.clone();
+    let env_name = environment.as_ref().map(|e| e.name.clone());
+    let policy = cmd_policy::load(&args.policy, &args.collection)?.map(std::sync::Arc::new);
+    let mut policy_guard = None;
+    let mut limits = rigel_policy::Limits::default();
+    if let Some(p) = &policy {
+        let mut known: std::collections::BTreeMap<String, String> = globals
+            .iter()
+            .chain(overrides.iter())
+            .filter(|(k, _)| !secret_keys.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        known.retain(|k, _| !secret_keys.contains(k));
+        let ctx = rigel_policy::RunContext {
+            environment: env_name.as_deref(),
+            collection: Some(&collection_name),
+            location: rigel_policy::Location::Local,
+            requests: cmd_policy::run_facts(&collection, environment.as_ref(), &known),
+        };
+        cmd_policy::preflight(p, &ctx, args.policy.policy_approve)?;
+        limits = p.limits(env_name.as_deref(), Some(&collection_name));
+        policy_guard = Some(cmd_policy::guard(
+            p,
+            env_name.as_deref(),
+            &collection_name,
+            args.policy.policy_approve,
+        ));
+    }
+
     let opts = RunOptions {
         capture: capture
             .as_ref()
@@ -398,7 +434,9 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         collection_overrides,
         max_steps_per_iteration: 10_000,
         network: None,
-        guard: None,
+        guard: policy_guard
+            .clone()
+            .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         seed: match args.seed {
             Some(n) if n > rigel_engine::runner::MAX_SEED => {
                 bail!("--seed must be at most {}", rigel_engine::runner::MAX_SEED)
@@ -426,10 +464,15 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         );
     }
 
-    let runner = Runner::new(
-        HttpClient::new(args.timeout_request.map(Duration::from_millis)),
-        Engines::default(),
-    );
+    let timeout = match (args.timeout_request, limits.max_timeout_ms) {
+        (Some(t), Some(m)) => Some(t.min(m)),
+        (t, m) => t.or(m),
+    };
+    let http = HttpClient::new(timeout.map(Duration::from_millis));
+    if let Some(b) = limits.max_response_bytes {
+        http.set_max_response_bytes(b);
+    }
+    let runner = Runner::new(http, Engines::default());
     let summary = runner
         .run(&collection, &opts, |r| {
             if show_cli {
@@ -498,10 +541,26 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
-    if json {
-        json_out::emit("run", summary.success(), &summary, &[]);
+    let mut ok = summary.success();
+    if let Some(g) = &policy_guard {
+        let denied = g.denials();
+        if !denied.is_empty() {
+            ok = false;
+            eprintln!("policy: {} send(s) refused", denied.len());
+            for d in &denied {
+                eprintln!(
+                    "  {} {}: {}",
+                    d.method,
+                    d.url,
+                    d.reason.as_deref().unwrap_or(&d.decision)
+                );
+            }
+        }
     }
-    Ok(summary.success())
+    if json {
+        json_out::emit("run", ok, &summary, &[]);
+    }
+    Ok(ok)
 }
 
 fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
@@ -676,6 +735,7 @@ async fn main() -> ExitCode {
         Command::Sse(a) => cmd_ws::sse(a).await,
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
+        Command::Policy(a) => cmd_policy::run(a, json),
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
         Command::Capture(a) => cmd_capture::run(a).await,
@@ -713,6 +773,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
+        Command::Policy(_) => "policy",
         Command::Capture(_) => "capture",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",
