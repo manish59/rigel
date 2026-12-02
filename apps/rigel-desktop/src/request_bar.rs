@@ -112,6 +112,9 @@ impl AppView {
                     window.focus(&handle);
                     cx.notify();
                 }))
+                .when_some(self.var_hover(&url_text), |d, tip| {
+                    d.tooltip(crate::ui::tip(tip))
+                })
                 .child(div().truncate().text_color(p.c(p.text)).child(text))
                 .into_any_element()
         };

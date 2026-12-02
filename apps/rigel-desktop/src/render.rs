@@ -14,6 +14,9 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_env_editor(cx) {
+            return;
+        }
         if self.palette.is_some() {
             self.close_palette(window, cx);
         } else if self.confirm.is_some() {
@@ -201,6 +204,7 @@ impl Render for AppView {
         let menu = self.render_menu(cx);
         let confirm = self.render_confirm(cx);
         let palette = self.render_palette(cx);
+        let env_overlays = self.render_env_overlays(cx);
 
         div()
             .id("app-root")
@@ -326,5 +330,6 @@ impl Render for AppView {
             .children(confirm)
             .children(palette)
             .children(self.render_git_drawer(cx))
+            .children(env_overlays)
     }
 }
