@@ -20,9 +20,11 @@ use crate::theme::{font, pal, radius, s};
 use crate::ui::{empty_state, icon_btn, pill};
 
 pub mod cookies;
+pub mod error;
 pub mod headers;
 pub mod preview;
 pub mod tests;
+pub mod timeline;
 pub mod viewer;
 
 use viewer::Viewer;
@@ -42,15 +44,18 @@ pub enum RView {
     Tests,
     /// Rendered image or HTML.
     Preview,
+    /// Phase timings, redirects and script steps.
+    Timeline,
 }
 
 impl RView {
-    const ALL: [(RView, &'static str); 6] = [
+    const ALL: [(RView, &'static str); 7] = [
         (RView::Pretty, "Pretty"),
         (RView::Raw, "Raw"),
         (RView::Headers, "Headers"),
         (RView::Cookies, "Cookies"),
         (RView::Tests, "Tests"),
+        (RView::Timeline, "Timeline"),
         (RView::Preview, "Preview"),
     ];
 }
@@ -64,6 +69,8 @@ pub struct ResponseView {
     raw_building: bool,
     tests: Option<Entity<tests::TestsView>>,
     preview: Option<AnyView>,
+    /// The failed-request details disclosure is open.
+    error_details: bool,
     /// Transient message ("Copied", "Saved to ...").
     note: Option<String>,
 }
@@ -79,6 +86,7 @@ impl ResponseView {
             raw_building: false,
             tests: None,
             preview: None,
+            error_details: false,
             note: None,
         }
     }
@@ -102,6 +110,7 @@ impl ResponseView {
             t.update(cx, |t, cx| t.set_results(&[], cx));
         }
         self.state = state;
+        self.error_details = false;
         self.note = None;
         cx.notify();
     }
@@ -253,6 +262,15 @@ impl ResponseView {
             RView::Headers => headers::view(&r.headers, p).into_any_element(),
             RView::Cookies => cookies::view(&r.headers, p),
             RView::Tests => self.tests_view(cx).into_any_element(),
+            RView::Timeline => match &r.timeline {
+                Some(t) => timeline::view(t, p).into_any_element(),
+                None => empty_state(
+                    "No timeline",
+                    "This response was restored from cache, so it has no timings.",
+                    p,
+                )
+                .into_any_element(),
+            },
             RView::Preview => match preview::kind_of(r) {
                 Some(kind) => self
                     .preview
@@ -299,7 +317,10 @@ impl Render for ResponseView {
                 "Request in flight. Press ⌘. to cancel.",
                 p,
             )),
-            RespState::Error(e) => shell.child(empty_state("Request failed", e, p)),
+            RespState::Error(e) => {
+                let e = e.clone();
+                shell.child(self.render_error(&e, p, cx))
+            }
             RespState::Done(resp) => {
                 let resp = resp.clone();
                 let col = p.c(p.status(resp.status));
@@ -312,9 +333,13 @@ impl Render for ResponseView {
                         .child(div().text_color(p.c(p.text)).child(v))
                 };
                 let previewable = preview::kind_of(&resp).is_some();
+                let text_view = matches!(self.view, RView::Pretty | RView::Raw);
+                let has_timeline = resp.timeline.is_some();
+                let is_text = !resp.doc.text.is_empty();
                 let switcher = RView::ALL
                     .iter()
                     .filter(|(v, _)| *v != RView::Preview || previewable)
+                    .filter(|(v, _)| *v != RView::Timeline || has_timeline)
                     .map(|&(v, name)| {
                         let on = self.view == v;
                         let label = if v == RView::Headers {
@@ -344,46 +369,77 @@ impl Render for ResponseView {
                             .child(label)
                     });
                 let note = self.note.clone();
+                let dot = || div().text_color(p.c(p.faint)).child("·");
                 let header = div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .flex_none()
-                    .gap(s(14.))
-                    .h(s(42.))
+                    .gap_x(s(12.))
+                    .gap_y(s(4.))
+                    .min_h(s(42.))
+                    .py(s(5.))
                     .px(s(12.))
                     .border_b_1()
                     .border_color(p.c(p.border))
-                    .child(pill(format!("{} {}", resp.status, resp.status_text), col))
-                    .child(stat("Time", format!("{} ms", resp.time_ms)))
-                    .child(stat("Size", human_size(resp.size)))
-                    .child(stat("Lines", resp.doc.line_count().to_string()))
-                    .children(note.map(|n| {
+                    .child(
                         div()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.accent))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(n)
-                    }))
-                    .child(div().flex_1())
-                    .children(switcher)
-                    .child(div().w(px(1.)).h(s(16.)).bg(p.c(p.border)))
-                    .child(
-                        icon_btn("resp-find", "Find", "Find in response (⌘F)", p)
-                            .on_click(cx.listener(|this, _, window, cx| this.find(window, cx))),
+                            .flex()
+                            .items_center()
+                            .gap(s(8.))
+                            .child(pill(format!("{} {}", resp.status, resp.status_text), col))
+                            .child(stat("Time", format!("{} ms", resp.time_ms)))
+                            .child(dot())
+                            .child(stat("Size", human_size(resp.size)))
+                            .when(is_text, |d| {
+                                d.child(dot())
+                                    .child(stat("Lines", resp.doc.line_count().to_string()))
+                            })
+                            .children(note.map(|n| {
+                                div()
+                                    .text_size(s(font::S))
+                                    .text_color(p.c(p.accent))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(n)
+                            })),
                     )
+                    .child(div().flex_1().min_w_0())
+                    .child(div().flex().items_center().gap(s(2.)).children(switcher))
                     .child(
-                        icon_btn("resp-copy", "Copy", "Copy selection or body", p)
-                            .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
-                    )
-                    .child(
-                        icon_btn("resp-example", "Example", "Save response as an example", p)
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::actions::SaveExample), cx)
-                            }),
-                    )
-                    .child(
-                        icon_btn("resp-save", "Save", "Save body to a file", p)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(2.))
+                            .when(text_view, |d| {
+                                d.child(
+                                    icon_btn("resp-find", "Find", "Find in response (⌘F)", p)
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.find(window, cx)
+                                            }),
+                                        ),
+                                )
+                                .child(
+                                    icon_btn("resp-copy", "Copy", "Copy selection or body", p)
+                                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
+                                )
+                            })
+                            .child(
+                                icon_btn(
+                                    "resp-example",
+                                    "Example",
+                                    "Save response as an example",
+                                    p,
+                                )
+                                .on_click(|_, window, cx| {
+                                    window
+                                        .dispatch_action(Box::new(crate::actions::SaveExample), cx)
+                                }),
+                            )
+                            .child(
+                                icon_btn("resp-save", "Save", "Save body to a file", p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            ),
                     );
                 let body = self.body(&resp, cx);
                 shell
@@ -391,5 +447,124 @@ impl Render for ResponseView {
                     .child(div().flex_1().min_h_0().child(body))
             }
         }
+    }
+}
+
+impl ResponseView {
+    /// The failed-request view: friendly title, hint, Retry, raw chain on demand.
+    fn render_error(
+        &mut self,
+        raw: &str,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let info = error::classify(raw);
+        let open = self.error_details;
+        let accent = if info.category == error::Category::Cancelled {
+            p.c(p.warn)
+        } else {
+            p.c(p.err)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap(s(8.))
+            .p(s(24.))
+            .child(
+                div()
+                    .size(s(36.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(accent.opacity(0.15))
+                    .text_color(accent)
+                    .text_size(s(font::L))
+                    .font_weight(FontWeight::BOLD)
+                    .child("!"),
+            )
+            .child(
+                div()
+                    .text_size(s(font::L))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.c(p.text))
+                    .child(info.title),
+            )
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_size(s(font::M))
+                    .text_color(p.c(p.muted))
+                    .child(info.message),
+            )
+            .child(
+                div()
+                    .max_w(px(480.))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.faint))
+                    .child(info.hint),
+            )
+            .child(
+                div()
+                    .id("resp-retry")
+                    .mt(s(6.))
+                    .px(s(16.))
+                    .h(s(30.))
+                    .flex()
+                    .items_center()
+                    .rounded(s(radius::M))
+                    .bg(p.c(p.accent))
+                    .text_color(p.c(p.on_accent))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(p.c(p.accent_hi)))
+                    .focus(move |h| h.border_1().border_color(p.c(p.text)))
+                    .tab_index(0)
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::actions::Send), cx)
+                    })
+                    .child("Retry"),
+            )
+            .child(
+                div()
+                    .id("resp-error-details")
+                    .mt(s(6.))
+                    .flex()
+                    .items_center()
+                    .gap(s(5.))
+                    .cursor_pointer()
+                    .tab_index(0)
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .hover(move |h| h.text_color(p.c(p.text)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.error_details = !this.error_details;
+                        cx.notify();
+                    }))
+                    .child(if open { "▾" } else { "▸" })
+                    .child("Details"),
+            )
+            .when(open, |d| {
+                d.child(
+                    div()
+                        .id("resp-error-raw")
+                        .max_w(px(640.))
+                        .max_h(s(160.))
+                        .overflow_y_scroll()
+                        .p(s(10.))
+                        .rounded(s(radius::M))
+                        .bg(p.c(p.raised))
+                        .border_1()
+                        .border_color(p.c(p.border))
+                        .font_family(font::MONO)
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(raw.to_owned()),
+                )
+            })
+            .into_any_element()
     }
 }

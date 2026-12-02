@@ -76,6 +76,8 @@ pub struct AuthPanel {
     chain: Vec<Ancestor>,
     token: TokenState,
     token_revealed: bool,
+    /// The compact type dropdown is open (narrow windows).
+    picker_open: bool,
     _sub: Subscription,
 }
 
@@ -100,6 +102,7 @@ impl AuthPanel {
             chain: Vec::new(),
             token: TokenState::Idle,
             token_revealed: false,
+            picker_open: false,
             _sub: sub,
         };
         this.rebuild(window, cx);
@@ -437,17 +440,59 @@ impl Render for AuthPanel {
             }
         }
 
-        div()
-            .id("auth-panel")
-            .flex()
-            .flex_col()
-            .size_full()
-            .p(s(14.))
-            .gap(s(10.))
-            .overflow_y_scroll()
-            .child(label("Type", p))
-            .child(div().flex().flex_wrap().gap(s(6.)).children(kinds))
-            .child(body)
+        // Below ~1000 px the 13-chip row is replaced by a dropdown.
+        let narrow = gpui_component::PixelsExt::as_f32(&window.viewport_size().width) < 1000.0;
+        let picker = if narrow {
+            let cur = self.kind.label();
+            let open = self.picker_open;
+            let list = open.then(|| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(s(6.))
+                    .p(s(6.))
+                    .rounded(s(radius::M))
+                    .bg(p.c(p.raised))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .children(kinds)
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(6.))
+                .child(
+                    chip("auth-kind-menu", &format!("{cur}  ▾"), true, p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.picker_open = !this.picker_open;
+                            cx.notify();
+                        },
+                    )),
+                )
+                .children(list)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(s(6.))
+                .children(kinds)
+                .into_any_element()
+        };
+        crate::ui::vscroll(
+            "auth-scroll",
+            window,
+            cx,
+            div()
+                .id("auth-panel")
+                .flex()
+                .flex_col()
+                .p(s(14.))
+                .gap(s(10.))
+                .child(label("Type", p))
+                .child(picker)
+                .child(body),
+        )
     }
 }
 

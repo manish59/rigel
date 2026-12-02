@@ -653,25 +653,29 @@ fn btn(
 }
 
 fn cell(input: &Entity<InputState>, on: bool, p: Palette, mono_w: Option<f32>) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(s(30.))
-        .px(s(8.))
-        .rounded(s(radius::M))
-        .bg(p.c(p.panel))
-        .border_1()
-        .border_color(p.c(p.border))
-        .font_family(font::MONO)
-        .text_size(s(font::S + 0.5))
-        .when(!on, |d| d.opacity(0.55))
-        .when_some(mono_w, |d, w| d.max_w(s(w)))
-        .child(
-            Input::new(input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false),
-        )
+    crate::ui::kv_col(
+        div(),
+        if mono_w.is_some() {
+            crate::ui::KvCol::Key
+        } else {
+            crate::ui::KvCol::Value
+        },
+    )
+    .h(s(30.))
+    .px(s(8.))
+    .rounded(s(radius::M))
+    .bg(p.c(p.panel))
+    .border_1()
+    .border_color(p.c(p.border))
+    .font_family(font::MONO)
+    .text_size(s(font::S + 0.5))
+    .when(!on, |d| d.opacity(0.55))
+    .child(
+        Input::new(input)
+            .appearance(false)
+            .bordered(false)
+            .focus_bordered(false),
+    )
 }
 
 impl EnvEditor {
@@ -908,7 +912,7 @@ impl EnvEditor {
                 .child(cell(&r.key, on, p, Some(260.)))
                 .child(cell(&r.value, on, p, None))
                 .child(
-                    btn(("var-secret", i), "secret", false, p)
+                    btn(("var-secret", i), "Secret", false, p)
                         .when(secret, |d| {
                             d.border_color(p.c(p.warn)).text_color(p.c(p.warn))
                         })
@@ -918,7 +922,7 @@ impl EnvEditor {
                         .on_click(cx.listener(move |this, _, w, cx| this.toggle_secret(i, w, cx))),
                 )
                 .child(
-                    btn(("var-used", i), "Used where?", false, p)
+                    btn(("var-used", i), "Usages", false, p)
                         .on_click(cx.listener(move |this, _, _, cx| this.find_usages(i, cx))),
                 )
                 .child(

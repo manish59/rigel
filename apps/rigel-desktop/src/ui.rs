@@ -8,6 +8,42 @@ use gpui::{
 
 use crate::theme::{Palette, font, radius, s};
 
+/// A vertically scrolling area with a visible scrollbar. `content` should not
+/// size itself to the full height (it grows, the area scrolls).
+pub fn vscroll(
+    id: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    content: impl IntoElement,
+) -> Div {
+    use gpui_component::scroll::Scrollbar;
+    let handle = window
+        .use_keyed_state(id, cx, |_, _| gpui::ScrollHandle::default())
+        .read(cx)
+        .clone();
+    div()
+        .relative()
+        .size_full()
+        .min_h_0()
+        .child(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(content),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .child(Scrollbar::vertical(&handle)),
+        )
+}
+
 /// A text tooltip.
 pub struct Tip(pub SharedString);
 
@@ -133,4 +169,52 @@ pub fn mod_key() -> &'static str {
     } else {
         "Ctrl+"
     }
+}
+
+/// Key column width of every key/value editor (params, headers, form, env).
+pub const KV_KEY_W: f32 = 220.0;
+/// Widest a value column grows (the row never spans a wide window).
+pub const KV_VALUE_MAX: f32 = 520.0;
+/// Width of a description column.
+pub const KV_DESC_W: f32 = 200.0;
+
+/// Which column of a key/value row a cell sits in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KvCol {
+    /// Fixed-width key.
+    Key,
+    /// Bounded, flexible value.
+    Value,
+    /// Fixed-width description.
+    Desc,
+}
+
+/// Size a key/value cell so columns align across rows and stay bounded.
+pub fn kv_col(d: Div, col: KvCol) -> Div {
+    match col {
+        KvCol::Key => d.w(s(KV_KEY_W)).flex_none(),
+        KvCol::Value => d.flex_1().min_w(s(120.)).max_w(s(KV_VALUE_MAX)),
+        KvCol::Desc => d.w(s(KV_DESC_W)).flex_none(),
+    }
+}
+
+/// Column titles for a key/value table, aligned with [`kv_col`] cells. The
+/// leading spacer matches the 16 px enable toggle plus gap.
+pub fn kv_header(cols: &[(KvCol, &str)], p: Palette) -> Div {
+    let mut row = div()
+        .flex()
+        .items_center()
+        .gap(s(8.))
+        .child(div().w(s(16.)).flex_none());
+    for (col, text) in cols {
+        row = row.child(kv_col(
+            div()
+                .px(s(8.))
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child((*text).to_owned()),
+            *col,
+        ));
+    }
+    row
 }

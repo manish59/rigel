@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{AnyView, App, Context, Entity, IntoElement, Subscription, Window, div};
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -13,10 +14,11 @@ use rigel_app_core::state::headers::{
 use rigel_model::{KeyValue, Request, RequestSettings};
 use rigel_script::VariableScopes;
 
+use super::suggest;
 use super::{PanelCtx, PanelDef, count_badge};
 use crate::model::{Draft, DraftEvent};
 use crate::theme::{Palette, font, pal, radius, s};
-use crate::ui::{icon_btn, label};
+use crate::ui::{KvCol, icon_btn, kv_col, kv_header, label};
 
 /// Registration entry for this panel.
 pub const DEF: PanelDef = PanelDef {
@@ -122,6 +124,7 @@ pub struct HeadersPanel {
     bulk: Option<Entity<InputState>>,
     bulk_sub: Option<Subscription>,
     show_auto: bool,
+    presets_open: bool,
     auto: Vec<AutoHeader>,
     auto_stale: bool,
     writing: bool,
@@ -149,6 +152,7 @@ impl HeadersPanel {
             bulk: None,
             bulk_sub: None,
             show_auto: true,
+            presets_open: false,
             auto: Vec::new(),
             auto_stale: true,
             writing: false,
@@ -173,8 +177,11 @@ impl HeadersPanel {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
             input.update(cx, |s, cx| s.set_value(text, window, cx));
             let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.commit(cx);
+                match ev {
+                    InputEvent::Change => this.commit(cx),
+                    // The suggestion strip follows the focused cell.
+                    InputEvent::Focus | InputEvent::Blur => cx.notify(),
+                    _ => {}
                 }
             });
             (input, sub)
@@ -284,6 +291,40 @@ impl HeadersPanel {
         cx.notify();
     }
 
+    /// Put a suggestion into a cell. A chosen name moves on to the value.
+    fn apply_suggestion(
+        &mut self,
+        ix: usize,
+        name_col: bool,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(r) = self.rows.get(ix) else { return };
+        let (target, next) = if name_col {
+            (r.key.clone(), Some(r.value.clone()))
+        } else {
+            (r.value.clone(), None)
+        };
+        let text = text.to_owned();
+        target.update(cx, |st, cx| st.set_value(text, window, cx));
+        self.commit(cx);
+        if let Some(n) = next {
+            n.update(cx, |st, cx| st.focus(window, cx));
+        }
+    }
+
+    fn apply_preset(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(preset) = suggest::PRESETS.get(ix) else {
+            return;
+        };
+        let merged = suggest::apply_preset(&self.draft.read(cx).request.headers, preset);
+        self.write(merged, cx);
+        self.presets_open = false;
+        self.rebuild(window, cx);
+        cx.notify();
+    }
+
     fn set_auto(&mut self, name: &str, disabled: bool, cx: &mut Context<Self>) {
         self.writing = true;
         self.draft.update(cx, |d, cx| {
@@ -322,7 +363,7 @@ fn text_button(
 }
 
 impl Render for HeadersPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         if self.show_auto && self.auto_stale {
             self.auto = auto_preview(&self.draft.read(cx).request);
@@ -349,60 +390,127 @@ impl Render for HeadersPanel {
                 )
                 .into_any_element()
         } else {
-            let rows = self.rows.iter().enumerate().map(|(i, r)| {
-                let on = r.enabled;
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s(8.))
-                    .h(s(34.))
-                    .child(
+            let rows: Vec<_> = self
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    let on = r.enabled;
+                    // Suggestions for whichever of this row's name/value is focused.
+                    let key_focus = r.key.read(cx).focus_handle(cx).is_focused(window);
+                    let val_focus = r.value.read(cx).focus_handle(cx).is_focused(window);
+                    let key_text = r.key.read(cx).value().to_string();
+                    let sugg: Vec<&'static str> = if key_focus {
+                        suggest::name_suggestions(&key_text, 8)
+                    } else if val_focus {
+                        let v = r.value.read(cx).value().to_string();
+                        suggest::value_suggestions(&key_text, &v, 8)
+                    } else {
+                        Vec::new()
+                    };
+                    let strip = (!sugg.is_empty()).then(|| {
                         div()
-                            .id(("hdr-on", i))
-                            .size(s(16.))
-                            .flex_none()
-                            .rounded(s(4.))
-                            .border_1()
-                            .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
-                            .when(on, |d| d.bg(p.c(p.accent)))
-                            .cursor_pointer()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .justify_center()
-                            .text_size(s(10.))
-                            .text_color(p.c(p.on_accent))
-                            .tab_index(0)
-                            .focus(move |st| st.border_color(p.c(p.text)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
-                            .child(if on { "✓" } else { "" }),
-                    )
-                    .child(cell(&r.key, on, p, 1.0, true))
-                    .child(cell(&r.value, on, p, 1.4, false))
-                    .child(cell(&r.desc, on, p, 1.0, false))
-                    .child(
-                        icon_btn(("hdr-del", i), "✕", "Remove", p)
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
-                    )
-            });
+                            .gap(s(4.))
+                            .pl(s(24.))
+                            .py(s(3.))
+                            .child(
+                                div()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.faint))
+                                    .child(if key_focus { "Names" } else { "Values" }),
+                            )
+                            .children(sugg.into_iter().enumerate().map(|(si, text)| {
+                                div()
+                                    .id(("hdr-sug", i * 16 + si))
+                                    .px(s(7.))
+                                    .h(s(20.))
+                                    .flex()
+                                    .items_center()
+                                    .rounded(s(10.))
+                                    .bg(p.c(p.raised))
+                                    .border_1()
+                                    .border_color(p.c(p.border))
+                                    .font_family(font::MONO)
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.muted))
+                                    .cursor_pointer()
+                                    .hover(move |st| {
+                                        st.text_color(p.c(p.text)).border_color(p.c(p.accent))
+                                    })
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.apply_suggestion(i, key_focus, text, window, cx)
+                                        }),
+                                    )
+                                    .child(text)
+                            }))
+                    });
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(s(8.))
+                                .h(s(34.))
+                                .child(
+                                    div()
+                                        .id(("hdr-on", i))
+                                        .size(s(16.))
+                                        .flex_none()
+                                        .rounded(s(4.))
+                                        .border_1()
+                                        .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
+                                        .when(on, |d| d.bg(p.c(p.accent)))
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(s(10.))
+                                        .text_color(p.c(p.on_accent))
+                                        .tab_index(0)
+                                        .focus(move |st| st.border_color(p.c(p.text)))
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| this.toggle(i, cx)),
+                                        )
+                                        .child(if on { "✓" } else { "" }),
+                                )
+                                .child(cell(&r.key, on, p, KvCol::Key, true))
+                                .child(cell(&r.value, on, p, KvCol::Value, false))
+                                .child(cell(&r.desc, on, p, KvCol::Desc, false))
+                                .child(icon_btn(("hdr-del", i), "✕", "Remove", p).on_click(
+                                    cx.listener(move |this, _, _, cx| this.remove_row(i, cx)),
+                                )),
+                        )
+                        .children(strip)
+                })
+                .collect();
+            let table = div().flex().flex_col().children(rows);
             div()
                 .flex()
                 .flex_col()
-                .min_h_0()
-                .child(
-                    div()
-                        .id("hdr-rows")
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
-                .child(
-                    text_button("hdr-add", "+ Add header", p)
-                        .mt(s(6.))
-                        .w(s(120.))
-                        .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
-                )
+                .flex_1()
+                .min_h(s(80.))
+                .child(kv_header(
+                    &[
+                        (KvCol::Key, "Header"),
+                        (KvCol::Value, "Value"),
+                        (KvCol::Desc, "Description"),
+                    ],
+                    p,
+                ))
+                .child(div().flex_1().min_h_0().child(crate::ui::vscroll(
+                    "hdr-scroll",
+                    window,
+                    cx,
+                    table,
+                )))
                 .into_any_element()
         };
 
@@ -478,22 +586,64 @@ impl Render for HeadersPanel {
                     .justify_between()
                     .child(label("Headers", p))
                     .child(
-                        div().flex().gap(s(6.)).child(
-                            text_button(
-                                "hdr-bulk",
-                                if bulk_on {
-                                    "Key-value edit"
-                                } else {
-                                    "Bulk edit"
-                                },
-                                p,
-                            )
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_bulk(window, cx)),
+                        div()
+                            .flex()
+                            .gap(s(6.))
+                            .when(!bulk_on, |d| {
+                                d.child(text_button("hdr-add", "+ Add header", p).on_click(
+                                    cx.listener(|this, _, window, cx| this.add_row(window, cx)),
+                                ))
+                                .child(
+                                    text_button("hdr-presets", "Presets ▾", p).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.presets_open = !this.presets_open;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                )
+                            })
+                            .child(
+                                text_button(
+                                    "hdr-bulk",
+                                    if bulk_on {
+                                        "Key-value edit"
+                                    } else {
+                                        "Bulk edit"
+                                    },
+                                    p,
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.toggle_bulk(window, cx)),
+                                ),
                             ),
-                        ),
                     ),
             )
+            .children((self.presets_open && !bulk_on).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
+                    .child(
+                        div()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child("Add headers:"),
+                    )
+                    .children(suggest::PRESETS.iter().enumerate().map(|(pi, pr)| {
+                        text_button(("hdr-preset", pi), pr.name, p)
+                            .h(s(24.))
+                            .tooltip(crate::ui::tip(
+                                pr.headers
+                                    .iter()
+                                    .map(|(k, v)| format!("{k}: {v}"))
+                                    .collect::<Vec<_>>()
+                                    .join("; "),
+                            ))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_preset(pi, window, cx)
+                            }))
+                    }))
+            }))
             .child(body)
             .child(
                 div()
@@ -541,13 +691,10 @@ fn cell(
     input: &Entity<InputState>,
     on: bool,
     p: Palette,
-    grow: f32,
+    col: KvCol,
     mono: bool,
 ) -> impl IntoElement {
-    div()
-        .flex_grow()
-        .flex_basis(gpui::relative(0.))
-        .min_w_0()
+    kv_col(div(), col)
         .h(s(30.))
         .px(s(8.))
         .rounded(s(radius::M))
@@ -557,10 +704,6 @@ fn cell(
         .text_size(s(font::S + 0.5))
         .when(mono, |d| d.font_family(font::MONO))
         .when(!on, |d| d.opacity(0.55))
-        .map(|mut d| {
-            d.style().flex_grow = Some(grow);
-            d
-        })
         .child(
             Input::new(input)
                 .appearance(false)

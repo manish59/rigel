@@ -400,7 +400,7 @@ impl AppView {
             None => (None, None, 0),
         };
         let zoom = |id: &'static str, glyph: &'static str, tip: &'static str| {
-            icon_btn(id, glyph, tip, p).h(s(18.)).min_w(s(18.))
+            icon_btn(id, glyph, tip, p).h(s(24.)).min_w(s(24.))
         };
         div()
             .flex()
@@ -428,7 +428,11 @@ impl AppView {
             )
             .children(branch.map(|b| div().child(format!("⎇ {b}"))))
             .child(format!("{count} requests"))
-            .child(format!("{} tabs", self.tabs.len()))
+            .child(format!(
+                "{} tab{}",
+                self.tabs.len(),
+                if self.tabs.len() == 1 { "" } else { "s" }
+            ))
             .children(
                 self.toast
                     .clone()

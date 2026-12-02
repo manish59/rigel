@@ -55,6 +55,8 @@ pub struct Resp {
     /// `pm.visualizer.set` output, if a script set one.
     #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
     pub visualizer: Option<Visualizer>,
+    /// Phase timings, redirect target and script steps (the Timeline tab).
+    pub timeline: Option<Box<crate::panels::response::timeline::Timeline>>,
 }
 
 /// Where a request is in its life.
@@ -165,7 +167,24 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
     } else {
         Doc::build(Vec::new(), false)
     };
+    let t = &resp.timings;
+    let timeline = crate::panels::response::timeline::Timeline {
+        phases: crate::panels::response::timeline::Phases {
+            dns: t.dns_ms,
+            connect: t.connect_ms,
+            tls: t.tls_ms,
+            ttfb: t.ttfb_ms,
+            download: t.download_ms,
+            total: resp.time_ms as f64,
+            reused: t.connection_reused,
+        },
+        http_version: resp.http_version.clone(),
+        request_url: request.url.clone(),
+        final_url: resp.final_url.clone(),
+        steps: out.result.steps.clone(),
+    };
     Ok(Resp {
+        timeline: Some(Box::new(timeline)),
         status: resp.status,
         status_text: resp.status_text,
         size,

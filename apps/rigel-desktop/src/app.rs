@@ -288,6 +288,10 @@ pub struct AppView {
     pub(crate) ephemeral: bool,
     /// Scroll the active tab into view on the next render.
     pub(crate) reveal_tab: bool,
+    /// The "all tabs" overflow list is open.
+    pub(crate) tab_menu_open: bool,
+    /// The open `{{variable}}` popover.
+    pub(crate) var_pop: Option<crate::varpop::VarPop>,
     /// Environment editor, color bar and production guard.
     pub env_panel: crate::panels::env::EnvHost,
     /// Tool windows (runner, history, console, import, export, codegen).
@@ -429,6 +433,8 @@ impl AppView {
             startup_hooked: false,
             ephemeral,
             reveal_tab: false,
+            tab_menu_open: false,
+            var_pop: None,
             env_panel: Default::default(),
             tools: crate::panels::host::Tools::new(window, cx),
             history: crate::panels::host::new_history(),
@@ -1043,6 +1049,7 @@ impl AppView {
                                 tests: vec![],
                                 console: vec![],
                                 visualizer: None,
+                                timeline: None,
                             })),
                             cx,
                         );

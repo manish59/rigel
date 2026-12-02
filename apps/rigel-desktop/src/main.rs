@@ -29,6 +29,7 @@ mod tabbar;
 mod theme;
 mod trust;
 mod ui;
+mod varpop;
 mod welcome;
 mod widgets;
 

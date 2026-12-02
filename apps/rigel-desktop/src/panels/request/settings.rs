@@ -89,7 +89,7 @@ impl SettingsPanel {
         let mut specs: Vec<(TextTarget, &'static str, String, bool)> = vec![
             (
                 TextTarget::Timeout,
-                "Default (no limit set)",
+                "No limit",
                 st.timeout_ms.map(|t| t.to_string()).unwrap_or_default(),
                 false,
             ),
@@ -385,7 +385,7 @@ fn small_btn(
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let st = self.settings(cx);
         let over = st.network.is_some();
@@ -439,12 +439,10 @@ impl Render for SettingsPanel {
 
         let network = over.then(|| self.network_section(&net, p, cx));
 
-        div()
-            .id("settings-scroll")
+        let content = div()
+            .id("settings-body")
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_y_scroll()
             .p(s(14.))
             .gap(s(14.))
             .child(general)
@@ -467,7 +465,8 @@ impl Render for SettingsPanel {
                 warns
                     .into_iter()
                     .map(|w| hint(format!("Warning: {w}"), p.warn, p).pl(s(0.))),
-            )
+            );
+        crate::ui::vscroll("settings-scroll", window, cx, content)
     }
 }
 

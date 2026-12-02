@@ -98,6 +98,7 @@ impl AppView {
                 .flex_none()
                 .when(vertical, |d| d.h(s(7.)).w_full().cursor_row_resize())
                 .when(!vertical, |d| d.w(s(7.)).h_full().cursor_col_resize())
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -108,11 +109,24 @@ impl AppView {
                         cx.notify();
                     }),
                 )
+                .hover(move |d| d.bg(p.c(p.accent).opacity(0.14)))
+                .tooltip(crate::ui::tip(
+                    "Drag to resize the request and response panes",
+                ))
                 .child(
                     div()
                         .bg(p.c(p.border))
                         .when(vertical, |d| d.h(gpui::px(1.)).w_full())
                         .when(!vertical, |d| d.w(gpui::px(1.)).h_full()),
+                )
+                .child(
+                    // A visible grip so the handle can be found.
+                    div()
+                        .absolute()
+                        .rounded_full()
+                        .bg(p.c(p.faint))
+                        .when(vertical, |d| d.w(s(36.)).h(s(3.)))
+                        .when(!vertical, |d| d.h(s(36.)).w(s(3.))),
                 );
             div()
                 .relative()

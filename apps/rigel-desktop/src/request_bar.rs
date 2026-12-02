@@ -326,6 +326,12 @@ impl AppView {
                 ))
         });
 
+        let var_names = {
+            let d = draft.read(cx);
+            crate::varpop::request_var_names(&d.request, &url_text)
+        };
+        let var_bar = self.render_var_bar(&var_names, cx);
+
         let tabs = PANELS.iter().enumerate().map(|(i, def)| {
             let on = i == panel_ix;
             let badge = badges[i].clone();
@@ -368,6 +374,7 @@ impl AppView {
             .min_h_0()
             .child(bar)
             .children(warn)
+            .children(var_bar)
             .child(
                 div()
                     .flex()

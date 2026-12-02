@@ -150,6 +150,7 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
                         tests: vec![],
                         console: vec![],
                         visualizer: None,
+                        timeline: None,
                     })),
                     cx,
                 )

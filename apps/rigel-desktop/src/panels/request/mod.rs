@@ -22,6 +22,7 @@ pub mod headers;
 pub mod params;
 pub mod scripts;
 pub mod settings;
+pub mod suggest;
 
 /// What a panel needs to build itself.
 pub struct PanelCtx {

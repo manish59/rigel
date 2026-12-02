@@ -765,25 +765,29 @@ fn chip(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<
 }
 
 fn cell(input: &Entity<InputState>, on: bool, p: Palette, key: bool) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
-        .h(s(30.))
-        .px(s(8.))
-        .rounded(s(radius::M))
-        .bg(p.c(p.panel))
-        .border_1()
-        .border_color(p.c(p.border))
-        .font_family(font::MONO)
-        .text_size(s(font::S + 0.5))
-        .when(!on, |d| d.opacity(0.55))
-        .when(key, |d| d.max_w(s(260.)))
-        .child(
-            Input::new(input)
-                .appearance(false)
-                .bordered(false)
-                .focus_bordered(false),
-        )
+    crate::ui::kv_col(
+        div(),
+        if key {
+            crate::ui::KvCol::Key
+        } else {
+            crate::ui::KvCol::Value
+        },
+    )
+    .h(s(30.))
+    .px(s(8.))
+    .rounded(s(radius::M))
+    .bg(p.c(p.panel))
+    .border_1()
+    .border_color(p.c(p.border))
+    .font_family(font::MONO)
+    .text_size(s(font::S + 0.5))
+    .when(!on, |d| d.opacity(0.55))
+    .child(
+        Input::new(input)
+            .appearance(false)
+            .bordered(false)
+            .focus_bordered(false),
+    )
 }
 
 /// One-line description of a body, e.g.
