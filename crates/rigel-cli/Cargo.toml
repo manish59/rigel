@@ -26,6 +26,7 @@ uuid.workspace = true
 rigel-stream.workspace = true
 rigel-messaging.workspace = true
 rigel-queues.workspace = true
+rigel-secrets.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio = { workspace = true, features = ["signal"] }

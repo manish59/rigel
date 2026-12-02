@@ -9,6 +9,7 @@ mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
 mod cmd_queues;
+mod cmd_secrets;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -115,6 +116,8 @@ enum Command {
     Pubsub(Box<cmd_queues::PubsubArgs>),
     /// Azure Service Bus: send, receive.
     Servicebus(Box<cmd_queues::ServicebusArgs>),
+    /// Resolve and verify external secret references (Vault, AWS, Azure, GCP, keychain).
+    Secrets(cmd_secrets::SecretsArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -383,7 +386,12 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         None
     };
 
+    // Secret variables holding vault://, aws-sm://, ... references resolve once per run.
+    let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
     let opts = RunOptions {
+        secret_resolver: secret_resolver
+            .clone()
+            .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
         capture: capture
             .as_ref()
             .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
@@ -441,13 +449,23 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         HttpClient::new(args.timeout_request.map(Duration::from_millis)),
         Engines::default(),
     );
-    let summary = runner
-        .run(&collection, &opts, |r| {
+    let (mut summary, runtime) = runner
+        .run_full(&collection, &opts, |r| {
             if show_cli {
-                printer.result(r);
+                match &secret_resolver {
+                    Some(res) => printer.result(&cmd_secrets::mask_result(
+                        r,
+                        &cmd_secrets::redactor(res, &[]),
+                    )),
+                    None => printer.result(r),
+                }
             }
         })
         .await;
+    if let Some(res) = &secret_resolver {
+        // Resolved values must not reach the console summary, reports or history.
+        cmd_secrets::mask_summary(&mut summary, &cmd_secrets::redactor(res, &runtime.secrets));
+    }
 
     let history_dir = args.collection.join(".rigel").join("history");
     let mut history = (args.history || history_dir.is_dir())
@@ -698,6 +716,7 @@ async fn main() -> ExitCode {
         Command::Sns(a) => cmd_queues::sns(*a, json).await,
         Command::Pubsub(a) => cmd_queues::pubsub(*a, json).await,
         Command::Servicebus(a) => cmd_queues::servicebus(*a, json).await,
+        Command::Secrets(a) => cmd_secrets::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -738,5 +757,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Sns(_) => "sns",
         Command::Pubsub(_) => "pubsub",
         Command::Servicebus(_) => "servicebus",
+        Command::Secrets(_) => "secrets",
     }
 }

@@ -7,91 +7,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
-use rigel_model::{JwtAlgorithm, JwtAuth};
-use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::wait::{BatchReceive, BoxFuture, Message};
 
 /// OAuth2 scope requested for the access token.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/pubsub";
+pub use rigel_engine::auth::cloud::ServiceAccount;
 const DEFAULT_ENDPOINT: &str = "https://pubsub.googleapis.com";
-const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
-
-/// A service-account key file (the JSON downloaded from Google Cloud). `Debug` hides the key.
-#[derive(Clone, Deserialize)]
-pub struct ServiceAccount {
-    /// `client_email`, used as `iss`.
-    pub client_email: String,
-    /// PEM private key.
-    pub private_key: String,
-    /// Key id, sent as the JWT `kid`.
-    #[serde(default)]
-    pub private_key_id: Option<String>,
-    /// Token endpoint (also the JWT `aud`).
-    #[serde(default)]
-    pub token_uri: Option<String>,
-    /// Project id, when present in the key file.
-    #[serde(default)]
-    pub project_id: Option<String>,
-}
-
-impl std::fmt::Debug for ServiceAccount {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ServiceAccount")
-            .field("client_email", &self.client_email)
-            .field("private_key", &"***")
-            .field("private_key_id", &self.private_key_id)
-            .field("token_uri", &self.token_uri)
-            .finish()
-    }
-}
-
-impl ServiceAccount {
-    /// Parse a key file's JSON.
-    pub fn from_json(s: &str) -> Result<Self> {
-        serde_json::from_str(s).context("parsing service account JSON")
-    }
-
-    /// Read a key file (or the file named by `GOOGLE_APPLICATION_CREDENTIALS`).
-    pub fn from_file(path: &std::path::Path) -> Result<Self> {
-        let s =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        Self::from_json(&s)
-    }
-
-    fn token_uri(&self) -> &str {
-        self.token_uri.as_deref().unwrap_or(DEFAULT_TOKEN_URI)
-    }
-
-    /// The JWT assertion claims as of `now_secs`: `iss`, `scope`, `aud`, `iat`, `exp` (+1 h).
-    pub fn claims(&self, now_secs: u64) -> Value {
-        json!({
-            "iss": self.client_email,
-            "scope": SCOPE,
-            "aud": self.token_uri(),
-            "iat": now_secs,
-            "exp": now_secs + 3600,
-        })
-    }
-
-    /// The signed RS256 assertion for `now_secs`.
-    pub fn assertion(&self, now_secs: u64) -> Result<String> {
-        let header = self
-            .private_key_id
-            .as_ref()
-            .map(|k| json!({"kid": k}).to_string())
-            .unwrap_or_default();
-        rigel_engine::auth::jwt::encode(&JwtAuth {
-            algorithm: JwtAlgorithm::RS256,
-            secret: self.private_key.clone(),
-            header,
-            payload: self.claims(now_secs).to_string(),
-            ..Default::default()
-        })
-        .map_err(|e| anyhow::anyhow!("signing service account JWT: {e}"))
-    }
-}
 
 /// How requests are authenticated.
 #[derive(Clone)]
@@ -190,7 +113,7 @@ impl PubSubClient {
         {
             return Ok(Some(t.clone()));
         }
-        let assertion = sa.assertion(now)?;
+        let assertion = sa.assertion(SCOPE, now)?;
         let form = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer")
             .append_pair("assertion", &assertion)
@@ -434,7 +357,7 @@ mod tests {
     #[test]
     fn assertion_has_the_documented_claims() {
         let jwt = sa("https://oauth2.googleapis.com/token")
-            .assertion(1_700_000_000)
+            .assertion(SCOPE, 1_700_000_000)
             .unwrap();
         let header = decode_part(&jwt, 0);
         assert_eq!(header["alg"], "RS256");

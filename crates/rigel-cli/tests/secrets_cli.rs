@@ -1,0 +1,221 @@
+//! `rigel run` / `rigel secrets` with external references (via the `env://` provider, so
+//! no network is needed): values reach the request but never the console or reports.
+
+use std::path::Path;
+use std::process::Command;
+
+use rigel_model::fs::{save_collection_meta, save_request};
+use rigel_model::{Auth, CollectionMeta, Request, Script, ScriptLang, Scripts, Variable};
+use wiremock::matchers::{header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+const VALUE: &str = "tok-env-9f8e7d6c";
+
+fn collection(dir: &Path, base: &str, reference: &str) {
+    save_collection_meta(
+        dir,
+        &CollectionMeta {
+            git: Default::default(),
+            network: Default::default(),
+            name: "Refs".into(),
+            format: 1,
+            description: None,
+            variables: vec![Variable {
+                description: Default::default(),
+                key: "token".into(),
+                value: String::new(),
+                secret: true,
+                enabled: true,
+            }],
+            auth: Auth::Bearer {
+                token: "{{token}}".into(),
+            },
+            scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    // Saving blanks secret values; references are written the way a user would.
+    let f = dir.join("rigel.toml");
+    let t = std::fs::read_to_string(&f).unwrap();
+    assert!(t.contains("value = \"\""), "{t}");
+    std::fs::write(
+        &f,
+        t.replace("value = \"\"", &format!("value = \"{reference}\"")),
+    )
+    .unwrap();
+
+    let mut r = Request::new("me", "GET", format!("{base}/me"));
+    r.scripts.tests = Some(Script {
+        lang: ScriptLang::Js,
+        code: "console.log('token is ' + pm.variables.get('token'));\n\
+               pm.test('leaky ' + pm.variables.get('token'), () => { throw new Error('boom ' + pm.variables.get('token')); });"
+            .into(),
+    });
+    save_request(&dir.join("me.req.toml"), &r).unwrap();
+}
+
+async fn rigel(args: Vec<String>, envs: Vec<(&'static str, &'static str)>) -> std::process::Output {
+    tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .args(&args)
+            .envs(envs)
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap()
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            out.extend(walk(&p));
+        } else {
+            out.push(p);
+        }
+    }
+    out
+}
+
+fn s(x: &str) -> String {
+    x.to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_resolves_and_masks_console_and_reports() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/me"))
+        .and(header("authorization", format!("Bearer {VALUE}").as_str()))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), &server.uri(), "env://RIGEL_CLI_TEST_TOKEN");
+    let report = dir.path().join("report.json");
+    let out = rigel(
+        vec![
+            s("run"),
+            dir.path().display().to_string(),
+            s("--no-interactive"),
+            s("-r"),
+            s("cli"),
+            s("-r"),
+            s("json"),
+            s("-r"),
+            s("markdown"),
+            s("-r"),
+            s("html"),
+            s("--history"),
+            s("--report-json"),
+            report.display().to_string(),
+            s("--report-markdown"),
+            dir.path().join("r.md").display().to_string(),
+            s("--report-html"),
+            dir.path().join("r.html").display().to_string(),
+            s("-v"),
+        ],
+        vec![("RIGEL_CLI_TEST_TOKEN", VALUE)],
+    )
+    .await;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("token is"),
+        "console line kept:\n{stdout}\n{stderr}"
+    );
+    let mut hist = String::new();
+    for e in walk(&dir.path().join(".rigel")) {
+        hist.push_str(&String::from_utf8_lossy(&std::fs::read(e).unwrap()));
+    }
+    assert!(!hist.is_empty(), "history was recorded");
+    assert!(!hist.contains(VALUE), "history leaked the secret");
+    for (name, text) in [
+        ("stdout", stdout.to_string()),
+        ("stderr", stderr.to_string()),
+        ("json", std::fs::read_to_string(&report).unwrap()),
+        (
+            "md",
+            std::fs::read_to_string(dir.path().join("r.md")).unwrap(),
+        ),
+        (
+            "html",
+            std::fs::read_to_string(dir.path().join("r.html")).unwrap(),
+        ),
+    ] {
+        assert!(!text.contains(VALUE), "{name} leaked the secret:\n{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_failure_names_the_reference_not_a_value() {
+    let dir = tempfile::tempdir().unwrap();
+    collection(
+        dir.path(),
+        "http://127.0.0.1:1",
+        "env://RIGEL_CLI_TEST_UNSET_X",
+    );
+    let out = rigel(
+        vec![
+            s("run"),
+            dir.path().display().to_string(),
+            s("--no-interactive"),
+        ],
+        vec![],
+    )
+    .await;
+    assert!(!out.status.success());
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(all.contains("env://RIGEL_CLI_TEST_UNSET_X"), "{all}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn secrets_get_masks_and_check_verifies() {
+    let out = rigel(
+        vec![s("secrets"), s("get"), s("env://RIGEL_CLI_TEST_TOKEN")],
+        vec![("RIGEL_CLI_TEST_TOKEN", VALUE)],
+    )
+    .await;
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success() && text.contains("[REDACTED]") && !text.contains(VALUE),
+        "{text}"
+    );
+    // --reveal refuses to print outside a terminal.
+    let out = rigel(
+        vec![
+            s("secrets"),
+            s("get"),
+            s("env://RIGEL_CLI_TEST_TOKEN"),
+            s("--reveal"),
+        ],
+        vec![("RIGEL_CLI_TEST_TOKEN", VALUE)],
+    )
+    .await;
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(VALUE));
+
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), "http://x", "env://RIGEL_CLI_TEST_TOKEN");
+    let dir_s = dir.path().display().to_string();
+    let ok = rigel(
+        vec![s("secrets"), s("check"), dir_s.clone()],
+        vec![("RIGEL_CLI_TEST_TOKEN", VALUE)],
+    )
+    .await;
+    let t = String::from_utf8_lossy(&ok.stdout);
+    assert!(
+        ok.status.success() && t.contains("ok") && !t.contains(VALUE),
+        "{t}"
+    );
+    let bad = rigel(vec![s("secrets"), s("check"), dir_s], vec![]).await;
+    let t = String::from_utf8_lossy(&bad.stdout);
+    assert!(!bad.status.success() && t.contains("FAIL"), "{t}");
+}

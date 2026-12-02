@@ -7645,6 +7645,7 @@ dependencies = [
  "rigel-queues",
  "rigel-realtime",
  "rigel-script",
+ "rigel-secrets",
  "rigel-stream",
  "rigel-vcs",
  "serde",
@@ -7919,10 +7920,20 @@ dependencies = [
 name = "rigel-secrets"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "bytes",
  "indexmap 2.14.2",
  "keyring",
+ "reqwest 0.13.5",
+ "rigel-engine",
  "rigel-model",
+ "rigel-script",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
