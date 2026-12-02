@@ -96,7 +96,7 @@ features = [
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "todo" },
 
   # ---- Import / export / codegen
-  { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman", defects = 1 },
+  { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman" },
   { id = "import.curl", area = "Import / export / codegen", name = "Import cURL", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-curl" },
   { id = "import.openapi", area = "Import / export / codegen", name = "Import OpenAPI 3 / Swagger 2", status = "todo" },
   { id = "import.har", area = "Import / export / codegen", name = "Import HAR", status = "todo" },
