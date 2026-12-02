@@ -1,0 +1,162 @@
+//! `pm.db` and `pm.messages`: the argument contract and denial behavior.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rigel_script::js::QuickJsEngine;
+use rigel_script::{
+    Limits, Phase, ScriptEngine, ScriptHost, ScriptInfo, ScriptInput, ScriptOutput, ScriptRequest,
+    TestStatus, VariableScopes,
+};
+use serde_json::{Value, json};
+
+fn input() -> ScriptInput {
+    ScriptInput {
+        phase: Phase::Test,
+        variables: VariableScopes::default(),
+        request: ScriptRequest::default(),
+        response: None,
+        info: ScriptInfo::default(),
+    }
+}
+
+#[derive(Default)]
+struct Host {
+    db: Mutex<Vec<Value>>,
+    messages: Mutex<Vec<Value>>,
+}
+
+impl ScriptHost for Host {
+    fn db(&self, arg: Value, _t: Duration) -> Result<Value, String> {
+        self.db.lock().unwrap().push(arg.clone());
+        match arg["op"].as_str() {
+            Some("query") => Ok(json!([{"id": 1}, {"id": 2}])),
+            Some("one") => Ok(json!({"id": 1})),
+            Some("exec") => Ok(json!(3)),
+            Some("nosql") => Ok(json!([{"_id": "a"}])),
+            _ => Err("nope".into()),
+        }
+    }
+    fn messages(&self, arg: Value, _t: Duration) -> Result<Value, String> {
+        self.messages.lock().unwrap().push(arg.clone());
+        match arg["op"].as_str() {
+            Some("wait") if arg["timeout_ms"] == 1 => Err("timed out after 1ms".into()),
+            Some("wait") => Ok(json!({"key": "k", "json": {"type": "user.verified"}})),
+            Some("listen") => Ok(Value::Null),
+            _ => Err("nope".into()),
+        }
+    }
+}
+
+fn run(code: &str, host: Option<Arc<Host>>) -> ScriptOutput {
+    QuickJsEngine
+        .run_with_host(
+            code,
+            &input(),
+            &Limits::default(),
+            host.map(|h| h as Arc<dyn ScriptHost>),
+        )
+        .unwrap()
+}
+
+fn assert_all_pass(out: &ScriptOutput) {
+    assert_eq!(out.error, None);
+    assert!(!out.tests.is_empty());
+    for t in &out.tests {
+        assert_eq!(t.status, TestStatus::Passed, "{}: {:?}", t.name, t.error);
+    }
+}
+
+#[test]
+fn db_calls_carry_connection_sql_params_and_timeout() {
+    let host = Arc::new(Host::default());
+    let out = run(
+        r#"
+        pm.test("db", async () => {
+            const rows = await pm.db.query("app", "SELECT id FROM t WHERE id > $1", [0], { timeout: 250 });
+            pm.expect(rows.length).to.equal(2);
+            pm.expect((await pm.db.one("app", "SELECT 1")).id).to.equal(1);
+            pm.expect(await pm.db.exec("app", "DELETE FROM t")).to.equal(3);
+            await pm.db.find("mongo", "users", { name: "a" }, { limit: 1 });
+            await pm.db.aggregate("mongo", "users", [{ $match: {} }]);
+            await pm.db.get("dyn", "Users", { id: "u1" });
+        });
+        "#,
+        Some(host.clone()),
+    );
+    assert_all_pass(&out);
+    let seen = host.db.lock().unwrap();
+    assert_eq!(seen[0]["conn"], "app");
+    assert_eq!(seen[0]["sql"], "SELECT id FROM t WHERE id > $1");
+    assert_eq!(seen[0]["params"], json!([0]));
+    assert_eq!(seen[0]["timeout_ms"], 250);
+    assert_eq!(seen[1]["params"], json!([]));
+    assert_eq!(seen[3]["op"], "nosql");
+    assert_eq!(seen[3]["nosql_op"], "find");
+    assert_eq!(
+        seen[3]["args"],
+        json!({"filter": {"name": "a"}, "limit": 1})
+    );
+    assert_eq!(seen[4]["args"], json!({"pipeline": [{"$match": {}}]}));
+    assert_eq!(seen[5]["args"], json!({"key": {"id": "u1"}}));
+}
+
+#[test]
+fn messages_wait_listen_and_timeout() {
+    let host = Arc::new(Host::default());
+    let out = run(
+        r#"
+        pm.test("messages", async () => {
+            await pm.messages.listen("kafka:orders");
+            const m = await pm.messages.waitFor(
+                { source: "kafka:orders", match: { key: "k" } }, { timeout: 2000 });
+            pm.expect(m.json.type).to.equal("user.verified");
+            let err = null;
+            try { await pm.messages.waitFor({ source: "kafka:orders" }, { timeout: 1 }); }
+            catch (e) { err = e.message; }
+            pm.expect(err).to.contain("timed out");
+        });
+        "#,
+        Some(host.clone()),
+    );
+    assert_all_pass(&out);
+    let seen = host.messages.lock().unwrap();
+    assert_eq!(seen[0]["op"], "listen");
+    assert_eq!(seen[1]["match"], json!({"key": "k"}));
+    assert_eq!(seen[1]["timeout_ms"], 2000);
+}
+
+#[test]
+fn db_and_messages_are_denied_without_a_host_or_by_default() {
+    for code in [
+        r#"pm.test("a", async () => { await pm.db.query("app", "SELECT 1"); });"#,
+        r#"pm.test("a", async () => { await pm.messages.waitFor({ source: "kafka:t" }); });"#,
+    ] {
+        // No host at all.
+        let out = run(code, None);
+        assert_eq!(out.tests[0].status, TestStatus::Failed);
+        assert!(
+            out.tests[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not available"),
+            "{:?}",
+            out.tests[0]
+        );
+        // A host that implements neither: the trait defaults deny.
+        struct Bare;
+        impl ScriptHost for Bare {}
+        let out = QuickJsEngine
+            .run_with_host(code, &input(), &Limits::default(), Some(Arc::new(Bare)))
+            .unwrap();
+        assert_eq!(out.tests[0].status, TestStatus::Failed);
+        assert!(
+            out.tests[0]
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("not available")
+        );
+    }
+}

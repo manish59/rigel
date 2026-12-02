@@ -1,0 +1,28 @@
+name = "Sign up"
+method = "POST"
+url = "{{base_url}}/signup"
+
+[body]
+type = "json"
+text = '{"email": "run-{{$runId}}+signup@test.local"}'
+
+[scripts.pre_request]
+code = '''
+// Start buffering the event stream before the app can publish to it.
+pm.test("listening for events", async () => {
+  await pm.messages.listen("kafka:user-events");
+});
+'''
+
+[scripts.tests]
+code = '''
+pm.test("accepted", () => pm.response.to.have.status(202));
+pm.test("user row exists", async () => {
+  const user = await pm.db.one("app", "SELECT id, email, verified FROM users WHERE email = ?", [pm.run.email("signup")]);
+  pm.expect(user.verified).to.equal(0);
+});
+pm.test("welcome mail has a code", async () => {
+  const mail = await pm.mail.waitFor({ to: pm.run.email("signup"), subject: "Welcome", runOnly: true }, { timeout: 5000 });
+  pm.collectionVariables.set("code", mail.code());
+});
+'''

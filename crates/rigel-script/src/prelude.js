@@ -615,6 +615,8 @@ const finish = (function () {
     get tcp() { return extras().tcp; },
     get tls() { return extras().tls; },
     get jwt() { return extras().jwt; },
+    get db() { return extras().db; },
+    get messages() { return extras().messages; },
     get webhook() { return extras().webhook; },
     get sms() { return extras().sms; },
     eventually: (fn, o) => extras().eventually(fn, o),

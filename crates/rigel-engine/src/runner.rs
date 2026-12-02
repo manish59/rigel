@@ -88,6 +88,10 @@ pub struct RunOptions {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
+    /// Databases behind `pm.db` (the embedder implements it over `rigel-db`).
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    /// Message sources behind `pm.messages`.
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
 }
 
 impl Default for RunOptions {
@@ -120,6 +124,8 @@ impl Default for RunOptions {
             fixture_data: BTreeMap::new(),
             cancel: None,
             trust: Trust::Full,
+            db: None,
+            messages: None,
         }
     }
 }
@@ -153,6 +159,10 @@ pub struct RequestResult {
     /// Failed while quarantined: reported, not counted as a failure.
     #[serde(skip_serializing_if = "is_false")]
     pub quarantined: bool,
+    /// Database queries, message waits, mail/webhook/SMS waits and probes the
+    /// request's scripts performed, in order (the e2e timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::steps::Step>,
 }
 
 fn is_one(n: &u32) -> bool {
@@ -341,6 +351,9 @@ impl Runner {
             iteration_count: iterations,
             guard: opts.guard.clone(),
             capture: opts.capture.clone(),
+            db: opts.db.clone(),
+            messages: opts.messages.clone(),
+            steps: Arc::default(),
             log: log.clone(),
             secret_keys: keys.clone(),
             run: scope.clone(),
@@ -669,6 +682,7 @@ fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> Re
         attempts: 1,
         flaky: false,
         quarantined: false,
+        steps: vec![],
     }
 }
 

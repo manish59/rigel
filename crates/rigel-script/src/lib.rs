@@ -275,6 +275,32 @@ pub trait ScriptHost: Send + Sync {
     ) -> Result<serde_json::Value, String> {
         Err("capture servers are not enabled (use `rigel run --capture`)".into())
     }
+    /// Database call behind `pm.db` (`{op: "query"|"one"|"exec"|"nosql", conn, ...}`);
+    /// may block up to `timeout`.
+    fn db(&self, _arg: serde_json::Value, _timeout: Duration) -> Result<serde_json::Value, String> {
+        Err("pm.db is not available here (databases are not enabled for this run)".into())
+    }
+    /// Message-wait call behind `pm.messages` (`{op: "waitFor"|"listen", source, ...}`);
+    /// may block up to `timeout`.
+    fn messages(
+        &self,
+        _arg: serde_json::Value,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("pm.messages is not available here (messaging is not enabled for this run)".into())
+    }
+}
+
+/// Backend for `pm.db` (implemented by the embedder over `rigel-db`).
+pub trait DbService: Send + Sync + std::fmt::Debug {
+    /// Handle one script call; blocks up to `timeout`.
+    fn call(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String>;
+}
+
+/// Backend for `pm.messages` (implemented by the embedder over `rigel-queues`).
+pub trait MessageService: Send + Sync + std::fmt::Debug {
+    /// Handle one script call; blocks up to `timeout`.
+    fn call(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String>;
 }
 
 /// Backend for `pm.mail` / `pm.webhook` / `pm.sms` (implemented by `rigel-capture`).

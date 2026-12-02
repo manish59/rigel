@@ -15,6 +15,10 @@ mod cmd_queues;
 mod cmd_spec;
 mod cmd_trust;
 mod cmd_ws;
+mod e2e_db;
+mod e2e_messages;
+#[cfg(test)]
+mod e2e_tests;
 mod json_out;
 mod report;
 mod report_html;
@@ -224,6 +228,8 @@ struct RunArgs {
     capture: bool,
     #[command(flatten)]
     capture_server: cmd_capture::ServerArgs,
+    #[command(flatten)]
+    e2e: e2e_db::E2eArgs,
     /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
     /// the seed a report printed to reproduce its data (0..2^53).
     #[arg(long, value_name = "N")]
@@ -448,7 +454,48 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         ));
     }
 
+    // `pm.db` and `pm.messages`: only when the collection has connections/profiles.
+    let (db_hub, msg_hub) = {
+        let mut v = rigel_script::VariableScopes::default();
+        for var in collection.meta.variables.iter().filter(|x| x.enabled) {
+            v.collection.insert(var.key.clone(), var.value.clone());
+        }
+        v.collection.extend(collection_overrides.clone());
+        if let Some(e) = &environment {
+            for var in e.variables.iter().filter(|x| x.enabled) {
+                v.environment.insert(var.key.clone(), var.value.clone());
+            }
+        }
+        v.environment.extend(overrides.clone());
+        v.globals.extend(globals.clone());
+        let production = args.e2e.production || e2e_db::env_is_production(env_name.as_deref());
+        let root = std::fs::canonicalize(&args.collection).unwrap_or(args.collection.clone());
+        let db = root
+            .join(rigel_db::config::DATABASES_DIR)
+            .is_dir()
+            .then(|| {
+                e2e_db::DbHub::new(
+                    root.clone(),
+                    v,
+                    env_name.clone(),
+                    production,
+                    args.e2e.allow_prod_writes,
+                )
+            });
+        let msg = root
+            .join(e2e_messages::MESSAGING_DIR)
+            .is_dir()
+            .then(|| e2e_messages::MessageHub::new(root.clone()));
+        (db, msg)
+    };
+
     let opts = RunOptions {
+        db: db_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
+        messages: msg_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
         capture: capture
             .as_ref()
             .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
@@ -521,6 +568,13 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
             }
         })
         .await;
+
+    if let Some(h) = &db_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
 
     // Scripts that never ran mean the results are partial, not clean.
     let incomplete = runtime
