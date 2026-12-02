@@ -1,0 +1,14 @@
+[package]
+name = "rigel-app-core"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Framework-independent desktop app logic: editor engine and view-model"
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-script.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true

@@ -1528,6 +1528,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigel-app-core"
+version = "0.1.0"
+dependencies = [
+ "rigel-engine",
+ "rigel-model",
+ "rigel-script",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
 name = "rigel-cli"
 version = "0.1.0"
 dependencies = [
