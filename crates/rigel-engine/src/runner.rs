@@ -19,8 +19,8 @@ use crate::fixtures::Fixtures;
 use crate::hooks::{HookKind, HookResult, run_hook};
 use crate::http::HttpClient;
 use crate::single::{
-    ExecParams, Flow, RunRuntime, RunScope, RuntimeLog, SendGuard, execute_request, initial_scopes,
-    secret_keys,
+    ExecParams, Flow, RunRuntime, RunScope, RuntimeLog, SendGuard, Trust, execute_request,
+    initial_scopes, secret_keys,
 };
 use crate::template::{RunContext, TemplateCtx, scope_run};
 
@@ -86,6 +86,8 @@ pub struct RunOptions {
     pub fixture_data: BTreeMap<String, serde_json::Value>,
     /// Set to stop the run after the current request; teardown still runs.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// Trust level of the collection (default [`Trust::Full`]).
+    pub trust: Trust,
 }
 
 impl Default for RunOptions {
@@ -117,6 +119,7 @@ impl Default for RunOptions {
             after_all: None,
             fixture_data: BTreeMap::new(),
             cancel: None,
+            trust: Trust::Full,
         }
     }
 }
@@ -331,7 +334,8 @@ impl Runner {
             base_dir: &opts.base_dir,
             allow_outside_files: opts.allow_outside_files,
             interactive: opts.interactive,
-            run_scripts: true,
+            run_scripts: opts.trust == Trust::Full,
+            trust: opts.trust,
             environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
             iteration,
             iteration_count: iterations,

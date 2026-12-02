@@ -11,6 +11,7 @@ mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
 mod cmd_queues;
+mod cmd_trust;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -56,6 +57,8 @@ struct Cli {
 enum Command {
     /// Run a collection (or one folder/request of it).
     Run(Box<RunArgs>),
+    /// Trust a collection directory so its scripts and network settings are honored.
+    Trust(cmd_trust::TrustArgs),
     /// Import a Postman collection, cURL command, … into a new collection directory.
     Import {
         /// File to import (`-` for stdin), or a Bruno collection directory.
@@ -189,6 +192,10 @@ struct RunArgs {
     /// otherwise upload files such as ~/.ssh/id_rsa.
     #[arg(long = "allow-files-outside-collection")]
     allow_files_outside_collection: bool,
+    /// Trust this collection for this run only (also: RIGEL_TRUST=1). Untrusted
+    /// collections run without scripts, request-level proxy/TLS overrides or file reads.
+    #[arg(long)]
+    trust: bool,
     /// Allow auth flows that need a person (OAuth 2.0 browser login,
     /// device code). Default: on when stdin is a terminal.
     #[arg(long, overrides_with = "no_interactive")]
@@ -391,6 +398,15 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         None
     };
 
+    let trust = cmd_trust::decide(&args.collection, args.trust);
+    let mut notices: Vec<String> = Vec::new();
+    if trust == rigel_engine::Trust::Restricted {
+        let n = cmd_trust::notice(&args.collection);
+        if !json {
+            eprintln!("warning: {n}");
+        }
+        notices.push(n);
+    }
     let opts = RunOptions {
         capture: capture
             .as_ref()
@@ -429,6 +445,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         quarantine: !args.no_quarantine,
         before_all: load_hook(&args.before_all)?,
         after_all: load_hook(&args.after_all)?,
+        trust,
         ..RunOptions::default()
     };
 
@@ -449,13 +466,38 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         HttpClient::new(args.timeout_request.map(Duration::from_millis)),
         Engines::default(),
     );
-    let summary = runner
-        .run(&collection, &opts, |r| {
+    let (summary, runtime) = runner
+        .run_full(&collection, &opts, |r| {
             if show_cli {
                 printer.result(r);
             }
         })
         .await;
+
+    // Scripts that never ran mean the results are partial, not clean.
+    let incomplete = runtime
+        .warnings
+        .iter()
+        .any(|w| w == rigel_engine::SCRIPTS_SKIPPED);
+    for w in &runtime.warnings {
+        if !json {
+            eprintln!("warning: {w}");
+        }
+        notices.push(w.clone());
+    }
+    let mut summary_json = serde_json::to_value(&summary)?;
+    if let Some(o) = summary_json.as_object_mut() {
+        o.insert(
+            "trust".into(),
+            if trust == rigel_engine::Trust::Full {
+                "full"
+            } else {
+                "restricted"
+            }
+            .into(),
+        );
+        o.insert("incomplete".into(), incomplete.into());
+    }
 
     let history_dir = args.collection.join(".rigel").join("history");
     let mut history = (args.history || history_dir.is_dir())
@@ -474,8 +516,11 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         }
     }
     if args.reporters.contains(&Reporter::Json) {
-        std::fs::write(&args.report_json, serde_json::to_string_pretty(&summary)?)
-            .with_context(|| format!("writing {}", args.report_json.display()))?;
+        std::fs::write(
+            &args.report_json,
+            serde_json::to_string_pretty(&summary_json)?,
+        )
+        .with_context(|| format!("writing {}", args.report_json.display()))?;
     }
     if args.reporters.contains(&Reporter::Junit) {
         std::fs::write(&args.report_junit, report::junit(&summary)?)
@@ -518,7 +563,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
         eprintln!("environment written to {}", path.display());
     }
     if json {
-        json_out::emit("run", summary.success(), &summary, &[]);
+        json_out::emit("run", summary.success(), &summary_json, &notices);
     }
     Ok(summary.success())
 }
@@ -598,6 +643,7 @@ pm.test("server received our JSON", () => {
             }],
         },
     )?;
+    cmd_trust::trust_new(path);
     if json {
         json_out::emit(
             "new",
@@ -696,6 +742,7 @@ async fn main() -> ExitCode {
     let name = command_name(&cli.command);
     let result = match cli.command {
         Command::Run(args) => run(*args, json).await,
+        Command::Trust(a) => cmd_trust::run(a, json),
         Command::New { path, name } => new_collection(&path, name, json).map(|()| true),
         Command::Import { input, out, format } => {
             import(&input, &out, format.as_deref(), json).map(|()| true)
@@ -741,6 +788,7 @@ async fn main() -> ExitCode {
 fn command_name(c: &Command) -> &'static str {
     match c {
         Command::Run(_) => "run",
+        Command::Trust(_) => "trust",
         Command::Import { .. } => "import",
         Command::Export(_) => "export",
         Command::New { .. } => "new",

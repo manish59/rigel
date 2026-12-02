@@ -18,6 +18,10 @@ pub struct McpArgs {
     /// printed to stderr when omitted.
     #[arg(long)]
     token: Option<String>,
+    /// Collection directory (or ancestor) trusted to run scripts and request-level
+    /// proxy/TLS settings (repeatable). Others run restricted.
+    #[arg(long = "trust", value_name = "DIR")]
+    trusted: Vec<PathBuf>,
 }
 
 pub async fn run(args: McpArgs) -> Result<bool> {
@@ -29,7 +33,8 @@ pub async fn run(args: McpArgs) -> Result<bool> {
         }
         cols.push(p);
     }
-    let cfg = McpConfig::with_defaults(cols);
+    let mut cfg = McpConfig::with_defaults(cols);
+    cfg.trusted_roots = args.trusted.clone();
     match args.http {
         None => rigel_mcp::serve_stdio(cfg).await?,
         Some(addr) => {
