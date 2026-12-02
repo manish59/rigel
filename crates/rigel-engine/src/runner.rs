@@ -57,6 +57,8 @@ pub struct RunOptions {
     pub network: Option<NetworkSettings>,
     /// Policy hook called before every network send (see [`SendGuard`]).
     pub guard: Option<Arc<dyn SendGuard>>,
+    /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
+    pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
 }
 
 impl Default for RunOptions {
@@ -78,6 +80,7 @@ impl Default for RunOptions {
             interactive: false,
             network: None,
             guard: None,
+            capture: None,
         }
     }
 }
@@ -285,6 +288,7 @@ impl Runner {
                         iteration,
                         iteration_count: iterations,
                         guard: opts.guard.clone(),
+                        capture: opts.capture.clone(),
                         log: log.clone(),
                         secret_keys: keys.clone(),
                     },

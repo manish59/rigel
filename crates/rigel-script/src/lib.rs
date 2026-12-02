@@ -232,6 +232,21 @@ pub trait ScriptHost: Send + Sync {
     fn remove_cookie(&self, _url: &str, _name: &str) -> Result<(), String> {
         Err("cookie jar is not available here".into())
     }
+    /// Capture-server call behind `pm.mail`, `pm.webhook` and `pm.sms`; may block
+    /// up to `timeout` (the script's remaining time).
+    fn capture(
+        &self,
+        _arg: serde_json::Value,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("capture servers are not enabled (use `rigel run --capture`)".into())
+    }
+}
+
+/// Backend for `pm.mail` / `pm.webhook` / `pm.sms` (implemented by `rigel-capture`).
+pub trait CaptureService: Send + Sync + std::fmt::Debug {
+    /// Handle one script call (`{op, channel, filter, options}`); blocks up to `timeout`.
+    fn call(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String>;
 }
 
 /// Shared handle to a [`ScriptHost`].

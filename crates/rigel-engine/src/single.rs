@@ -53,6 +53,8 @@ pub struct SendOptions {
     pub tokens: Option<Arc<TokenCache>>,
     /// Policy hook called before every network send (see [`SendGuard`]).
     pub guard: Option<Arc<dyn SendGuard>>,
+    /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
+    pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
 }
 
 impl Default for SendOptions {
@@ -70,6 +72,7 @@ impl Default for SendOptions {
             network: None,
             tokens: None,
             guard: None,
+            capture: None,
         }
     }
 }
@@ -276,6 +279,8 @@ pub(crate) struct ExecParams<'a> {
     pub iteration: u32,
     pub iteration_count: u32,
     pub guard: Option<Arc<dyn SendGuard>>,
+    /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
+    pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
     pub log: Arc<RuntimeLog>,
     pub secret_keys: Arc<BTreeSet<String>>,
 }
@@ -390,6 +395,7 @@ pub async fn send_one(
         iteration: 0,
         iteration_count: 1,
         guard: opts.guard.clone(),
+        capture: opts.capture.clone(),
         log: log.clone(),
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
     };
@@ -641,6 +647,7 @@ async fn run_script(
         settings: settings.clone(),
         handle: tokio::runtime::Handle::current(),
         guard: p.guard.clone(),
+        capture: p.capture.clone(),
         log: p.log.clone(),
     });
     // Scripts are CPU-bound; keep them off the async worker threads.
@@ -659,6 +666,7 @@ struct RunnerHost {
     settings: RequestSettings,
     handle: tokio::runtime::Handle,
     guard: Option<Arc<dyn SendGuard>>,
+    capture: Option<Arc<dyn rigel_script::CaptureService>>,
     log: Arc<RuntimeLog>,
 }
 
@@ -701,6 +709,17 @@ impl ScriptHost for RunnerHost {
             response_time_ms: res.timing.total_ms,
             size: res.body.len() as u64,
         })
+    }
+
+    fn capture(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        match &self.capture {
+            Some(c) => c.call(arg, timeout),
+            None => Err("capture servers are not enabled (use `rigel run --capture`)".into()),
+        }
     }
 
     fn cookies(&self, url: &str) -> Result<Vec<CookieEntry>, String> {
