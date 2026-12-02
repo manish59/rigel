@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_kafka;
 mod report;
 mod vcs;
 
@@ -62,6 +63,8 @@ enum Command {
     Push(vcs::PushArgs),
     /// List your GitHub repositories.
     Repos(vcs::ReposArgs),
+    /// Kafka: topics, groups, consume, produce, Schema Registry.
+    Kafka(Box<cmd_kafka::KafkaArgs>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -459,6 +462,7 @@ async fn main() -> ExitCode {
         Command::Status(a) => vcs::status(a).await.map(|()| true),
         Command::Push(a) => vcs::push(a).await.map(|()| true),
         Command::Repos(a) => vcs::repos(a).await.map(|()| true),
+        Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

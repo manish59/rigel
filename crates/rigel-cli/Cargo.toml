@@ -16,10 +16,12 @@ rigel-engine.workspace = true
 rigel-script.workspace = true
 rigel-import.workspace = true
 rigel-vcs.workspace = true
+rigel-stream.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 csv.workspace = true
 quick-junit.workspace = true
 
