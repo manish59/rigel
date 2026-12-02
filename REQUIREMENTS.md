@@ -8,7 +8,7 @@ Status: ✅ done · 🚧 in progress · ⬜ planned
 - ✅ All HTTP methods, query params, headers, redirects, timeouts, cookie jar, TLS verify toggle
 - ✅ Bodies: raw, JSON, x-www-form-urlencoded, multipart (files), GraphQL, binary file
 - ✅ Auth: Basic, Bearer, API key (header/query), inheritance request → folder → collection
-- 🚧 Auth: Digest, OAuth 2.0 (client credentials, password), AWS SigV4, JWT
+- ✅ Auth: Digest, OAuth 2.0 (client credentials, password), AWS SigV4, JWT (HS*)
 - ⬜ Auth: OAuth 2.0 auth-code + PKCE, device flow; NTLM; Hawk; client certificates (mTLS)
 - ⬜ Proxy (HTTP/SOCKS/PAC), custom CA bundles, HTTP/3
 - ⬜ Timing breakdown (DNS, TCP, TLS, TTFB)
@@ -32,7 +32,7 @@ Status: ✅ done · 🚧 in progress · ⬜ planned
 - ⬜ Server-scheduled monitors, distributed runner agents, CI templates
 
 ### Import / export / codegen
-- 🚧 Import: Postman v2.0/v2.1, cURL
+- ✅ Import: Postman v2.0/v2.1, cURL
 - ⬜ Import: OpenAPI 3/Swagger, HAR, Insomnia, Bruno; export to Postman
 - ⬜ Code generation: curl, Python, JS, Go, Rust, Java, C#
 
