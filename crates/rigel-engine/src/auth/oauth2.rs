@@ -24,7 +24,19 @@ fn has_auth_header(req: &PreparedRequest) -> bool {
 }
 
 fn cache_key(cfg: &OAuth2Auth) -> String {
+    use sha2::{Digest, Sha256};
     let grant = grant_name(cfg.grant);
+    // Secret material is part of the identity, but only as a hash.
+    let mut h = Sha256::new();
+    for part in [
+        cfg.client_secret.as_str(),
+        cfg.password.as_deref().unwrap_or(""),
+        cfg.refresh_token.as_deref().unwrap_or(""),
+    ] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part.as_bytes());
+    }
+    let secrets = hex::encode(&h.finalize()[..8]);
     [
         cfg.token_url.as_str(),
         cfg.client_id.as_str(),
@@ -32,6 +44,7 @@ fn cache_key(cfg: &OAuth2Auth) -> String {
         cfg.scope.as_deref().unwrap_or(""),
         cfg.audience.as_deref().unwrap_or(""),
         cfg.username.as_deref().unwrap_or(""),
+        secrets.as_str(),
     ]
     .join("\n")
 }
@@ -129,7 +142,14 @@ pub(super) async fn post_form(
         body: PreparedBody::Bytes(form.finish().into_bytes().into()),
     };
     ctx.http
-        .send(&req, &RequestSettings::default())
+        .send(
+            &req,
+            // Never follow redirects: a 307/308 would re-POST secrets elsewhere.
+            &RequestSettings {
+                follow_redirects: false,
+                ..RequestSettings::default()
+            },
+        )
         .await
         .map_err(|e| AuthError::Token(format!("token request failed: {e}")))
 }
@@ -148,9 +168,9 @@ pub(super) fn parse_token_response(resp: &HttpResponse) -> Result<TokenSet, Auth
     if !(200..300).contains(&resp.status) {
         let mut msg = format!("token endpoint returned HTTP {}", resp.status);
         if let Some(err) = error_field(json.as_ref(), "error") {
-            msg.push_str(&format!(": {err}"));
+            msg.push_str(&format!(": {}", oauth2_flow::sanitize(&err)));
             if let Some(d) = error_field(json.as_ref(), "error_description") {
-                msg.push_str(&format!(" ({d})"));
+                msg.push_str(&format!(" ({})", oauth2_flow::sanitize(&d)));
             }
         }
         return Err(AuthError::Token(msg));
@@ -377,6 +397,24 @@ mod tests {
         let mut b = a.clone();
         b.scope = Some("x".into());
         assert_ne!(cache_key(&a), cache_key(&b));
+    }
+
+    #[test]
+    fn key_separates_secrets_without_leaking_them() {
+        let a = OAuth2Auth {
+            token_url: "u".into(),
+            client_id: "c".into(),
+            client_secret: "hunter2-secret".into(),
+            ..Default::default()
+        };
+        let mut b = a.clone();
+        b.client_secret = "other".into();
+        let mut c = a.clone();
+        c.password = Some("pw-secret".into());
+        assert_ne!(cache_key(&a), cache_key(&b));
+        assert_ne!(cache_key(&a), cache_key(&c));
+        assert!(!cache_key(&a).contains("hunter2"));
+        assert!(!cache_key(&c).contains("pw-secret"));
     }
 
     #[test]

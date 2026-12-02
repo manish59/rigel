@@ -35,6 +35,10 @@ pub fn set_browser_opener(opener: Option<BrowserOpener>) {
 }
 
 fn open_browser(url: &str) -> Result<(), String> {
+    let lower = url.trim_start().to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("refusing to open a URL that is not http or https".into());
+    }
     let custom = opener_slot()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -71,6 +75,17 @@ pub fn set_device_poll_timings(min_interval: Duration, slow_down_step: Duration)
 
 fn timings() -> Timings {
     *timings_slot().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Drop control characters (terminal escape injection) from untrusted text.
+pub(super) fn sanitize(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// Parse a server-provided number of seconds, clamped to `[0, max]`; non-finite values are ignored.
+fn clamped_secs(v: Option<f64>, max: u64) -> Option<Duration> {
+    let v = v.filter(|x| x.is_finite())?;
+    Some(Duration::from_secs_f64(v.clamp(0.0, max as f64)))
 }
 
 fn b64url(bytes: &[u8]) -> String {
@@ -226,6 +241,7 @@ async fn handle_conn(
     mut stream: TcpStream,
     path: String,
     implicit: bool,
+    state: Arc<str>,
     tx: mpsc::Sender<Callback>,
 ) {
     let read = tokio::time::timeout(Duration::from_secs(10), read_request(&mut stream)).await;
@@ -247,8 +263,14 @@ async fn handle_conn(
     };
     if implicit {
         if method == "POST" {
+            let params = parse(&body);
+            if get(&params, "state") != Some(&*state) {
+                // Not our login (stray or hostile page): ignore and keep listening.
+                respond(&mut stream, "400 Bad Request", "state mismatch").await;
+                return;
+            }
             respond(&mut stream, "200 OK", DONE_PAGE).await;
-            let _ = tx.send(Callback::Fragment(parse(&body))).await;
+            let _ = tx.send(Callback::Fragment(params)).await;
         } else {
             respond(&mut stream, "200 OK", FRAGMENT_PAGE).await;
         }
@@ -259,18 +281,32 @@ async fn handle_conn(
         respond(&mut stream, "400 Bad Request", "missing code").await;
         return;
     }
+    if get(&params, "state") != Some(&*state) {
+        respond(&mut stream, "400 Bad Request", "state mismatch").await;
+        return;
+    }
     respond(&mut stream, "200 OK", DONE_PAGE).await;
     let _ = tx.send(Callback::Query(params)).await;
 }
 
 /// Accept connections until a callback arrives or the timeout elapses.
-async fn wait_callback(lb: Loopback, implicit: bool) -> Result<Callback, AuthError> {
+async fn wait_callback(
+    lb: Loopback,
+    implicit: bool,
+    state: Arc<str>,
+) -> Result<Callback, AuthError> {
     let (tx, mut rx) = mpsc::channel(4);
     let Loopback { listener, path, .. } = lb;
     let accept = async move {
         loop {
             if let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(handle_conn(stream, path.clone(), implicit, tx.clone()));
+                tokio::spawn(handle_conn(
+                    stream,
+                    path.clone(),
+                    implicit,
+                    state.clone(),
+                    tx.clone(),
+                ));
             }
         }
     };
@@ -293,9 +329,9 @@ fn get<'a>(params: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 fn oauth_error(params: &[(String, String)]) -> Option<AuthError> {
     let err = get(params, "error")?;
-    let mut msg = format!("authorization failed: {err}");
+    let mut msg = format!("authorization failed: {}", sanitize(err));
     if let Some(d) = get(params, "error_description") {
-        msg.push_str(&format!(" ({d})"));
+        msg.push_str(&format!(" ({})", sanitize(d)));
     }
     Some(AuthError::Token(msg))
 }
@@ -341,7 +377,10 @@ fn launch(url: &str) {
     if let Err(e) = open_browser(url) {
         eprintln!("rigel: could not open a browser ({e}).");
     }
-    eprintln!("rigel: complete the login in your browser. If it did not open, visit:\n  {url}");
+    eprintln!(
+        "rigel: complete the login in your browser. If it did not open, visit:\n  {}",
+        sanitize(url)
+    );
 }
 
 // ---------------------------------------------------------------------
@@ -361,7 +400,7 @@ async fn authorization_code(
 
     // Listener is already bound, so the redirect cannot arrive too early.
     let cb = {
-        let fut = wait_callback(lb, false);
+        let fut = wait_callback(lb, false, Arc::from(state.as_str()));
         tokio::pin!(fut);
         launch(&url);
         fut.await?
@@ -402,7 +441,7 @@ async fn implicit(cfg: &OAuth2Auth) -> Result<TokenSet, AuthError> {
     let state = b64url(&random_bytes()[..16]);
     let url = build_auth_url(cfg, "token", &redirect_uri, &state, None)?;
     let cb = {
-        let fut = wait_callback(lb, true);
+        let fut = wait_callback(lb, true, Arc::from(state.as_str()));
         tokio::pin!(fut);
         launch(&url);
         fut.await?
@@ -469,30 +508,30 @@ async fn device_code(cfg: &OAuth2Auth, ctx: &AuthContext<'_>) -> Result<TokenSet
     let verification = field("verification_uri").or_else(|| field("verification_url"));
     let complete = field("verification_uri_complete");
     eprintln!(
-        "rigel: to sign in, visit {} and enter the code {user_code}",
-        verification
-            .or(complete)
-            .unwrap_or("(no verification_uri given)")
+        "rigel: to sign in, visit {} and enter the code {}",
+        sanitize(
+            verification
+                .or(complete)
+                .unwrap_or("(no verification_uri given)")
+        ),
+        sanitize(user_code)
     );
     if let Some(c) = complete
         && let Err(e) = open_browser(c)
     {
-        eprintln!("rigel: could not open a browser ({e}).");
+        eprintln!("rigel: not opening the browser automatically ({e}).");
     }
 
     let t = timings();
-    let secs = |n: &str| json.get(n).and_then(|v| v.as_f64()).filter(|s| *s >= 0.0);
-    let mut interval = secs("interval")
-        .map(Duration::from_secs_f64)
+    let num = |n: &str| json.get(n).and_then(|v| v.as_f64());
+    let mut interval = clamped_secs(num("interval"), 60)
         .unwrap_or(Duration::from_secs(5))
         .max(t.min_interval);
     let deadline = tokio::time::Instant::now()
-        + secs("expires_in")
-            .map(Duration::from_secs_f64)
-            .unwrap_or(Duration::from_secs(300))
-            .min(LOGIN_TIMEOUT.max(Duration::from_secs(1800)));
+        + clamped_secs(num("expires_in"), 1800).unwrap_or(Duration::from_secs(300));
     loop {
-        tokio::time::sleep(interval).await;
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::sleep(interval.min(left)).await;
         if tokio::time::Instant::now() >= deadline {
             return Err(AuthError::Token("device code expired before login".into()));
         }
@@ -512,7 +551,9 @@ async fn device_code(cfg: &OAuth2Auth, ctx: &AuthContext<'_>) -> Result<TokenSet
         let body: Option<serde_json::Value> = serde_json::from_slice(&resp.body).ok();
         match error_field(body.as_ref(), "error").as_deref() {
             Some("authorization_pending") => {}
-            Some("slow_down") => interval += t.slow_down_step,
+            Some("slow_down") => {
+                interval = (interval + t.slow_down_step).min(Duration::from_secs(60))
+            }
             Some("expired_token") => {
                 return Err(AuthError::Token("device code expired before login".into()));
             }
@@ -534,6 +575,31 @@ mod tests {
             pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
+    }
+
+    #[test]
+    fn clamps_hostile_numbers() {
+        assert_eq!(clamped_secs(Some(1e20), 60), Some(Duration::from_secs(60)));
+        assert_eq!(clamped_secs(Some(-5.0), 60), Some(Duration::ZERO));
+        assert_eq!(clamped_secs(Some(f64::NAN), 60), None);
+        assert_eq!(clamped_secs(Some(f64::INFINITY), 60), None);
+    }
+
+    #[test]
+    fn only_http_urls_are_opened() {
+        for u in [
+            "file:///etc/passwd",
+            "vscode://x",
+            "ms-msdt:/id",
+            "javascript:1",
+        ] {
+            assert!(open_browser(u).is_err(), "{u}");
+        }
+    }
+
+    #[test]
+    fn sanitize_strips_escapes() {
+        assert_eq!(sanitize("a\x1b[31mb\r\nc"), "a[31mbc");
     }
 
     #[test]
