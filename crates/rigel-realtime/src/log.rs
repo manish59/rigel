@@ -68,6 +68,49 @@ pub struct LogEntry {
     pub payload: Payload,
 }
 
+/// Largest payload kept verbatim in the log; longer ones are truncated.
+pub const MAX_ENTRY_BYTES: usize = 256 * 1024;
+
+/// Total payload bytes the log retains before evicting the oldest entries.
+pub const MAX_LOG_BYTES: usize = 32 * 1024 * 1024;
+
+const TRUNC_NOTE: &str = "\n... [truncated";
+
+impl Payload {
+    /// Text payload from `s`, truncated to [`MAX_ENTRY_BYTES`] without
+    /// copying the discarded tail.
+    pub fn text_clipped(s: &str) -> Payload {
+        if s.len() <= MAX_ENTRY_BYTES {
+            return Payload::Text(s.to_owned());
+        }
+        let mut cut = MAX_ENTRY_BYTES;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let mut out = String::with_capacity(cut + 48);
+        out.push_str(&s[..cut]);
+        out.push_str(&format!("{TRUNC_NOTE} {} bytes]", s.len() - cut));
+        Payload::Text(out)
+    }
+
+    fn clipped(self) -> Payload {
+        match self {
+            Payload::Text(s) if s.len() > MAX_ENTRY_BYTES => Payload::text_clipped(&s),
+            Payload::Binary(b) if b.len() > MAX_ENTRY_BYTES => {
+                Payload::Binary(b.slice(..MAX_ENTRY_BYTES))
+            }
+            p => p,
+        }
+    }
+
+    fn size(&self) -> usize {
+        match self {
+            Payload::Text(s) => s.len(),
+            Payload::Binary(b) => b.len(),
+        }
+    }
+}
+
 /// Current time in Unix milliseconds.
 pub fn now_ms() -> u64 {
     SystemTime::now()
@@ -79,6 +122,7 @@ struct Inner {
     entries: VecDeque<LogEntry>,
     next_seq: u64,
     evicted: u64,
+    bytes: usize,
 }
 
 /// A bounded ring of [`LogEntry`]; the oldest entries are evicted first.
@@ -88,7 +132,8 @@ pub struct MessageLog {
 }
 
 impl MessageLog {
-    /// Create a log holding at most `capacity` entries (min 1).
+    /// Create a log holding at most `capacity` entries (min 1) and
+    /// [`MAX_LOG_BYTES`] of payload; oversized payloads are truncated.
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity: capacity.max(1),
@@ -96,6 +141,7 @@ impl MessageLog {
                 entries: VecDeque::new(),
                 next_seq: 0,
                 evicted: 0,
+                bytes: 0,
             }),
         }
     }
@@ -106,6 +152,7 @@ impl MessageLog {
 
     /// Append an entry and return a copy of it.
     pub fn push(&self, dir: Direction, kind: EntryKind, payload: Payload) -> LogEntry {
+        let payload = payload.clipped();
         let mut g = self.lock();
         let entry = LogEntry {
             seq: g.next_seq,
@@ -115,11 +162,14 @@ impl MessageLog {
             payload,
         };
         g.next_seq += 1;
-        if g.entries.len() == self.capacity {
-            g.entries.pop_front();
-            g.evicted += 1;
-        }
+        g.bytes += entry.payload.size();
         g.entries.push_back(entry.clone());
+        while g.entries.len() > self.capacity || (g.bytes > MAX_LOG_BYTES && g.entries.len() > 1) {
+            if let Some(old) = g.entries.pop_front() {
+                g.bytes -= old.payload.size();
+                g.evicted += 1;
+            }
+        }
         entry
     }
 

@@ -12,6 +12,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 fn collection(meta_vars: Vec<Variable>, auth: Auth, reqs: Vec<Request>) -> Collection {
     Collection {
         meta: CollectionMeta {
+            git: Default::default(),
             name: "R".into(),
             format: 1,
             description: None,

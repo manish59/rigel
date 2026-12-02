@@ -17,7 +17,11 @@ fn join(root: &Path, rel: &str) -> PathBuf {
 }
 
 fn guard(rel: &str) -> Res<()> {
-    if rel.split('/').any(|s| s == ".." || s.contains('\\')) {
+    // `C:` style segments are drive-relative paths on Windows.
+    if rel
+        .split('/')
+        .any(|s| s == ".." || s.contains('\\') || (cfg!(windows) && s.contains(':')))
+    {
         return Err(format!("invalid path: {rel}"));
     }
     Ok(())
@@ -103,14 +107,22 @@ pub fn rename_request(root: &Path, rel: &str, name: &str) -> Res<()> {
     fs::save_request(&p, &req).map_err(|e| e.to_string())
 }
 
+/// Read `folder.toml`: a missing file is the default, anything else (I/O or
+/// parse failure) is an error so the file is never overwritten blindly.
+fn read_folder_meta(dir: &Path) -> Res<FolderMeta> {
+    let path = dir.join(fs::FOLDER_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(FolderMeta::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
 /// Rename a folder (its display name in `folder.toml`).
 pub fn rename_folder(root: &Path, rel: &str, name: &str) -> Res<()> {
     guard(rel)?;
     let dir = join(root, rel);
-    let mut meta: FolderMeta = std::fs::read_to_string(dir.join(fs::FOLDER_FILE))
-        .ok()
-        .and_then(|t| toml::from_str(&t).ok())
-        .unwrap_or_default();
+    let mut meta = read_folder_meta(&dir)?;
     meta.name = Some(name.to_owned());
     fs::save_folder_meta(&dir, &meta).map_err(|e| e.to_string())
 }
@@ -153,10 +165,7 @@ pub fn reorder(root: &Path, ordered: &[Sibling]) -> Res<()> {
         let seq = i as u32 + 1;
         let p = join(root, rel);
         if *is_folder {
-            let mut meta: FolderMeta = std::fs::read_to_string(p.join(fs::FOLDER_FILE))
-                .ok()
-                .and_then(|t| toml::from_str(&t).ok())
-                .unwrap_or_default();
+            let mut meta = read_folder_meta(&p)?;
             if meta.seq != seq || !p.join(fs::FOLDER_FILE).exists() {
                 meta.seq = seq;
                 fs::save_folder_meta(&p, &meta).map_err(|e| e.to_string())?;
@@ -172,6 +181,20 @@ pub fn reorder(root: &Path, ordered: &[Sibling]) -> Res<()> {
     Ok(())
 }
 
+/// Rename without replacing an existing destination. Files use hard-link +
+/// unlink (atomic, fails with `AlreadyExists`); directories fall back to
+/// check-then-rename (POSIX rename only replaces empty directories).
+fn rename_no_replace(src: &Path, dest: &Path) -> std::io::Result<()> {
+    if src.is_dir() {
+        if dest.exists() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        return std::fs::rename(src, dest);
+    }
+    std::fs::hard_link(src, dest)?;
+    std::fs::remove_file(src)
+}
+
 /// Move a request or folder into another folder. Returns the new path.
 pub fn move_into(root: &Path, rel: &str, folder: &str) -> Res<String> {
     guard(rel)?;
@@ -182,10 +205,17 @@ pub fn move_into(root: &Path, rel: &str, folder: &str) -> Res<String> {
     let name = rel.rsplit('/').next().unwrap_or(rel);
     let dest_dir = join(root, folder);
     let dest = dest_dir.join(name);
+    let src = join(root, rel);
     if dest.exists() {
         return Err(format!("{name} already exists in the target folder"));
     }
-    std::fs::rename(join(root, rel), &dest).map_err(|e| e.to_string())?;
+    rename_no_replace(&src, &dest).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("{name} already exists in the target folder")
+        } else {
+            e.to_string()
+        }
+    })?;
     Ok(child(folder, name))
 }
 
@@ -257,5 +287,18 @@ mod tests {
         let moved = move_into(root, &a, &f).unwrap();
         assert_eq!(moved, "f/a.req.toml");
         assert!(move_into(root, &f, &f).is_err());
+    }
+
+    #[test]
+    fn malformed_folder_toml_is_not_clobbered() {
+        let d = collection();
+        let root = d.path();
+        let f = new_folder(root, "", "F", 1).unwrap();
+        let toml = root.join(&f).join(fs::FOLDER_FILE);
+        std::fs::write(&toml, "name = [unterminated\nauth = ").unwrap();
+        let before = std::fs::read(&toml).unwrap();
+        assert!(rename_folder(root, &f, "G").is_err());
+        assert!(reorder(root, &[(f.clone(), true)]).is_err());
+        assert_eq!(std::fs::read(&toml).unwrap(), before);
     }
 }

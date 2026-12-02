@@ -1,4 +1,6 @@
+# Embedded quotes are escaped for curl.exe. If you run PowerShell 7.3+, first set
+# $PSNativeCommandArgumentPassing = 'Legacy' so they are not escaped twice.
 curl.exe --location 'http://localhost:8080/upload' `
     --header 'X-Id: 7' `
-    --form-string 'title=hello "world" $x' `
-    --form 'file=@"data.bin"'
+    --form-string 'title=hello \"world\" $x' `
+    --form 'file=@\"data.bin\"'

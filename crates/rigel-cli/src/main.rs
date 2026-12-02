@@ -7,6 +7,7 @@ mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_ws;
 mod report;
+mod report_md;
 mod vcs;
 
 use std::collections::HashSet;
@@ -43,7 +44,7 @@ enum Command {
     Run(Box<RunArgs>),
     /// Import a Postman collection, cURL command, … into a new collection directory.
     Import {
-        /// File to import (`-` for stdin).
+        /// File to import (`-` for stdin), or a Bruno collection directory.
         input: PathBuf,
         /// Directory to write the collection to.
         out: PathBuf,
@@ -89,6 +90,7 @@ enum Reporter {
     Cli,
     Json,
     Junit,
+    Markdown,
 }
 
 #[derive(clap::Args)]
@@ -135,6 +137,9 @@ struct RunArgs {
     /// Where to write the JUnit XML report.
     #[arg(long, value_name = "PATH", default_value = "rigel-report.xml")]
     report_junit: PathBuf,
+    /// Where to write the markdown report (GitHub step summary / PR comment).
+    #[arg(long, value_name = "PATH", default_value = "rigel-report.md")]
+    report_markdown: PathBuf,
     /// Write the final environment (secrets blanked) to this directory's environments/.
     #[arg(long, value_name = "COLLECTION_DIR")]
     export_environment: Option<PathBuf>,
@@ -302,6 +307,7 @@ async fn run(args: RunArgs) -> Result<bool> {
             || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
         collection_overrides,
         max_steps_per_iteration: 10_000,
+        network: None,
     };
 
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
@@ -339,6 +345,10 @@ async fn run(args: RunArgs) -> Result<bool> {
     if args.reporters.contains(&Reporter::Junit) {
         std::fs::write(&args.report_junit, report::junit(&summary)?)
             .with_context(|| format!("writing {}", args.report_junit.display()))?;
+    }
+    if args.reporters.contains(&Reporter::Markdown) {
+        std::fs::write(&args.report_markdown, report_md::markdown(&summary))
+            .with_context(|| format!("writing {}", args.report_markdown.display()))?;
     }
     if let Some(dir) = &args.export_environment {
         let template = environment.unwrap_or(Environment {
@@ -380,6 +390,7 @@ fn new_collection(path: &Path, name: Option<String>) -> Result<()> {
     save_collection_meta(
         path,
         &CollectionMeta {
+            git: Default::default(),
             name,
             format: rigel_model::FORMAT_VERSION,
             description: Some(
@@ -446,16 +457,36 @@ pm.test("server received our JSON", () => {
     Ok(())
 }
 
-fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
-    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
-        bail!("{} already contains a collection", out.display());
+/// Read `input` (a file, a Bruno directory, or `-` for stdin) and import it.
+/// OpenAPI files are imported from disk so relative `$ref`s resolve.
+fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Imported> {
+    use rigel_import::{Importer, bruno, openapi::OpenApiImporter};
+    if input.is_dir() {
+        if format.is_some_and(|f| f != "bruno") {
+            bail!("a directory can only be imported as a Bruno collection");
+        }
+        return Ok(bruno::import_dir(input)?);
     }
     let text = if input == Path::new("-") {
         std::io::read_to_string(std::io::stdin())?
     } else {
         std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?
     };
-    let imported = rigel_import::import(&text, format)?;
+    let is_openapi = match format {
+        Some(f) => f == "openapi",
+        None => OpenApiImporter.detect(&text),
+    };
+    if is_openapi && input != Path::new("-") {
+        return Ok(OpenApiImporter.import_file(input)?);
+    }
+    Ok(rigel_import::import(&text, format)?)
+}
+
+fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
+    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
+        bail!("{} already contains a collection", out.display());
+    }
+    let imported = load_import(input, format)?;
     rigel_model::fs::save_collection(out, &imported.collection)?;
     let count = imported.collection.flatten().len();
     println!("Imported {count} request(s) into {}", out.display());

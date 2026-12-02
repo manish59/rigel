@@ -184,7 +184,8 @@ async fn kafka_end_to_end() {
             })
             .await
             .unwrap();
-        assert_eq!((r[0].partition, r[0].offset), (0, i64::from(i)));
+        let f = r.first.as_ref().unwrap();
+        assert_eq!((f.partition, f.offset), (0, i64::from(i)));
     }
 
     // Consume from earliest.
@@ -233,7 +234,10 @@ async fn kafka_end_to_end() {
             ..Default::default()
         },
         limit: Some(1),
-        sink: Box::new(move |v| sink.lock().unwrap().push(v)),
+        sink: Box::new(move |v| {
+            sink.lock().unwrap().push(v);
+            rigel_stream::Flow::Continue
+        }),
     };
     client
         .consume(
@@ -296,7 +300,10 @@ async fn kafka_end_to_end() {
         registry: Some(reg.clone()),
         filter: MessageFilter::default(),
         limit: None,
-        sink: Box::new(move |v| sink.lock().unwrap().push(v)),
+        sink: Box::new(move |v| {
+            sink.lock().unwrap().push(v);
+            rigel_stream::Flow::Continue
+        }),
     };
     client
         .consume(
@@ -355,7 +362,7 @@ async fn kafka_end_to_end() {
         })
         .await
         .unwrap();
-    assert_eq!(reports.len(), 500);
+    assert_eq!(reports.count, 500);
     let mut p1 = spec("events", StartPosition::Earliest);
     p1.partitions = Some(vec![1]);
     let bulk = collect(&client, p1, 1000).await;

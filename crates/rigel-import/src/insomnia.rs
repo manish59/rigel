@@ -130,7 +130,7 @@ impl Cx {
                 continue;
             };
             out.push_str(&rest[..i]);
-            let Some(end) = tail.find(close) else {
+            let Some(end) = tail[2..].find(close).map(|e| e + 2) else {
                 out.push_str(tail);
                 rest = "";
                 break;

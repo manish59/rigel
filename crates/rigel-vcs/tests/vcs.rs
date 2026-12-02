@@ -43,6 +43,7 @@ fn req(name: &str, method: &str, url: &str) -> Request {
 
 fn meta(name: &str) -> CollectionMeta {
     CollectionMeta {
+        git: Default::default(),
         name: name.into(),
         format: 1,
         description: None,

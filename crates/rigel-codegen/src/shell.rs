@@ -15,7 +15,9 @@ impl Flavor {
         match self {
             Flavor::Bash => esc::sh(s),
             Flavor::Cmd => esc::cmd(s),
-            Flavor::PowerShell => esc::ps(s),
+            // curl.exe parses its command line with the MSVCRT rules, and
+            // Windows PowerShell does not escape embedded quotes for it.
+            Flavor::PowerShell => esc::ps(&esc::msvcrt(s)),
         }
     }
     fn cont(self) -> &'static str {
@@ -47,7 +49,41 @@ fn join_lines(first: String, args: Vec<String>, cont: &str, o: &CodegenOptions) 
 
 /// curl command line.
 pub(crate) fn curl(n: &Norm, o: &CodegenOptions, f: Flavor) -> String {
-    let q = |s: &str| f.quote(s);
+    let mut cmd_body_file = false;
+    if f == Flavor::Cmd {
+        // cmd.exe cannot quote `"` or line breaks safely (`" & calc & "`
+        // would run a command), so such values are refused; a text body is
+        // read from a file instead.
+        let mut bad = !esc::cmd_safe(&n.method) || !esc::cmd_safe(&n.url);
+        for (k, v) in &n.headers {
+            bad |= !esc::cmd_safe(k) || !esc::cmd_safe(v);
+        }
+        match &n.body {
+            NBody::Text(t) => cmd_body_file = !esc::cmd_safe(t),
+            NBody::Multipart(parts) => {
+                for p in parts {
+                    bad |= !esc::cmd_safe(&form_key(&p.key));
+                    match &p.kind {
+                        PartKind::Text(v) => bad |= !esc::cmd_safe(v),
+                        PartKind::File(path) => {
+                            bad |= !esc::cmd_safe(path) || path.contains([';', ',']);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if bad {
+            return "REM This request has values with quotes or line breaks that cmd.exe cannot\nREM quote safely. Use the PowerShell or bash cURL snippet instead.\n".into();
+        }
+    }
+    let quoted = std::cell::Cell::new(false);
+    let q = |s: &str| {
+        if s.contains('"') {
+            quoted.set(true);
+        }
+        f.quote(s)
+    };
     let mut first = f.bin().to_owned();
     if o.follow_redirects {
         first.push_str(" --location");
@@ -62,6 +98,9 @@ pub(crate) fn curl(n: &Norm, o: &CodegenOptions, f: Flavor) -> String {
     } else if !omit_method {
         first.push_str(&format!(" --request {}", q(m)));
     }
+    if n.url.starts_with('-') {
+        first.push_str(" --url");
+    }
     first.push(' ');
     first.push_str(&q(&n.url));
     let mut args = Vec::new();
@@ -74,23 +113,62 @@ pub(crate) fn curl(n: &Norm, o: &CodegenOptions, f: Flavor) -> String {
     }
     match &n.body {
         NBody::None => {}
+        NBody::Text(_) if cmd_body_file => {
+            args.push(format!("--data-binary {}", q("@body.txt")));
+        }
         NBody::Text(t) => args.push(format!("--data-raw {}", q(t))),
         NBody::Binary => args.push(format!("--data-binary {}", q(&format!("@{BODY_FILE}")))),
         NBody::Multipart(parts) => {
             for p in parts {
                 match &p.kind {
-                    PartKind::Text(v) => {
-                        args.push(format!("--form-string {}", q(&format!("{}={}", p.key, v))))
+                    PartKind::Text(v) => args.push(format!(
+                        "--form-string {}",
+                        q(&format!("{}={}", form_key(&p.key), v))
+                    )),
+                    PartKind::File(path) if f == Flavor::Cmd => {
+                        args.push(format!(
+                            "--form {}",
+                            q(&format!("{}=@{path}", form_key(&p.key)))
+                        ));
                     }
                     PartKind::File(path) => {
                         let path = path.replace('\\', "\\\\").replace('"', "\\\"");
-                        args.push(format!("--form {}", q(&format!("{}=@\"{path}\"", p.key))));
+                        args.push(format!(
+                            "--form {}",
+                            q(&format!("{}=@\"{path}\"", form_key(&p.key)))
+                        ));
                     }
                 }
             }
         }
     }
-    join_lines(first, args, f.cont(), o)
+    let mut out = join_lines(first, args, f.cont(), o);
+    if cmd_body_file {
+        out = format!(
+            "REM The body has quotes or line breaks cmd.exe cannot quote: save it to body.txt.\n{out}"
+        );
+    }
+    if f == Flavor::PowerShell && quoted.get() {
+        out = format!(
+            "# Embedded quotes are escaped for curl.exe. If you run PowerShell 7.3+, first set\n# $PSNativeCommandArgumentPassing = 'Legacy' so they are not escaped twice.\n{out}"
+        );
+    }
+    out
+}
+
+/// Multipart field name made safe for curl's `--form` syntax, where
+/// `=`, `;`, `@`, `<` and `"` (and line breaks) have special meaning.
+fn form_key(k: &str) -> String {
+    let mut o = String::with_capacity(k.len());
+    for c in k.chars() {
+        match c {
+            '=' | ';' | '@' | '<' | '"' | '\r' | '\n' | '\0' => {
+                o.push_str(&format!("%{:02X}", c as u32));
+            }
+            c => o.push(c),
+        }
+    }
+    o
 }
 
 /// HTTPie command line.
@@ -115,7 +193,8 @@ pub(crate) fn httpie(n: &Norm, o: &CodegenOptions) -> String {
         let last = format!("{} {}", first, q(t));
         first = last;
     }
-    first.push_str(&format!(" {} {}", n.method, q(&n.url)));
+    let dashes = if n.url.starts_with('-') { " --" } else { "" };
+    first.push_str(&format!(" {}{dashes} {}", n.method, q(&n.url)));
     let item_esc = |s: &str| {
         let mut o = String::new();
         for c in s.chars() {
@@ -137,7 +216,9 @@ pub(crate) fn httpie(n: &Norm, o: &CodegenOptions) -> String {
         for p in parts {
             match &p.kind {
                 PartKind::Text(v) => args.push(q(&format!("{}={}", item_esc(&p.key), v))),
-                PartKind::File(path) => args.push(q(&format!("{}@{}", item_esc(&p.key), path))),
+                PartKind::File(path) => {
+                    args.push(q(&format!("{}@{}", item_esc(&p.key), item_esc(path))))
+                }
             }
         }
     }
@@ -174,6 +255,10 @@ pub(crate) fn wget(n: &Norm, o: &CodegenOptions) -> String {
         _ => {}
     }
     args.push("-O -".into());
-    args.push(q(&n.url));
+    if n.url.starts_with('-') {
+        args.push(format!("-- {}", q(&n.url)));
+    } else {
+        args.push(q(&n.url));
+    }
     join_lines(first, args, " \\", o)
 }

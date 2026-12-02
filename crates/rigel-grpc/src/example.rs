@@ -7,16 +7,21 @@ use serde_json::{Map, Value, json};
 ///
 /// Recursive types stop after a small depth; oneofs show their first member.
 pub fn example_json(desc: &MessageDescriptor) -> Value {
-    message_example(desc, 0)
+    let mut budget = MAX_NODES;
+    message_example(desc, 0, &mut budget)
 }
 
 const MAX_DEPTH: usize = 3;
 
-fn message_example(desc: &MessageDescriptor, depth: usize) -> Value {
+/// Upper bound on the number of fields generated, so wide recursive types
+/// cannot blow up combinatorially.
+const MAX_NODES: usize = 5_000;
+
+fn message_example(desc: &MessageDescriptor, depth: usize, budget: &mut usize) -> Value {
     if let Some(v) = well_known(desc) {
         return v;
     }
-    if depth >= MAX_DEPTH {
+    if depth >= MAX_DEPTH || *budget == 0 {
         return json!({});
     }
     let mut out = Map::new();
@@ -28,27 +33,31 @@ fn message_example(desc: &MessageDescriptor, depth: usize) -> Value {
         {
             continue;
         }
-        out.insert(f.json_name().to_string(), field_example(&f, depth));
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        out.insert(f.json_name().to_string(), field_example(&f, depth, budget));
     }
     Value::Object(out)
 }
 
-fn field_example(f: &FieldDescriptor, depth: usize) -> Value {
+fn field_example(f: &FieldDescriptor, depth: usize, budget: &mut usize) -> Value {
     if f.is_map() {
         if let Kind::Message(entry) = f.kind()
             && let Some(vf) = entry.get_field_by_name("value")
         {
             let mut m = Map::new();
-            m.insert("key".into(), kind_example(&vf.kind(), depth + 1));
+            m.insert("key".into(), kind_example(&vf.kind(), depth + 1, budget));
             return Value::Object(m);
         }
         return json!({});
     }
-    let one = kind_example(&f.kind(), depth + 1);
+    let one = kind_example(&f.kind(), depth + 1, budget);
     if f.is_list() { json!([one]) } else { one }
 }
 
-fn kind_example(k: &Kind, depth: usize) -> Value {
+fn kind_example(k: &Kind, depth: usize, budget: &mut usize) -> Value {
     match k {
         Kind::Double | Kind::Float => json!(0.0),
         Kind::Int32 | Kind::Sint32 | Kind::Sfixed32 | Kind::Uint32 | Kind::Fixed32 => json!(0),
@@ -59,7 +68,7 @@ fn kind_example(k: &Kind, depth: usize) -> Value {
             .values()
             .next()
             .map_or(json!(0), |v| json!(v.name().to_string())),
-        Kind::Message(m) => message_example(m, depth),
+        Kind::Message(m) => message_example(m, depth, budget),
     }
 }
 

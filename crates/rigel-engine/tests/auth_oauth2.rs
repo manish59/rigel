@@ -393,6 +393,7 @@ async fn runner_end_to_end() {
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
+            git: Default::default(),
             name: "OAuth".into(),
             format: 1,
             description: None,
@@ -472,6 +473,7 @@ async fn runner_retries_401_when_token_already_expired() {
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
+            git: Default::default(),
             name: "OAuth".into(),
             format: 1,
             description: None,

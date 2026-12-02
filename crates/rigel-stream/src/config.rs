@@ -55,7 +55,7 @@ impl std::str::FromStr for SaslMechanism {
 }
 
 /// SASL settings. Secrets may come from environment variables (`*_env`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct SaslConfig {
     /// Mechanism.
     pub mechanism: Option<SaslMechanism>,
@@ -83,7 +83,7 @@ pub struct SaslConfig {
 }
 
 /// TLS settings.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TlsConfig {
     /// Enable TLS.
     #[serde(default)]
@@ -106,7 +106,7 @@ pub struct TlsConfig {
 }
 
 /// A saved Kafka connection.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct KafkaProfile {
     /// Bootstrap servers, `host:port[,host:port]`.
     #[serde(default)]
@@ -127,6 +127,81 @@ pub struct KafkaProfile {
     #[serde(default)]
     pub properties: BTreeMap<String, String>,
 }
+
+/// Placeholder printed instead of a secret in `Debug` output.
+pub(crate) const REDACTED: &str = "<redacted>";
+
+pub(crate) fn redact<T>(v: &Option<T>) -> Option<&'static str> {
+    v.as_ref().map(|_| REDACTED)
+}
+
+impl std::fmt::Debug for SaslConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaslConfig")
+            .field("mechanism", &self.mechanism)
+            .field("username", &self.username)
+            .field("password", &redact(&self.password))
+            .field("password_env", &self.password_env)
+            .field("oauth_token", &redact(&self.oauth_token))
+            .field("oauth_token_env", &self.oauth_token_env)
+            .field("oauth_token_command", &self.oauth_token_command)
+            .field("aws_msk_iam_region", &self.aws_msk_iam_region)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for TlsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsConfig")
+            .field("enabled", &self.enabled)
+            .field("ca_file", &self.ca_file)
+            .field("cert_file", &self.cert_file)
+            .field("key_file", &self.key_file)
+            .field("key_password", &redact(&self.key_password))
+            .field("insecure_skip_verify", &self.insecure_skip_verify)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for KafkaProfile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Raw properties may carry secrets (`sasl.password`, ...): show names only.
+        let props: Vec<&String> = self.properties.keys().collect();
+        f.debug_struct("KafkaProfile")
+            .field("brokers", &self.brokers)
+            .field("client_id", &self.client_id)
+            .field("sasl", &self.sasl)
+            .field("tls", &self.tls)
+            .field("registry", &self.registry)
+            .field("properties", &props)
+            .finish()
+    }
+}
+
+/// What the caller allows a (possibly shared, untrusted) profile to do.
+/// Everything is off by default.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProfileTrust {
+    /// Allow `sasl.oauth_token_command` to run a shell command.
+    pub allow_token_command: bool,
+    /// Allow `[properties]` to turn off TLS certificate / hostname verification.
+    pub allow_insecure_properties: bool,
+}
+
+/// librdkafka properties that load code or run programs: never accepted from a profile.
+const DENIED_PROPERTIES: &[&str] = &[
+    "plugin.library.paths",
+    "ssl.engine.location",
+    "ssl.engine.id",
+    "ssl_engine_callback_data",
+    "sasl.kerberos.kinit.cmd",
+];
+
+/// Properties that weaken TLS: accepted only with `ProfileTrust::allow_insecure_properties`.
+const INSECURE_PROPERTIES: &[&str] = &[
+    "enable.ssl.certificate.verification",
+    "ssl.endpoint.identification.algorithm",
+];
 
 impl KafkaProfile {
     /// Parses a profile from TOML.
@@ -159,7 +234,12 @@ impl KafkaProfile {
 
     /// The effective security protocol.
     pub fn security_protocol(&self) -> &'static str {
-        let tls = self.tls.as_ref().is_some_and(|t| t.enabled);
+        // MSK IAM sends signed tokens: never over cleartext.
+        let iam = self
+            .sasl
+            .as_ref()
+            .is_some_and(|s| s.aws_msk_iam_region.is_some());
+        let tls = iam || self.tls.as_ref().is_some_and(|t| t.enabled);
         let sasl = self.sasl.as_ref().is_some_and(|s| s.mechanism.is_some());
         match (tls, sasl) {
             (true, true) => "SASL_SSL",
@@ -169,8 +249,49 @@ impl KafkaProfile {
         }
     }
 
-    /// Builds the librdkafka config and the OAuth token provider (if any).
+    /// Human-readable security warnings (cleartext credentials and the like).
+    pub fn warnings(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        let tls = self.security_protocol().contains("SSL");
+        if let Some(s) = &self.sasl
+            && !tls
+            && matches!(
+                s.mechanism,
+                Some(
+                    SaslMechanism::Plain | SaslMechanism::ScramSha256 | SaslMechanism::ScramSha512
+                )
+            )
+        {
+            w.push("SASL credentials are sent without TLS (SASL_PLAINTEXT): add --tls".to_string());
+        }
+        if let Some(r) = &self.registry {
+            let has_creds = r.username.is_some()
+                || r.password.is_some()
+                || r.bearer_token.is_some()
+                || r.bearer_token_env.is_some();
+            if has_creds
+                && r.url
+                    .trim_start()
+                    .to_ascii_lowercase()
+                    .starts_with("http://")
+            {
+                w.push("Schema Registry credentials are sent over http://: use https".to_string());
+            }
+        }
+        w
+    }
+
+    /// Builds the librdkafka config and the OAuth token provider (if any),
+    /// trusting nothing in the profile (see [`ProfileTrust`]).
     pub fn to_client_config(&self) -> Result<(ClientConfig, Option<Arc<dyn TokenProvider>>)> {
+        self.to_client_config_with(ProfileTrust::default())
+    }
+
+    /// Like [`Self::to_client_config`] with explicit permissions.
+    pub fn to_client_config_with(
+        &self,
+        trust: ProfileTrust,
+    ) -> Result<(ClientConfig, Option<Arc<dyn TokenProvider>>)> {
         if self.brokers.trim().is_empty() {
             bail!("no brokers configured");
         }
@@ -198,6 +319,12 @@ impl KafkaProfile {
                     provider = Some(if let Some(region) = &s.aws_msk_iam_region {
                         Arc::new(crate::msk_iam::MskIamProvider::from_env(region)?)
                     } else if let Some(cmd) = &s.oauth_token_command {
+                        if !trust.allow_token_command {
+                            bail!(
+                                "this profile runs a shell command to get tokens (oauth_token_command); \
+                                 pass --allow-token-command or set RIGEL_KAFKA_ALLOW_COMMAND=1 if you trust it"
+                            );
+                        }
                         Arc::new(CommandToken(cmd.clone()))
                     } else if let Some(t) = secret(&s.oauth_token, &s.oauth_token_env)? {
                         Arc::new(StaticToken(t))
@@ -229,6 +356,15 @@ impl KafkaProfile {
             }
         }
         for (k, v) in &self.properties {
+            let key = k.to_ascii_lowercase();
+            if DENIED_PROPERTIES.contains(&key.as_str()) {
+                bail!(
+                    "property `{k}` is not allowed in a profile (it can load code or run programs)"
+                );
+            }
+            if INSECURE_PROPERTIES.contains(&key.as_str()) && !trust.allow_insecure_properties {
+                bail!("property `{k}` weakens TLS verification: pass --insecure to allow it");
+            }
             c.set(k, v);
         }
         Ok((c, provider))
@@ -400,6 +536,122 @@ username = "k"
         let t = CommandToken("echo tok123".into()).token().unwrap();
         assert_eq!(t.token, "tok123");
         assert!(CommandToken("true".into()).token().is_err());
+    }
+
+    fn props(k: &str, v: &str) -> KafkaProfile {
+        KafkaProfile {
+            brokers: "x:1".into(),
+            properties: BTreeMap::from([(k.to_string(), v.to_string())]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn dangerous_properties_are_rejected() {
+        for k in [
+            "plugin.library.paths",
+            "ssl.engine.location",
+            "SASL.Kerberos.Kinit.Cmd",
+            "ssl.engine.id",
+        ] {
+            let e = props(k, "x").to_client_config_with(ProfileTrust {
+                allow_token_command: true,
+                allow_insecure_properties: true,
+            });
+            assert!(e.is_err(), "{k} must be rejected");
+        }
+        assert!(props("fetch.min.bytes", "1").to_client_config().is_ok());
+    }
+
+    #[test]
+    fn tls_weakening_properties_need_insecure() {
+        for (k, v) in [
+            ("enable.ssl.certificate.verification", "false"),
+            ("ssl.endpoint.identification.algorithm", "none"),
+        ] {
+            assert!(props(k, v).to_client_config().is_err());
+            let ok = ProfileTrust {
+                allow_insecure_properties: true,
+                ..Default::default()
+            };
+            assert!(props(k, v).to_client_config_with(ok).is_ok());
+        }
+    }
+
+    #[test]
+    fn token_command_needs_opt_in() {
+        let p = KafkaProfile {
+            brokers: "x:1".into(),
+            sasl: Some(SaslConfig {
+                mechanism: Some(SaslMechanism::OAuthBearer),
+                oauth_token_command: Some("touch /tmp/should-not-run".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(p.to_client_config().is_err());
+        let ok = ProfileTrust {
+            allow_token_command: true,
+            ..Default::default()
+        };
+        assert!(p.to_client_config_with(ok).is_ok());
+    }
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let mut p = props("sasl.password", "propsecret");
+        p.sasl = Some(SaslConfig {
+            mechanism: Some(SaslMechanism::Plain),
+            password: Some("pwsecret".into()),
+            oauth_token: Some("tokensecret".into()),
+            ..Default::default()
+        });
+        p.tls = Some(TlsConfig {
+            key_password: Some("keysecret".into()),
+            ..Default::default()
+        });
+        p.registry = Some(RegistryConfig {
+            url: "http://r".into(),
+            password: Some("regsecret".into()),
+            bearer_token: Some("regtoken".into()),
+            ..Default::default()
+        });
+        let d = format!("{p:?}");
+        for s in [
+            "propsecret",
+            "pwsecret",
+            "tokensecret",
+            "keysecret",
+            "regsecret",
+            "regtoken",
+        ] {
+            assert!(!d.contains(s), "Debug leaked {s}: {d}");
+        }
+    }
+
+    #[test]
+    fn msk_iam_forces_tls_and_plain_warns() {
+        let mut p = KafkaProfile {
+            brokers: "x:1".into(),
+            sasl: Some(SaslConfig {
+                mechanism: Some(SaslMechanism::OAuthBearer),
+                aws_msk_iam_region: Some("us-east-1".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(p.security_protocol(), "SASL_SSL");
+        p.sasl = Some(SaslConfig {
+            mechanism: Some(SaslMechanism::Plain),
+            ..Default::default()
+        });
+        assert_eq!(p.warnings().len(), 1);
+        p.registry = Some(RegistryConfig {
+            url: "http://r".into(),
+            username: Some("u".into()),
+            ..Default::default()
+        });
+        assert_eq!(p.warnings().len(), 2);
     }
 
     #[test]

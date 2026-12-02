@@ -1,0 +1,14 @@
+[package]
+name = "rigel-secrets"
+description = "OS keychain-backed secret storage for Rigel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rigel-model.workspace = true
+thiserror.workspace = true
+indexmap.workspace = true
+keyring.workspace = true

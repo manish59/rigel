@@ -147,6 +147,9 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
                         doc,
                         headers: vec![("content-type".into(), "application/json".into())],
                         body: bytes::Bytes::new(),
+                        tests: vec![],
+                        console: vec![],
+                        visualizer: None,
                     })),
                     cx,
                 )
@@ -187,6 +190,9 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
             base_dir: std::path::PathBuf::from("."),
             inherited_auth: rigel_model::Auth::None,
             allow_outside_files: false,
+            collection: None,
+            path: String::new(),
+            run_scripts: false,
         })
         .ok()?;
     let job = runtime().spawn(async move {

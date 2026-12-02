@@ -1,0 +1,162 @@
+name: Rigel API tests
+description: Run a Rigel collection, publish a job summary, and optionally comment on the pull request.
+author: Rigel
+branding:
+  icon: check-circle
+  color: blue
+
+inputs:
+  collection:
+    description: Path to the collection directory (contains rigel.toml).
+    default: "."
+  version:
+    description: Rigel release version to install (for example 0.1.0), without the leading v.
+    required: true
+  environment:
+    description: Environment name or path to an environment file.
+    default: ""
+  args:
+    description: Extra arguments passed to `rigel run`, one string, whitespace separated.
+    default: ""
+  fail-on-test-failure:
+    description: Fail the job when a request or test fails.
+    default: "true"
+  comment-on-pr:
+    description: Create or update a single pull request comment with the report.
+    default: "false"
+  github-token:
+    description: Token used for the PR comment and release download.
+    default: ${{ github.token }}
+  repository:
+    description: GitHub repository that hosts the Rigel releases.
+    default: manish59/rigel
+
+outputs:
+  exit-code:
+    description: Exit code of `rigel run`.
+    value: ${{ steps.run.outputs.exit-code }}
+  report-markdown:
+    description: Path to the markdown report.
+    value: ${{ steps.run.outputs.report-markdown }}
+  report-junit:
+    description: Path to the JUnit XML report.
+    value: ${{ steps.run.outputs.report-junit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rigel
+      shell: bash
+      env:
+        RIGEL_VERSION: ${{ inputs.version }}
+        RIGEL_REPO: ${{ inputs.repository }}
+        GH_TOKEN: ${{ inputs.github-token }}
+      run: |
+        set -euo pipefail
+        version="${RIGEL_VERSION#v}"
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)   target=x86_64-unknown-linux-gnu;  ext=tar.gz ;;
+          Linux-ARM64) target=aarch64-unknown-linux-gnu; ext=tar.gz ;;
+          macOS-ARM64) target=aarch64-apple-darwin;      ext=tar.gz ;;
+          macOS-X64)   target=x86_64-apple-darwin;       ext=tar.gz ;;
+          Windows-X64) target=x86_64-pc-windows-msvc;    ext=zip ;;
+          *) echo "::error::Unsupported runner: $RUNNER_OS $RUNNER_ARCH"; exit 1 ;;
+        esac
+        name="rigel-${version}-${target}"
+        asset="${name}.${ext}"
+        base="https://github.com/${RIGEL_REPO}/releases/download/v${version}"
+        dl="$RUNNER_TEMP/rigel-dl"
+        mkdir -p "$dl"
+        curl -fsSL --retry 3 -o "$dl/$asset" "$base/$asset"
+        curl -fsSL --retry 3 -o "$dl/SHA256SUMS" "$base/SHA256SUMS"
+        expected=$(awk -v f="$asset" '$2 == f { print $1 }' "$dl/SHA256SUMS")
+        if [ -z "$expected" ]; then
+          echo "::error::$asset not listed in SHA256SUMS"
+          exit 1
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then
+          actual=$(sha256sum "$dl/$asset" | awk '{ print $1 }')
+        else
+          actual=$(shasum -a 256 "$dl/$asset" | awk '{ print $1 }')
+        fi
+        if [ "$expected" != "$actual" ]; then
+          echo "::error::Checksum mismatch for $asset (expected $expected, got $actual)"
+          exit 1
+        fi
+        bindir="$RUNNER_TEMP/rigel-bin"
+        mkdir -p "$bindir"
+        if [ "$ext" = zip ]; then
+          unzip -q -o "$dl/$asset" -d "$dl/x"
+        else
+          mkdir -p "$dl/x"
+          tar -xzf "$dl/$asset" -C "$dl/x"
+        fi
+        cp "$dl/x/$name"/rigel* "$bindir/"
+        chmod +x "$bindir"/rigel* || true
+        echo "$bindir" >> "$GITHUB_PATH"
+
+    - name: Run collection
+      id: run
+      shell: bash
+      env:
+        COLLECTION: ${{ inputs.collection }}
+        ENVIRONMENT: ${{ inputs.environment }}
+        EXTRA_ARGS: ${{ inputs.args }}
+      run: |
+        set -uo pipefail
+        report_dir="$RUNNER_TEMP/rigel-report"
+        mkdir -p "$report_dir"
+        args=(run "$COLLECTION" -r cli -r junit -r markdown
+          --report-junit "$report_dir/rigel-report.xml"
+          --report-markdown "$report_dir/rigel-report.md")
+        if [ -n "$ENVIRONMENT" ]; then args+=(-e "$ENVIRONMENT"); fi
+        if [ -n "$EXTRA_ARGS" ]; then
+          # shellcheck disable=SC2206
+          extra=($EXTRA_ARGS)
+          args+=("${extra[@]}")
+        fi
+        rigel "${args[@]}"
+        code=$?
+        {
+          echo "exit-code=$code"
+          echo "report-markdown=$report_dir/rigel-report.md"
+          echo "report-junit=$report_dir/rigel-report.xml"
+        } >> "$GITHUB_OUTPUT"
+        if [ -f "$report_dir/rigel-report.md" ]; then
+          cat "$report_dir/rigel-report.md" >> "$GITHUB_STEP_SUMMARY"
+        fi
+        exit 0
+
+    - name: Comment on pull request
+      if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPORT: ${{ steps.run.outputs.report-markdown }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "$REPORT" ]; then
+          echo "No markdown report to post."
+          exit 0
+        fi
+        marker='<!-- rigel-report -->'
+        # PR comments are limited to 65536 characters; step summaries are not.
+        body=$(head -c 60000 "$REPORT")
+        id=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
+          --jq ".[] | select(.body | contains(\"$marker\")) | .id" | head -n1 || true)
+        if [ -n "$id" ]; then
+          gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
+        else
+          gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" >/dev/null
+        fi
+
+    - name: Fail on test failure
+      if: ${{ inputs.fail-on-test-failure == 'true' && steps.run.outputs.exit-code != '0' }}
+      shell: bash
+      env:
+        CODE: ${{ steps.run.outputs.exit-code }}
+      run: |
+        echo "::error::rigel run exited with code $CODE"
+        exit 1

@@ -1,5 +1,6 @@
 [package]
 name = "rigel-realtime"
+publish = false
 description = "WebSocket, SSE, Socket.IO and GraphQL subscription clients for Rigel"
 version.workspace = true
 edition.workspace = true

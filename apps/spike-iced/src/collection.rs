@@ -156,6 +156,7 @@ fn demo(port: u16) -> Collection {
     };
     Collection {
         meta: CollectionMeta {
+            git: Default::default(),
             name: "Demo API".into(),
             format: rigel_model::FORMAT_VERSION,
             description: None,

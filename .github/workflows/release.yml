@@ -1,0 +1,313 @@
+name: Release
+
+# Push a tag vX.Y.Z to build and publish a GitHub Release.
+# "Run workflow" (workflow_dispatch) builds every package but publishes nothing.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  meta:
+    name: Resolve version
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      publish: ${{ steps.v.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          cargo_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF#refs/tags/v}"
+            if [ "$version" != "$cargo_version" ]; then
+              echo "::error::Tag v$version does not match workspace version $cargo_version"
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            version="$cargo_version"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-22.04, arch: x86_64, target: x86_64-unknown-linux-gnu, deb: amd64 }
+          - { runner: ubuntu-22.04-arm, arch: aarch64, target: aarch64-unknown-linux-gnu, deb: arm64 }
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config perl cmake rpm file \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libfontconfig-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
+      - name: Build
+        run: cargo build --release --locked -p rigel-cli -p rigel-desktop
+      - name: Package
+        run: |
+          mkdir -p dist
+          t=${{ matrix.target }}
+          packaging/scripts/build-tarball.sh rigel "$VERSION" "$t" target/release/rigel dist
+          packaging/scripts/build-tarball.sh rigel-desktop "$VERSION" "$t" target/release/rigel-desktop dist
+          cargo deb -p rigel-cli --no-build -o "dist/rigel_${VERSION}_${{ matrix.deb }}.deb"
+          cargo deb -p rigel-desktop --no-build -o "dist/rigel-desktop_${VERSION}_${{ matrix.deb }}.deb"
+          cargo generate-rpm -p crates/rigel-cli -o "dist/rigel-${VERSION}.${{ matrix.arch }}.rpm"
+          cargo generate-rpm -p apps/rigel-desktop -o "dist/rigel-desktop-${VERSION}.${{ matrix.arch }}.rpm"
+          dpkg-deb --info "dist/rigel-desktop_${VERSION}_${{ matrix.deb }}.deb"
+          rpm -qp --requires "dist/rigel-desktop-${VERSION}.${{ matrix.arch }}.rpm"
+      - name: AppImage
+        run: |
+          curl -fsSL -o appimagetool \
+            "https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-${{ matrix.arch }}.AppImage"
+          chmod +x appimagetool
+          APPIMAGETOOL="$PWD/appimagetool" packaging/scripts/build-appimage.sh \
+            "$VERSION" ${{ matrix.arch }} target/release/rigel-desktop dist
+      - name: Smoke test CLI
+        run: target/release/rigel --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    name: macOS ${{ matrix.arch }}
+    needs: meta
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-14, arch: aarch64, target: aarch64-apple-darwin }
+          - { runner: macos-15-intel, arch: x86_64, target: x86_64-apple-darwin }
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      HAS_APPLE_NOTARY: ${{ secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Ensure cmake
+        run: command -v cmake || brew install cmake
+      - name: Import signing certificate
+        if: env.HAS_APPLE_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY_SECRET: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          kc="$RUNNER_TEMP/rigel.keychain-db"
+          kcpw=$(uuidgen)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc"
+          security list-keychains -d user -s "$kc" login.keychain
+          rm -f "$RUNNER_TEMP/cert.p12"
+          echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY_SECRET" >> "$GITHUB_ENV"
+      - name: Build
+        run: cargo build --release --locked -p rigel-cli -p rigel-desktop
+      - name: Package
+        run: |
+          mkdir -p dist
+          t=${{ matrix.target }}
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            codesign --force --options runtime --timestamp --sign "$APPLE_SIGNING_IDENTITY" target/release/rigel
+          fi
+          packaging/scripts/build-tarball.sh rigel "$VERSION" "$t" target/release/rigel dist
+          app=$(packaging/scripts/build-macos-app.sh "$VERSION" target/release/rigel-desktop "$RUNNER_TEMP")
+          dmg="dist/rigel-desktop-$VERSION-$t.dmg"
+          packaging/scripts/build-dmg.sh "$app" "$dmg"
+          if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$dmg"
+          fi
+      - name: Notarize and staple
+        if: env.HAS_APPLE_CERT == 'true' && env.HAS_APPLE_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          dmg="dist/rigel-desktop-$VERSION-${{ matrix.target }}.dmg"
+          xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" --wait
+          xcrun stapler staple "$dmg"
+      - name: Smoke test CLI
+        run: target/release/rigel --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86_64
+    needs: meta
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-windows
+      - uses: ilammy/setup-nasm@v1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-wix
+      - name: Build
+        run: cargo build --release --locked -p rigel-cli -p rigel-desktop
+      - name: Decode signing certificate
+        if: env.HAS_WIN_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\codesign.pfx", [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $st = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          "SIGNTOOL=$($st.FullName)" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Sign binaries
+        if: env.HAS_WIN_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\codesign.pfx" /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+            target\release\rigel.exe target\release\rigel-desktop.exe
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          t=x86_64-pc-windows-msvc
+          packaging/scripts/build-tarball.sh rigel "$VERSION" "$t" target/release/rigel.exe dist
+          packaging/scripts/build-tarball.sh rigel-desktop "$VERSION" "$t" target/release/rigel-desktop.exe dist
+          cargo wix -p rigel-desktop --no-build --nocapture \
+            -o "dist/rigel-desktop-$VERSION-$t.msi" packaging/windows/rigel-desktop.wxs
+      - name: Sign MSI
+        if: env.HAS_WIN_CERT == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\codesign.pfx" /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Get-ChildItem dist\*.msi)
+      - name: Smoke test CLI
+        shell: bash
+        run: target/release/rigel.exe --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-windows-x86_64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Assemble and publish
+    needs: [meta, linux, macos, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # create the release (tag pushes only reach the publish step)
+      id-token: write # build-provenance attestation
+      attestations: write
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      PUBLISH: ${{ needs.meta.outputs.publish }}
+      HAS_APPLE_NOTARY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
+      HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          path: dist
+          merge-multiple: true
+      - name: Checksums and package-manager manifests
+        run: |
+          mkdir sums
+          (cd dist && sha256sum ./* | sed 's# \./# #' > ../sums/SHA256SUMS)
+          packaging/scripts/gen-manifests.sh "$VERSION" sums manifests
+          cp manifests/homebrew/*.rb dist/
+          (cd manifests/winget && zip -qr "../../dist/winget-manifests-$VERSION.zip" .)
+          (cd dist && sha256sum ./* | sed 's# \./# #' > ../SHA256SUMS)
+          mv SHA256SUMS dist/SHA256SUMS
+          cat dist/SHA256SUMS
+      - name: Release notes
+        run: |
+          mac="unsigned (ad-hoc signed, not notarized)"
+          [ "$HAS_APPLE_NOTARY" = true ] && mac="signed and notarized"
+          win="not Authenticode-signed"
+          [ "$HAS_WIN_CERT" = true ] && win="Authenticode-signed"
+          export SIGNING_NOTE="macOS: $mac. Windows: $win. Linux packages are unsigned; verify with SHA256SUMS or the attestations."
+          packaging/scripts/release-notes.sh "$VERSION" > notes.md
+          cat notes.md
+      - name: Attest build provenance
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - name: Keep dry-run output
+        if: env.PUBLISH != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dry-run
+          path: |
+            dist/*
+            notes.md
+          retention-days: 7
+      - name: Publish GitHub Release
+        if: env.PUBLISH == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.VERSION }}
+          name: Rigel ${{ env.VERSION }}
+          body_path: notes.md
+          files: dist/*
+          prerelease: ${{ contains(env.VERSION, '-') }}
+          fail_on_unmatched_files: true

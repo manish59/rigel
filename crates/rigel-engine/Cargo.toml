@@ -1,5 +1,6 @@
 [package]
 name = "rigel-engine"
+publish = false
 description = "Request execution, variable resolution and collection runner for Rigel"
 version.workspace = true
 edition.workspace = true
@@ -15,6 +16,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 rustls-platform-verifier = "0.7"
 tower-layer = "0.3"
 tower-service = "0.3"
+anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
@@ -34,6 +36,7 @@ rsa = { version = "0.10", features = ["pkcs1v15"] }
 p256 = { version = "0.14", features = ["ecdsa", "pem"] }
 p384 = { version = "0.14", features = ["ecdsa", "pem"] }
 p12-keystore = "0.4.1"
+minijinja.workspace = true
 
 [dev-dependencies]
 rcgen = "0.14"

@@ -19,6 +19,11 @@ impl Token {
     pub fn new(s: impl Into<String>) -> Token {
         Token(s.into())
     }
+
+    /// The raw token string. Never log it.
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
 }
 
 impl std::fmt::Debug for Token {

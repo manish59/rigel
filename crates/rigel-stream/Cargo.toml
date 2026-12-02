@@ -1,5 +1,6 @@
 [package]
 name = "rigel-stream"
+publish = false
 description = "Event-streaming clients (Kafka first) behind a common StreamClient trait"
 version.workspace = true
 edition.workspace = true

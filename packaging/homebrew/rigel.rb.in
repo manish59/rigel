@@ -1,0 +1,36 @@
+class Rigel < Formula
+  desc "Fast, native, open-source API client (CLI runner)"
+  homepage "https://github.com/manish59/rigel"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/manish59/rigel/releases/download/v@VERSION@/rigel-@VERSION@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA_CLI_AARCH64_APPLE_DARWIN@"
+    end
+    on_intel do
+      url "https://github.com/manish59/rigel/releases/download/v@VERSION@/rigel-@VERSION@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA_CLI_X86_64_APPLE_DARWIN@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/manish59/rigel/releases/download/v@VERSION@/rigel-@VERSION@-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA_CLI_AARCH64_UNKNOWN_LINUX_GNU@"
+    end
+    on_intel do
+      url "https://github.com/manish59/rigel/releases/download/v@VERSION@/rigel-@VERSION@-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA_CLI_X86_64_UNKNOWN_LINUX_GNU@"
+    end
+  end
+
+  def install
+    bin.install "rigel"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/rigel --version")
+  end
+end

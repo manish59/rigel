@@ -4,7 +4,10 @@ use crate::esc::{Ctl, disp, dq, ps, sq};
 use crate::{BODY_FILE, CodegenOptions, NBody, Norm, PartKind, secs, split_url};
 
 fn is_content_header(k: &str) -> bool {
-    k.len() > 8 && k[..8].eq_ignore_ascii_case("content-")
+    k.as_bytes()
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"content-"))
+        && k.len() > 8
 }
 
 /// C# `HttpClient`.
@@ -445,7 +448,7 @@ pub(crate) fn powershell(n: &Norm, o: &CodegenOptions) -> String {
                 match &p.kind {
                     PartKind::Text(v) => out.push_str(&format!("{i1}{} = {}\n", ps(&p.key), ps(v))),
                     PartKind::File(path) => out.push_str(&format!(
-                        "{i1}{} = Get-Item -Path {}\n",
+                        "{i1}{} = Get-Item -LiteralPath {}\n",
                         ps(&p.key),
                         ps(path)
                     )),

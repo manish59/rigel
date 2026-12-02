@@ -688,6 +688,29 @@ const finish = (function () {
   };
 
   // ------------------------------------------------------------------ finish
+  // Serializer that never consults `toJSON` (a script could define it on
+  // Object/Array prototypes to forge the result); only primitives go through
+  // the captured JSON.stringify.
+  function ser(v) {
+    if (v === null || typeof v !== "object") {
+      const s = jsonStringify(v);
+      return s === undefined ? "null" : s;
+    }
+    if (isArray(v)) {
+      let r = "[";
+      for (let i = 0; i < v.length; i++) r += (i ? "," : "") + ser(v[i]);
+      return r + "]";
+    }
+    const keys = objectKeys(v);
+    let r = "{", first = true;
+    for (let i = 0; i < keys.length; i++) {
+      const x = v[keys[i]];
+      if (x === undefined || typeof x === "function") continue;
+      r += (first ? "" : ",") + jsonStringify(keys[i]) + ":" + ser(x);
+      first = false;
+    }
+    return r + "}";
+  }
   return function () {
     const tests = state.tests;
     const legacy = globalThis.tests;
@@ -742,7 +765,7 @@ const finish = (function () {
       } catch (_) { /* unserializable data: drop the visualizer */ }
     }
     if (state.next !== undefined) out.next_request = { name: state.next === null ? null : safeStr(state.next) };
-    return jsonStringify(out);
+    return ser(out);
   };
 })();
 export { finish };

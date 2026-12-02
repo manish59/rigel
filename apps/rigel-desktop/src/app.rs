@@ -227,6 +227,12 @@ pub struct AppView {
     pub(crate) pending_open: Option<PathBuf>,
     /// Command palette.
     pub palette: Option<crate::palette::PaletteState>,
+    /// Git drawer (palette: "Git: toggle panel").
+    pub git_panel: Option<Entity<crate::panels::git::GitPanel>>,
+    /// GitHub sign-in sheet (palette: "GitHub: sign in").
+    pub gh_signin: Option<Entity<crate::panels::github::view::SignInSheet>>,
+    /// GitHub repo browser (palette: "GitHub: browse repositories").
+    pub gh_repos: Option<Entity<crate::panels::github::view::RepoSheet>>,
     /// Splitter being dragged.
     pub drag: Option<DragKind>,
     pub(crate) center_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -245,6 +251,8 @@ pub struct AppView {
     pub(crate) ephemeral: bool,
     /// Scroll the active tab into view on the next render.
     pub(crate) reveal_tab: bool,
+    /// Environment editor, color bar and production guard.
+    pub env_panel: crate::panels::env::EnvHost,
     _subs: Vec<Subscription>,
 }
 
@@ -369,6 +377,9 @@ impl AppView {
             pending_rename: None,
             pending_open: None,
             palette: None,
+            git_panel: None,
+            gh_signin: None,
+            gh_repos: None,
             drag: None,
             center_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
             toast: None,
@@ -381,6 +392,7 @@ impl AppView {
             startup_hooked: false,
             ephemeral,
             reveal_tab: false,
+            env_panel: Default::default(),
             _subs: subs,
         };
         this.apply_theme(window, cx);
@@ -598,6 +610,7 @@ impl AppView {
     /// Variable scopes for the active environment.
     pub fn scopes(&self) -> VariableScopes {
         let mut v = VariableScopes::default();
+        self.env_panel.apply_globals(&mut v);
         if let Some(ws) = &self.ws {
             for var in ws.vars.iter().filter(|x| x.enabled) {
                 v.collection.insert(var.key.clone(), var.value.clone());
@@ -855,6 +868,9 @@ impl AppView {
                                 doc,
                                 headers: meta.headers,
                                 body: bytes::Bytes::new(),
+                                tests: vec![],
+                                console: vec![],
+                                visualizer: None,
                             })),
                             cx,
                         );
@@ -988,6 +1004,9 @@ impl AppView {
 
     /// Send the active tab's request.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.env_gate_send(cx) {
+            return;
+        }
         let ix = self.active;
         if self.tabs.get(ix).is_none() {
             return;
@@ -1030,6 +1049,9 @@ impl AppView {
                     base_dir: root,
                     inherited_auth: ctxinfo.auth,
                     allow_outside_files,
+                    collection: Some(ctxinfo.collection),
+                    path: src.unwrap_or_default(),
+                    run_scripts: true,
                 }
             },
             req,

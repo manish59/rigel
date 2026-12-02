@@ -347,6 +347,7 @@ mod tests {
         save_collection_meta(
             root,
             &CollectionMeta {
+                git: Default::default(),
                 name: "Demo".into(),
                 format: 1,
                 description: None,
@@ -440,6 +441,7 @@ mod tests {
         };
         let collection = Collection {
             meta: CollectionMeta {
+                git: Default::default(),
                 name: "Imported".into(),
                 format: 1,
                 description: None,
@@ -491,6 +493,7 @@ mod tests {
     fn secret_collection_variables_are_blanked() {
         let dir = tempfile::tempdir().unwrap();
         let meta = CollectionMeta {
+            git: Default::default(),
             name: "S".into(),
             format: 1,
             description: None,
@@ -520,6 +523,7 @@ mod tests {
     fn empty_collection(items: Vec<Item>, environments: Vec<Environment>) -> Collection {
         Collection {
             meta: CollectionMeta {
+                git: Default::default(),
                 name: "C".into(),
                 format: 1,
                 description: None,

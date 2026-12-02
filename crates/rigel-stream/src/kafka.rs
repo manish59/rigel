@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::error::Error;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -20,11 +21,11 @@ use rdkafka::producer::{DeliveryFuture, FutureProducer, FutureRecord};
 use rdkafka::topic_partition_list::{Offset, TopicPartitionList};
 use serde::Serialize;
 
-use crate::config::{KafkaProfile, TokenProvider};
+use crate::config::{KafkaProfile, ProfileTrust, TokenProvider};
 use crate::registry::SchemaRegistry;
 use crate::{
     ConsumeSpec, ConsumeSummary, Destination, Flow, MessageHandler, ProduceReport, ProduceSpec,
-    StartPosition, StreamClient, StreamMessage,
+    ProduceSummary, StartPosition, StreamClient, StreamMessage,
 };
 
 const META_TIMEOUT: Duration = Duration::from_secs(10);
@@ -33,6 +34,17 @@ const META_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Default)]
 pub struct KafkaCtx {
     tokens: Option<Arc<dyn TokenProvider>>,
+    /// Set once librdkafka has asked for (and received) a token.
+    token_served: Arc<AtomicBool>,
+}
+
+impl KafkaCtx {
+    fn new(tokens: Option<Arc<dyn TokenProvider>>) -> Self {
+        Self {
+            tokens,
+            token_served: Arc::default(),
+        }
+    }
 }
 
 impl ClientContext for KafkaCtx {
@@ -44,6 +56,7 @@ impl ClientContext for KafkaCtx {
             .as_ref()
             .ok_or("no OAuth token provider configured")?;
         let t = p.token().map_err(|e| format!("{e:#}"))?;
+        self.token_served.store(true, Ordering::Release);
         Ok(OAuthToken {
             token: t.token,
             principal_name: t.principal,
@@ -180,24 +193,42 @@ pub struct KafkaClient {
 impl KafkaClient {
     /// Builds a client from a profile. Nothing connects until the first call.
     pub fn new(profile: &KafkaProfile) -> Result<Self> {
-        let (cfg, tokens) = profile.to_client_config()?;
+        Self::with_trust(profile, ProfileTrust::default())
+    }
+
+    /// Like [`Self::new`], granting the profile the permissions in `trust`.
+    pub fn with_trust(profile: &KafkaProfile, trust: ProfileTrust) -> Result<Self> {
+        let (cfg, tokens) = profile.to_client_config_with(trust)?;
         let registry = match &profile.registry {
             Some(r) if !r.url.is_empty() => Some(Arc::new(SchemaRegistry::new(r.clone())?)),
             _ => None,
         };
         Ok(Self {
             cfg,
-            ctx: KafkaCtx { tokens },
+            ctx: KafkaCtx::new(tokens),
             registry,
         })
     }
 
-    fn consumer(&self, group: &str) -> Result<BaseConsumer<KafkaCtx>> {
+    /// A context with its own "token served" flag (one per librdkafka client).
+    fn fresh_ctx(&self) -> KafkaCtx {
+        KafkaCtx::new(self.ctx.tokens.clone())
+    }
+
+    fn consumer_config(&self, group: &str) -> ClientConfig {
         let mut c = self.cfg.clone();
+        // PartitionEOF lets `--until-end` finish on transactional topics, where the last
+        // offset is a commit marker that is never delivered to the application.
         c.set("group.id", group)
             .set("enable.auto.commit", "false")
+            .set("enable.partition.eof", "true")
             .set("auto.offset.reset", "earliest");
-        c.create_with_context(self.ctx.clone())
+        c
+    }
+
+    fn consumer(&self, group: &str) -> Result<BaseConsumer<KafkaCtx>> {
+        self.consumer_config(group)
+            .create_with_context(self.fresh_ctx())
             .context("creating Kafka consumer")
     }
 
@@ -212,9 +243,12 @@ impl KafkaClient {
         f: impl FnOnce(&BaseConsumer<KafkaCtx>) -> Result<T> + Send + 'static,
     ) -> Result<T> {
         let consumer = self.consumer(&group.unwrap_or_else(Self::scratch_group))?;
-        tokio::task::spawn_blocking(move || f(&consumer))
-            .await
-            .context("blocking task panicked")?
+        tokio::task::spawn_blocking(move || {
+            prime_oauth(&consumer);
+            f(&consumer)
+        })
+        .await
+        .context("blocking task panicked")?
     }
 
     /// Brokers and topics.
@@ -297,8 +331,9 @@ impl KafkaClient {
                 &[ResourceSpecifier::Topic(&name)],
                 &AdminOptions::new().request_timeout(Some(META_TIMEOUT)),
             )
-            .await
-            .context("describing topic configs")?;
+            .await;
+        drop_blocking(admin).await;
+        let res = res.context("describing topic configs")?;
         if let Some(Ok(r)) = res.into_iter().next() {
             for e in r.entries {
                 if !e.is_sensitive
@@ -313,7 +348,7 @@ impl KafkaClient {
 
     fn admin(&self) -> Result<AdminClient<KafkaCtx>> {
         self.cfg
-            .create_with_context(self.ctx.clone())
+            .create_with_context(self.fresh_ctx())
             .context("creating Kafka admin client")
     }
 
@@ -327,14 +362,15 @@ impl KafkaClient {
         for (k, v) in &spec.configs {
             nt = nt.set(k, v);
         }
-        let res = self
-            .admin()?
+        let admin = self.admin()?;
+        let res = admin
             .create_topics(
                 &[nt],
                 &AdminOptions::new().request_timeout(Some(Duration::from_secs(30))),
             )
-            .await
-            .context("create topic request")?;
+            .await;
+        drop_blocking(admin).await;
+        let res = res.context("create topic request")?;
         for r in res {
             r.map_err(|(t, e)| anyhow!("creating {t}: {e}"))?;
         }
@@ -343,14 +379,15 @@ impl KafkaClient {
 
     /// Deletes a topic (destructive).
     pub async fn delete_topic(&self, name: &str) -> Result<()> {
-        let res = self
-            .admin()?
+        let admin = self.admin()?;
+        let res = admin
             .delete_topics(
                 &[name],
                 &AdminOptions::new().request_timeout(Some(Duration::from_secs(30))),
             )
-            .await
-            .context("delete topic request")?;
+            .await;
+        drop_blocking(admin).await;
+        let res = res.context("delete topic request")?;
         for r in res {
             r.map_err(|(t, e)| anyhow!("deleting {t}: {e}"))?;
         }
@@ -461,19 +498,72 @@ impl StreamClient for KafkaClient {
             (None, false) => Self::scratch_group(),
         };
         let consumer = self.consumer(&group)?;
-        tokio::task::spawn_blocking(move || consume_blocking(&consumer, &spec, handler))
-            .await
-            .context("consume task panicked")?
+        tokio::task::spawn_blocking(move || {
+            prime_oauth(&consumer);
+            consume_blocking(&consumer, &spec, handler)
+        })
+        .await
+        .context("consume task panicked")?
     }
 
-    async fn produce(&self, spec: ProduceSpec) -> Result<Vec<ProduceReport>> {
+    async fn produce(&self, spec: ProduceSpec) -> Result<ProduceSummary> {
+        self.produce_specs(vec![spec])
+            .await?
+            .pop()
+            .context("producer returned no summary")
+    }
+}
+
+impl KafkaClient {
+    /// Produces several specs through one producer connection; one summary per spec.
+    pub async fn produce_specs(&self, specs: Vec<ProduceSpec>) -> Result<Vec<ProduceSummary>> {
         let mut cfg = self.cfg.clone();
         cfg.set("message.timeout.ms", "30000");
         let producer: FutureProducer<KafkaCtx> = cfg
-            .create_with_context(self.ctx.clone())
+            .create_with_context(self.fresh_ctx())
             .context("creating Kafka producer")?;
+        let out = produce_on(&producer, specs).await;
+        // Dropping a producer flushes and joins librdkafka threads: keep that off async threads.
+        drop_blocking(producer).await;
+        out
+    }
+}
+
+/// Drops `v` on the blocking pool (librdkafka destructors block).
+async fn drop_blocking<T: Send + 'static>(v: T) {
+    let _ = tokio::task::spawn_blocking(move || drop(v)).await;
+}
+
+/// Polls an OAUTHBEARER consumer until librdkafka has been handed a token.
+/// librdkafka serves the token-refresh callback only from `poll()`, so metadata and
+/// watermark calls made first would wait for a token that nobody provides.
+fn prime_oauth(c: &BaseConsumer<KafkaCtx>) {
+    let ctx = c.context();
+    if ctx.tokens.is_none() {
+        return;
+    }
+    let end = Instant::now() + Duration::from_secs(5);
+    while !ctx.token_served.load(Ordering::Acquire) && Instant::now() < end {
+        let _ = c.poll(Duration::from_millis(20));
+    }
+}
+
+/// Handles a partition-EOF event; true when every awaited partition has finished.
+fn eof_done(stop_at_end: bool, remaining: &mut HashSet<i32>, partition: i32) -> bool {
+    stop_at_end && {
+        remaining.remove(&partition);
+        remaining.is_empty()
+    }
+}
+
+async fn produce_on(
+    producer: &FutureProducer<KafkaCtx>,
+    specs: Vec<ProduceSpec>,
+) -> Result<Vec<ProduceSummary>> {
+    let mut all = Vec::with_capacity(specs.len());
+    for spec in specs {
         let count = spec.count.max(1);
-        let mut reports = Vec::with_capacity(count as usize);
+        let mut summary = ProduceSummary::default();
         let mut pending: VecDeque<DeliveryFuture> = VecDeque::new();
         for _ in 0..count {
             loop {
@@ -505,7 +595,7 @@ impl StreamClient for KafkaClient {
                     Err((KafkaError::MessageProduction(RDKafkaErrorCode::QueueFull), _)) => {
                         // Local queue is full: wait for the oldest delivery, then retry.
                         match pending.pop_front() {
-                            Some(f) => reports.push(finish(f).await?),
+                            Some(f) => summary.record(finish(f).await?),
                             None => tokio::time::sleep(Duration::from_millis(5)).await,
                         }
                     }
@@ -514,10 +604,11 @@ impl StreamClient for KafkaClient {
             }
         }
         for f in pending {
-            reports.push(finish(f).await?);
+            summary.record(finish(f).await?);
         }
-        Ok(reports)
+        all.push(summary);
     }
+    Ok(all)
 }
 
 async fn finish(f: DeliveryFuture) -> Result<ProduceReport> {
@@ -627,7 +718,12 @@ fn consume_blocking(
         };
         let m = match res {
             Ok(m) => m,
-            Err(KafkaError::PartitionEOF(_)) => continue,
+            Err(KafkaError::PartitionEOF(p)) => {
+                if eof_done(spec.stop_at_end, &mut remaining, p) {
+                    break;
+                }
+                continue;
+            }
             Err(e) => return Err(anyhow!(e).context("consuming")),
         };
         let mut headers = Vec::new();
@@ -675,4 +771,85 @@ fn consume_blocking(
             .context("committing offsets")?;
     }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{OAuthTokenData, now_ms};
+    use std::sync::atomic::AtomicUsize;
+
+    struct Counting(Arc<AtomicUsize>);
+
+    impl TokenProvider for Counting {
+        fn token(&self) -> Result<OAuthTokenData> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(OAuthTokenData {
+                token: "t".into(),
+                principal: "p".into(),
+                expires_at_ms: now_ms() + 3_600_000,
+            })
+        }
+    }
+
+    fn oauth_client(calls: &Arc<AtomicUsize>) -> KafkaClient {
+        let mut cfg = ClientConfig::new();
+        cfg.set("bootstrap.servers", "127.0.0.1:1")
+            .set("security.protocol", "SASL_PLAINTEXT")
+            .set("sasl.mechanism", "OAUTHBEARER");
+        KafkaClient {
+            cfg,
+            ctx: KafkaCtx::new(Some(Arc::new(Counting(calls.clone())))),
+            registry: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn oauth_token_is_served_before_blocking_calls_run() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let client = oauth_client(&calls);
+        let seen = client
+            .blocking(None, {
+                let calls = calls.clone();
+                move |_| Ok(calls.load(Ordering::SeqCst))
+            })
+            .await
+            .unwrap();
+        assert!(seen >= 1, "token callback must have run before the call");
+    }
+
+    #[test]
+    fn consumer_config_enables_partition_eof() {
+        let client = oauth_client(&Arc::new(AtomicUsize::new(0)));
+        let c = client.consumer_config("g");
+        assert_eq!(c.get("enable.partition.eof"), Some("true"));
+        assert_eq!(c.get("group.id"), Some("g"));
+    }
+
+    #[test]
+    fn partition_eof_completes_until_end() {
+        // A transactional topic's last offset is a commit marker that never arrives as a
+        // message, so EOF is what finishes the partition.
+        let mut remaining: HashSet<i32> = [0, 1].into();
+        assert!(!eof_done(true, &mut remaining, 0));
+        assert!(eof_done(true, &mut remaining, 1));
+        let mut remaining: HashSet<i32> = [0].into();
+        assert!(!eof_done(false, &mut remaining, 0));
+        assert_eq!(remaining.len(), 1);
+    }
+
+    #[test]
+    fn produce_summary_is_bounded() {
+        let mut s = ProduceSummary::default();
+        for i in 0..1000 {
+            s.record(ProduceReport {
+                partition: 0,
+                offset: i,
+            });
+        }
+        assert_eq!(s.count, 1000);
+        assert_eq!(s.sample.len(), ProduceSummary::SAMPLE);
+        assert_eq!(s.first.unwrap().offset, 0);
+        assert_eq!(s.last.unwrap().offset, 999);
+    }
 }

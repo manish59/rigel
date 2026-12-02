@@ -31,6 +31,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.pick_folder(w, cx),
     },
     Cmd {
+        title: "Edit environments and variables…",
+        keys: "",
+        run: |a, w, cx| a.open_env_editor(w, cx),
+    },
+    Cmd {
         title: "New request",
         keys: "secondary-N",
         run: |a, w, cx| {
@@ -50,6 +55,21 @@ pub const COMMANDS: &[Cmd] = &[
         title: "New scratch request tab",
         keys: "secondary-T",
         run: |a, w, cx| a.new_scratch(w, cx),
+    },
+    Cmd {
+        title: "Git: toggle panel",
+        keys: "",
+        run: |a, w, cx| a.toggle_git_panel(w, cx),
+    },
+    Cmd {
+        title: "GitHub: sign in",
+        keys: "",
+        run: |a, w, cx| a.toggle_github_signin(w, cx),
+    },
+    Cmd {
+        title: "GitHub: browse repositories",
+        keys: "",
+        run: |a, w, cx| a.toggle_github_repos(w, cx),
     },
     Cmd {
         title: "Send request",

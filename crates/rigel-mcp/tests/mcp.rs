@@ -521,10 +521,11 @@ async fn run_collection_reports_failures_only() {
     f.write_policy("[denied_methods]\n\"*\" = [\"GET\"]\n");
     let (t, err) = s.call("run_collection", json!({"folder": "checks"})).await;
     assert!(err && t.contains("blocked by agent policy"), "{t}");
-    // A host allow-list refuses scripted runs (scripts could rewrite the host).
+    // A host allow-list refuses scripted runs (pre-request or test scripts
+    // could rewrite the host or call pm.sendRequest).
     f.write_policy("allowed_hosts = [\"127.0.0.1\"]\n");
-    let ok = s.call("run_collection", json!({"folder": "checks"})).await;
-    assert!(!ok.1, "{}", ok.0);
+    let r = s.call("run_collection", json!({"folder": "checks"})).await;
+    assert!(r.1 && r.0.contains("has a script"), "{}", r.0);
 }
 
 #[tokio::test]

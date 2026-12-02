@@ -4,7 +4,7 @@ $headers = @{
 
 $form = [ordered]@{
     'title' = 'hello "world" $x'
-    'file' = Get-Item -Path 'data.bin'
+    'file' = Get-Item -LiteralPath 'data.bin'
 }
 
 $response = Invoke-RestMethod -Uri 'http://localhost:8080/upload' -Method Post -Headers $headers -Form $form

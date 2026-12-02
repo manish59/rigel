@@ -30,6 +30,7 @@ async fn digest_retry_succeeds() {
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
+            git: Default::default(),
             name: "Digest".into(),
             format: 1,
             description: None,

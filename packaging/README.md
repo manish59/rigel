@@ -1,0 +1,80 @@
+# Release packaging
+
+`.github/workflows/release.yml` builds and publishes everything. Push a tag
+`vX.Y.Z` (must equal the workspace `version` in `Cargo.toml`) to publish a GitHub
+Release. **Actions > Release > Run workflow** builds all packages as a dry run and
+uploads them as the `release-dry-run` artifact without publishing.
+
+## Artifacts
+
+| Platform | CLI (`rigel`) | Desktop (`rigel-desktop`) |
+|---|---|---|
+| Linux x86_64, aarch64 (built on Ubuntu 22.04) | `.tar.gz`, `.deb`, `.rpm` | `.tar.gz`, `.deb`, `.rpm`, `.AppImage` |
+| macOS aarch64, x86_64 | `.tar.gz` | `.dmg` containing `Rigel.app` |
+| Windows x86_64 | `.zip` | `.msi` (WiX via cargo-wix), `.zip` |
+
+Plus `SHA256SUMS`, build-provenance attestations
+(`gh attestation verify <file> --repo manish59/rigel`), a Homebrew formula
+(`rigel.rb`) and cask (`rigel-desktop.rb`), and `winget-manifests-X.Y.Z.zip`.
+
+## Layout
+
+- `scripts/` build helpers (usable locally): `build-tarball.sh`, `build-macos-app.sh`,
+  `build-dmg.sh`, `build-appimage.sh`, `gen-manifests.sh`, `release-notes.sh`, `gen-icons.sh`.
+- `icons/` placeholder icon (`rigel.svg` source, PNGs, `.ico`, `.icns`); regenerate with
+  `scripts/gen-icons.sh` (needs ImageMagick; `.icns` needs macOS `iconutil`).
+- `linux/dev.rigel.Rigel.desktop`, `macos/Info.plist`, `windows/rigel-desktop.wxs`.
+- `homebrew/*.rb.in`, `winget/*.yaml.in` templates filled by `gen-manifests.sh`.
+- `.deb`/`.rpm` metadata lives in `[package.metadata.deb]` / `[package.metadata.generate-rpm]`
+  of `crates/rigel-cli/Cargo.toml` and `apps/rigel-desktop/Cargo.toml`.
+
+Local examples (after `cargo build --release`):
+
+```sh
+packaging/scripts/build-tarball.sh rigel 0.1.0 aarch64-apple-darwin target/release/rigel dist
+app=$(packaging/scripts/build-macos-app.sh 0.1.0 target/release/rigel-desktop dist)
+packaging/scripts/build-dmg.sh "$app" dist/Rigel.dmg
+cargo deb -p rigel-cli --no-build            # Linux
+cargo generate-rpm -p crates/rigel-cli       # Linux
+```
+
+## Code signing (optional)
+
+Signing runs only when the secrets exist; otherwise artifacts are unsigned and the
+release notes say so. Add them under Settings > Secrets and variables > Actions.
+
+| Secret | Purpose |
+|---|---|
+| `APPLE_CERTIFICATE` | base64 of a "Developer ID Application" `.p12` (`base64 -i cert.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | password of that `.p12` |
+| `APPLE_SIGNING_IDENTITY` | e.g. `Developer ID Application: Name (TEAMID)` |
+| `APPLE_ID` | Apple ID email, for notarization |
+| `APPLE_PASSWORD` | app-specific password for that Apple ID |
+| `APPLE_TEAM_ID` | 10-character team id |
+| `WINDOWS_CERTIFICATE` | base64 of an Authenticode `.pfx` |
+| `WINDOWS_CERTIFICATE_PASSWORD` | password of that `.pfx` |
+
+Without the Apple secrets the `.app` is ad-hoc signed (first launch: right-click > Open).
+Notarization needs all of the first six; the `.dmg` is stapled. Windows signs
+`rigel.exe`, `rigel-desktop.exe` and the `.msi`.
+
+## Publishing to package managers (manual, not automated)
+
+Both files are attached to each release with real checksums.
+
+- **Homebrew:** create the repo `manish59/homebrew-tap`; copy `rigel.rb` to `Formula/rigel.rb`
+  and `rigel-desktop.rb` to `Casks/rigel-desktop.rb`; push. Users: `brew install manish59/tap/rigel`
+  and `brew install --cask manish59/tap/rigel-desktop`.
+- **winget:** unzip `winget-manifests-X.Y.Z.zip`, then for each package dir run
+  `wingetcreate submit <dir>` (or open a PR against `microsoft/winget-pkgs` under
+  `manifests/r/Rigel/Rigel/X.Y.Z/`). Validate first with `winget validate <dir>`.
+
+## Notes
+
+- Linux runtime deps: `.deb` declares libxkbcommon0, libxkbcommon-x11-0, libwayland-client0,
+  libvulkan1, libfontconfig1, libx11-xcb1 (+ `$auto` shlibs); `.rpm` requires libxkbcommon,
+  libxkbcommon-x11, vulkan-loader, fontconfig, libwayland-client, libxcb (+ auto ELF deps).
+- Linux CI deps for the desktop build: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+  libvulkan-dev libx11-xcb-dev libfontconfig-dev cmake` (rdkafka builds librdkafka with cmake
+  and vendored OpenSSL). Windows also needs NASM (installed by the workflow).
+- The icon is a generated placeholder; replace `icons/rigel.svg` and rerun `gen-icons.sh`.

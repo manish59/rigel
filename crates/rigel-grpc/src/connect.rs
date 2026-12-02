@@ -12,7 +12,7 @@ use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity
 use crate::GrpcError;
 
 /// Connection settings.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ConnectOptions {
     /// Force plaintext h2c for a bare `host:port` address (`http://` implies it).
     pub plaintext: bool,
@@ -28,6 +28,26 @@ pub struct ConnectOptions {
     pub insecure: bool,
     /// TCP connect timeout.
     pub connect_timeout: Option<Duration>,
+}
+
+impl std::fmt::Debug for ConnectOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectOptions")
+            .field("plaintext", &self.plaintext)
+            .field("ca_pem", &self.ca_pem.as_ref().map(Vec::len))
+            .field(
+                "client_cert_pem",
+                &self.client_cert_pem.as_ref().map(Vec::len),
+            )
+            .field(
+                "client_key_pem",
+                &self.client_key_pem.as_ref().map(|_| "<redacted>"),
+            )
+            .field("domain", &self.domain)
+            .field("insecure", &self.insecure)
+            .field("connect_timeout", &self.connect_timeout)
+            .finish()
+    }
 }
 
 /// Open a channel to `addr` (`host:port`, `http://…` or `https://…`).
@@ -140,10 +160,10 @@ impl ServerCertVerifier for NoVerify {
     }
 }
 
-/// Install the `ring` rustls provider as process default if none is set.
-///
-/// Needed because other crates in the build may enable a second provider
-/// (aws-lc-rs), which makes rustls refuse to pick one automatically.
+/// Install the `aws-lc-rs` rustls provider as the process default if none is
+/// set. The workspace links both `ring` and `aws-lc-rs`, so tonic cannot pick
+/// one from crate features; `aws-lc-rs` matches the HTTP engine and keeps the
+/// post-quantum hybrid key exchange.
 pub fn ensure_crypto_provider() {
-    let _ = ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }

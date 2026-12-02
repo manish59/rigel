@@ -1,5 +1,6 @@
 [package]
 name = "rigel-grpc"
+publish = false
 description = "Rigel dynamic gRPC client"
 version.workspace = true
 edition.workspace = true
@@ -14,7 +15,7 @@ prost = "0.14"
 prost-types = "0.14"
 prost-reflect = { version = "0.16", features = ["serde"] }
 protox = "0.10"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "aws-lc-rs", "std"] }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

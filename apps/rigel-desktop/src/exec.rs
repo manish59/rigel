@@ -1,20 +1,17 @@
 //! Request execution off the UI thread, on a shared tokio runtime.
 //!
-//! The pipeline mirrors `rigel_engine::runner` (interpolate, prepare, auth,
-//! send with 401 challenge retry, shared cookie jar). `Runner::run` returns
-//! only a summary (status, tests, console), not the response body, so the
-//! viewer cannot use it today; scripts and the Tests view are wired when the
-//! engine exposes a single-request API (see `docs/desktop.md`).
+//! One request goes through `rigel_engine::send_one`, the same per-request
+//! pipeline the collection runner uses: inherited auth, pre-request and test
+//! scripts, 401 challenge retry, and the shared cookie jar.
 
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
-use rigel_engine::HttpClient;
-use rigel_engine::auth::{self, AuthContext, TokenCache};
-use rigel_engine::http::{prepare, script_view};
-use rigel_model::{Auth, Request};
-use rigel_script::VariableScopes;
+use rigel_engine::auth::TokenCache;
+use rigel_engine::{HttpClient, SendOptions, send_one};
+use rigel_model::{Auth, Collection, Folder, Request};
+use rigel_script::{ConsoleLine, Engines, TestResult, VariableScopes, Visualizer};
 
 use crate::json::Doc;
 
@@ -49,6 +46,15 @@ pub struct Resp {
     pub headers: Vec<(String, String)>,
     /// The raw body, shared with the HTTP layer.
     pub body: Bytes,
+    /// Test results from the request's scripts.
+    #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
+    pub tests: Vec<TestResult>,
+    /// Script console output.
+    #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
+    pub console: Vec<ConsoleLine>,
+    /// `pm.visualizer.set` output, if a script set one.
+    #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
+    pub visualizer: Option<Visualizer>,
 }
 
 /// Where a request is in its life.
@@ -78,56 +84,75 @@ pub struct Env {
     pub inherited_auth: Auth,
     /// Permit file parts outside the collection (explicit opt-in).
     pub allow_outside_files: bool,
+    /// Collection skeleton (folder chain with auth and scripts) for the
+    /// request; see [`skeleton`]. When `None`, `inherited_auth` stands in.
+    pub collection: Option<Arc<Collection>>,
+    /// Request path relative to the collection root (empty for unsaved).
+    pub path: String,
+    /// Run pre-request and test scripts.
+    pub run_scripts: bool,
 }
 
-/// Prepare and send one request, then pretty-print and index the body on a
-/// blocking thread.
+/// The shared script engines.
+fn engines() -> &'static Arc<Engines> {
+    static E: OnceLock<Arc<Engines>> = OnceLock::new();
+    E.get_or_init(|| Arc::new(Engines::default()))
+}
+
+/// Send one request through the engine, then pretty-print and index the body
+/// on a blocking thread.
 pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, String> {
-    let view = script_view(&request);
-    let effective = if request.auth.is_inherit() {
-        env.inherited_auth.clone()
-    } else {
-        request.auth.clone()
+    let collection = env.collection.clone().unwrap_or_else(|| {
+        let mut c = empty_collection();
+        c.root.auth = env.inherited_auth.clone();
+        c.meta.auth = env.inherited_auth.clone();
+        Arc::new(c)
+    });
+    let opts = SendOptions {
+        environment: None,
+        environment_overrides: env.vars.environment.clone(),
+        globals: env.vars.globals.clone(),
+        collection_overrides: env.vars.collection.clone(),
+        base_dir: env.base_dir.clone(),
+        allow_outside_files: env.allow_outside_files,
+        interactive: false,
+        run_scripts: env.run_scripts,
+        tokens: Some(env.tokens.clone()),
+        ..SendOptions::default()
     };
-    let (mut prepared, _display) = prepare(
+    let out = send_one(
+        &env.client,
+        engines(),
+        &collection,
+        &env.path,
         &request,
-        &view,
-        &effective,
-        &env.vars,
-        Path::new(&env.base_dir),
-        env.allow_outside_files,
+        &opts,
     )
     .await
     .map_err(|e| e.to_string())?;
-    let resolved = auth::resolve(&effective, &env.vars);
-    let ctx = AuthContext {
-        http: &env.client,
-        tokens: &env.tokens,
-        interactive: false,
+    let mut console = out.result.console;
+    let Some(resp) = out.response else {
+        return Err(out
+            .result
+            .error
+            .unwrap_or_else(|| "request failed".to_owned()));
     };
-    auth::apply(&resolved, &mut prepared, &ctx)
-        .await
-        .map_err(|e| e.to_string())?;
-    let mut resp = env
-        .client
-        .send(&prepared, &request.settings)
-        .await
-        .map_err(|e| e.to_string())?;
-    if resp.status == 401
-        && let Ok(Some(retry)) = auth::challenge(&resolved, &prepared, &resp, &ctx).await
-        && let Ok(r) = env.client.send(&retry, &request.settings).await
-    {
-        resp = r;
+    if let Some(e) = out.result.error {
+        console.push(ConsoleLine {
+            level: "error".to_owned(),
+            message: e,
+        });
     }
     let looks_json = resp
-        .header("content-type")
-        .is_some_and(|c| c.contains("json"));
+        .headers
+        .iter()
+        .any(|h| h.key.eq_ignore_ascii_case("content-type") && h.value.contains("json"));
     let headers = resp
         .headers
         .iter()
         .map(|h| (h.key.clone(), h.value.clone()))
         .collect();
-    let size = resp.body.len() as u64;
+    let size = resp.size;
     let body = resp.body.clone();
     let doc = if build_doc {
         let b = resp.body.to_vec();
@@ -139,13 +164,73 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
     };
     Ok(Resp {
         status: resp.status,
-        status_text: resp.status_text.clone(),
+        status_text: resp.status_text,
         size,
-        time_ms: resp.timing.total_ms,
+        time_ms: resp.time_ms,
         doc,
         headers,
         body: if build_doc { body } else { Bytes::new() },
+        tests: out.result.tests,
+        console,
+        visualizer: out.visualizer,
     })
+}
+
+fn empty_collection() -> Collection {
+    rigel_import::empty_collection("")
+}
+
+/// A collection holding only the folder chain above `request_path` (their
+/// auth and scripts) plus the collection's own meta: everything `send_one`
+/// reads, without loading the whole tree. A handful of small files.
+pub fn skeleton(root: &Path, request_path: Option<&str>) -> Collection {
+    let mut c = empty_collection();
+    if let Some(meta) = std::fs::read_to_string(root.join(rigel_model::fs::COLLECTION_FILE))
+        .ok()
+        .and_then(|t| toml::from_str::<rigel_model::CollectionMeta>(&t).ok())
+    {
+        c.root.name = meta.name.clone();
+        c.root.auth = meta.auth.clone();
+        c.root.scripts = meta.scripts.clone();
+        c.meta = meta;
+    }
+    let Some(p) = request_path else { return c };
+    let parts: Vec<&str> = p.split('/').collect();
+    let mut dir = root.to_path_buf();
+    let mut rel = String::new();
+    let mut chain: Vec<Folder> = Vec::new();
+    for seg in &parts[..parts.len().saturating_sub(1)] {
+        dir.push(seg);
+        if !rel.is_empty() {
+            rel.push('/');
+        }
+        rel.push_str(seg);
+        let fm: rigel_model::FolderMeta =
+            std::fs::read_to_string(dir.join(rigel_model::fs::FOLDER_FILE))
+                .ok()
+                .and_then(|t| toml::from_str(&t).ok())
+                .unwrap_or_default();
+        chain.push(Folder {
+            name: fm.name.unwrap_or_else(|| (*seg).to_owned()),
+            seq: fm.seq,
+            path: rel.clone(),
+            auth: fm.auth,
+            scripts: fm.scripts,
+            items: vec![],
+        });
+    }
+    // Nest innermost first so each folder owns the next.
+    let mut inner: Option<Folder> = None;
+    for mut f in chain.into_iter().rev() {
+        if let Some(child) = inner.take() {
+            f.items.push(rigel_model::Item::Folder(child));
+        }
+        inner = Some(f);
+    }
+    if let Some(f) = inner {
+        c.root.items.push(rigel_model::Item::Folder(f));
+    }
+    c
 }
 
 /// Collection-level context read from `rigel.toml` and the `folder.toml`
@@ -155,6 +240,8 @@ pub struct Context {
     pub variables: Vec<rigel_model::Variable>,
     /// Nearest non-inherit auth from the collection or an ancestor folder.
     pub auth: Auth,
+    /// Folder chain with auth and scripts, for `send_one`.
+    pub collection: Arc<Collection>,
 }
 
 /// Read the collection context for the request at `request_path`.
@@ -186,6 +273,7 @@ pub fn read_context(root: &Path, request_path: Option<&str>) -> Context {
     Context {
         variables: meta.map(|m| m.variables).unwrap_or_default(),
         auth,
+        collection: Arc::new(skeleton(root, request_path)),
     }
 }
 
@@ -218,4 +306,79 @@ pub fn spawn(
         })
     });
     (handle, Cancel(tx))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rigel_model::fs::{save_collection_meta, save_folder_meta};
+    use rigel_model::{CollectionMeta, FolderMeta, Item, Script, ScriptLang, Scripts};
+
+    fn script(code: &str) -> Option<Script> {
+        Some(Script {
+            lang: ScriptLang::Js,
+            code: code.into(),
+        })
+    }
+
+    #[test]
+    fn skeleton_has_folder_chain_with_auth_and_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        save_collection_meta(
+            root,
+            &CollectionMeta {
+                name: "C".into(),
+                format: 1,
+                description: None,
+                variables: vec![],
+                auth: Auth::Bearer {
+                    token: "root".into(),
+                },
+                scripts: Scripts::default(),
+                git: Default::default(),
+            },
+        )
+        .unwrap();
+        save_folder_meta(
+            &root.join("a/b"),
+            &FolderMeta {
+                name: Some("B".into()),
+                scripts: Scripts {
+                    pre_request: script("1"),
+                    tests: None,
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let c = skeleton(root, Some("a/b/x.req.toml"));
+        assert_eq!(
+            c.root.auth,
+            Auth::Bearer {
+                token: "root".into()
+            }
+        );
+        let Item::Folder(a) = &c.root.items[0] else {
+            panic!("folder a")
+        };
+        assert_eq!((a.name.as_str(), a.path.as_str()), ("a", "a"));
+        let Item::Folder(b) = &a.items[0] else {
+            panic!("folder b")
+        };
+        assert_eq!((b.name.as_str(), b.path.as_str()), ("B", "a/b"));
+        assert!(b.scripts.pre_request.is_some());
+        // The engine finds the same chain by path.
+        assert_eq!(
+            read_context(root, Some("a/b/x.req.toml")).collection,
+            c.into()
+        );
+    }
+
+    #[test]
+    fn skeleton_without_collection_file_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = skeleton(dir.path(), None);
+        assert!(c.root.items.is_empty());
+    }
 }

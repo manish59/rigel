@@ -6,6 +6,16 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
+# Flag unmaintained crates only when we depend on them directly; transitive ones
+# (gpui's font stack, sqlx macros) are tracked upstream.
+unmaintained = "workspace"
+ignore = [
+  # Marvin timing attack on RSA *private-key* operations. rsa 0.9 is pulled in only by
+  # openidconnect (rigel-server), which uses public keys to verify IdP signatures.
+  # TODO: migrate rigel-server from chrono to `time` (sqlx 0.8 supports it), then remove.
+  { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; server migration to `time` is tracked in the handoff" },
+  { id = "RUSTSEC-2023-0071", reason = "only public-key verification is used (openidconnect)" },
+]
 
 [licenses]
 version = 2
@@ -22,10 +32,9 @@ allow = [
   "Zlib",
   "0BSD",
   "Unicode-3.0",
-  "Unicode-DFS-2016",
   "CC0-1.0",
   "CDLA-Permissive-2.0",
-  "OpenSSL",
+  "NCSA",
   "BSL-1.0",
   "MPL-2.0",
 ]
@@ -33,6 +42,7 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "deny"
+# Internal crates are `publish = false`, so path dependencies are fine.
 allow-wildcard-paths = true
 
 [sources]
