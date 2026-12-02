@@ -10,7 +10,11 @@ mod discover;
 mod git;
 pub mod github;
 pub mod github_auth;
+mod merge;
+pub mod provider;
 pub mod publish;
+pub mod review;
+mod semantic;
 
 pub use diff::{ChangeSummary, CollectionChanges, Modified, RenamedRequest, RequestRef};
 pub use discover::{CollectionKind, FoundCollection, discover};
@@ -18,6 +22,7 @@ pub use git::{
     ChangeKind, CloneOpts, CollectionStatus, FileChange, PullOpts, PullResult, PushResult, Repo,
     Status, Strategy, clone, expand_repo_url,
 };
+pub use merge::{Conflict, MergeOutcome, Resolution, ResolveOutcome};
 
 use std::path::PathBuf;
 use thiserror::Error;
@@ -64,6 +69,14 @@ pub enum VcsError {
     /// GitHub API error.
     #[error("GitHub API: {0}")]
     GitHub(String),
+    /// Error from a hosting provider's API.
+    #[error("{provider} API: {message}")]
+    Provider {
+        /// Provider name.
+        provider: &'static str,
+        /// What went wrong (never contains credentials).
+        message: String,
+    },
 }
 
 /// Convenience result alias.

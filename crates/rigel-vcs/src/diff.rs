@@ -9,7 +9,7 @@ use rigel_model::fs::{COLLECTION_FILE, load_collection};
 use crate::git::Repo;
 
 /// A request, identified for display.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RequestRef {
     /// `.req.toml` path relative to the collection.
     pub path: String,
@@ -20,7 +20,7 @@ pub struct RequestRef {
 }
 
 /// A request whose content changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Modified {
     /// The request (new state).
     pub request: RequestRef,
@@ -30,7 +30,7 @@ pub struct Modified {
 }
 
 /// A request moved without content changes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RenamedRequest {
     /// Old path.
     pub from: String,
@@ -41,7 +41,7 @@ pub struct RenamedRequest {
 }
 
 /// Request-level changes within one collection.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct CollectionChanges {
     /// Collection directory relative to the repo root (`.` for the root).
     pub collection: String,
@@ -68,7 +68,7 @@ impl CollectionChanges {
 }
 
 /// Request-level changes across all collections in a pull.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize)]
 pub struct ChangeSummary {
     /// Per-collection changes (only collections that changed).
     pub collections: Vec<CollectionChanges>,
