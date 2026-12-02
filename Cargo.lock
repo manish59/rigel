@@ -7106,6 +7106,7 @@ dependencies = [
  "rigel-import",
  "rigel-model",
  "rigel-script",
+ "rigel-secrets",
  "rigel-vcs",
  "rigel-workspace",
  "serde",

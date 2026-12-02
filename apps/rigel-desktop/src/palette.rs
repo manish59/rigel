@@ -62,6 +62,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_git_panel(w, cx),
     },
     Cmd {
+        title: "GitHub: sign in",
+        keys: "",
+        run: |a, w, cx| a.toggle_github_signin(w, cx),
+    },
+    Cmd {
+        title: "GitHub: browse repositories",
+        keys: "",
+        run: |a, w, cx| a.toggle_github_repos(w, cx),
+    },
+    Cmd {
         title: "Send request",
         keys: "secondary-Enter",
         run: |a, w, cx| a.send(w, cx),
