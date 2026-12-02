@@ -1,6 +1,7 @@
 //! `rigel` — run API collections from the terminal and CI.
 
 mod cmd_codegen;
+mod cmd_db;
 mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
@@ -91,6 +92,8 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
+    /// Databases: list connections, run SQL, show the schema.
+    Db(cmd_db::DbArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -567,6 +570,7 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Db(a) => cmd_db::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -597,5 +601,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Codegen(_) => "codegen",
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
+        Command::Db(_) => "db",
     }
 }
