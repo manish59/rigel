@@ -7,6 +7,7 @@ pub mod coll_settings;
 pub mod compare;
 pub mod console;
 pub mod cookies;
+pub mod database;
 pub mod env;
 pub mod examples;
 pub mod export;

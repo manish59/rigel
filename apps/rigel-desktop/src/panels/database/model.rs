@@ -1,0 +1,922 @@
+//! Pure logic of the Database window: statement splitting, completion, the
+//! write guard, the result grid, connection forms and the "use in test" snippet.
+//! No gpui here, so everything is unit-tested against a real SQLite file.
+
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+
+use rigel_db::core::{ColumnInfo, SchemaNode, TableInfo};
+use rigel_db::{
+    Column, ConnectionConfig, DbValue, Dialect, SchemaInfo, SqlClass, classify, config::PortValue,
+};
+
+// ---- statement splitting ----------------------------------------------------
+
+/// One statement of a script: its byte range in the source and trimmed text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stmt {
+    /// Byte range of the trimmed statement in the source text.
+    pub range: Range<usize>,
+    /// The statement without its trailing `;`.
+    pub text: String,
+}
+
+/// Split a script on `;`, honouring quotes, comments and `$tag$` bodies.
+/// Empty and comment-only statements are dropped.
+pub fn split_statements(sql: &str) -> Vec<Stmt> {
+    let b = sql.as_bytes();
+    let mut out = Vec::new();
+    let (mut start, mut i) = (0usize, 0usize);
+    let push = |out: &mut Vec<Stmt>, from: usize, to: usize| {
+        let raw = &sql[from..to];
+        let lead = raw.len() - raw.trim_start().len();
+        let t = raw.trim();
+        if !t.is_empty() && !only_comments(t) {
+            out.push(Stmt {
+                range: from + lead..from + lead + t.len(),
+                text: t.to_owned(),
+            });
+        }
+    };
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'`' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == q {
+                        if b.get(i + 1) == Some(&q) {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b'$' => {
+                // `$tag$ ... $tag$`
+                let mut j = i + 1;
+                while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'_') {
+                    j += 1;
+                }
+                if b.get(j) == Some(&b'$') && !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                    let tag = &sql[i..=j];
+                    match sql[j + 1..].find(tag) {
+                        Some(p) => i = j + 1 + p + tag.len(),
+                        None => i = b.len(),
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            b';' => {
+                push(&mut out, start, i);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    push(&mut out, start, sql.len());
+    out
+}
+
+fn only_comments(t: &str) -> bool {
+    let mut rest = t.trim_start();
+    loop {
+        if let Some(r) = rest.strip_prefix("--") {
+            rest = r.split_once('\n').map_or("", |(_, r)| r).trim_start();
+        } else if let Some(r) = rest.strip_prefix("/*") {
+            rest = r.split_once("*/").map_or("", |(_, r)| r).trim_start();
+        } else {
+            return rest.is_empty();
+        }
+    }
+}
+
+/// The statement under the caret: the one containing it, else the nearest
+/// before it, else the first after.
+pub fn statement_at(stmts: &[Stmt], caret: usize) -> Option<&Stmt> {
+    stmts
+        .iter()
+        .find(|s| s.range.start <= caret && caret <= s.range.end)
+        .or_else(|| stmts.iter().rev().find(|s| s.range.end < caret))
+        .or_else(|| stmts.first())
+}
+
+// ---- write guard ---------------------------------------------------------------
+
+/// What to do with a run before sending it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Guard {
+    /// Safe to send.
+    Run,
+    /// A statement writes while the session is read-only.
+    Refused(String),
+    /// A write on a production connection: ask for the typed phrase first.
+    NeedsConfirm {
+        /// Why the statement counts as a write.
+        reason: String,
+    },
+}
+
+/// Decide whether `stmts` may be sent. The classifier is the same one the CLI
+/// and `pm.db` use, so the three agree.
+pub fn guard(
+    stmts: &[String],
+    kind: &str,
+    allow_writes: bool,
+    production: bool,
+    confirmed: bool,
+) -> Guard {
+    let dialect = Dialect::for_kind(kind);
+    for s in stmts {
+        if let SqlClass::Write(reason) = classify(s, dialect) {
+            if !allow_writes {
+                return Guard::Refused(format!(
+                    "{reason}. Turn on \"Allow writes\" for this session to run it"
+                ));
+            }
+            if production && !confirmed {
+                return Guard::NeedsConfirm { reason };
+            }
+        }
+    }
+    Guard::Run
+}
+
+/// True when `typed` is the exact confirmation phrase (the connection name).
+pub fn confirm_matches(typed: &str, connection: &str) -> bool {
+    !connection.is_empty() && typed.trim() == connection
+}
+
+// ---- completion ------------------------------------------------------------------
+
+/// What a completion inserts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompKind {
+    /// SQL keyword.
+    Keyword,
+    /// Table or view.
+    Table,
+    /// Column.
+    Column,
+}
+
+/// One completion candidate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// Text shown and inserted.
+    pub label: String,
+    /// Kind, for the icon and ranking.
+    pub kind: CompKind,
+    /// Extra text (column type, owning table).
+    pub detail: String,
+}
+
+const KEYWORDS: &[&str] = &[
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "GROUP BY",
+    "ORDER BY",
+    "HAVING",
+    "LIMIT",
+    "OFFSET",
+    "JOIN",
+    "LEFT JOIN",
+    "INNER JOIN",
+    "ON",
+    "AS",
+    "AND",
+    "OR",
+    "NOT",
+    "IN",
+    "IS NULL",
+    "IS NOT NULL",
+    "LIKE",
+    "BETWEEN",
+    "DISTINCT",
+    "COUNT",
+    "SUM",
+    "AVG",
+    "MIN",
+    "MAX",
+    "INSERT INTO",
+    "VALUES",
+    "UPDATE",
+    "SET",
+    "DELETE FROM",
+    "CASE",
+    "WHEN",
+    "THEN",
+    "ELSE",
+    "END",
+    "UNION",
+    "EXISTS",
+    "DESC",
+    "ASC",
+    "WITH",
+    "EXPLAIN",
+];
+
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The identifier prefix ending at `caret` (byte offset), its byte range and an
+/// optional `qualifier.` before it.
+pub fn word_at(text: &str, caret: usize) -> (Range<usize>, String, Option<String>) {
+    let caret = caret.min(text.len());
+    let caret = (0..=caret)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    let before = &text[..caret];
+    let start = before
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| is_ident(*c))
+        .last()
+        .map_or(caret, |(i, _)| i);
+    let prefix = text[start..caret].to_owned();
+    let qual = text[..start].strip_suffix('.').map(|q| {
+        let s = q
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| is_ident(*c))
+            .last()
+            .map_or(q.len(), |(i, _)| i);
+        q[s..].to_owned()
+    });
+    (start..caret, prefix, qual.filter(|q| !q.is_empty()))
+}
+
+/// Tables named after FROM / JOIN / UPDATE / INTO: `(alias or name, table name)`.
+pub fn referenced_tables(text: &str) -> Vec<(String, String)> {
+    let words: Vec<&str> = text
+        .split(|c: char| !(is_ident(c) || c == '.' || c == '"' || c == '`'))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let stop: HashSet<&str> = [
+        "WHERE", "ON", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "GROUP", "ORDER",
+        "LIMIT", "SET", "VALUES", "UNION", "HAVING", "USING", "FULL", "NATURAL", "SELECT", "FROM",
+        "AS",
+    ]
+    .into_iter()
+    .collect();
+    let mut out = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if !matches!(
+            w.to_ascii_uppercase().as_str(),
+            "FROM" | "JOIN" | "UPDATE" | "INTO"
+        ) {
+            continue;
+        }
+        let Some(raw) = words.get(i + 1) else {
+            continue;
+        };
+        let table = raw
+            .rsplit('.')
+            .next()
+            .unwrap_or(raw)
+            .trim_matches(['"', '`'])
+            .to_owned();
+        if table.is_empty() || stop.contains(table.to_ascii_uppercase().as_str()) {
+            continue;
+        }
+        let mut alias = table.clone();
+        let mut j = i + 2;
+        if words.get(j).is_some_and(|a| a.eq_ignore_ascii_case("AS")) {
+            j += 1;
+        }
+        if let Some(a) = words.get(j)
+            && !stop.contains(a.to_ascii_uppercase().as_str())
+        {
+            alias = a.trim_matches(['"', '`']).to_owned();
+        }
+        out.push((alias, table));
+    }
+    out
+}
+
+fn find_table<'a>(schema: &'a SchemaInfo, name: &str) -> Option<&'a TableInfo> {
+    schema
+        .schemas
+        .iter()
+        .flat_map(|s| &s.tables)
+        .find(|t| t.name.eq_ignore_ascii_case(name))
+}
+
+/// Completion candidates at `caret`, best first, at most `limit`.
+///
+/// `alias.` and `table.` complete that table's columns; otherwise columns of
+/// tables already used in the statement come first, then tables, then keywords.
+pub fn candidates(
+    text: &str,
+    caret: usize,
+    schema: Option<&SchemaInfo>,
+    limit: usize,
+) -> Vec<Completion> {
+    let (_, prefix, qual) = word_at(text, caret);
+    let lp = prefix.to_lowercase();
+    let matches = |s: &str| {
+        let l = s.to_lowercase();
+        l.starts_with(&lp) && l != lp
+    };
+    let mut out: Vec<Completion> = Vec::new();
+    let col = |c: &ColumnInfo, table: &str| Completion {
+        label: c.name.clone(),
+        kind: CompKind::Column,
+        detail: format!("{} · {table}", c.data_type),
+    };
+    if let Some(q) = qual {
+        let refs = referenced_tables(text);
+        let tname = refs
+            .iter()
+            .find(|(a, _)| a.eq_ignore_ascii_case(&q))
+            .map_or(q.clone(), |(_, t)| t.clone());
+        if let Some(t) = schema.and_then(|s| find_table(s, &tname)) {
+            out.extend(
+                t.columns
+                    .iter()
+                    .filter(|c| lp.is_empty() || matches(&c.name))
+                    .map(|c| col(c, &t.name)),
+            );
+        }
+        out.truncate(limit);
+        return out;
+    }
+    if lp.is_empty() {
+        return out;
+    }
+    let mut seen = HashSet::new();
+    if let Some(schema) = schema {
+        for (_, t) in referenced_tables(text) {
+            if let Some(ti) = find_table(schema, &t) {
+                for c in ti.columns.iter().filter(|c| matches(&c.name)) {
+                    if seen.insert(c.name.to_lowercase()) {
+                        out.push(col(c, &ti.name));
+                    }
+                }
+            }
+        }
+        for t in schema.schemas.iter().flat_map(|s| &s.tables) {
+            if matches(&t.name) {
+                out.push(Completion {
+                    label: t.name.clone(),
+                    kind: CompKind::Table,
+                    detail: format!("{} columns", t.columns.len()),
+                });
+            }
+        }
+    }
+    out.extend(KEYWORDS.iter().filter(|k| matches(k)).map(|k| Completion {
+        label: (*k).to_owned(),
+        kind: CompKind::Keyword,
+        detail: String::new(),
+    }));
+    out.truncate(limit);
+    out
+}
+
+// ---- identifiers & snippets ------------------------------------------------------
+
+/// Quote an identifier for `kind` unless it is a plain lower-case word.
+pub fn quote_ident(kind: &str, name: &str) -> String {
+    let plain = !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !name.starts_with(|c: char| c.is_ascii_digit());
+    if plain {
+        return name.to_owned();
+    }
+    match Dialect::for_kind(kind) {
+        Dialect::MySql => format!("`{}`", name.replace('`', "``")),
+        Dialect::MsSql => format!("[{}]", name.replace(']', "]]")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+/// A preview statement for a table in the connection's dialect (first 100 rows).
+pub fn preview_sql(kind: &str, schema: &str, table: &str) -> String {
+    let t = quote_ident(kind, table);
+    let q = match Dialect::for_kind(kind) {
+        Dialect::Postgres | Dialect::MsSql if !schema.is_empty() && schema != "main" => {
+            format!("{}.{t}", quote_ident(kind, schema))
+        }
+        _ => t,
+    };
+    match Dialect::for_kind(kind) {
+        Dialect::MsSql => format!("SELECT TOP 100 * FROM {q}"),
+        Dialect::Generic => format!(
+            "SELECT {}",
+            serde_json::json!({"op": "find", "target": table, "args": {"limit": 100}})
+        ),
+        _ => format!("SELECT * FROM {q} LIMIT 100"),
+    }
+}
+
+/// A `pm.db.query` call plus an assertion template, ready to paste into a script.
+pub fn test_snippet(connection: &str, sql: &str) -> String {
+    let sql_js = serde_json::Value::String(sql.trim().trim_end_matches(';').trim().to_owned());
+    let name_js = serde_json::Value::String(connection.to_owned());
+    format!(
+        "const rows = await pm.db.query({name_js}, {sql_js}, []);\n\
+         pm.test(\"query returns the expected rows\", () => {{\n  \
+         pm.expect(rows.length).to.be.above(0);\n  \
+         // pm.expect(rows[0].<column>).to.eql(<expected>);\n}});\n"
+    )
+}
+
+// ---- results grid ----------------------------------------------------------------
+
+/// Rows kept in memory for one result. Rendering only touches visible rows.
+#[derive(Debug, Default)]
+pub struct Grid {
+    /// Columns.
+    pub columns: Vec<Column>,
+    /// Loaded rows.
+    pub rows: Vec<Vec<DbValue>>,
+    /// Column widths in logical px.
+    pub widths: Vec<f32>,
+    /// The server had more rows than the cap.
+    pub truncated: bool,
+    /// Wall time of the statement.
+    pub elapsed_ms: u64,
+    /// The selected cell `(row, column)`.
+    pub selected: Option<(usize, usize)>,
+    /// Incoming rows still to drop (reloading with a higher cap).
+    skip: usize,
+}
+
+/// Minimum column width in px.
+pub const MIN_COL: f32 = 48.0;
+
+impl Grid {
+    /// Start a fresh result with these columns.
+    pub fn begin(columns: Vec<Column>) -> Self {
+        let widths = columns
+            .iter()
+            .map(|c| ((c.name.chars().count() as f32) * 8.0 + 28.0).clamp(80.0, 260.0))
+            .collect();
+        Self {
+            columns,
+            widths,
+            ..Self::default()
+        }
+    }
+
+    /// Continue the same result with a higher row cap: the rows already held
+    /// arrive again and are dropped.
+    pub fn begin_extend(&mut self) {
+        self.skip = self.rows.len();
+        self.truncated = false;
+    }
+
+    /// Append a batch (dropping rows already held after [`Grid::begin_extend`]).
+    pub fn push_batch(&mut self, mut batch: Vec<Vec<DbValue>>) {
+        if self.skip > 0 {
+            let d = self.skip.min(batch.len());
+            batch.drain(..d);
+            self.skip -= d;
+        }
+        let first = self.rows.is_empty();
+        self.rows.extend(batch);
+        if first {
+            // Widen columns from the first rows (cheap sample).
+            for r in self.rows.iter().take(50) {
+                for (i, v) in r.iter().enumerate() {
+                    if let Some(w) = self.widths.get_mut(i) {
+                        let n = v.display().chars().take(40).count() as f32;
+                        *w = w.max((n * 7.4 + 20.0).min(320.0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Text of one cell, shortened for drawing.
+    pub fn cell_label(&self, r: usize, c: usize) -> Option<String> {
+        let v = self.rows.get(r)?.get(c)?;
+        let s = v.display();
+        Some(if s.chars().count() > 300 {
+            let mut t: String = s.chars().take(300).collect();
+            t.push('…');
+            t
+        } else {
+            s.replace('\n', " ")
+        })
+    }
+
+    /// Full text of one cell (NULL is empty).
+    pub fn cell_text(&self, r: usize, c: usize) -> Option<String> {
+        let v = self.rows.get(r)?.get(c)?;
+        Some(match v {
+            DbValue::Null => String::new(),
+            v => v.display(),
+        })
+    }
+
+    /// One row as tab-separated text.
+    pub fn row_text(&self, r: usize) -> Option<String> {
+        let row = self.rows.get(r)?;
+        Some(
+            row.iter()
+                .map(|v| match v {
+                    DbValue::Null => String::new(),
+                    v => v.display().replace(['\t', '\n'], " "),
+                })
+                .collect::<Vec<_>>()
+                .join("\t"),
+        )
+    }
+
+    /// All loaded rows as RFC 4180 CSV (header first, NULL empty).
+    pub fn to_csv(&self) -> String {
+        fn field(s: &str) -> String {
+            if s.contains([',', '"', '\n', '\r']) {
+                format!("\"{}\"", s.replace('"', "\"\""))
+            } else {
+                s.to_owned()
+            }
+        }
+        let mut out = String::with_capacity(self.rows.len() * 24);
+        let head: Vec<String> = self.columns.iter().map(|c| field(&c.name)).collect();
+        out.push_str(&head.join(","));
+        out.push_str("\r\n");
+        for r in &self.rows {
+            let line: Vec<String> = r
+                .iter()
+                .map(|v| match v {
+                    DbValue::Null => String::new(),
+                    v => field(&v.display()),
+                })
+                .collect();
+            out.push_str(&line.join(","));
+            out.push_str("\r\n");
+        }
+        out
+    }
+
+    fn row_json(&self, r: &[DbValue]) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (c, v) in self.columns.iter().zip(r) {
+            let mut key = c.name.clone();
+            let mut n = 2;
+            while m.contains_key(&key) {
+                key = format!("{}_{n}", c.name);
+                n += 1;
+            }
+            m.insert(key, v.to_json());
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// All loaded rows as a pretty JSON array of objects.
+    pub fn to_json(&self) -> String {
+        let arr: Vec<_> = self.rows.iter().map(|r| self.row_json(r)).collect();
+        serde_json::to_string_pretty(&arr).unwrap_or_default()
+    }
+
+    /// One row as a JSON object.
+    pub fn row_as_json(&self, r: usize) -> Option<String> {
+        let row = self.rows.get(r)?;
+        serde_json::to_string_pretty(&self.row_json(row)).ok()
+    }
+
+    /// Resize a column (clamped).
+    pub fn set_width(&mut self, c: usize, w: f32) {
+        if let Some(x) = self.widths.get_mut(c) {
+            *x = w.clamp(MIN_COL, 1200.0);
+        }
+    }
+
+    /// Total content width in px.
+    pub fn total_width(&self) -> f32 {
+        self.widths.iter().sum::<f32>() + 40.0
+    }
+}
+
+// ---- connection tree ---------------------------------------------------------------
+
+/// What a tree row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    /// A connection from `databases/`.
+    Connection,
+    /// A schema (or database / keyspace).
+    Schema,
+    /// A table, view or collection.
+    Table,
+    /// A column.
+    Column,
+    /// An index.
+    Index,
+    /// Loading or error placeholder.
+    Note,
+}
+
+/// One visible row of the connection / schema tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TreeRow {
+    /// Nesting depth.
+    pub depth: usize,
+    /// Row kind.
+    pub kind: RowKind,
+    /// Display text.
+    pub label: String,
+    /// Dim text after the label (type, kind).
+    pub detail: String,
+    /// Stable key (also the expansion key).
+    pub key: String,
+    /// Can expand.
+    pub expandable: bool,
+    /// Is expanded.
+    pub expanded: bool,
+}
+
+/// Schema loading state of one connection, as the tree needs it.
+#[derive(Debug, Clone)]
+pub enum SchemaState {
+    /// Connecting or introspecting.
+    Loading,
+    /// Loaded.
+    Ready(SchemaInfo),
+    /// Failed with a message.
+    Failed(String),
+}
+
+/// Key of a connection row.
+pub fn conn_key(name: &str) -> String {
+    format!("c:{name}")
+}
+
+/// Key of a schema row.
+pub fn schema_key(conn: &str, schema: &str) -> String {
+    format!("s:{conn}/{schema}")
+}
+
+/// Key of a table row.
+pub fn table_key(conn: &str, schema: &str, table: &str) -> String {
+    format!("t:{conn}/{schema}/{table}")
+}
+
+fn leaf(depth: usize, kind: RowKind, label: &str, detail: String, key: String) -> TreeRow {
+    TreeRow {
+        depth,
+        kind,
+        label: label.to_owned(),
+        detail,
+        key,
+        expandable: false,
+        expanded: false,
+    }
+}
+
+fn table_rows(
+    conn: &str,
+    sch: &SchemaNode,
+    t: &TableInfo,
+    expanded: &HashSet<String>,
+    out: &mut Vec<TreeRow>,
+) {
+    let key = table_key(conn, &sch.name, &t.name);
+    let open = expanded.contains(&key);
+    out.push(TreeRow {
+        depth: 2,
+        kind: RowKind::Table,
+        label: t.name.clone(),
+        detail: match t.kind {
+            rigel_db::core::TableKind::Table => String::new(),
+            rigel_db::core::TableKind::View => "view".into(),
+        },
+        key: key.clone(),
+        expandable: true,
+        expanded: open,
+    });
+    if !open {
+        return;
+    }
+    for c in &t.columns {
+        let d = format!(
+            "{}{}{}",
+            c.data_type,
+            if c.primary_key { " · PK" } else { "" },
+            if c.nullable { "" } else { " · not null" }
+        );
+        out.push(leaf(
+            3,
+            RowKind::Column,
+            &c.name,
+            d,
+            format!("{key}/c:{}", c.name),
+        ));
+    }
+    for ix in &t.indexes {
+        let d = format!(
+            "{}({})",
+            if ix.unique { "unique " } else { "" },
+            ix.columns.join(", ")
+        );
+        out.push(leaf(
+            3,
+            RowKind::Index,
+            &ix.name,
+            d,
+            format!("{key}/i:{}", ix.name),
+        ));
+    }
+}
+
+/// Flatten the tree. Columns and indexes of a table are only materialised while it is expanded.
+pub fn flatten(
+    conns: &[(String, String)],
+    expanded: &HashSet<String>,
+    states: &HashMap<String, SchemaState>,
+) -> Vec<TreeRow> {
+    let mut out = Vec::new();
+    for (name, kind) in conns {
+        let ck = conn_key(name);
+        let open = expanded.contains(&ck);
+        out.push(TreeRow {
+            depth: 0,
+            kind: RowKind::Connection,
+            label: name.clone(),
+            detail: kind.clone(),
+            key: ck,
+            expandable: true,
+            expanded: open,
+        });
+        if !open {
+            continue;
+        }
+        let note = |t: &str| leaf(1, RowKind::Note, t, String::new(), format!("n:{name}/{t}"));
+        match states.get(name) {
+            None | Some(SchemaState::Loading) => {
+                out.push(note("Loading…"));
+            }
+            Some(SchemaState::Failed(e)) => out.push(note(e)),
+            Some(SchemaState::Ready(info)) => {
+                if info.schemas.iter().all(|s| s.tables.is_empty()) {
+                    out.push(note("No tables"));
+                }
+                for sch in &info.schemas {
+                    let sk = schema_key(name, &sch.name);
+                    let sopen = expanded.contains(&sk);
+                    out.push(TreeRow {
+                        depth: 1,
+                        kind: RowKind::Schema,
+                        label: sch.name.clone(),
+                        detail: sch.tables.len().to_string(),
+                        key: sk,
+                        expandable: true,
+                        expanded: sopen,
+                    });
+                    if sopen {
+                        for t in &sch.tables {
+                            table_rows(name, sch, t, expanded, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+// ---- history ------------------------------------------------------------------------
+
+/// One entry of a connection's query history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryEntry {
+    /// The SQL as run.
+    pub sql: String,
+    /// It finished without error.
+    pub ok: bool,
+    /// Milliseconds it took.
+    pub ms: u64,
+}
+
+/// Entries kept per connection.
+pub const HISTORY_CAP: usize = 100;
+
+/// Push to the front, dropping an identical previous entry and trimming to the cap.
+pub fn push_history(h: &mut Vec<HistoryEntry>, e: HistoryEntry) {
+    h.retain(|x| x.sql != e.sql);
+    h.insert(0, e);
+    h.truncate(HISTORY_CAP);
+}
+
+// ---- new connection form -------------------------------------------------------------
+
+/// Connection kinds the form offers: `(kind, label, default port)`.
+pub const KINDS: &[(&str, &str, Option<u16>)] = &[
+    ("postgres", "PostgreSQL", Some(5432)),
+    ("mysql", "MySQL", Some(3306)),
+    ("mssql", "SQL Server", Some(1433)),
+    ("sqlite", "SQLite", None),
+    ("mongodb", "MongoDB", Some(27017)),
+    ("redis", "Redis", Some(6379)),
+    ("dynamodb", "DynamoDB", None),
+];
+
+/// Raw form values.
+#[derive(Debug, Clone, Default)]
+pub struct Form {
+    /// Driver kind.
+    pub kind: String,
+    /// File name (stem) in `databases/`.
+    pub name: String,
+    /// Host or `{{var}}`.
+    pub host: String,
+    /// Port text or `{{var}}`.
+    pub port: String,
+    /// Database name, or the file for SQLite.
+    pub database: String,
+    /// User.
+    pub user: String,
+    /// NAME of the secret holding the password.
+    pub password_var: String,
+    /// NAME of the secret holding a full connection string.
+    pub url_var: String,
+}
+
+/// A secret reference is a variable name, never the secret itself.
+pub fn valid_secret_name(s: &str) -> bool {
+    let mut cs = s.chars();
+    cs.next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.len() <= 64
+        && cs.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// Validate the form and build the on-disk config. Secrets are references only.
+pub fn build_config(f: &Form) -> Result<(String, ConnectionConfig), String> {
+    let name = f.name.trim();
+    if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+        return Err("Give the connection a simple name (no slashes)".into());
+    }
+    if !KINDS.iter().any(|(k, _, _)| *k == f.kind) {
+        return Err(format!("Unknown kind `{}`", f.kind));
+    }
+    let mut c = ConnectionConfig::new(f.kind.clone());
+    let opt = |s: &str| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_owned())
+    };
+    c.host = opt(&f.host);
+    c.database = opt(&f.database);
+    c.user = opt(&f.user);
+    if let Some(p) = opt(&f.port) {
+        c.port = Some(match p.parse::<u16>() {
+            Ok(n) => PortValue::Num(n),
+            Err(_) if p.contains("{{") => PortValue::Text(p),
+            Err(_) => return Err(format!("Port `{p}` is not a number")),
+        });
+    }
+    for (label, v, slot) in [
+        ("Password secret", &f.password_var, &mut c.password_var),
+        ("URL secret", &f.url_var, &mut c.url_var),
+    ] {
+        if let Some(n) = opt(v) {
+            if !valid_secret_name(&n) {
+                return Err(format!(
+                    "{label} is the NAME of a secret variable (like DB_PASSWORD), \
+                     not the secret itself"
+                ));
+            }
+            *slot = Some(n);
+        }
+    }
+    match f.kind.as_str() {
+        "sqlite" if c.database.is_none() => {
+            return Err("SQLite needs a database file path".into());
+        }
+        "postgres" | "mysql" | "mssql" | "mongodb" | "redis"
+            if c.host.is_none() && c.url_var.is_none() =>
+        {
+            return Err("Host (or a URL secret) is required".into());
+        }
+        _ => {}
+    }
+    Ok((name.to_owned(), c))
+}
+
+#[cfg(test)]
+mod tests;

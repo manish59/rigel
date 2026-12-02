@@ -367,6 +367,9 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
             .on_action(
+                cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
+            )
+            .on_action(
                 cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
             )
             .on_action(
@@ -491,6 +494,7 @@ impl AppView {
             "inbox" => Tool::Inbox,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
+            "database" => Tool::Database,
             _ => Tool::Codegen,
         };
         cx.spawn_in(window, async move |this, cx| {

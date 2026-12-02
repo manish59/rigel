@@ -14,6 +14,7 @@ use rigel_model::{Collection, Request};
 use super::codegen::{CodegenEvent, CodegenView};
 use super::coll_settings::{CollSettingsEvent, CollSettingsView, model::Target};
 use super::console::ConsoleView;
+use super::database::DatabaseView;
 use super::examples::{ExamplesEvent, ExamplesView};
 use super::export::{ExportEvent, ExportView};
 use super::history::{HistoryEvent, HistoryView};
@@ -49,6 +50,8 @@ pub enum Tool {
     Examples,
     /// Collection or folder settings (sheet).
     Settings,
+    /// Database window: connections, schema, SQL, results (sheet).
+    Database,
 }
 
 impl Tool {
@@ -63,6 +66,7 @@ impl Tool {
             Tool::Inbox => "Capture inbox",
             Tool::Examples => "Saved examples",
             Tool::Settings => "Settings",
+            Tool::Database => "Database",
         }
     }
 
@@ -83,6 +87,7 @@ impl Tool {
             Tool::Inbox => (980.0, Some(0.8)),
             Tool::Examples => (560.0, None),
             Tool::Settings => (820.0, Some(0.8)),
+            Tool::Database => (1240.0, Some(0.9)),
         }
     }
 }
@@ -102,6 +107,8 @@ pub struct Tools {
     coll_settings: Option<Entity<CollSettingsView>>,
     /// Capture inbox; lives for the whole session so the servers keep running.
     pub inbox: Entity<InboxView>,
+    /// Database window; lives for the whole session so connections stay open.
+    pub database: Entity<DatabaseView>,
     sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
@@ -121,6 +128,7 @@ impl Tools {
             examples: None,
             coll_settings: None,
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
+            database: cx.new(|cx| DatabaseView::new(window, cx)),
             sub: None,
             loading: false,
         }
@@ -183,7 +191,7 @@ impl AppView {
         }
         let needs_ws = matches!(
             tool,
-            Tool::Runner | Tool::Export | Tool::Codegen | Tool::Settings
+            Tool::Runner | Tool::Export | Tool::Codegen | Tool::Settings | Tool::Database
         );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
@@ -207,8 +215,30 @@ impl AppView {
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
+            Tool::Database => self.open_database(cx),
         }
         cx.notify();
+    }
+
+    /// Open the Database window on the active collection and environment.
+    fn open_database(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let env = self.active_env_color();
+        let production = env.as_ref().is_some_and(|(name, c)| {
+            super::database::conn::is_production(name, *c == Some(super::env::color::EnvColor::Red))
+        });
+        let ctx = super::database::conn::DbContext {
+            root,
+            scopes: self.scopes(),
+            env_name: env.map(|(n, _)| n),
+            production,
+        };
+        self.tools
+            .database
+            .update(cx, |v, cx| v.set_context(ctx, cx));
+        self.tools.open = Some(Tool::Database);
     }
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -575,6 +605,7 @@ impl AppView {
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
+            Tool::Database => self.tools.database.clone().into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
