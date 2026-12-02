@@ -359,19 +359,194 @@ fn shorthand_expansion() {
     );
 }
 
+fn out(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "git {args:?}");
+    String::from_utf8_lossy(&o.stdout).trim().to_owned()
+}
+
 #[test]
-fn error_text_never_contains_url_credentials() {
+fn credentials_in_urls_are_rejected_and_never_echoed() {
     if !have_git() {
         return;
     }
     let tmp = tempfile::tempdir().unwrap();
+    for url in [
+        "https://user:s3cr3t@127.0.0.1:1/x",
+        "https://s3cr3t@127.0.0.1:1/x",
+        "https://user:pa/ss@127.0.0.1:1/x",
+        "ssh://user:s3cr3t@127.0.0.1:1/x",
+    ] {
+        let e = clone(url, &tmp.path().join("d"), &CloneOpts::default()).unwrap_err();
+        assert!(matches!(e, VcsError::Invalid { .. }), "{url}");
+        assert!(!e.to_string().contains("s3cr3t"));
+    }
+    // ssh with a plain user is allowed (it fails later, for connection reasons).
     let e = clone(
-        "file:///definitely/missing/https_user:s3cr3t@host/x",
+        "ssh://git@127.0.0.1:1/x",
         &tmp.path().join("d"),
         &CloneOpts::default(),
+    );
+    assert!(!matches!(e, Err(VcsError::Invalid { .. })));
+}
+
+#[test]
+fn fetch_errors_redact_remote_credentials() {
+    if !have_git() {
+        return;
+    }
+    let w = world();
+    out(
+        w.a.root(),
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "http://user:s3cr3t@127.0.0.1:1/x.git",
+        ],
+    );
+    let e = w.a.pull(PullOpts::default()).unwrap_err();
+    assert!(!e.to_string().contains("s3cr3t"), "{e}");
+}
+
+#[test]
+fn autostash_never_pops_a_users_own_stash() {
+    if !have_git() {
+        return;
+    }
+    let w = world();
+    let pb = w.b.root().join("api");
+    // The user's own, older stash.
+    save_request(&pb.join("list.req.toml"), &req("List", "GET", "/mine")).unwrap();
+    out(w.b.root(), &["stash", "push", "-m", "mine"]);
+    // Untracked content inside a submodule shows as dirty to plain `status`,
+    // yet `stash push` stashes nothing; the old stash must stay untouched.
+    let sub = w.a.root().parent().unwrap().join("subsrc");
+    std::fs::create_dir(&sub).unwrap();
+    out(&sub, &["init", "--initial-branch=main"]);
+    identity(&sub);
+    std::fs::write(sub.join("f"), "x").unwrap();
+    out(&sub, &["add", "-A"]);
+    out(&sub, &["commit", "-m", "s"]);
+    out(
+        w.b.root(),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.to_str().unwrap(),
+            "vendor",
+        ],
+    );
+    w.b.commit("add submodule", None).unwrap();
+    w.b.push(false).unwrap();
+    std::fs::write(w.b.root().join("vendor/untracked.txt"), "u").unwrap();
+
+    w.a.pull(PullOpts::default()).unwrap();
+    save_request(&w.a.root().join("api/n.req.toml"), &req("N", "GET", "/n")).unwrap();
+    w.a.commit("n", None).unwrap();
+    w.a.push(false).unwrap();
+    let before = out(w.b.root(), &["stash", "list"]);
+    assert!(before.contains("mine"));
+    match w.b.pull(PullOpts { autostash: true }).unwrap() {
+        PullResult::Updated { stashed, .. } => assert!(!stashed),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(out(w.b.root(), &["stash", "list"]), before);
+    let text = std::fs::read_to_string(pb.join("list.req.toml")).unwrap();
+    assert!(!text.contains("/mine"), "user's stash was applied");
+}
+
+#[test]
+fn autostash_keeps_older_stashes_and_drops_its_own() {
+    if !have_git() {
+        return;
+    }
+    let w = world();
+    let pb = w.b.root().join("api");
+    save_request(&pb.join("get.req.toml"), &req("Get", "GET", "/old")).unwrap();
+    out(w.b.root(), &["stash", "push", "-m", "mine"]);
+    save_request(&w.a.root().join("api/n.req.toml"), &req("N", "GET", "/n")).unwrap();
+    w.a.commit("n", None).unwrap();
+    w.a.push(false).unwrap();
+    save_request(&pb.join("list.req.toml"), &req("List", "GET", "/local")).unwrap();
+    match w.b.pull(PullOpts { autostash: true }).unwrap() {
+        PullResult::Updated {
+            stashed,
+            stash_conflict,
+            ..
+        } => assert!(stashed && !stash_conflict),
+        other => panic!("{other:?}"),
+    }
+    let list = out(w.b.root(), &["stash", "list"]);
+    assert_eq!(list.lines().count(), 1);
+    assert!(list.contains("mine"));
+}
+
+#[test]
+fn gitlinks_and_huge_blobs_cannot_corrupt_the_diff() {
+    if !have_git() {
+        return;
+    }
+    let w = world();
+    let head = out(w.a.root(), &["rev-parse", "HEAD"]);
+    // A gitlink masquerading as a request file, pointing at an in-repo commit.
+    out(
+        w.a.root(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},api/ghost.req.toml"),
+        ],
+    );
+    out(w.a.root(), &["commit", "-m", "ghost"]);
+    save_request(
+        &w.a.root().join("api/real.req.toml"),
+        &req("Real", "GET", "/r"),
     )
-    .unwrap_err();
-    assert!(!e.to_string().contains("s3cr3t") || !e.to_string().contains("://https_user"));
+    .unwrap();
+    std::fs::write(
+        w.a.root().join("api/huge.req.toml"),
+        "#".repeat(2 * 1024 * 1024),
+    )
+    .unwrap();
+    w.a.commit("real + huge", None).unwrap();
+    w.a.push(false).unwrap();
+    match w.b.pull(PullOpts::default()).unwrap() {
+        PullResult::Updated { changes, .. } => {
+            let c = &changes.collections[0];
+            let added: Vec<_> = c.added.iter().map(|r| r.path.as_str()).collect();
+            assert_eq!(added, ["real.req.toml"]);
+            assert!(
+                changes.warnings.iter().any(|w| w.contains("larger")),
+                "{:?}",
+                changes.warnings
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn push_is_not_confused_by_a_same_named_tag() {
+    if !have_git() {
+        return;
+    }
+    let w = world();
+    out(w.a.root(), &["tag", "rel"]);
+    w.a.create_branch("rel").unwrap();
+    save_request(&w.a.root().join("api/t.req.toml"), &req("T", "GET", "/t")).unwrap();
+    w.a.commit("t", None).unwrap();
+    let r = w.a.push(true).unwrap();
+    assert_eq!(r.branch, "rel");
+    out(&w.origin, &["rev-parse", "--verify", "refs/heads/rel"]);
 }
 
 #[tokio::test]

@@ -91,12 +91,18 @@ fn safe_relative(p: &str) -> bool {
 }
 
 /// Export the collection TOML files of `rev` into `dest`; returns collection roots.
-fn export(repo: &Repo, rev: &str, dest: &Path) -> crate::Result<BTreeSet<String>> {
-    let paths: Vec<String> = repo
-        .tree_toml_paths(rev)?
+fn export(
+    repo: &Repo,
+    rev: &str,
+    dest: &Path,
+    warnings: &mut Vec<String>,
+) -> crate::Result<BTreeSet<String>> {
+    let blobs: std::collections::HashMap<String, String> = repo
+        .tree_toml_blobs(rev)?
         .into_iter()
-        .filter(|p| safe_relative(p))
+        .filter(|(p, _)| safe_relative(p))
         .collect();
+    let paths: Vec<String> = blobs.keys().cloned().collect();
     let manifest_suffix = format!("/{COLLECTION_FILE}");
     let roots: BTreeSet<String> = paths
         .iter()
@@ -118,7 +124,13 @@ fn export(repo: &Repo, rev: &str, dest: &Path) -> crate::Result<BTreeSet<String>
             })
         })
         .collect();
-    for (path, bytes) in repo.read_blobs(rev, &wanted)? {
+    let entries: Vec<(String, String)> = wanted
+        .into_iter()
+        .filter_map(|p| blobs.get(&p).map(|oid| (p, oid.clone())))
+        .collect();
+    let (files, warns) = repo.read_blobs(&entries)?;
+    warnings.extend(warns);
+    for (path, bytes) in files {
         let target = dest.join(&path);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|source| crate::VcsError::Io {
@@ -150,8 +162,8 @@ pub(crate) fn diff_trees(repo: &Repo, old_rev: &str, new_rev: &str) -> ChangeSum
             path: "tempdir".into(),
             source,
         })?;
-        let old_roots = export(repo, &old_rev, old_dir.path())?;
-        let new_roots = export(repo, &new_rev, new_dir.path())?;
+        let old_roots = export(repo, &old_rev, old_dir.path(), &mut summary.warnings)?;
+        let new_roots = export(repo, &new_rev, new_dir.path(), &mut summary.warnings)?;
         for root in old_roots.union(&new_roots) {
             let label = if root.is_empty() { "." } else { root.as_str() };
             let load = |base: &Path, present: bool| -> Result<Option<Collection>, String> {

@@ -127,6 +127,12 @@ pub struct PushResult {
     pub pull_request_url: Option<String>,
 }
 
+/// Largest request/collection file read when diffing trees (they are tiny).
+const MAX_BLOB_BYTES: u64 = 1024 * 1024;
+
+/// Blobs read from a tree (path, bytes) plus warnings about skipped ones.
+type BlobBatch = (Vec<(String, Vec<u8>)>, Vec<String>);
+
 /// A local git repository.
 #[derive(Debug, Clone)]
 pub struct Repo {
@@ -135,10 +141,28 @@ pub struct Repo {
 
 fn base_command() -> Command {
     let mut c = Command::new("git");
-    c.args(["-c", "core.quotepath=off", "-c", "protocol.ext.allow=never"])
-        .env("LC_ALL", "C")
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(Stdio::null());
+    c.args([
+        "-c",
+        "core.quotepath=off",
+        "-c",
+        "protocol.ext.allow=never",
+        // A hostile repo's config must not run a program just to show status.
+        "-c",
+        "core.fsmonitor=false",
+    ])
+    .env("LC_ALL", "C")
+    .env("GIT_OPTIONAL_LOCKS", "0")
+    .stdin(Stdio::null());
+    c
+}
+
+/// Read-only commands also disable repo-local hooks. Mutating commands
+/// (commit, push, ...) keep the user's hooks; `fetch` keeps the user's
+/// credential helpers (overriding them would break normal logins).
+fn ro_command() -> Command {
+    let mut c = base_command();
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    c.args(["-c", &format!("core.hooksPath={null}")]);
     c
 }
 
@@ -154,6 +178,7 @@ fn spawn_err(e: std::io::Error) -> VcsError {
 }
 
 /// Strip `user:password@` from URLs in text so tokens never reach messages.
+/// Over-redacts on purpose: everything up to the last `@` of a URL-like word.
 pub(crate) fn redact(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -161,12 +186,12 @@ pub(crate) fn redact(text: &str) -> String {
         let (head, tail) = rest.split_at(i + 3);
         out.push_str(head);
         let end = tail
-            .find(|c: char| c.is_whitespace() || c == '/')
+            .find(|c: char| c.is_whitespace() || c == '\'' || c == '"')
             .unwrap_or(tail.len());
-        match tail[..end].rfind('@') {
-            Some(at) => rest = &tail[at + 1..],
-            None => rest = tail,
-        }
+        rest = match tail[..end].rfind('@') {
+            Some(at) => &tail[at + 1..],
+            None => tail,
+        };
     }
     out.push_str(rest);
     out
@@ -216,6 +241,27 @@ fn validate_url(url: &str) -> Result<()> {
         return Err(VcsError::Invalid {
             what: "repository URL",
             reason: "the ext:: transport runs arbitrary commands and is not allowed".into(),
+        });
+    }
+    let lower = url.to_ascii_lowercase();
+    let http = lower.starts_with("http://") || lower.starts_with("https://");
+    let embedded = match url.split_once("://") {
+        Some((_, rest)) => {
+            let authority = rest.split('/').next().unwrap_or("");
+            let pw = authority
+                .rsplit_once('@')
+                .is_some_and(|(u, _)| u.contains(':'));
+            // http(s): any '@' (even in a password containing '/') is suspect.
+            pw || (http && rest.contains('@'))
+        }
+        None => false,
+    };
+    if embedded {
+        return Err(VcsError::Invalid {
+            what: "repository URL",
+            reason: "must not embed credentials (they would leak into `ps` and \
+                     .git/config); use a git credential helper, e.g. `gh auth setup-git`"
+                .into(),
         });
     }
     Ok(())
@@ -288,7 +334,7 @@ pub fn clone(url: &str, dest: &Path, opts: &CloneOpts) -> Result<Repo> {
 impl Repo {
     /// Open the repository containing `path`.
     pub fn open(path: &Path) -> Result<Repo> {
-        let out = base_command()
+        let out = ro_command()
             .arg("-C")
             .arg(path)
             .args(["rev-parse", "--show-toplevel"])
@@ -309,7 +355,15 @@ impl Repo {
     }
 
     fn run(&self, args: &[&str]) -> Result<Output> {
-        let out = base_command()
+        self.exec(base_command(), args)
+    }
+
+    fn run_ro(&self, args: &[&str]) -> Result<Output> {
+        self.exec(ro_command(), args)
+    }
+
+    fn exec(&self, mut cmd: Command, args: &[&str]) -> Result<Output> {
+        let out = cmd
             .arg("-C")
             .arg(&self.root)
             .args(args)
@@ -319,7 +373,7 @@ impl Repo {
     }
 
     fn text(&self, args: &[&str]) -> Result<String> {
-        Ok(String::from_utf8_lossy(&self.run(args)?.stdout)
+        Ok(String::from_utf8_lossy(&self.run_ro(args)?.stdout)
             .trim()
             .to_owned())
     }
@@ -330,18 +384,28 @@ impl Repo {
 
     /// Current branch name (`None` when detached).
     pub fn current_branch(&self) -> Option<String> {
-        self.try_text(&["symbolic-ref", "--short", "-q", "HEAD"])
+        // Not `--short`: with a same-named tag it prints `heads/<name>`.
+        self.try_text(&["symbolic-ref", "-q", "HEAD"])
+            .and_then(|r| r.strip_prefix("refs/heads/").map(str::to_owned))
     }
 
     /// Working-tree status grouped by collection.
     pub fn status(&self) -> Result<Status> {
-        let out = self.run(&[
+        self.status_with(false)
+    }
+
+    fn status_with(&self, ignore_dirty_submodules: bool) -> Result<Status> {
+        let mut args = vec![
             "status",
             "--porcelain=v2",
             "--branch",
             "-z",
             "--untracked-files=all",
-        ])?;
+        ];
+        if ignore_dirty_submodules {
+            args.push("--ignore-submodules=dirty");
+        }
+        let out = self.run_ro(&args)?;
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let mut st = Status::default();
         let mut changes: Vec<FileChange> = Vec::new();
@@ -426,7 +490,7 @@ impl Repo {
     }
 
     fn dirty_tracked(&self) -> Result<Vec<String>> {
-        let st = self.status()?;
+        let st = self.status_with(true)?;
         Ok(st
             .collections
             .iter()
@@ -476,14 +540,25 @@ impl Repo {
             });
         }
         let changes = diff_trees(self, &head, &up);
-        let stashed = !dirty.is_empty();
-        if stashed {
+        // Only pop a stash we created: `stash push` can exit 0 without
+        // stashing (e.g. dirty submodule), and the user may own older stashes.
+        let before = self.try_text(&["rev-parse", "-q", "--verify", "refs/stash"]);
+        let mut created: Option<String> = None;
+        if !dirty.is_empty() {
             self.run(&["stash", "push", "-m", "rigel-autostash"])?;
+            let after = self.try_text(&["rev-parse", "-q", "--verify", "refs/stash"]);
+            if after != before {
+                created = after;
+            }
         }
+        let stashed = created.is_some();
         let merged = self.run(&["merge", "--ff-only", "--end-of-options", &up]);
         let mut stash_conflict = false;
-        if stashed {
-            stash_conflict = self.run(&["stash", "pop"]).is_err();
+        if let Some(sha) = &created {
+            stash_conflict = self.run(&["stash", "apply", sha]).is_err();
+            if !stash_conflict {
+                self.drop_stash(sha);
+            }
         }
         merged?;
         Ok(PullResult::Updated {
@@ -492,6 +567,16 @@ impl Repo {
             stashed,
             stash_conflict,
         })
+    }
+
+    /// Drop the stash entry whose commit is `sha`, wherever it now sits.
+    fn drop_stash(&self, sha: &str) {
+        let Ok(list) = self.text(&["stash", "list", "--format=%H"]) else {
+            return;
+        };
+        if let Some(i) = list.lines().position(|l| l == sha) {
+            let _ = self.run(&["stash", "drop", &format!("stash@{{{i}}}")]);
+        }
     }
 
     /// Integrate diverged upstream commits with `strategy`; aborts on conflict.
@@ -530,7 +615,7 @@ impl Repo {
         let refs: Vec<&str> = add.iter().map(String::as_str).collect();
         self.run(&refs)?;
         // `--quiet` exits 0 when nothing is staged.
-        if self.run(&["diff", "--cached", "--quiet"]).is_ok() {
+        if self.run_ro(&["diff", "--cached", "--quiet"]).is_ok() {
             return Err(VcsError::NothingToCommit);
         }
         self.run(&["commit", "-m", message])?;
@@ -550,7 +635,8 @@ impl Repo {
         if set_upstream {
             args.push("--set-upstream");
         }
-        args.extend(["--", &remote, &branch]);
+        let refspec = format!("refs/heads/{branch}");
+        args.extend(["--", &remote, &refspec]);
         let out = self.run(&args)?;
         let stderr = String::from_utf8_lossy(&out.stderr);
         let pull_request_url = stderr.lines().find_map(|l| {
@@ -575,20 +661,27 @@ impl Repo {
         self.run(&["switch", name]).map(|_| ())
     }
 
-    /// Paths of `.toml` files in `rev`'s tree, for exporting collections.
-    pub(crate) fn tree_toml_paths(&self, rev: &str) -> Result<Vec<String>> {
-        let out = self.run(&["ls-tree", "-r", "-z", "--name-only", rev])?;
+    /// `(path, blob id)` of regular `.toml` files in `rev`'s tree.
+    /// Submodules (gitlinks), symlinks and non-blobs are excluded.
+    pub(crate) fn tree_toml_blobs(&self, rev: &str) -> Result<Vec<(String, String)>> {
+        let out = self.run_ro(&["ls-tree", "-r", "-z", rev])?;
         Ok(String::from_utf8_lossy(&out.stdout)
             .split('\0')
-            .filter(|p| p.ends_with(".toml") && !p.contains('\n'))
-            .map(str::to_owned)
+            .filter_map(|rec| {
+                let (meta, path) = rec.split_once('\t')?;
+                let mut it = meta.split(' ');
+                let (mode, kind, oid) = (it.next()?, it.next()?, it.next()?);
+                (matches!(mode, "100644" | "100755") && kind == "blob" && path.ends_with(".toml"))
+                    .then(|| (path.to_owned(), oid.to_owned()))
+            })
             .collect())
     }
 
-    /// Read many blobs from `rev` at once via `cat-file --batch`.
-    pub(crate) fn read_blobs(&self, rev: &str, paths: &[String]) -> Result<Vec<(String, Vec<u8>)>> {
+    /// Read blobs via `cat-file --batch`. Files over [`MAX_BLOB_BYTES`] are
+    /// streamed past (never buffered) and reported in the warnings.
+    pub(crate) fn read_blobs(&self, entries: &[(String, String)]) -> Result<BlobBatch> {
         use std::io::{BufRead, BufReader, Read, Write};
-        let mut child = base_command()
+        let mut child = ro_command()
             .arg("-C")
             .arg(&self.root)
             .args(["cat-file", "--batch"])
@@ -598,7 +691,7 @@ impl Repo {
             .spawn()
             .map_err(spawn_err)?;
         let mut stdin = child.stdin.take();
-        let specs: Vec<String> = paths.iter().map(|p| format!("{rev}:{p}\n")).collect();
+        let specs: Vec<String> = entries.iter().map(|(_, oid)| format!("{oid}\n")).collect();
         let writer = std::thread::spawn(move || {
             if let Some(mut s) = stdin.take() {
                 for spec in specs {
@@ -612,34 +705,90 @@ impl Repo {
             path: PathBuf::from("git cat-file"),
             source: e,
         };
+        let proto = |m: &str| io_err(std::io::Error::other(format!("cat-file: {m}")));
         let mut reader = BufReader::new(
             child
                 .stdout
                 .take()
                 .ok_or_else(|| io_err(std::io::Error::other("no stdout")))?,
         );
-        let mut files = Vec::with_capacity(paths.len());
-        for path in paths {
+        let mut files = Vec::with_capacity(entries.len());
+        let mut warnings = Vec::new();
+        for (path, _) in entries {
             let mut header = String::new();
             if reader.read_line(&mut header).map_err(io_err)? == 0 {
-                break;
+                return Err(proto("unexpected end of output"));
             }
-            let size = match header.split_whitespace().collect::<Vec<_>>()[..] {
-                [_, "blob", size] => size.parse::<usize>().unwrap_or(0),
-                _ => continue, // missing or not a blob
+            let parts: Vec<&str> = header.split_whitespace().collect();
+            let size = match parts[..] {
+                [_, "missing"] | [_, "ambiguous"] => {
+                    warnings.push(format!("{path}: object missing"));
+                    continue;
+                }
+                [_, _, size] => size.parse::<u64>().map_err(|_| proto("bad size"))?,
+                _ => return Err(proto("unexpected header")),
             };
-            let mut buf = vec![0u8; size + 1];
+            // Always consume the whole body plus its trailing newline.
+            let total = size.checked_add(1).ok_or_else(|| proto("size overflow"))?;
+            if parts[1] != "blob" || size > MAX_BLOB_BYTES {
+                if parts[1] == "blob" {
+                    warnings.push(format!(
+                        "{path}: skipped, larger than {MAX_BLOB_BYTES} bytes"
+                    ));
+                }
+                std::io::copy(&mut (&mut reader).take(total), &mut std::io::sink())
+                    .map_err(io_err)?;
+                continue;
+            }
+            let mut buf = vec![0u8; total as usize];
             reader.read_exact(&mut buf).map_err(io_err)?;
             buf.pop();
             files.push((path.clone(), buf));
         }
+        drop(reader);
         let _ = writer.join();
         let _ = child.wait();
-        Ok(files)
+        Ok((files, warnings))
     }
 
     /// Resolve `rev` to a full object id.
     pub(crate) fn resolve(&self, rev: &str) -> Result<String> {
         self.rev(rev)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{redact, validate_url};
+
+    #[test]
+    fn redact_handles_odd_passwords() {
+        for url in [
+            "https://u:s3cr3t@host/x",
+            "https://u:s3/cr3t@host/x",
+            "https://u:s3@cr3t@host/x",
+            "https://u:s3:cr3t@host/x",
+        ] {
+            let msg = format!("fatal: unable to access '{url}': boom");
+            let r = redact(&msg);
+            assert!(!r.contains("cr3t"), "{r}");
+            assert!(r.contains("host/x") && r.contains("boom"), "{r}");
+        }
+        assert_eq!(
+            redact("see https://github.com/a/b"),
+            "see https://github.com/a/b"
+        );
+    }
+
+    #[test]
+    fn plain_urls_pass_validation() {
+        for u in [
+            "https://github.com/a/b.git",
+            "git@github.com:a/b.git",
+            "ssh://git@h/x",
+            "/tmp/x.git",
+        ] {
+            assert!(validate_url(u).is_ok(), "{u}");
+        }
     }
 }
