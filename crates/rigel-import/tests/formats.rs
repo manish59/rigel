@@ -103,13 +103,16 @@ fn har_groups_by_host_and_cleans_requests() {
                     key: "title".into(),
                     value: "hi".into(),
                     file: None,
-                    enabled: true
+                    enabled: true,
+                    ..MultipartPart::text("", "")
                 },
                 MultipartPart {
                     key: "file".into(),
                     value: String::new(),
                     file: Some("a.png".into()),
-                    enabled: true
+                    enabled: true,
+                    content_type: Some("image/png".into()),
+                    ..MultipartPart::text("", "")
                 },
             ]
         }
@@ -380,13 +383,15 @@ fn bruno_directory() {
                     key: "title".into(),
                     value: "hello".into(),
                     file: None,
-                    enabled: true
+                    enabled: true,
+                    ..MultipartPart::text("", "")
                 },
                 MultipartPart {
                     key: "file".into(),
                     value: String::new(),
                     file: Some("./a.png".into()),
-                    enabled: true
+                    enabled: true,
+                    ..MultipartPart::text("", "")
                 },
             ]
         }

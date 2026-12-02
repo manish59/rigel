@@ -71,9 +71,23 @@ pub fn har_collection(c: &Collection) -> String {
                     let params: Vec<Value> = parts
                         .iter()
                         .filter(|p| p.enabled)
-                        .map(|p| match &p.file {
-                            Some(f) => json!({"name": p.key, "fileName": f}),
-                            None => json!({"name": p.key, "value": p.value}),
+                        .flat_map(|p| -> Vec<Value> {
+                            let ct = p.content_type.as_deref();
+                            let one = |mut v: Value| {
+                                if let Some(ct) = ct {
+                                    v["contentType"] = ct.into();
+                                }
+                                v
+                            };
+                            if p.file.is_none() {
+                                return vec![one(json!({"name": p.key, "value": p.value}))];
+                            }
+                            p.all_files()
+                                .map(|f| {
+                                    let name = p.file_name.as_deref().unwrap_or(f);
+                                    one(json!({"name": p.key, "fileName": name}))
+                                })
+                                .collect()
                         })
                         .collect();
                     Some(json!({"mimeType": "multipart/form-data", "params": params}))
@@ -86,8 +100,8 @@ pub fn har_collection(c: &Collection) -> String {
                     let text = json!({"query": query, "variables": vars}).to_string();
                     Some(json!({"mimeType": "application/json", "text": text}))
                 }
-                Body::Binary { path } => Some(json!({
-                    "mimeType": "application/octet-stream",
+                Body::Binary { path, content_type } => Some(json!({
+                    "mimeType": content_type.as_deref().unwrap_or("application/octet-stream"),
                     "text": "",
                     "comment": format!("file: {path}"),
                 })),
@@ -145,11 +159,22 @@ fn entry(req: &PreparedRequest, res: &HttpResponse, started: &str) -> Value {
     let body_size = match &req.body {
         PreparedBody::None => 0,
         PreparedBody::Bytes(b) => b.len() as i64,
-        PreparedBody::Multipart(parts) => parts.iter().map(|p| p.value.len() as i64).sum(),
+        PreparedBody::Multipart(parts) => parts.iter().map(|p| p.size() as i64).sum(),
+        PreparedBody::File { len, .. } => *len as i64,
     };
     r.insert("bodySize".into(), body_size.into());
     match &req.body {
         PreparedBody::None => {}
+        PreparedBody::File { path, .. } => {
+            let mut pd = Map::new();
+            pd.insert(
+                "mimeType".into(),
+                content_type.unwrap_or("application/octet-stream").into(),
+            );
+            pd.insert("text".into(), String::new().into());
+            pd.insert("comment".into(), format!("file: {}", path.display()).into());
+            r.insert("postData".into(), Value::Object(pd));
+        }
         PreparedBody::Bytes(b) => {
             let mime = content_type.unwrap_or("");
             let text = String::from_utf8_lossy(b);
@@ -172,6 +197,9 @@ fn entry(req: &PreparedRequest, res: &HttpResponse, started: &str) -> Value {
                     m.insert("name".into(), p.key.clone().into());
                     if let Some(f) = &p.file_name {
                         m.insert("fileName".into(), f.clone().into());
+                    }
+                    if let Some(ct) = &p.content_type {
+                        m.insert("contentType".into(), ct.clone().into());
                     }
                     if let Ok(s) = std::str::from_utf8(&p.value) {
                         m.insert("value".into(), s.into());

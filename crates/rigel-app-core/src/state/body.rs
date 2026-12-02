@@ -17,6 +17,40 @@ pub enum RawLanguage {
     Html,
     /// `application/javascript`.
     JavaScript,
+    /// `application/yaml`.
+    Yaml,
+    /// `text/csv`.
+    Csv,
+    /// Any other content type, typed by the user (kept in the body).
+    Custom,
+}
+
+impl RawLanguage {
+    /// Every language the GUI offers, in menu order.
+    pub const ALL: [RawLanguage; 8] = [
+        Self::Text,
+        Self::Json,
+        Self::Xml,
+        Self::Html,
+        Self::JavaScript,
+        Self::Yaml,
+        Self::Csv,
+        Self::Custom,
+    ];
+
+    /// Menu label.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Json => "JSON",
+            Self::Xml => "XML",
+            Self::Text => "Text",
+            Self::Html => "HTML",
+            Self::JavaScript => "JavaScript",
+            Self::Yaml => "YAML",
+            Self::Csv => "CSV",
+            Self::Custom => "Custom",
+        }
+    }
 }
 
 impl RawLanguage {
@@ -28,13 +62,18 @@ impl RawLanguage {
             Self::Text => "text/plain",
             Self::Html => "text/html",
             Self::JavaScript => "application/javascript",
+            Self::Yaml => "application/yaml",
+            Self::Csv => "text/csv",
+            Self::Custom => "",
         }
     }
 
     /// Guess the language from a Content-Type value.
     pub fn from_content_type(ct: &str) -> Self {
         let ct = ct.to_ascii_lowercase();
-        if ct.contains("json") {
+        if ct.trim().is_empty() {
+            Self::Custom
+        } else if ct.contains("json") {
             Self::Json
         } else if ct.contains("xml") {
             Self::Xml
@@ -42,8 +81,14 @@ impl RawLanguage {
             Self::Html
         } else if ct.contains("javascript") || ct.contains("ecmascript") {
             Self::JavaScript
-        } else {
+        } else if ct.contains("yaml") || ct.contains("yml") {
+            Self::Yaml
+        } else if ct.contains("csv") {
+            Self::Csv
+        } else if ct.starts_with("text/plain") {
             Self::Text
+        } else {
+            Self::Custom
         }
     }
 }
@@ -99,6 +144,9 @@ pub struct BodyStore {
     pub graphql: Option<(String, Option<String>)>,
     /// Binary file path.
     pub binary: Option<String>,
+    /// Binary body content type.
+    #[serde(default)]
+    pub binary_type: Option<String>,
 }
 
 impl BodyStore {
@@ -110,7 +158,10 @@ impl BodyStore {
             Body::FormUrlencoded { fields } => self.form = Some(fields),
             Body::Multipart { parts } => self.multipart = Some(parts),
             Body::Graphql { query, variables } => self.graphql = Some((query, variables)),
-            Body::Binary { path } => self.binary = Some(path),
+            Body::Binary { path, content_type } => {
+                self.binary = Some(path);
+                self.binary_type = content_type;
+            }
         }
     }
 
@@ -131,6 +182,7 @@ impl BodyStore {
             }
             BodyMode::Binary => Body::Binary {
                 path: self.binary.take().unwrap_or_default(),
+                content_type: self.binary_type.take(),
             },
         }
     }
@@ -173,6 +225,9 @@ pub fn switch_mode(body: &mut Body, store: &mut BodyStore, mode: BodyMode) {
 
 /// Change the language of a raw body (no-op for other modes).
 pub fn set_raw_language(body: &mut Body, lang: RawLanguage) {
+    if BodyMode::of(body) == BodyMode::Raw(lang) {
+        return;
+    }
     if matches!(body, Body::Raw { .. } | Body::Json { .. }) {
         let text = match std::mem::take(body) {
             Body::Raw { text, .. } | Body::Json { text } => text,

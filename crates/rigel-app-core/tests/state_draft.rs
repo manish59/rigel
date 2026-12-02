@@ -53,6 +53,7 @@ fn body_mode_switching_loses_nothing() {
                 value: "".into(),
                 file: Some("a.bin".into()),
                 enabled: true,
+                ..MultipartPart::text("", "")
             }],
         }
     });

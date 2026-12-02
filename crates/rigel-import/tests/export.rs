@@ -235,12 +235,13 @@ fn har_export_structure() {
             PreparedPart {
                 key: "t".into(),
                 value: Bytes::from_static(b"v"),
-                file_name: None,
+                ..PreparedPart::default()
             },
             PreparedPart {
                 key: "f".into(),
                 value: Bytes::from_static(b"\xff\x00"),
                 file_name: Some("a.bin".into()),
+                ..PreparedPart::default()
             },
         ]),
     };

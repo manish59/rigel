@@ -226,11 +226,13 @@ async fn restricted_refuses_file_parts_and_binary_bodies() {
             value: String::new(),
             file: Some("secret.txt".into()),
             enabled: true,
+            ..MultipartPart::text("", "")
         }],
     };
     let mut b = Request::new("b", "POST", format!("{}/x", server.uri()));
     b.body = Body::Binary {
         path: "secret.txt".into(),
+        content_type: None,
     };
     let c = collection(dir.path(), vec![a, b]);
 

@@ -11,6 +11,7 @@ rust-version.workspace = true
 rigel-model.workspace = true
 rigel-script.workspace = true
 reqwest.workspace = true
+futures-util.workspace = true
 tokio = { workspace = true, features = ["net", "fs", "io-util"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"

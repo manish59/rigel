@@ -1,32 +1,42 @@
 //! Body panel: mode picker (none, form-data, x-www-form-urlencoded, raw,
 //! binary, GraphQL) over the shared draft. Raw and GraphQL use the
-//! [`CodeEditor`]; the tables follow the Params panel. Switching modes keeps
-//! every mode's content (`rigel_app_core::state::body`).
+//! [`CodeEditor`]; form-data is a table with per-part type (text or file),
+//! content type, multiple files and filename override; url-encoded follows the
+//! Params panel. Switching modes keeps every mode's content
+//! (`rigel_app_core::state::body`).
 
 mod graphql;
 mod graphql_plan;
+#[cfg(test)]
+mod panel_tests;
 mod plan;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyView, App, Context, ElementId, Entity, IntoElement, Stateful, Subscription, Window, div,
+    AnyView, App, Context, Div, ElementId, Entity, ExternalPaths, IntoElement, Stateful,
+    Subscription, Window, div,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use rigel_app_core::state::body::{
     BodyMode, BodyStore, RawLanguage, set_raw_language, switch_mode,
 };
+use rigel_app_core::state::bulk::{
+    CONTENT_TYPES, encoded_preview, from_bulk, parts_from_bulk, parts_to_bulk, to_bulk,
+};
 use rigel_model::{Body, KeyValue, MultipartPart};
 
 use self::plan::{
-    Placed, RAW_LANGUAGES, can_beautify, editor_language, finish_outside, graphql_variables,
-    language_label, place_file, set_part_kind, set_raw_text, unresolved_files,
+    Placed, RAW_LANGUAGES, add_file, base_name, can_beautify, editor_language, finish_outside,
+    graphql_variables, language_label, part_files, place_file, set_raw_text, split_files,
+    unresolved_files, validate_raw,
 };
 use super::{PanelCtx, PanelDef};
 use crate::model::{Draft, DraftEvent, human_size};
 use crate::theme::{Palette, font, pal, radius, s};
-use crate::ui::{empty_state, icon_btn, label};
+use crate::ui::{KvCol, empty_state, icon_btn, kv_col, label};
 use crate::widgets::editor::{CodeEditor, Edited as EditorEdited};
 use crate::widgets::file_pick::{Placement, file_size_label, pick_files};
 
@@ -44,15 +54,38 @@ fn build(ctx: &PanelCtx, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| BodyPanel::new(draft, root, window, cx)).into()
 }
 
+/// Initial content of a table row.
+#[derive(Default)]
+struct RowInit {
+    key: String,
+    value: String,
+    is_file: bool,
+    files: Vec<String>,
+    enabled: bool,
+    content_type: String,
+    file_name: String,
+    description: String,
+    headers: Vec<KeyValue>,
+}
+
 /// One row of a form or multipart table.
 struct TRow {
     enabled: bool,
+    /// A multipart file part (possibly with no file chosen yet).
+    is_file: bool,
+    files: Vec<String>,
     key: Entity<InputState>,
     value: Entity<InputState>,
-    /// `Some` for a multipart file part (possibly empty = not chosen yet).
-    file: Option<String>,
-    description: Option<String>,
-    _subs: [Subscription; 2],
+    ctype: Entity<InputState>,
+    fname: Entity<InputState>,
+    desc: Entity<InputState>,
+    /// Per-part headers: kept as they are, edited in the file.
+    headers: Vec<KeyValue>,
+    /// The detail line (filename, description) is open.
+    more: bool,
+    /// The content-type suggestions are open.
+    suggest: bool,
+    _subs: Vec<Subscription>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,11 +102,23 @@ pub struct BodyPanel {
     mode: BodyMode,
     last_lang: RawLanguage,
     editor: Option<Entity<CodeEditor>>,
+    /// Custom raw content type input.
+    raw_ct: Option<Entity<InputState>>,
+    /// Validity line under a JSON/XML/HTML editor.
+    raw_status: Option<(bool, String)>,
     gql: Option<(Entity<CodeEditor>, Entity<CodeEditor>)>,
     gql_view: Option<Entity<graphql::GraphqlView>>,
     rows: Vec<TRow>,
-    /// A picked file outside the collection waiting for the user's choice.
+    /// Bulk-edit text box (form tables).
+    bulk: Option<Entity<InputState>>,
+    bulk_sub: Option<Subscription>,
+    /// Binary body content type input.
+    bin_ct: Option<Entity<InputState>>,
+    bin_suggest: bool,
+    /// A picked file outside the collection waiting for the user's choice,
+    /// with the files still to place after it.
     ask: Option<(FileTarget, PathBuf)>,
+    ask_rest: VecDeque<PathBuf>,
     note: Option<String>,
     summary: String,
     ed_subs: Vec<Subscription>,
@@ -106,10 +151,17 @@ impl BodyPanel {
             mode,
             last_lang: RawLanguage::Json,
             editor: None,
+            raw_ct: None,
+            raw_status: None,
             gql: None,
             gql_view: None,
             rows: Vec::new(),
+            bulk: None,
+            bulk_sub: None,
+            bin_ct: None,
+            bin_suggest: false,
             ask: None,
+            ask_rest: VecDeque::new(),
             note: None,
             summary: String::new(),
             ed_subs: Vec::new(),
@@ -119,14 +171,40 @@ impl BodyPanel {
         this
     }
 
+    /// A single-line input that commits the table on every change.
+    fn table_input(
+        &self,
+        placeholder: &'static str,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let text = text.to_owned();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        input.update(cx, |s, cx| s.set_value(text, window, cx));
+        let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.commit_table(cx);
+            }
+        });
+        (input, sub)
+    }
+
     /// Recreate the widgets for the draft's current body.
     fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
+        self.raw_ct = None;
+        self.raw_status = None;
         self.gql = None;
         self.gql_view = None;
         self.rows.clear();
+        self.bulk = None;
+        self.bulk_sub = None;
+        self.bin_ct = None;
+        self.bin_suggest = false;
         self.ed_subs.clear();
         self.ask = None;
+        self.ask_rest.clear();
         self.note = None;
         let body = self.draft.read(cx).request.body.clone();
         self.mode = BodyMode::of(&body);
@@ -141,12 +219,18 @@ impl BodyPanel {
                     &ed,
                     |this: &mut Self, ed, _: &EditorEdited, cx| {
                         let text = ed.read(cx).text();
+                        this.raw_status = validate_raw(this.last_lang, &text);
                         this.write_body(cx, |b| {
                             set_raw_text(b, text);
                         });
+                        cx.notify();
                     },
                 ));
+                self.raw_status = validate_raw(self.last_lang, &text);
                 self.editor = Some(ed);
+                if self.last_lang == RawLanguage::Custom {
+                    self.make_raw_ct(window, cx);
+                }
             }
             Body::Graphql { query, variables } => {
                 let q = cx.new(|cx| {
@@ -176,11 +260,13 @@ impl BodyPanel {
             Body::FormUrlencoded { fields } => {
                 for f in &fields {
                     let row = self.make_row(
-                        &f.key,
-                        &f.value,
-                        None,
-                        f.enabled,
-                        f.description.clone(),
+                        RowInit {
+                            key: f.key.clone(),
+                            value: f.value.clone(),
+                            enabled: f.enabled,
+                            description: f.description.clone().unwrap_or_default(),
+                            ..RowInit::default()
+                        },
                         window,
                         cx,
                     );
@@ -190,27 +276,83 @@ impl BodyPanel {
             Body::Multipart { parts } => {
                 for p in &parts {
                     let row = self.make_row(
-                        &p.key,
-                        &p.value,
-                        p.file.clone(),
-                        p.enabled,
-                        None,
+                        RowInit {
+                            key: p.key.clone(),
+                            value: p.value.clone(),
+                            is_file: p.file.is_some(),
+                            files: part_files(p),
+                            enabled: p.enabled,
+                            content_type: p.content_type.clone().unwrap_or_default(),
+                            file_name: p.file_name.clone().unwrap_or_default(),
+                            description: p.description.clone().unwrap_or_default(),
+                            headers: p.headers.clone(),
+                        },
                         window,
                         cx,
                     );
                     self.rows.push(row);
                 }
             }
-            Body::None | Body::Binary { .. } => {}
+            Body::Binary { content_type, .. } => {
+                let input = cx
+                    .new(|cx| InputState::new(window, cx).placeholder("application/octet-stream"));
+                let ct = content_type.unwrap_or_default();
+                input.update(cx, |s, cx| s.set_value(ct, window, cx));
+                self.ed_subs.push(cx.subscribe(
+                    &input,
+                    |this: &mut Self, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let v = input.read(cx).value().to_string();
+                            this.write_body(cx, |b| {
+                                if let Body::Binary { content_type, .. } = b {
+                                    *content_type = (!v.trim().is_empty()).then_some(v);
+                                }
+                            });
+                            this.refresh_summary(cx);
+                            cx.notify();
+                        }
+                    },
+                ));
+                self.bin_ct = Some(input);
+            }
+            Body::None => {}
         }
         self.refresh_summary(cx);
         cx.notify();
     }
 
+    /// The custom content type input of a raw body.
+    fn make_raw_ct(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ct = match &self.draft.read(cx).request.body {
+            Body::Raw { content_type, .. } => content_type.clone().unwrap_or_default(),
+            _ => String::new(),
+        };
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. application/ld+json"));
+        input.update(cx, |s, cx| s.set_value(ct, window, cx));
+        self.ed_subs.push(
+            cx.subscribe(&input, |this: &mut Self, input, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let v = input.read(cx).value().to_string();
+                    this.write_body(cx, |b| {
+                        if let Body::Raw { content_type, .. } = b {
+                            *content_type = Some(v);
+                        }
+                    });
+                    this.refresh_summary(cx);
+                    cx.notify();
+                }
+            }),
+        );
+        self.raw_ct = Some(input);
+    }
+
     fn refresh_summary(&mut self, cx: &mut Context<Self>) {
         let body = &self.draft.read(cx).request.body;
         self.summary = match body {
-            Body::Multipart { .. } | Body::Binary { .. } => summarize(body, self.root.as_deref()),
+            Body::Multipart { .. } | Body::Binary { .. } | Body::FormUrlencoded { .. } => {
+                summarize(body, self.root.as_deref())
+            }
             _ => String::new(),
         };
     }
@@ -240,11 +382,17 @@ impl BodyPanel {
         self.rebuild(window, cx);
     }
 
-    fn set_language(&mut self, lang: RawLanguage, cx: &mut Context<Self>) {
+    fn set_language(&mut self, lang: RawLanguage, window: &mut Window, cx: &mut Context<Self>) {
         self.last_lang = lang;
         self.mode = BodyMode::Raw(lang);
         self.write_body(cx, |b| set_raw_language(b, lang));
+        self.raw_ct = None;
+        if lang == RawLanguage::Custom {
+            self.make_raw_ct(window, cx);
+        }
         if let Some(ed) = &self.editor {
+            let text = ed.read(cx).text();
+            self.raw_status = validate_raw(lang, &text);
             ed.update(cx, |e, cx| e.set_language(editor_language(lang), cx));
         }
         cx.notify();
@@ -267,66 +415,47 @@ impl BodyPanel {
 
     // ---- tables ----------------------------------------------------------
 
-    #[allow(clippy::too_many_arguments)]
-    fn make_row(
-        &self,
-        key: &str,
-        value: &str,
-        file: Option<String>,
-        enabled: bool,
-        description: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> TRow {
-        let mk = |ph: &'static str, text: &str, window: &mut Window, cx: &mut Context<Self>| {
-            let text = text.to_owned();
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
-            let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.commit_table(cx);
-                }
-            });
-            (input, sub)
-        };
-        let (k, s1) = mk("Key", key, window, cx);
-        let (v, s2) = mk("Value", value, window, cx);
+    fn make_row(&self, init: RowInit, window: &mut Window, cx: &mut Context<Self>) -> TRow {
+        let (key, s1) = self.table_input("Key", &init.key, window, cx);
+        let (value, s2) = self.table_input("Value", &init.value, window, cx);
+        let (ctype, s3) = self.table_input(
+            if init.is_file { "auto" } else { "none" },
+            &init.content_type,
+            window,
+            cx,
+        );
+        let (fname, s4) = self.table_input(
+            "Filename (default: the file's name)",
+            &init.file_name,
+            window,
+            cx,
+        );
+        let (desc, s5) = self.table_input("Description", &init.description, window, cx);
         TRow {
-            enabled,
-            key: k,
-            value: v,
-            file,
-            description,
-            _subs: [s1, s2],
+            enabled: init.enabled,
+            is_file: init.is_file,
+            files: init.files,
+            key,
+            value,
+            ctype,
+            fname,
+            desc,
+            headers: init.headers,
+            more: !init.file_name.is_empty()
+                || (self.mode == BodyMode::Multipart && !init.description.is_empty()),
+            suggest: false,
+            _subs: vec![s1, s2, s3, s4, s5],
         }
     }
 
     /// Push the table's rows into the draft.
     fn commit_table(&mut self, cx: &mut Context<Self>) {
-        let rows = &self.rows;
-        let text = |i: &Entity<InputState>, cx: &App| i.read(cx).value().to_string();
         let body = match self.mode {
             BodyMode::FormUrlencoded => Body::FormUrlencoded {
-                fields: rows
-                    .iter()
-                    .map(|r| {
-                        let mut kv = KeyValue::new(text(&r.key, cx), text(&r.value, cx));
-                        kv.enabled = r.enabled;
-                        kv.description = r.description.clone();
-                        kv
-                    })
-                    .collect(),
+                fields: self.rows.iter().map(|r| r.to_field(cx)).collect(),
             },
             BodyMode::Multipart => Body::Multipart {
-                parts: rows
-                    .iter()
-                    .map(|r| MultipartPart {
-                        key: text(&r.key, cx),
-                        value: text(&r.value, cx),
-                        file: r.file.clone(),
-                        enabled: r.enabled,
-                    })
-                    .collect(),
+                parts: self.rows.iter().map(|r| r.to_part(cx)).collect(),
             },
             _ => return,
         };
@@ -338,16 +467,41 @@ impl BodyPanel {
     }
 
     fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let row = self.make_row("", "", None, true, None, window, cx);
+        let row = self.make_row(
+            RowInit {
+                enabled: true,
+                ..RowInit::default()
+            },
+            window,
+            cx,
+        );
         let key = row.key.clone();
         self.rows.push(row);
         self.commit_table(cx);
         key.update(cx, |s, cx| s.focus(window, cx));
     }
 
+    fn add_file_row(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let row = self.make_row(
+            RowInit {
+                key: key.to_owned(),
+                is_file: true,
+                enabled: true,
+                ..RowInit::default()
+            },
+            window,
+            cx,
+        );
+        self.rows.push(row);
+        self.commit_table(cx);
+        self.rows.len() - 1
+    }
+
     fn remove_row(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix < self.rows.len() {
             self.rows.remove(ix);
+            self.ask = None;
+            self.ask_rest.clear();
             self.commit_table(cx);
         }
     }
@@ -359,51 +513,188 @@ impl BodyPanel {
         }
     }
 
-    fn toggle_kind(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(r) = self.rows.get_mut(ix) {
-            let mut part = MultipartPart {
-                key: String::new(),
-                value: String::new(),
-                file: r.file.take(),
-                enabled: true,
-            };
-            let was_file = part.file.is_some();
-            set_part_kind(&mut part, !was_file);
-            r.file = part.file;
+    fn set_kind(&mut self, ix: usize, file: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix)
+            && r.is_file != file
+        {
+            r.is_file = file;
+            let ph = if file { "auto" } else { "none" };
+            r.ctype
+                .update(cx, |s, cx| s.set_placeholder(ph, window, cx));
             self.commit_table(cx);
         }
+    }
+
+    fn toggle_more(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix) {
+            r.more = !r.more;
+            cx.notify();
+        }
+    }
+
+    fn toggle_suggest(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix) {
+            r.suggest = !r.suggest;
+            cx.notify();
+        }
+    }
+
+    fn remove_file(&mut self, ix: usize, file: usize, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix)
+            && file < r.files.len()
+        {
+            r.files.remove(file);
+            self.commit_table(cx);
+        }
+    }
+
+    fn set_part_type(&mut self, ix: usize, ct: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix) {
+            r.suggest = false;
+            let ct = ct.to_owned();
+            r.ctype.update(cx, |s, cx| s.set_value(ct, window, cx));
+            cx.notify();
+        }
+    }
+
+    fn set_binary_type(&mut self, ct: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.bin_suggest = false;
+        if let Some(i) = &self.bin_ct {
+            let ct = ct.to_owned();
+            i.update(cx, |s, cx| s.set_value(ct, window, cx));
+        }
+        cx.notify();
+    }
+
+    // ---- bulk edit -------------------------------------------------------
+
+    fn toggle_bulk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.bulk.take().is_some() {
+            self.bulk_sub = None;
+            self.rebuild(window, cx);
+            return;
+        }
+        let (text, hint) = match &self.draft.read(cx).request.body {
+            Body::Multipart { parts } => (
+                parts_to_bulk(parts),
+                "key=value;type=application/json   key=@a.png,b.png;type=image/png;filename=x.png   (prefix a line with // to disable it)",
+            ),
+            Body::FormUrlencoded { fields } => (
+                to_bulk(fields),
+                "key: value   (prefix a line with // to disable it)",
+            ),
+            _ => return,
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .placeholder(hint)
+        });
+        input.update(cx, |st, cx| st.set_value(text, window, cx));
+        self.bulk_sub = Some(cx.subscribe(
+            &input,
+            |this: &mut Self, input, ev: &InputEvent, cx| {
+                if !matches!(ev, InputEvent::Change) {
+                    return;
+                }
+                let text = input.read(cx).value().to_string();
+                let mode = this.mode;
+                this.write_body(cx, |b| match (mode, b) {
+                    (BodyMode::Multipart, Body::Multipart { parts }) => {
+                        *parts = parts_from_bulk(&text, parts);
+                    }
+                    (BodyMode::FormUrlencoded, Body::FormUrlencoded { fields }) => {
+                        *fields = from_bulk(&text, fields);
+                    }
+                    _ => {}
+                });
+                this.refresh_summary(cx);
+                cx.notify();
+            },
+        ));
+        self.bulk = Some(input);
+        cx.notify();
     }
 
     // ---- files -----------------------------------------------------------
 
     fn pick(&mut self, target: FileTarget, cx: &mut Context<Self>) {
-        let fut = pick_files(cx, false, "Choose file");
+        let multiple = matches!(target, FileTarget::Part(_));
+        let fut = pick_files(cx, multiple, "Choose file");
         cx.spawn(async move |this, cx| {
-            if let Some(path) = fut.await.and_then(|v| v.into_iter().next()) {
-                this.update(cx, |this, cx| this.picked(target, path, cx))
+            if let Some(paths) = fut.await.filter(|p| !p.is_empty()) {
+                this.update(cx, |this, cx| this.place_all(target, paths, cx))
                     .ok();
             }
         })
         .detach();
     }
 
-    fn picked(&mut self, target: FileTarget, path: PathBuf, cx: &mut Context<Self>) {
+    /// Files dropped on a row: the row becomes a file part.
+    fn drop_on_row(&mut self, ix: usize, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(r) = self.rows.get_mut(ix) else {
+            return;
+        };
+        if self.mode != BodyMode::Multipart {
+            return;
+        }
+        r.is_file = true;
+        self.place_all(FileTarget::Part(ix), paths, cx);
+    }
+
+    /// Files dropped on the table: one new file part holds them all.
+    fn drop_on_table(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode != BodyMode::Multipart || paths.is_empty() {
+            return;
+        }
+        let key = if paths.len() > 1 { "files" } else { "file" };
+        let ix = self.add_file_row(key, window, cx);
+        self.place_all(FileTarget::Part(ix), paths, cx);
+    }
+
+    fn drop_on_binary(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.mode == BodyMode::Binary
+            && let Some(p) = paths.into_iter().next()
+        {
+            self.place_all(FileTarget::Binary, vec![p], cx);
+        }
+    }
+
+    fn place_all(&mut self, target: FileTarget, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         self.note = None;
-        match place_file(self.root.as_deref(), &path) {
-            Placed::Relative(rel) => self.assign_file(target, rel, cx),
-            Placed::Ask(p) => self.ask = Some((target, p)),
-            Placed::Absolute(abs) => {
-                self.note = Some(OUTSIDE_NOTE.to_owned());
-                self.assign_file(target, abs, cx);
+        self.place_queue(target, paths.into(), cx);
+        cx.notify();
+    }
+
+    /// Store each file; the first one outside the collection waits for the
+    /// user's choice and the rest follow it.
+    fn place_queue(
+        &mut self,
+        target: FileTarget,
+        mut rest: VecDeque<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        while let Some(path) = rest.pop_front() {
+            match place_file(self.root.as_deref(), &path) {
+                Placed::Relative(rel) => self.assign_file(target, rel, cx),
+                Placed::Absolute(abs) => {
+                    self.note = Some(OUTSIDE_NOTE.to_owned());
+                    self.assign_file(target, abs, cx);
+                }
+                Placed::Ask(p) => {
+                    self.ask = Some((target, p));
+                    self.ask_rest = rest;
+                    return;
+                }
             }
         }
-        cx.notify();
     }
 
     fn choose_placement(&mut self, how: Placement, cx: &mut Context<Self>) {
         let Some((target, picked)) = self.ask.take() else {
             return;
         };
+        let rest = std::mem::take(&mut self.ask_rest);
         let Some(root) = self.root.clone() else {
             return;
         };
@@ -418,6 +709,7 @@ impl BodyPanel {
                     }
                     Err(e) => this.note = Some(format!("Could not copy the file: {e}")),
                 }
+                this.place_queue(target, rest, cx);
                 cx.notify();
             })
             .ok();
@@ -430,12 +722,22 @@ impl BodyPanel {
         match target {
             FileTarget::Part(i) => {
                 if let Some(r) = self.rows.get_mut(i) {
-                    r.file = Some(stored);
+                    r.is_file = true;
+                    add_file(&mut r.files, stored);
                     self.commit_table(cx);
                 }
             }
             FileTarget::Binary => {
-                self.write_body(cx, |b| *b = Body::Binary { path: stored });
+                self.write_body(cx, |b| {
+                    let ct = match b {
+                        Body::Binary { content_type, .. } => content_type.take(),
+                        _ => None,
+                    };
+                    *b = Body::Binary {
+                        path: stored,
+                        content_type: ct,
+                    };
+                });
                 self.refresh_summary(cx);
             }
         }
@@ -469,16 +771,29 @@ impl BodyPanel {
             .into_iter()
             .enumerate()
             .map(|(i, l)| {
-                chip(("body-lang", i), language_label(l), l == cur, p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_language(l, cx)))
+                chip(("body-lang", i), language_label(l), l == cur, p).on_click(
+                    cx.listener(move |this, _, window, cx| this.set_language(l, window, cx)),
+                )
             })
             .collect();
         div()
             .flex()
             .items_center()
+            .flex_wrap()
             .gap(s(4.))
             .children(chips)
             .child(div().flex_1())
+            .child(
+                div()
+                    .font_family(font::MONO)
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(if cur == RawLanguage::Custom {
+                        String::new()
+                    } else {
+                        format!("Content-Type: {}", cur.content_type())
+                    }),
+            )
             .when(can_beautify(cur), |d| {
                 d.child(
                     icon_btn("body-beautify", "Beautify", "Beautify (⌥⇧F)", p)
@@ -496,187 +811,487 @@ impl BodyPanel {
             )
     }
 
-    fn table(&self, multipart: bool, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows.iter().enumerate().map(|(i, r)| {
-            let on = r.enabled;
-            let is_file = r.file.is_some();
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap(s(8.))
-                .h(s(34.))
-                .child(
-                    div()
-                        .id(("body-on", i))
-                        .size(s(16.))
-                        .flex_none()
-                        .rounded(s(4.))
-                        .border_1()
-                        .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
-                        .when(on, |d| d.bg(p.c(p.accent)))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(s(10.))
-                        .text_color(p.c(p.on_accent))
-                        .tab_index(0)
-                        .focus(move |st| st.border_color(p.c(p.text)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(i, cx)))
-                        .child(if on { "✓" } else { "" }),
-                )
-                .child(cell(&r.key, on, p, true));
-            if multipart {
-                row = row.child(
-                    icon_btn(
-                        ("body-kind", i),
-                        if is_file { "File" } else { "Text" },
-                        "Switch between a text field and a file",
-                        p,
-                    )
-                    .w(s(52.))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_kind(i, cx))),
-                );
-            }
-            row = match &r.file {
-                Some(f) => row
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(s(30.))
-                            .px(s(8.))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .rounded(s(radius::M))
-                            .border_1()
-                            .border_color(p.c(p.border))
-                            .font_family(font::MONO)
-                            .text_size(s(font::S + 0.5))
-                            .text_color(if f.is_empty() {
-                                p.c(p.faint)
-                            } else {
-                                p.c(p.text)
-                            })
-                            .when(!on, |d| d.opacity(0.55))
-                            .child(if f.is_empty() {
-                                "No file chosen".to_owned()
-                            } else {
-                                f.clone()
-                            }),
-                    )
-                    .child(
-                        icon_btn(("body-choose", i), "Choose…", "Choose a file", p).on_click(
-                            cx.listener(move |this, _, _, cx| this.pick(FileTarget::Part(i), cx)),
-                        ),
-                    ),
-                None => row.child(cell(&r.value, on, p, false)),
-            };
-            row.child(
-                icon_btn(("body-del", i), "✕", "Remove", p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
-            )
-        });
+    /// The "Add" button, bulk toggle and column titles above a table.
+    fn table_head(&self, multipart: bool, p: Palette, cx: &mut Context<Self>) -> Div {
+        let bulk_on = self.bulk.is_some();
+        let title = |t: &'static str| {
+            div()
+                .px(s(8.))
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child(t)
+        };
+        let mut head = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .child(div().w(s(16.)).flex_none())
+            .child(kv_col(title("Key"), KvCol::Key));
+        if multipart {
+            head = head
+                .child(div().w(s(TYPE_W)).flex_none().child(title("Type")))
+                .child(div().flex_1().min_w(s(120.)).child(title("Value")))
+                .child(div().w(s(CT_W)).flex_none().child(title("Content-Type")));
+        } else {
+            head = head
+                .child(kv_col(title("Value"), KvCol::Value))
+                .child(kv_col(title("Description"), KvCol::Desc));
+        }
         div()
             .flex()
-            .flex_col()
-            .size_full()
-            .gap(s(6.))
+            .items_center()
+            .gap(s(8.))
             .child(
                 div()
-                    .id("body-rows")
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .flex_1()
+                    .min_w_0()
+                    .when(!bulk_on, |d| d.child(head))
+                    .when(bulk_on, |d| {
+                        d.child(
+                            div()
+                                .px(s(8.))
+                                .text_size(s(font::XS))
+                                .text_color(p.c(p.faint))
+                                .child("One entry per line"),
+                        )
+                    }),
             )
             .child(
-                div()
-                    .id("body-add")
-                    .flex()
-                    .items_center()
-                    .w(s(110.))
-                    .h(s(28.))
-                    .px(s(10.))
-                    .rounded(s(radius::M))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                    .focus(move |st| st.border_color(p.c(p.accent)))
-                    .tab_index(0)
-                    .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx)))
-                    .child(if multipart {
-                        "+ Add part"
+                chip(
+                    "body-bulk",
+                    if bulk_on {
+                        "Key-value edit"
                     } else {
-                        "+ Add field"
-                    }),
+                        "Bulk edit"
+                    },
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_bulk(window, cx))),
             )
     }
 
-    fn binary_view(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let path = match &self.draft.read(cx).request.body {
-            Body::Binary { path } => path.clone(),
-            _ => String::new(),
+    fn file_chips(&self, ix: usize, r: &TRow, p: Palette, cx: &mut Context<Self>) -> Div {
+        let on = r.enabled;
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(s(6.))
+            .pl(s(24.))
+            .children(r.files.iter().enumerate().map(|(n, f)| {
+                let size = file_size_label(self.root.as_deref(), f);
+                let missing = size.is_none();
+                div()
+                    .id(("body-file", ix * 1000 + n))
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
+                    .h(s(24.))
+                    .pl(s(8.))
+                    .pr(s(2.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(if missing { p.c(p.warn) } else { p.c(p.border) })
+                    .bg(p.c(p.panel))
+                    .text_size(s(font::S))
+                    .when(!on, |d| d.opacity(0.55))
+                    .child(
+                        div()
+                            .font_family(font::MONO)
+                            .text_color(p.c(p.text))
+                            .child(base_name(f).to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::XS))
+                            .text_color(if missing { p.c(p.warn) } else { p.c(p.muted) })
+                            .child(size.unwrap_or_else(|| "missing".to_owned())),
+                    )
+                    .child(
+                        icon_btn(("body-file-x", ix * 1000 + n), "✕", "Remove this file", p)
+                            .min_w(s(18.))
+                            .h(s(18.))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_file(ix, n, cx)),
+                            ),
+                    )
+            }))
+    }
+
+    fn multipart_row(
+        &self,
+        i: usize,
+        r: &TRow,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let on = r.enabled;
+        let is_file = r.is_file;
+        let toggle = check(("body-on", i), on, p)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(i, cx)));
+        let kind = div()
+            .w(s(TYPE_W))
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(p.c(p.border))
+            .overflow_hidden()
+            .child(
+                seg(("body-kind-text", i), "Text", !is_file, p)
+                    .on_click(cx.listener(move |this, _, w, cx| this.set_kind(i, false, w, cx))),
+            )
+            .child(
+                seg(("body-kind-file", i), "File", is_file, p)
+                    .on_click(cx.listener(move |this, _, w, cx| this.set_kind(i, true, w, cx))),
+            );
+        let value = if is_file {
+            div()
+                .flex_1()
+                .min_w(s(120.))
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .child(
+                    icon_btn(
+                        ("body-choose", i),
+                        if r.files.is_empty() {
+                            "Choose files…"
+                        } else {
+                            "Add files…"
+                        },
+                        "Choose one or more files (or drop them on this row)",
+                        p,
+                    )
+                    .border_color(p.c(p.border))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.pick(FileTarget::Part(i), cx)),
+                    ),
+                )
+                .when(r.files.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("or drop files here"),
+                    )
+                })
+        } else {
+            div()
+                .flex_1()
+                .min_w(s(120.))
+                .child(cell(&r.value, on, p).w_full())
         };
+        let ct = div()
+            .w(s(CT_W))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(s(2.))
+            .child(cell(&r.ctype, on, p).flex_1().min_w_0())
+            .child(
+                icon_btn(("body-ct-sug", i), "▾", "Content-Type suggestions", p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_suggest(i, cx))),
+            );
+        let mut line = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .min_h(s(34.))
+            .child(toggle)
+            .child(kv_col(cell(&r.key, on, p), KvCol::Key).flex_none())
+            .child(kind)
+            .child(value)
+            .child(ct)
+            .child(
+                icon_btn(("body-more", i), "⋯", "Filename and description", p)
+                    .when(r.more, |d| d.bg(p.c(p.raised)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_more(i, cx))),
+            )
+            .child(
+                icon_btn(("body-del", i), "✕", "Remove", p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
+            );
+        line = line.when(!on, |d| d);
+        let mut col = div()
+            .id(("body-row", i))
+            .flex()
+            .flex_col()
+            .gap(s(4.))
+            .py(s(3.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(gpui::Hsla::transparent_black())
+            .can_drop(|v, _, _| v.is::<ExternalPaths>())
+            .drag_over::<ExternalPaths>(move |st, _, _, _| {
+                st.bg(p.c(p.raised)).border_color(p.c(p.accent))
+            })
+            .on_drop(cx.listener(move |this, e: &ExternalPaths, _, cx| {
+                this.drop_on_row(i, e.paths().to_vec(), cx)
+            }))
+            .child(line);
+        if is_file && !r.files.is_empty() {
+            col = col.child(self.file_chips(i, r, p, cx));
+        }
+        if r.suggest {
+            col = col.child(div().flex().flex_wrap().gap(s(4.)).pl(s(24.)).children(
+                CONTENT_TYPES.iter().enumerate().map(|(n, ct)| {
+                    chip(("body-ct-opt", i * 100 + n), ct, false, p).on_click(
+                        cx.listener(move |this, _, w, cx| this.set_part_type(i, ct, w, cx)),
+                    )
+                }),
+            ));
+        }
+        if r.more {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .pl(s(24.))
+                    .when(is_file, |d| {
+                        d.child(div().w(s(300.)).flex_none().child(cell(&r.fname, on, p)))
+                    })
+                    .child(div().flex_1().min_w(s(120.)).child(cell(&r.desc, on, p))),
+            );
+        }
+        col
+    }
+
+    fn urlencoded_row(&self, i: usize, r: &TRow, p: Palette, cx: &mut Context<Self>) -> Div {
+        let on = r.enabled;
+        let (k, v) = (
+            r.key.read(cx).value().to_string(),
+            r.value.read(cx).value().to_string(),
+        );
+        let preview = encoded_preview(&k, &v);
         div()
             .flex()
             .flex_col()
-            .gap(s(10.))
-            .child(label("File sent as the request body", p))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(s(8.))
+                    .min_h(s(34.))
                     .child(
+                        check(("body-on", i), on, p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_row(i, cx))),
+                    )
+                    .child(kv_col(cell(&r.key, on, p), KvCol::Key))
+                    .child(kv_col(cell(&r.value, on, p), KvCol::Value))
+                    .child(kv_col(cell(&r.desc, on, p), KvCol::Desc))
+                    .child(
+                        icon_btn(("body-del", i), "✕", "Remove", p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
+                    ),
+            )
+            .when_some(preview, |d, enc| {
+                d.child(
+                    div()
+                        .pl(s(24.))
+                        .pb(s(2.))
+                        .font_family(font::MONO)
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child(format!("sent as {enc}")),
+                )
+            })
+    }
+
+    fn table(&self, multipart: bool, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let head = self.table_head(multipart, p, cx);
+        let body: gpui::AnyElement = if let Some(bulk) = &self.bulk {
+            div()
+                .flex_1()
+                .min_h(s(160.))
+                .p(s(8.))
+                .rounded(s(radius::M))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .font_family(font::MONO)
+                .text_size(s(font::S + 0.5))
+                .child(
+                    Input::new(bulk)
+                        .h_full()
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false),
+                )
+                .into_any_element()
+        } else {
+            let rows: Vec<gpui::AnyElement> = self
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    if multipart {
+                        self.multipart_row(i, r, p, cx).into_any_element()
+                    } else {
+                        self.urlencoded_row(i, r, p, cx).into_any_element()
+                    }
+                })
+                .collect();
+            let add = div()
+                .id("body-add")
+                .flex()
+                .items_center()
+                .w(s(110.))
+                .h(s(28.))
+                .px(s(10.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.border))
+                .text_size(s(font::S))
+                .text_color(p.c(p.muted))
+                .cursor_pointer()
+                .hover(move |st| st.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                .focus(move |st| st.border_color(p.c(p.accent)))
+                .tab_index(0)
+                .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx)))
+                .child(if multipart {
+                    "+ Add part"
+                } else {
+                    "+ Add field"
+                });
+            div()
+                .id("body-rows")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .gap(s(4.))
+                .overflow_y_scroll()
+                .children(rows)
+                .child(add)
+                .when(multipart && self.rows.is_empty(), |d| {
+                    d.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(s(30.))
-                            .px(s(8.))
-                            .flex()
-                            .items_center()
-                            .overflow_hidden()
-                            .rounded(s(radius::M))
-                            .border_1()
-                            .border_color(p.c(p.border))
-                            .font_family(font::MONO)
-                            .text_size(s(font::S + 0.5))
-                            .text_color(if path.is_empty() {
-                                p.c(p.faint)
-                            } else {
-                                p.c(p.text)
-                            })
-                            .child(if path.is_empty() {
-                                "No file chosen".to_owned()
-                            } else {
-                                path
-                            }),
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("Add a part, or drop files here to create file parts."),
                     )
+                })
+                .into_any_element()
+        };
+        div()
+            .id("body-table")
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(s(6.))
+            .can_drop(|v, _, _| v.is::<ExternalPaths>())
+            .on_drop(cx.listener(|this, e: &ExternalPaths, window, cx| {
+                this.drop_on_table(e.paths().to_vec(), window, cx)
+            }))
+            .child(head)
+            .child(body)
+    }
+
+    fn binary_view(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let path = match &self.draft.read(cx).request.body {
+            Body::Binary { path, .. } => path.clone(),
+            _ => String::new(),
+        };
+        let size = (!path.is_empty())
+            .then(|| file_size_label(self.root.as_deref(), &path))
+            .flatten();
+        let missing = !path.is_empty() && size.is_none();
+        let card = div()
+            .id("body-bin-card")
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .p(s(8.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(if missing { p.c(p.warn) } else { p.c(p.border) })
+            .can_drop(|v, _, _| v.is::<ExternalPaths>())
+            .drag_over::<ExternalPaths>(move |st, _, _, _| {
+                st.bg(p.c(p.raised)).border_color(p.c(p.accent))
+            })
+            .on_drop(cx.listener(|this, e: &ExternalPaths, _, cx| {
+                this.drop_on_binary(e.paths().to_vec(), cx)
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .font_family(font::MONO)
+                    .text_size(s(font::S + 0.5))
+                    .text_color(if path.is_empty() {
+                        p.c(p.faint)
+                    } else {
+                        p.c(p.text)
+                    })
+                    .child(if path.is_empty() {
+                        "No file chosen. Drop a file here or choose one.".to_owned()
+                    } else {
+                        path.clone()
+                    }),
+            )
+            .when(!path.is_empty(), |d| {
+                d.child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(if missing { p.c(p.warn) } else { p.c(p.muted) })
+                        .child(size.clone().unwrap_or_else(|| "missing".to_owned())),
+                )
+            })
+            .child(
+                icon_btn("body-bin-choose", "Choose file…", "Choose a file", p)
+                    .border_color(p.c(p.border))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(FileTarget::Binary, cx))),
+            )
+            .child(
+                icon_btn("body-bin-clear", "Clear", "Remove the file", p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.write_body(cx, |b| {
+                            if let Body::Binary { path, .. } = b {
+                                path.clear();
+                            }
+                        });
+                        this.refresh_summary(cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(10.))
+            .child(label("File sent as the request body", p))
+            .child(card)
+            .child(label("Content-Type", p))
+            .children(self.bin_ct.as_ref().map(|ct| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(2.))
+                    .w(s(360.))
+                    .child(cell(ct, true, p).flex_1().min_w_0())
                     .child(
-                        icon_btn("body-bin-choose", "Choose file…", "Choose a file", p).on_click(
-                            cx.listener(|this, _, _, cx| this.pick(FileTarget::Binary, cx)),
-                        ),
-                    )
-                    .child(
-                        icon_btn("body-bin-clear", "Clear", "Remove the file", p).on_click(
+                        icon_btn("body-bin-sug", "▾", "Content-Type suggestions", p).on_click(
                             cx.listener(|this, _, _, cx| {
-                                this.write_body(cx, |b| {
-                                    *b = Body::Binary {
-                                        path: String::new(),
-                                    }
-                                });
-                                this.refresh_summary(cx);
+                                this.bin_suggest = !this.bin_suggest;
                                 cx.notify();
                             }),
                         ),
-                    ),
-            )
+                    )
+            }))
+            .when(self.bin_suggest, |d| {
+                d.child(div().flex().flex_wrap().gap(s(4.)).children(
+                    CONTENT_TYPES.iter().enumerate().map(|(n, ct)| {
+                        chip(("body-bin-opt", n), ct, false, p).on_click(
+                            cx.listener(move |this, _, w, cx| this.set_binary_type(ct, w, cx)),
+                        )
+                    }),
+                ))
+            })
     }
 
     fn ask_bar(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
@@ -727,6 +1342,7 @@ impl BodyPanel {
                     icon_btn("body-ask-cancel", "✕", "Cancel", p).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.ask = None;
+                            this.ask_rest.clear();
                             cx.notify();
                         },
                     )),
@@ -735,7 +1351,53 @@ impl BodyPanel {
     }
 }
 
-use gpui::Div;
+impl TRow {
+    fn text(i: &Entity<InputState>, cx: &App) -> String {
+        i.read(cx).value().to_string()
+    }
+
+    /// This row as a url-encoded field.
+    fn to_field(&self, cx: &App) -> KeyValue {
+        let mut kv = KeyValue::new(Self::text(&self.key, cx), Self::text(&self.value, cx));
+        kv.enabled = self.enabled;
+        let d = Self::text(&self.desc, cx);
+        kv.description = (!d.is_empty()).then_some(d);
+        kv
+    }
+
+    /// This row as a multipart part.
+    fn to_part(&self, cx: &App) -> MultipartPart {
+        let files: &[String] = if self.is_file { &self.files } else { &[] };
+        let (file, more_files) = split_files(self.is_file, files);
+        let non_empty = |i: &Entity<InputState>| {
+            let t = Self::text(i, cx);
+            (!t.trim().is_empty()).then_some(t)
+        };
+        MultipartPart {
+            key: Self::text(&self.key, cx),
+            value: if self.is_file {
+                String::new()
+            } else {
+                Self::text(&self.value, cx)
+            },
+            file,
+            enabled: self.enabled,
+            content_type: non_empty(&self.ctype),
+            more_files,
+            file_name: if self.is_file {
+                non_empty(&self.fname)
+            } else {
+                None
+            },
+            headers: self.headers.clone(),
+            description: non_empty(&self.desc),
+        }
+    }
+}
+
+/// Width of the Text/File switch and of the Content-Type column.
+const TYPE_W: f32 = 92.0;
+const CT_W: f32 = 210.0;
 
 const OUTSIDE_NOTE: &str = "References a file by absolute path: sending needs the outside-files opt-in. Copying it into the collection keeps the request portable.";
 
@@ -764,30 +1426,70 @@ fn chip(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<
         .child(text.to_owned())
 }
 
-fn cell(input: &Entity<InputState>, on: bool, p: Palette, key: bool) -> impl IntoElement {
-    crate::ui::kv_col(
-        div(),
-        if key {
-            crate::ui::KvCol::Key
+/// Half of a two-way switch.
+fn seg(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(s(28.))
+        .text_size(s(font::S))
+        .bg(if on {
+            p.c(p.raised)
         } else {
-            crate::ui::KvCol::Value
-        },
-    )
-    .h(s(30.))
-    .px(s(8.))
-    .rounded(s(radius::M))
-    .bg(p.c(p.panel))
-    .border_1()
-    .border_color(p.c(p.border))
-    .font_family(font::MONO)
-    .text_size(s(font::S + 0.5))
-    .when(!on, |d| d.opacity(0.55))
-    .child(
-        Input::new(input)
-            .appearance(false)
-            .bordered(false)
-            .focus_bordered(false),
-    )
+            gpui::Hsla::transparent_black()
+        })
+        .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
+        .cursor_pointer()
+        .hover(move |st| st.text_color(p.c(p.text)))
+        .focus(move |st| st.bg(p.c(p.raised)))
+        .tab_index(0)
+        .child(text.to_owned())
+}
+
+/// The row enable checkbox.
+fn check(id: impl Into<ElementId>, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size(s(16.))
+        .flex_none()
+        .rounded(s(4.))
+        .border_1()
+        .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
+        .when(on, |d| d.bg(p.c(p.accent)))
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(s(10.))
+        .text_color(p.c(p.on_accent))
+        .tab_index(0)
+        .focus(move |st| st.border_color(p.c(p.text)))
+        .child(if on { "✓" } else { "" })
+}
+
+/// A bordered single-line input cell.
+fn cell(input: &Entity<InputState>, on: bool, p: Palette) -> Div {
+    div()
+        .h(s(30.))
+        .px(s(8.))
+        .flex()
+        .items_center()
+        .rounded(s(radius::M))
+        .bg(p.c(p.panel))
+        .border_1()
+        .border_color(p.c(p.border))
+        .font_family(font::MONO)
+        .text_size(s(font::S + 0.5))
+        .when(!on, |d| d.opacity(0.55))
+        .child(
+            Input::new(input)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false),
+        )
 }
 
 /// One-line description of a body, e.g.
@@ -797,7 +1499,7 @@ pub fn summarize(body: &Body, root: Option<&Path>) -> String {
         if p.is_empty() {
             return "(none chosen)".to_owned();
         }
-        let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        let name = base_name(p);
         match file_size_label(root, p) {
             Some(sz) => format!("{name} ({sz})"),
             None => format!("{name} (missing)"),
@@ -810,6 +1512,7 @@ pub fn summarize(body: &Body, root: Option<&Path>) -> String {
             human_size(text.len() as u64),
             content_type
                 .as_ref()
+                .filter(|c| !c.is_empty())
                 .map(|c| format!(" · {c}"))
                 .unwrap_or_default()
         ),
@@ -822,8 +1525,12 @@ pub fn summarize(body: &Body, root: Option<&Path>) -> String {
             format!("x-www-form-urlencoded · {} fields", fields.len())
         }
         Body::Multipart { parts } => {
-            let files: Vec<&str> = parts.iter().filter_map(|p| p.file.as_deref()).collect();
-            let fields = parts.len() - files.len();
+            let files: Vec<&str> = parts
+                .iter()
+                .flat_map(|p| p.all_files())
+                .map(String::as_str)
+                .collect();
+            let fields = parts.iter().filter(|p| p.file.is_none()).count();
             let mut s = format!(
                 "form-data · {fields} field{}",
                 if fields == 1 { "" } else { "s" }
@@ -847,7 +1554,15 @@ pub fn summarize(body: &Body, root: Option<&Path>) -> String {
             s
         }
         Body::Graphql { query, .. } => format!("graphql · {} lines", query.lines().count()),
-        Body::Binary { path } => format!("binary · file: {}", file_label(path)),
+        Body::Binary { path, content_type } => format!(
+            "binary · file: {}{}",
+            file_label(path),
+            content_type
+                .as_ref()
+                .filter(|c| !c.is_empty())
+                .map(|c| format!(" · {c}"))
+                .unwrap_or_default()
+        ),
     }
 }
 
@@ -883,8 +1598,26 @@ impl Render for BodyPanel {
             }
             BodyMode::Raw(_) => {
                 col = col.child(self.raw_bar(p, cx));
+                if let Some(ct) = &self.raw_ct {
+                    col = col.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(8.))
+                            .child(label("Content-Type", p))
+                            .child(cell(ct, true, p).w(s(320.))),
+                    );
+                }
                 if let Some(ed) = &self.editor {
                     col = col.child(editor_box(ed.clone().into()));
+                }
+                if let Some((ok, msg)) = &self.raw_status {
+                    col = col.child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(if *ok { p.c(p.muted) } else { p.c(p.warn) })
+                            .child(format!("{} {msg}", if *ok { "✓" } else { "✗" })),
+                    );
                 }
             }
             BodyMode::Graphql => {
@@ -892,8 +1625,12 @@ impl Render for BodyPanel {
                     col = col.child(div().flex_1().min_h_0().child(g.clone()));
                 }
             }
-            BodyMode::FormUrlencoded => col = col.child(self.table(false, p, cx)),
-            BodyMode::Multipart => col = col.child(self.table(true, p, cx)),
+            BodyMode::FormUrlencoded => {
+                col = col.child(div().flex_1().min_h_0().child(self.table(false, p, cx)))
+            }
+            BodyMode::Multipart => {
+                col = col.child(div().flex_1().min_h_0().child(self.table(true, p, cx)))
+            }
             BodyMode::Binary => col = col.child(self.binary_view(p, cx)),
         }
         if let Some(bar) = self.ask_bar(p, cx) {
@@ -925,48 +1662,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn multipart_summary_with_file() {
+    fn multipart_summary_with_files() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("avatar.png"), vec![0u8; 24 * 1024]).unwrap();
-        let part = |k: &str, f: Option<&str>| MultipartPart {
-            key: k.into(),
-            value: String::new(),
-            file: f.map(str::to_owned),
-            enabled: true,
-        };
+        std::fs::write(dir.path().join("b.png"), vec![0u8; 10]).unwrap();
+        let mut avatar = MultipartPart::file("avatar", "avatar.png");
+        avatar.more_files = vec!["b.png".into()];
         let b = Body::Multipart {
             parts: vec![
-                part("a", None),
-                part("b", None),
-                part("avatar", Some("avatar.png")),
+                MultipartPart::text("a", ""),
+                MultipartPart::text("b", ""),
+                avatar,
             ],
         };
         assert_eq!(
             summarize(&b, Some(dir.path())),
-            "form-data · 2 fields · 1 file: avatar.png (24.0 KB)"
+            "form-data · 2 fields · 2 files: avatar.png (24.0 KB), b.png (10 B)"
         );
         assert_eq!(summarize(&Body::None, None), "No body");
-        assert!(
-            summarize(
-                &Body::Binary {
-                    path: "x.bin".into()
-                },
-                Some(dir.path())
-            )
-            .contains("missing")
+        let bin = summarize(
+            &Body::Binary {
+                path: "x.bin".into(),
+                content_type: Some("application/x-thing".into()),
+            },
+            Some(dir.path()),
         );
+        assert!(bin.contains("missing") && bin.contains("application/x-thing"));
     }
 
     #[test]
     fn summary_flags_unchosen_and_missing_files() {
-        let part = |f: &str| MultipartPart {
-            key: "f".into(),
-            value: String::new(),
-            file: Some(f.into()),
-            enabled: true,
-        };
         let b = Body::Multipart {
-            parts: vec![part(""), part("gone.bin")],
+            parts: vec![
+                MultipartPart::file("f", ""),
+                MultipartPart::file("f", "gone.bin"),
+            ],
         };
         let s = summarize(&b, None);
         assert!(

@@ -548,14 +548,28 @@ fn add_form(p: &mut Parsed, raw: &str, interpret: bool, w: &mut Vec<String>) {
         return;
     };
     let mut value = value.to_string();
+    let mut content_type = None;
+    let mut file_name = None;
+    let mut headers = Vec::new();
     if interpret {
         let cut = [";type=", ";filename=", ";headers=", ";encoder="]
             .iter()
             .filter_map(|m| value.find(m))
             .min();
         if let Some(pos) = cut {
-            w.push(format!("ignored form field options {:?}", &value[pos..]));
-            value.truncate(pos);
+            let opts = value.split_off(pos);
+            for opt in opts.split(';').filter(|o| !o.is_empty()) {
+                match opt.split_once('=') {
+                    Some(("type", v)) => content_type = Some(v.trim_matches('"').to_owned()),
+                    Some(("filename", v)) => file_name = Some(v.trim_matches('"').to_owned()),
+                    Some(("headers", v)) => {
+                        if let Some((k, hv)) = v.trim_matches('"').split_once(':') {
+                            headers.push(KeyValue::new(k.trim(), hv.trim()));
+                        }
+                    }
+                    _ => w.push(format!("ignored form field option {opt:?}")),
+                }
+            }
         }
     }
     let file = if interpret {
@@ -566,12 +580,17 @@ fn add_form(p: &mut Parsed, raw: &str, interpret: bool, w: &mut Vec<String>) {
     } else {
         None
     };
-    p.form.push(MultipartPart {
-        key: key.to_string(),
-        value: if file.is_some() { String::new() } else { value },
-        file,
-        enabled: true,
-    });
+    let mut part = MultipartPart::text(key, if file.is_some() { String::new() } else { value });
+    if let Some(list) = file {
+        // curl accepts `@a.png,b.png` for several files under one key.
+        let mut files = list.split(',').map(str::to_owned);
+        part.file = files.next();
+        part.more_files = files.collect();
+    }
+    part.content_type = content_type;
+    part.file_name = file_name;
+    part.headers = headers;
+    p.form.push(part);
 }
 
 fn has_header(headers: &[KeyValue], name: &str) -> bool {
@@ -625,7 +644,15 @@ fn build_request(mut p: Parsed, warnings: &mut Vec<String>) -> Option<Request> {
             p.headers.push(KeyValue::new("Accept", "application/json"));
         }
     } else if let Some(path) = p.binary_file.take() {
-        body = Body::Binary { path };
+        let ct = p
+            .headers
+            .iter()
+            .position(|h| h.key.eq_ignore_ascii_case("content-type"))
+            .map(|n| p.headers.remove(n).value);
+        body = Body::Binary {
+            path,
+            content_type: ct,
+        };
     } else if !p.pieces.is_empty() {
         body = data_body(std::mem::take(&mut p.pieces), content_type.as_deref());
     }

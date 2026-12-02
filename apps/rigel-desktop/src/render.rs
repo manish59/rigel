@@ -589,7 +589,10 @@ impl AppView {
             .ok()
             .and_then(|v| v.parse::<usize>().ok());
         let action = std::env::var("RIGEL_DEMO_ACTION").ok();
-        if (tabs.is_none() && action.is_none()) || DONE.swap(true, Ordering::Relaxed) {
+        let body_demo = std::env::var("RIGEL_DEMO_BODY").ok();
+        if (tabs.is_none() && action.is_none() && body_demo.is_none())
+            || DONE.swap(true, Ordering::Relaxed)
+        {
             return;
         }
         let reqs: Vec<String> = self
@@ -607,6 +610,10 @@ impl AppView {
             }
         }
         let first = reqs.first().cloned();
+        if let (Some(kind), Some(path)) = (body_demo.as_deref(), first.as_deref()) {
+            self.open_request(path, window, cx);
+            self.demo_body(kind, window, cx);
+        }
         match (action.as_deref(), first) {
             (Some("rename"), Some(path)) => self.start_rename(&path, window, cx),
             (Some("delete-confirm"), Some(path)) => self.ask_delete(&path, false, cx),
@@ -623,5 +630,63 @@ impl AppView {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+impl AppView {
+    /// `RIGEL_DEMO_BODY=formdata|urlencoded|raw|binary`: fill the active
+    /// request with a sample body of that kind and show the Body panel.
+    fn demo_body(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use rigel_model::{Body, KeyValue, MultipartPart};
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let files = root.join("files");
+        let _ = std::fs::create_dir_all(&files);
+        let _ = std::fs::write(files.join("avatar.png"), vec![0u8; 24 * 1024]);
+        let _ = std::fs::write(files.join("report.pdf"), vec![0u8; 3 * 1024 * 1024]);
+        let _ = std::fs::write(files.join("notes.txt"), b"hello");
+        let body = match kind {
+            "urlencoded" => Body::FormUrlencoded {
+                fields: vec![
+                    KeyValue::new("q", "rust & gpui"),
+                    KeyValue::new("redirect", "https://example.com/a?b=c"),
+                    KeyValue::new("plain", "value"),
+                ],
+            },
+            "raw" => Body::Raw {
+                text: "id,name\n1,Ada\n2,Grace\n".into(),
+                content_type: Some("text/csv".into()),
+            },
+            "binary" => Body::Binary {
+                path: "files/report.pdf".into(),
+                content_type: Some("application/pdf".into()),
+            },
+            _ => {
+                let mut meta = MultipartPart::text("metadata", "{\"user\": \"ada\"}");
+                meta.content_type = Some("application/json".into());
+                meta.description = Some("Sent as JSON".into());
+                let mut docs = MultipartPart::file("documents", "files/report.pdf");
+                docs.more_files = vec!["files/avatar.png".into(), "files/missing.bin".into()];
+                let mut avatar = MultipartPart::file("avatar", "files/avatar.png");
+                avatar.file_name = Some("me.png".into());
+                avatar.content_type = Some("image/png".into());
+                let mut off = MultipartPart::text("debug", "1");
+                off.enabled = false;
+                Body::Multipart {
+                    parts: vec![
+                        MultipartPart::text("title", "Quarterly report"),
+                        meta,
+                        docs,
+                        avatar,
+                        off,
+                    ],
+                }
+            }
+        };
+        if let Some(live) = self.tabs.get(self.active).and_then(|t| t.live.as_ref()) {
+            live.draft.update(cx, |d, _| d.request.body = body);
+        }
+        self.set_panel(3, window, cx);
     }
 }

@@ -60,7 +60,7 @@ pub fn sign(
     let payload_hash = match &req.body {
         PreparedBody::None => hex::encode(Sha256::digest(b"")),
         PreparedBody::Bytes(b) => hex::encode(Sha256::digest(b)),
-        PreparedBody::Multipart(_) => "UNSIGNED-PAYLOAD".to_owned(),
+        PreparedBody::Multipart(_) | PreparedBody::File { .. } => "UNSIGNED-PAYLOAD".to_owned(),
     };
 
     let mut managed = vec![
@@ -478,7 +478,7 @@ mod tests {
         r.body = PreparedBody::Multipart(vec![PreparedPart {
             key: "f".into(),
             value: b"x".as_slice().into(),
-            file_name: None,
+            ..PreparedPart::default()
         }]);
         sign(&cfg("s3"), &mut r, t()).unwrap();
         assert_eq!(header(&r, "x-amz-content-sha256"), Some("UNSIGNED-PAYLOAD"));

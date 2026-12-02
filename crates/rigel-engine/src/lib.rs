@@ -10,6 +10,7 @@ pub mod history;
 pub mod hooks;
 pub mod http;
 pub mod matrix;
+pub mod multipart;
 pub mod net;
 pub mod protocol;
 pub mod report_html;

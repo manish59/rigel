@@ -180,11 +180,13 @@ fn cases(port: u16) -> Vec<(&'static str, PreparedRequest)> {
                         key: "title".into(),
                         value: "hello \"world\" $x `y` \u{e9}".as_bytes().to_vec().into(),
                         file_name: None,
+                        ..PreparedPart::default()
                     },
                     PreparedPart {
                         key: "other".into(),
                         value: "second".as_bytes().to_vec().into(),
                         file_name: None,
+                        ..PreparedPart::default()
                     },
                 ]),
             },
@@ -245,6 +247,7 @@ fn run_case(target: Target, how: &dyn Fn(&std::path::Path, &str) -> Command) {
                 assert_eq!(got.body, b.to_vec(), "{target:?}/{name} body");
             }
             PreparedBody::None => assert!(got.body.is_empty(), "{target:?}/{name} body"),
+            PreparedBody::File { .. } => {}
             PreparedBody::Multipart(parts) => {
                 let ct = got
                     .headers

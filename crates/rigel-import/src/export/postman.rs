@@ -276,12 +276,25 @@ impl Cx {
                         match &p.file {
                             Some(f) => {
                                 m.insert("type".into(), "file".into());
-                                m.insert("src".into(), f.clone().into());
+                                if p.more_files.is_empty() {
+                                    m.insert("src".into(), f.clone().into());
+                                } else {
+                                    m.insert(
+                                        "src".into(),
+                                        p.all_files().cloned().collect::<Vec<_>>().into(),
+                                    );
+                                }
                             }
                             None => {
                                 m.insert("type".into(), "text".into());
                                 m.insert("value".into(), p.value.clone().into());
                             }
+                        }
+                        if let Some(ct) = &p.content_type {
+                            m.insert("contentType".into(), ct.clone().into());
+                        }
+                        if let Some(d) = &p.description {
+                            m.insert("description".into(), d.clone().into());
                         }
                         if !p.enabled {
                             m.insert("disabled".into(), true.into());
@@ -299,7 +312,7 @@ impl Cx {
                 }
                 json!({"mode": "graphql", "graphql": g})
             }
-            Body::Binary { path } => json!({"mode": "file", "file": {"src": path}}),
+            Body::Binary { path, .. } => json!({"mode": "file", "file": {"src": path}}),
         })
     }
 

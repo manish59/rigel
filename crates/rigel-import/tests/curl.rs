@@ -132,7 +132,8 @@ fn body_selection() {
     assert_eq!(
         one("curl -X PUT --data-binary @f.bin https://h.io").body,
         Body::Binary {
-            path: "f.bin".into()
+            path: "f.bin".into(),
+            content_type: None,
         }
     );
     let (r, w) = reqs("curl -d @data.txt https://h.io");
@@ -158,12 +159,30 @@ fn multipart() {
             assert_eq!(parts.len(), 3);
             assert_eq!(parts[0].value, "b");
             assert_eq!(parts[1].file.as_deref(), Some("/tmp/x.png"));
+            assert_eq!(parts[1].content_type.as_deref(), Some("image/png"));
             assert_eq!(parts[2].file.as_deref(), Some("in.txt"));
         }
         o => panic!("{o:?}"),
     }
     assert_eq!(r[0].method, "POST");
-    assert_eq!(w.len(), 1);
+    assert!(w.is_empty());
+}
+
+#[test]
+fn multipart_options_and_many_files() {
+    let r = one(
+        "curl -F 'f=@a.png;type=image/png;filename=x.png' -F 'm=@1.txt,2.txt' \
+         -F 'j={\"a\":1};type=application/json' https://h.io",
+    );
+    let Body::Multipart { parts } = r.body else {
+        panic!()
+    };
+    assert_eq!(parts[0].file.as_deref(), Some("a.png"));
+    assert_eq!(parts[0].file_name.as_deref(), Some("x.png"));
+    assert_eq!(parts[0].content_type.as_deref(), Some("image/png"));
+    assert_eq!(parts[1].more_files, ["2.txt"]);
+    assert_eq!(parts[2].value, "{\"a\":1}");
+    assert_eq!(parts[2].content_type.as_deref(), Some("application/json"));
 }
 
 #[test]

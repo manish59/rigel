@@ -124,6 +124,9 @@ pub(crate) fn python_http_client(n: &Norm, o: &CodegenOptions) -> String {
                 );
                 match &p.kind {
                     PartKind::Text(v) => {
+                        if let Some(ct) = &p.content_type {
+                            head.push_str(&format!("\\r\\nContent-Type: {ct}"));
+                        }
                         out.push_str(&format!(
                             "payload += (\"{head}\\r\\n\\r\\n\" + {} + \"\\r\\n\").encode(\"utf-8\")\n",
                             s(v)
@@ -131,8 +134,11 @@ pub(crate) fn python_http_client(n: &Norm, o: &CodegenOptions) -> String {
                     }
                     PartKind::File(path) => {
                         head.push_str(&format!(
-                            "; filename=\\\"{}\\\"\\r\\nContent-Type: application/octet-stream",
-                            disp(path).replace('\\', "\\\\")
+                            "; filename=\\\"{}\\\"\\r\\nContent-Type: {}",
+                            disp(path).replace('\\', "\\\\"),
+                            p.content_type
+                                .as_deref()
+                                .unwrap_or("application/octet-stream")
                         ));
                         out.push_str(&format!(
                             "payload += (\"{head}\\r\\n\\r\\n\").encode(\"utf-8\")\nwith open({}, \"rb\") as f:\n{i1}payload += f.read() + b\"\\r\\n\"\n",
@@ -175,15 +181,28 @@ fn js_formdata(n: &Norm, o: &CodegenOptions) -> String {
     if let NBody::Multipart(parts) = &n.body {
         for p in parts {
             match &p.kind {
-                PartKind::Text(v) => {
-                    out.push_str(&format!("form.append({}, {});\n", s(&p.key), s(v)))
+                PartKind::Text(v) => match &p.content_type {
+                    Some(ct) => out.push_str(&format!(
+                        "form.append({}, new Blob([{}], {{ type: {} }}));\n",
+                        s(&p.key),
+                        s(v),
+                        s(ct)
+                    )),
+                    None => out.push_str(&format!("form.append({}, {});\n", s(&p.key), s(v))),
+                },
+                PartKind::File(path) => {
+                    let ty = p
+                        .content_type
+                        .as_deref()
+                        .map(|ct| format!(", {{ type: {} }}", s(ct)))
+                        .unwrap_or_default();
+                    out.push_str(&format!(
+                        "form.append({}, new Blob([fs.readFileSync({})]{ty}), {});\n",
+                        s(&p.key),
+                        s(path),
+                        s(path)
+                    ))
                 }
-                PartKind::File(path) => out.push_str(&format!(
-                    "form.append({}, new Blob([fs.readFileSync({})]), {});\n",
-                    s(&p.key),
-                    s(path),
-                    s(path)
-                )),
             }
         }
     }

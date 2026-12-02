@@ -582,6 +582,52 @@ pub struct MultipartPart {
     pub file: Option<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Per-part `Content-Type` (e.g. `application/json` for a text part);
+    /// for files the default is sniffed from the extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// Further files sent under the same key as `file` (one part each).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_files: Vec<String>,
+    /// Filename sent in `Content-Disposition` instead of the path's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    /// Extra headers for this part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// Free-text note shown in the body editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl MultipartPart {
+    /// A text part with no extras.
+    pub fn text(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            file: None,
+            enabled: true,
+            content_type: None,
+            more_files: Vec::new(),
+            file_name: None,
+            headers: Vec::new(),
+            description: None,
+        }
+    }
+
+    /// A file part with no extras.
+    pub fn file(key: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            file: Some(path.into()),
+            ..Self::text(key, "")
+        }
+    }
+
+    /// Every file path of this part, primary first.
+    pub fn all_files(&self) -> impl Iterator<Item = &String> {
+        self.file.iter().chain(self.more_files.iter())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,6 +661,9 @@ pub enum Body {
     /// File contents sent as the body (path relative to collection root).
     Binary {
         path: String,
+        /// Sent as `Content-Type` (default `application/octet-stream`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_type: Option<String>,
     },
 }
 
