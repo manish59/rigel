@@ -44,6 +44,10 @@ use crate::error::{ApiResult, AppError};
 use crate::rbac::{Action, OrgRole};
 
 const BINDING_COOKIE: &str = "rigel_oidc";
+/// Budget of audit records one org's chain accepts from the (anonymous) callback per minute;
+/// beyond it the records land on the platform chain instead.
+static ORG_CALLBACK_AUDIT: std::sync::LazyLock<crate::ratelimit::Throttle> =
+    std::sync::LazyLock::new(|| crate::ratelimit::Throttle::new(120, Duration::from_secs(60)));
 const FLOW_TTL_SECS: f64 = 600.0;
 /// Live (unexpired) SSO flows allowed per org: bounds table growth from anonymous hits.
 const MAX_LIVE_FLOWS_PER_ORG: i64 = 500;
@@ -73,13 +77,27 @@ pub fn ip_is_public(ip: IpAddr) -> bool {
                 return ip_is_public(IpAddr::V4(m));
             }
             let s = v.segments();
+            // 6to4 (2002::/16) embeds an IPv4 address: judge that one.
+            if s[0] == 0x2002 {
+                let embedded = std::net::Ipv4Addr::new(
+                    (s[1] >> 8) as u8,
+                    s[1] as u8,
+                    (s[2] >> 8) as u8,
+                    s[2] as u8,
+                );
+                return ip_is_public(IpAddr::V4(embedded));
+            }
             !(v.is_unspecified()
                 || v.is_loopback()
                 || v.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                || (s[0] == 0x64 && s[1] == 0xff9b))
+                || (s[0] & 0xfe00) == 0xfc00 // unique local
+                || (s[0] & 0xffc0) == 0xfe80 // link local
+                || (s[0] & 0xffc0) == 0xfec0 // site local (deprecated)
+                || s[..6].iter().all(|x| *x == 0) // ::a.b.c.d (IPv4-compatible)
+                || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+                || (s[0] == 0x2001 && s[1] == 0) // Teredo
+                || (s[0] == 0x64 && s[1] == 0xff9b) // NAT64
+                || (s[0] == 0x0100 && s[1] == 0 && s[2] == 0 && s[3] == 0)) // discard
         }
     }
 }
@@ -194,6 +212,52 @@ pub async fn check_outbound(
         }
         _ => Err("IdP endpoint host is not allowed".into()),
     }
+}
+
+/// DNS resolver for the outbound HTTP client: the address the connection is made to is the
+/// one that was vetted here (no second, attacker-controllable lookup between check and use).
+#[derive(Clone)]
+struct VettedResolver {
+    allow: Vec<String>,
+    allow_loopback: bool,
+}
+
+impl openidconnect::reqwest::dns::Resolve for VettedResolver {
+    fn resolve(
+        &self,
+        name: openidconnect::reqwest::dns::Name,
+    ) -> openidconnect::reqwest::dns::Resolving {
+        let me = self.clone();
+        Box::pin(async move {
+            let host = name.as_str().to_string();
+            let addrs: Vec<std::net::SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let exempt = host_allowed(&host, &me.allow);
+            let ok = |a: &std::net::SocketAddr| {
+                ip_permitted(a.ip(), &me.allow) || (me.allow_loopback && a.ip().is_loopback())
+            };
+            if addrs.is_empty() || !(exempt || addrs.iter().all(ok)) {
+                let e: Box<dyn std::error::Error + Send + Sync> =
+                    "host resolves to a non-public address".into();
+                return Err(e);
+            }
+            let it: openidconnect::reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(it)
+        })
+    }
+}
+
+/// The server's outbound HTTP client: no redirects, a timeout, and connections that only
+/// ever go to addresses [`ip_permitted`] vetted at connect time (DNS-rebinding safe).
+pub fn build_http(cfg: &crate::config::Config) -> anyhow::Result<openidconnect::reqwest::Client> {
+    Ok(openidconnect::reqwest::ClientBuilder::new()
+        .redirect(openidconnect::reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .dns_resolver(std::sync::Arc::new(VettedResolver {
+            allow: cfg.outbound_allow.clone(),
+            allow_loopback: cfg.allow_insecure_idp,
+        }))
+        .build()?)
 }
 
 /// HTTP client that vets every destination before sending anything.
@@ -344,7 +408,10 @@ async fn start_flow(
     org: Uuid,
     connect_user: Option<Uuid>,
 ) -> ApiResult<(url::Url, String)> {
-    if !st.sso_throttle.allow(&format!("ip:{ip}")) {
+    if !st
+        .sso_throttle
+        .allow(&format!("ip:{}", auth::throttle_key(ip)))
+    {
         return Err(AppError::TooManyRequests);
     }
     sqlx::query("DELETE FROM oidc_flows WHERE expires_at < now()")
@@ -387,15 +454,24 @@ async fn start_flow(
     Ok((url, binding))
 }
 
-fn binding_cookie(st: &Shared, binding: &str) -> HeaderValue {
-    // Lax: the IdP redirects back with a cross-site top-level navigation.
+fn binding_cookie_name(st: &Shared) -> String {
+    auth::binding_cookie_name(st.cfg.cookie_secure, BINDING_COOKIE)
+}
+
+fn binding_cookie(st: &Shared, binding: &str, max_age: i64) -> HeaderValue {
+    // Lax: the IdP redirects back with a cross-site top-level navigation. Secure
+    // deployments use a `__Host-` cookie (Path=/), which a sibling subdomain cannot plant.
     build_cookie(
-        BINDING_COOKIE,
+        &binding_cookie_name(st),
         binding,
-        600,
+        max_age,
         st.cfg.cookie_secure,
         "Lax",
-        "/api/v1/auth/oidc",
+        if st.cfg.cookie_secure {
+            "/"
+        } else {
+            "/api/v1/auth/oidc"
+        },
     )
 }
 
@@ -421,7 +497,7 @@ pub async fn login(
         .map_err(|_| AppError::Internal("bad auth url".into()))?;
     resp.headers_mut().insert(header::LOCATION, loc);
     resp.headers_mut()
-        .append(header::SET_COOKIE, binding_cookie(&st, &binding));
+        .append(header::SET_COOKIE, binding_cookie(&st, &binding, 600));
     Ok(resp)
 }
 
@@ -462,7 +538,7 @@ pub async fn connect(
     })
     .into_response();
     resp.headers_mut()
-        .append(header::SET_COOKIE, binding_cookie(&st, &binding));
+        .append(header::SET_COOKIE, binding_cookie(&st, &binding, 600));
     Ok(resp)
 }
 
@@ -528,10 +604,11 @@ pub async fn callback(
     }
     let org: Uuid = flow.try_get("org_id")?;
     let connect_user: Option<Uuid> = flow.try_get("connect_user_id")?;
-    slot.update(|a| a.chains = vec![org]);
 
-    // The browser that started the flow must be the one finishing it (login CSRF).
-    let binding = cookie_value(&headers, BINDING_COOKIE)
+    // The browser that started the flow must be the one finishing it (login CSRF). Nothing
+    // is written to the org's audit chain before this holds: anyone can start a flow for
+    // any org slug, so earlier failures belong on the platform chain.
+    let binding = cookie_value(&headers, &binding_cookie_name(&st))
         .ok_or_else(|| deny(&slot, "missing_binding_cookie", false))?;
     let expected: Vec<u8> = flow.try_get("binding_hash")?;
     if !crypto::ct_eq(
@@ -540,15 +617,15 @@ pub async fn callback(
     ) {
         return Err(deny(&slot, "binding_mismatch", false));
     }
+    if ORG_CALLBACK_AUDIT.allow(&org.to_string()) {
+        slot.update(|a| a.chains = vec![org]);
+    }
 
     let cfg = load_cfg(&st, org).await?;
     let client = build_client(&st, org, &cfg, redirect_uri(&st)).await?;
     let g = guard(&st, &cfg)?;
-    let Verified {
-        sub,
-        email,
-        display,
-    } = exchange_and_verify(
+    let (entra, tenant) = entra_tenant(&cfg.issuer, false);
+    let verified = exchange_and_verify(
         &st,
         &slot,
         &client,
@@ -556,11 +633,19 @@ pub async fn callback(
         code,
         flow.try_get::<String, _>("pkce_verifier")?,
         flow.try_get::<String, _>("nonce")?,
+        &VerifyPolicy { entra, tenant },
     )
     .await?;
+    idp_binding_ok(&cfg.issuer, &verified).map_err(|r| deny(&slot, r, true))?;
+    let Verified {
+        sub,
+        email,
+        display,
+        ..
+    } = verified;
 
     let uid = if let Some(uid) = connect_user {
-        finish_connect(&st, &slot, org, &cfg, uid, &sub).await?;
+        finish_connect(&st, &slot, org, &cfg, uid, &sub, &email).await?;
         slot.update(|a| a.action = Some("auth.sso.connect".into()));
         uid
     } else {
@@ -594,7 +679,8 @@ pub async fn callback(
         slot.update(|a| a.action = Some("auth.login.oidc".into()));
         uid
     };
-    let (sid, _csrf) = auth::create_session(&st, uid, "oidc", Some(&cfg.issuer)).await?;
+    let (sid, _csrf) =
+        auth::create_session_for(&st, uid, "oidc", Some(&cfg.issuer), Some(org)).await?;
     slot.update(|a| {
         a.actor_id = Some(uid);
         a.detail = Some(serde_json::json!({ "issuer": cfg.issuer }));
@@ -604,17 +690,8 @@ pub async fn callback(
         .insert(header::LOCATION, HeaderValue::from_static("/"));
     resp.headers_mut()
         .append(header::SET_COOKIE, auth::session_cookie(&st, &sid));
-    resp.headers_mut().append(
-        header::SET_COOKIE,
-        build_cookie(
-            BINDING_COOKIE,
-            "",
-            0,
-            st.cfg.cookie_secure,
-            "Lax",
-            "/api/v1/auth/oidc",
-        ),
-    );
+    resp.headers_mut()
+        .append(header::SET_COOKIE, binding_cookie(&st, "", 0));
     Ok(resp)
 }
 
@@ -623,9 +700,76 @@ pub(crate) struct Verified {
     pub(crate) sub: String,
     pub(crate) email: String,
     pub(crate) display: String,
+    /// Google Workspace domain (`hd`), if the token carries one.
+    pub(crate) hd: Option<String>,
+}
+
+/// How an Entra ID (Microsoft) token's email is judged.
+pub(crate) struct VerifyPolicy {
+    /// The issuer is Entra ID: honour `xms_edov` and (below) the tenant-issued rule.
+    pub(crate) entra: bool,
+    /// The configured tenant id; the token's `tid` must equal it, and its email is then
+    /// accepted as verified (Entra tokens carry no `email_verified` by default).
+    pub(crate) tenant: Option<String>,
+}
+
+pub(crate) fn is_guid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// `(is Entra, tenant id)` for an issuer like `https://login.microsoftonline.com/{tid}/v2.0`.
+/// `force` marks the operator-configured Microsoft provider (whose authority may be custom).
+pub(crate) fn entra_tenant(issuer: &str, force: bool) -> (bool, Option<String>) {
+    let Ok(u) = url::Url::parse(issuer) else {
+        return (false, None);
+    };
+    let entra = force || u.host_str() == Some("login.microsoftonline.com");
+    let tenant = u
+        .path_segments()
+        .and_then(|mut p| p.next())
+        .filter(|t| is_guid(t))
+        .map(str::to_lowercase);
+    (entra, if entra { tenant } else { None })
+}
+
+/// Per-org IdP checks beyond the ID token: Google accounts must belong to a Workspace domain
+/// equal to the email's domain (a personal Gmail has no `hd`), so a shared multi-tenant issuer
+/// does not stand for "this organization's directory".
+pub(crate) fn idp_binding_ok(issuer: &str, v: &Verified) -> Result<(), &'static str> {
+    let host = url::Url::parse(issuer)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string));
+    if host.as_deref() == Some("accounts.google.com") {
+        return match &v.hd {
+            Some(hd) if hd.eq_ignore_ascii_case(email_domain(&v.email)) => Ok(()),
+            _ => Err("workspace_domain_required"),
+        };
+    }
+    Ok(())
+}
+
+/// The (already signature-verified) JWT payload as JSON, for claims the typed API drops.
+fn jwt_payload(id_token: &openidconnect::core::CoreIdToken) -> serde_json::Value {
+    use base64::Engine;
+    serde_json::to_value(id_token)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .and_then(|jwt| jwt.split('.').nth(1).map(str::to_string))
+        .and_then(|p| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(p)
+                .ok()
+        })
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or(serde_json::Value::Null)
 }
 
 /// Exchange the code (PKCE) and fully validate the ID token; requires a verified email.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn exchange_and_verify(
     _st: &Shared,
     slot: &AuditSlot,
@@ -634,6 +778,7 @@ pub(crate) async fn exchange_and_verify(
     code: String,
     verifier: String,
     nonce: String,
+    policy: &VerifyPolicy,
 ) -> ApiResult<Verified> {
     let verifier = PkceCodeVerifier::new(verifier);
     let nonce = Nonce::new(nonce);
@@ -675,9 +820,25 @@ pub(crate) async fn exchange_and_verify(
         .email()
         .map(|e| e.as_str().to_string())
         .ok_or_else(|| deny(slot, "no_email", true))?;
-    if claims.email_verified() != Some(true) {
+    let extra = jwt_payload(id_token);
+    let mut trusted = claims.email_verified() == Some(true);
+    if policy.entra {
+        let tid = extra["tid"].as_str().map(str::to_lowercase);
+        if let Some(want) = &policy.tenant {
+            if tid.as_deref() != Some(want.as_str()) {
+                return Err(deny(slot, "tenant_mismatch", true));
+            }
+            // Issued by the configured tenant: its directory vouches for the address.
+            trusted = true;
+        }
+        // Entra's "email domain owner verified" claim.
+        trusted |= matches!(&extra["xms_edov"], serde_json::Value::Bool(true))
+            || extra["xms_edov"].as_str() == Some("1");
+    }
+    if !trusted {
         return Err(deny(slot, "email_not_verified", true));
     }
+    let hd = extra["hd"].as_str().map(str::to_string);
     let email = auth::normalize_email(&email_raw).map_err(|_| deny(slot, "bad_email", true))?;
     let display = claims
         .name()
@@ -690,10 +851,17 @@ pub(crate) async fn exchange_and_verify(
         sub,
         email,
         display,
+        hd,
     })
 }
 
+fn oidc_provider(issuer: &str) -> String {
+    format!("oidc:{issuer}")
+}
+
 /// Bind the IdP identity `(issuer, sub)` to the account that started a connect flow.
+/// The identity must come from the org's own directory: its email domain must be on the
+/// org's allow-list (when set); the caller has already checked the `hd` / `tid` claims.
 async fn finish_connect(
     st: &Shared,
     slot: &AuditSlot,
@@ -701,9 +869,10 @@ async fn finish_connect(
     cfg: &OrgOidc,
     uid: Uuid,
     sub: &str,
+    email: &str,
 ) -> ApiResult<()> {
     let r = sqlx::query(
-        "SELECT u.disabled, u.oidc_issuer, u.oidc_sub,
+        "SELECT u.disabled,
                 EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = $2 AND m.user_id = u.id) AS member
          FROM users u WHERE u.id = $1",
     )
@@ -715,28 +884,46 @@ async fn finish_connect(
     if r.try_get::<bool, _>("disabled")? || !r.try_get::<bool, _>("member")? {
         return Err(deny(slot, "connect_not_permitted", true));
     }
-    let cur_iss: Option<String> = r.try_get("oidc_issuer")?;
-    let cur_sub: Option<String> = r.try_get("oidc_sub")?;
-    match (cur_iss, cur_sub) {
-        (Some(i), Some(s)) if i == cfg.issuer && s == sub => Ok(()),
-        (Some(_), Some(_)) => Err(deny(slot, "account_already_linked", true)),
-        _ => {
-            let done =
-                sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_sub = $3 WHERE id = $1 AND oidc_sub IS NULL")
-                    .bind(uid)
-                    .bind(&cfg.issuer)
-                    .bind(sub)
-                    .execute(&st.db)
-                    .await;
-            match done {
-                Ok(r) if r.rows_affected() == 1 => Ok(()),
-                Ok(_) => Err(deny(slot, "account_already_linked", true)),
-                Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-                    Err(deny(slot, "identity_in_use", true))
-                }
-                Err(e) => Err(e.into()),
+    let domains: Vec<String> = sqlx::query_scalar("SELECT allowed_domains FROM orgs WHERE id = $1")
+        .bind(org)
+        .fetch_one(&st.db)
+        .await?;
+    if !domains.is_empty() && !domains.iter().any(|x| x == email_domain(email)) {
+        return Err(deny(slot, "domain_not_allowed", true));
+    }
+    let provider = oidc_provider(&cfg.issuer);
+    let cur: Option<String> =
+        sqlx::query_scalar("SELECT subject FROM identities WHERE user_id = $1 AND provider = $2")
+            .bind(uid)
+            .bind(&provider)
+            .fetch_optional(&st.db)
+            .await?;
+    match cur {
+        Some(s) if s == sub => return Ok(()),
+        Some(_) => return Err(deny(slot, "account_already_linked", true)),
+        None => {}
+    }
+    let done = sqlx::query(
+        "INSERT INTO identities (id, user_id, provider, subject, email, email_verified)
+         VALUES ($1,$2,$3,$4,$5,true)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(uid)
+    .bind(&provider)
+    .bind(sub)
+    .bind(email)
+    .execute(&st.db)
+    .await;
+    match done {
+        Ok(_) => Ok(()),
+        Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+            if e.constraint() == Some("identities_user_provider") {
+                Err(deny(slot, "account_already_linked", true))
+            } else {
+                Err(deny(slot, "identity_in_use", true))
             }
         }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -752,13 +939,16 @@ async fn provision(
     name: &str,
     domain_verified: bool,
 ) -> ApiResult<Uuid> {
+    let provider = oidc_provider(&cfg.issuer);
     // 1. Known identity.
-    if let Some(r) =
-        sqlx::query("SELECT id, disabled FROM users WHERE oidc_issuer = $1 AND oidc_sub = $2")
-            .bind(&cfg.issuer)
-            .bind(sub)
-            .fetch_optional(&st.db)
-            .await?
+    if let Some(r) = sqlx::query(
+        "SELECT u.id, u.disabled FROM identities i JOIN users u ON u.id = i.user_id
+         WHERE i.provider = $1 AND i.host = '' AND i.subject = $2",
+    )
+    .bind(&provider)
+    .bind(sub)
+    .fetch_optional(&st.db)
+    .await?
     {
         if r.try_get::<bool, _>("disabled")? {
             return Err(deny(slot, "user_disabled", true));
@@ -790,14 +980,21 @@ async fn provision(
     }
     let uid = Uuid::new_v4();
     let mut tx = st.db.begin().await?;
+    sqlx::query("INSERT INTO users (id, email, name, email_verified) VALUES ($1,$2,$3,true)")
+        .bind(uid)
+        .bind(email)
+        .bind(name.chars().take(100).collect::<String>())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
-        "INSERT INTO users (id, email, name, oidc_issuer, oidc_sub, email_verified) VALUES ($1,$2,$3,$4,$5,true)",
+        "INSERT INTO identities (id, user_id, provider, subject, email, email_verified)
+         VALUES ($1,$2,$3,$4,$5,true)",
     )
+    .bind(Uuid::new_v4())
     .bind(uid)
-    .bind(email)
-    .bind(name.chars().take(100).collect::<String>())
-    .bind(&cfg.issuer)
+    .bind(&provider)
     .bind(sub)
+    .bind(email)
     .execute(&mut *tx)
     .await?;
     sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3)")
@@ -994,6 +1191,57 @@ mod tests {
         assert!(!issuer_ok("https://idp.example.com/?x=1", false));
         assert!(!issuer_ok("javascript:alert(1)", false));
         assert!(!issuer_ok("not a url", false));
+    }
+
+    #[test]
+    fn extra_non_public_ranges_are_blocked() {
+        for bad in [
+            "fec0::1",             // site-local
+            "::10.0.0.1",          // IPv4-compatible
+            "::7f00:1",            // IPv4-compatible loopback
+            "2002:0a00:0001::1",   // 6to4 of 10.0.0.1
+            "2002:7f00:0001::1",   // 6to4 of 127.0.0.1
+            "2002:a9fe:a9fe::1",   // 6to4 of 169.254.169.254
+            "2001:0:4136:e378::1", // Teredo
+            "64:ff9b::a00:1",      // NAT64
+        ] {
+            assert!(!ip_is_public(bad.parse().unwrap()), "{bad}");
+        }
+        // 6to4 of a public address stays public.
+        assert!(ip_is_public("2002:0808:0808::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn entra_issuer_and_workspace_rules() {
+        let t = "11111111-2222-3333-4444-555555555555";
+        let (e, tid) = entra_tenant(
+            &format!("https://login.microsoftonline.com/{t}/v2.0"),
+            false,
+        );
+        assert!(e);
+        assert_eq!(tid.as_deref(), Some(t));
+        assert_eq!(
+            entra_tenant("https://idp.example.com/x/v2.0", false),
+            (false, None)
+        );
+        assert_eq!(
+            entra_tenant("https://login.microsoftonline.com/contoso.com/v2.0", true),
+            (true, None)
+        );
+        let v = |email: &str, hd: Option<&str>| Verified {
+            sub: "s".into(),
+            email: email.into(),
+            display: "n".into(),
+            hd: hd.map(str::to_string),
+        };
+        let g = "https://accounts.google.com";
+        assert!(idp_binding_ok(g, &v("a@acme.com", Some("acme.com"))).is_ok());
+        assert!(
+            idp_binding_ok(g, &v("a@gmail.com", None)).is_err(),
+            "personal accounts carry no hd"
+        );
+        assert!(idp_binding_ok(g, &v("a@acme.com", Some("evil.com"))).is_err());
+        assert!(idp_binding_ok("https://idp.corp.example", &v("a@gmail.com", None)).is_ok());
     }
 
     #[test]

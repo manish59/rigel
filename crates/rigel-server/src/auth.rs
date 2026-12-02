@@ -24,6 +24,8 @@ pub enum Via {
         auth_method: String,
         /// Issuer of the IdP that authenticated the session (`oidc` sessions).
         oidc_issuer: Option<String>,
+        /// Org whose SSO configuration minted the session (`oidc` sessions).
+        oidc_org: Option<Uuid>,
         /// The session's CSRF token.
         csrf: String,
     },
@@ -39,6 +41,8 @@ pub enum Via {
         auth_method: String,
         /// Issuer of the IdP behind the minting session (`oidc` tokens).
         oidc_issuer: Option<String>,
+        /// Org whose SSO configuration minted the minting session (`oidc` tokens).
+        oidc_org: Option<Uuid>,
     },
 }
 
@@ -72,6 +76,28 @@ pub fn session_cookie_name(secure: bool) -> &'static str {
         "__Host-rigel_session"
     } else {
         "rigel_session"
+    }
+}
+
+/// Cookie name for a pre-login binding cookie: `__Host-` prefixed (Secure, Path=/, no Domain)
+/// when cookies are Secure, so a sibling subdomain cannot plant one.
+pub fn binding_cookie_name(secure: bool, base: &str) -> String {
+    if secure {
+        format!("__Host-{base}")
+    } else {
+        base.to_string()
+    }
+}
+
+/// Throttle bucket for a client address: the /64 for IPv6 (one subscriber can hold a whole
+/// /64), the address itself otherwise.
+pub fn throttle_key(ip: &str) -> String {
+    match ip.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V6(v6)) => {
+            let s = v6.segments();
+            format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+        }
+        _ => ip.to_string(),
     }
 }
 
@@ -153,7 +179,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
             .filter(|t| t.starts_with("rgl_"))
             .ok_or(AppError::Unauthorized)?;
         let row = sqlx::query(
-            "SELECT t.id, t.prefix, t.scope, t.auth_method, t.oidc_issuer, u.id AS uid, u.email, u.name
+            "SELECT t.id, t.prefix, t.scope, t.auth_method, t.oidc_issuer, t.oidc_org_id, u.id AS uid, u.email, u.name
              FROM api_tokens t JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = $1 AND t.expires_at > now() AND NOT u.disabled",
         )
@@ -181,6 +207,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
                 prefix: row.try_get("prefix")?,
                 auth_method: row.try_get("auth_method")?,
                 oidc_issuer: row.try_get("oidc_issuer")?,
+                oidc_org: row.try_get("oidc_org_id")?,
             },
             slot,
         });
@@ -189,7 +216,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
     let name = session_cookie_name(st.cfg.cookie_secure);
     let sid = cookie_value(&parts.headers, name).ok_or(AppError::Unauthorized)?;
     let row = sqlx::query(
-        "SELECT s.csrf_token, s.auth_method, s.oidc_issuer, u.id AS uid, u.email, u.name
+        "SELECT s.csrf_token, s.auth_method, s.oidc_issuer, s.oidc_org_id, u.id AS uid, u.email, u.name
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.id_hash = $1 AND s.expires_at > now()
            AND s.last_seen_at > now() - make_interval(secs => $2) AND NOT u.disabled",
@@ -221,6 +248,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
         via: Via::Session {
             auth_method: row.try_get("auth_method")?,
             oidc_issuer: row.try_get("oidc_issuer")?,
+            oidc_org: row.try_get("oidc_org_id")?,
             csrf,
         },
         slot,
@@ -272,7 +300,9 @@ impl AuthCtx {
         .ok_or(AppError::NotFound)?;
         let org_role = OrgRole::parse(&row.try_get::<String, _>("role")?)
             .ok_or_else(|| AppError::Internal("bad role in db".into()))?;
-        let enforce_sso: bool = row.try_get("enforce_sso")?;
+        // With org SSO switched off server-wide a stored `enforce_sso` is inert: otherwise an
+        // upgrade would lock the org out of the very endpoints needed to turn it off.
+        let enforce_sso: bool = row.try_get::<bool, _>("enforce_sso")? && st.cfg.enterprise_org_sso;
         // Only members may write into the org's audit chain; outsiders land on the
         // platform chain (set nothing).
         self.slot.update(|a| a.chains = vec![org]);
@@ -280,19 +310,27 @@ impl AuthCtx {
         if enforce_sso {
             // The credential must have been minted by *this org's* IdP.
             let org_issuer: Option<String> = row.try_get("org_issuer")?;
-            let (method, issuer) = match &self.via {
+            let (method, issuer, minted_by) = match &self.via {
                 Via::Session {
                     auth_method,
                     oidc_issuer,
+                    oidc_org,
                     ..
                 }
                 | Via::Token {
                     auth_method,
                     oidc_issuer,
+                    oidc_org,
                     ..
-                } => (auth_method.as_str(), oidc_issuer.as_deref()),
+                } => (auth_method.as_str(), oidc_issuer.as_deref(), *oidc_org),
             };
-            if method != "oidc" || org_issuer.is_none() || issuer != org_issuer.as_deref() {
+            // Same issuer is not enough (shared IdPs such as Google): the credential must
+            // come from this org's own SSO configuration.
+            if method != "oidc"
+                || org_issuer.is_none()
+                || issuer != org_issuer.as_deref()
+                || minted_by != Some(org)
+            {
                 return Err(AppError::forbidden("this organization requires SSO login"));
             }
         }
@@ -366,11 +404,22 @@ pub async fn create_session(
     method: &str,
     issuer: Option<&str>,
 ) -> ApiResult<(String, String)> {
+    create_session_for(st, user, method, issuer, None).await
+}
+
+/// Like [`create_session`], recording the org whose SSO configuration authenticated it.
+pub async fn create_session_for(
+    st: &Shared,
+    user: Uuid,
+    method: &str,
+    issuer: Option<&str>,
+    org: Option<Uuid>,
+) -> ApiResult<(String, String)> {
     let sid = crypto::random_token(32);
     let csrf = crypto::random_token(32);
     sqlx::query(
-        "INSERT INTO sessions (id_hash, user_id, csrf_token, auth_method, oidc_issuer, expires_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))",
+        "INSERT INTO sessions (id_hash, user_id, csrf_token, auth_method, oidc_issuer, oidc_org_id, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $7, now() + make_interval(secs => $6))",
     )
     .bind(crypto::sha256(&sid))
     .bind(user)
@@ -378,6 +427,7 @@ pub async fn create_session(
     .bind(method)
     .bind(issuer)
     .bind(st.cfg.session_ttl.as_secs_f64())
+    .bind(org)
     .execute(&st.db)
     .await?;
     Ok((sid, csrf))
@@ -539,7 +589,7 @@ pub async fn login(
         ));
     }
     let email = req.email.trim().to_lowercase();
-    let (ip_key, acct_key) = (format!("ip:{ip}"), format!("acct:{email}"));
+    let (ip_key, acct_key) = (format!("ip:{}", throttle_key(&ip)), format!("acct:{email}"));
     slot.update(|a| {
         a.action = Some("auth.login.failed".into());
         a.actor = Some(email.chars().take(254).collect());
@@ -584,13 +634,17 @@ pub async fn login(
     // email domain and enforces SSO. Membership in some org never blocks it globally;
     // per-org enforcement happens in `authorize`.
     let domain = email.rsplit('@').next().unwrap_or_default().to_string();
-    let enforcing: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT o.id FROM org_domains d JOIN orgs o ON o.id = d.org_id
-         WHERE d.domain = $1 AND d.verified_at IS NOT NULL AND o.enforce_sso",
-    )
-    .bind(&domain)
-    .fetch_all(&st.db)
-    .await?;
+    let enforcing: Vec<Uuid> = if st.cfg.enterprise_org_sso {
+        sqlx::query_scalar(
+            "SELECT o.id FROM org_domains d JOIN orgs o ON o.id = d.org_id
+             WHERE d.domain = $1 AND d.verified_at IS NOT NULL AND o.enforce_sso",
+        )
+        .bind(&domain)
+        .fetch_all(&st.db)
+        .await?
+    } else {
+        Vec::new()
+    };
     if !enforcing.is_empty() {
         st.limiter.refund(&ip_key);
         st.limiter.refund(&acct_key);
@@ -764,12 +818,13 @@ pub async fn create_token(
     // Credentials are minted only from an interactive session, never from another token.
     ctx.require_session()?;
     let name = req.name.trim().to_string();
-    let (auth_method, oidc_issuer) = match &ctx.via {
+    let (auth_method, oidc_issuer, oidc_org) = match &ctx.via {
         Via::Session {
             auth_method,
             oidc_issuer,
+            oidc_org,
             ..
-        } => (auth_method.clone(), oidc_issuer.clone()),
+        } => (auth_method.clone(), oidc_issuer.clone(), *oidc_org),
         Via::Token { .. } => return Err(AppError::forbidden("session required")),
     };
     if name.is_empty() || name.chars().count() > 100 {
@@ -785,8 +840,8 @@ pub async fn create_token(
     let id = Uuid::new_v4();
     let expires_at = chrono::Utc::now() + chrono::Duration::days(i64::from(days));
     sqlx::query(
-        "INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, scope, expires_at, auth_method, oidc_issuer)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        "INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, scope, expires_at, auth_method, oidc_issuer, oidc_org_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
     )
     .bind(id)
     .bind(ctx.user_id)
@@ -797,6 +852,7 @@ pub async fn create_token(
     .bind(expires_at)
     .bind(&auth_method)
     .bind(&oidc_issuer)
+    .bind(oidc_org)
     .execute(&st.db)
     .await?;
     ctx.slot
@@ -861,4 +917,23 @@ pub async fn revoke_token(
     ctx.slot
         .update(|a| a.detail = Some(serde_json::json!({ "token_id": id })));
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod throttle_tests {
+    use super::throttle_key;
+
+    #[test]
+    fn ipv6_clients_share_a_64_bucket() {
+        assert_eq!(
+            throttle_key("2001:db8:1:2:aaaa::1"),
+            throttle_key("2001:db8:1:2:bbbb:cccc:dddd:eeee")
+        );
+        assert_ne!(
+            throttle_key("2001:db8:1:2::1"),
+            throttle_key("2001:db8:1:3::1")
+        );
+        assert_eq!(throttle_key("203.0.113.9"), "203.0.113.9");
+        assert_eq!(throttle_key("unknown"), "unknown");
+    }
 }
