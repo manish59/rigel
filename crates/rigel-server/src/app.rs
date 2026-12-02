@@ -125,7 +125,7 @@ fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-async fn audit_mw(State(st): State<Shared>, mut req: Request, next: Next) -> Response {
+pub(crate) async fn audit_mw(State(st): State<Shared>, mut req: Request, next: Next) -> Response {
     let slot = AuditSlot::default();
     req.extensions_mut().insert(slot.clone());
     let ip = client_ip(st.cfg.trust_proxy, req.headers(), req.extensions());
@@ -356,12 +356,15 @@ pub fn router(st: Shared) -> Router {
         .route("/orgs/{org_id}/audit", get(orgs::list_audit))
         .route("/orgs/{org_id}/audit/verify", get(orgs::verify_audit))
         .route("/orgs/{org_id}/audit/export", get(orgs::export_audit))
+        .merge(crate::identity::api_routes())
         .layer(from_fn_with_state(st.clone(), audit_mw));
+    let scim = crate::identity::scim_routes().layer(from_fn_with_state(st.clone(), audit_mw));
 
     let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .nest("/api/v1", api)
+        .nest("/scim/v2", scim)
         .with_state(st.clone())
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(CompressionLayer::new())
