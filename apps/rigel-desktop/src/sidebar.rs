@@ -315,7 +315,11 @@ impl AppView {
         let label_el: AnyElement = match renaming {
             Some(input) => div()
                 .flex_1()
-                .h(s(22.))
+                .w_full()
+                .min_w(s(140.))
+                .flex()
+                .items_center()
+                .h(s(24.))
                 .px(s(4.))
                 .rounded(s(4.))
                 .bg(p.c(p.panel))
@@ -323,6 +327,7 @@ impl AppView {
                 .border_color(p.c(p.accent))
                 .child(
                     Input::new(&input)
+                        .w_full()
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false),

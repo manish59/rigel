@@ -344,6 +344,12 @@ pub const PREFIX_RULES: &[(&str, Category)] = &[
     ("/orgs/{org_id}/saml", SsoConfig),
     ("/orgs/{org_id}/idp", SsoConfig),
     ("/scim", SsoConfig),
+    // SCIM 2.0 resources (nested under the SCIM base path) and SAML ACS logins.
+    ("/Users", Membership),
+    ("/Groups", Membership),
+    ("/saml", Auth),
+    ("/orgs/{org_id}/oidc", SsoConfig),
+    ("/orgs/{org_id}/group-mappings", Membership),
     ("/orgs/{org_id}/policies", Policy),
     ("/orgs/{org_id}/policy", Policy),
     ("/orgs/{org_id}/service-accounts", Tokens),
