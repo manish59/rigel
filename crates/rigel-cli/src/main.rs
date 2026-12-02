@@ -5,6 +5,7 @@ mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
+mod cmd_messaging;
 mod cmd_ws;
 mod report;
 mod report_md;
@@ -83,6 +84,12 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
+    /// MQTT: publish and subscribe.
+    Mqtt(Box<cmd_messaging::MqttArgs>),
+    /// AMQP 0-9-1 (RabbitMQ): publish and consume.
+    Amqp(Box<cmd_messaging::AmqpArgs>),
+    /// NATS and JetStream: publish, subscribe, request.
+    Nats(Box<cmd_messaging::NatsArgs>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -517,6 +524,9 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
+        Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),
+        Command::Nats(a) => cmd_messaging::nats(*a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

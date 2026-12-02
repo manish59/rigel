@@ -23,6 +23,7 @@ rigel-codegen.workspace = true
 rigel-mcp.workspace = true
 uuid.workspace = true
 rigel-stream.workspace = true
+rigel-messaging.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
