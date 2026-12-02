@@ -9,6 +9,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use crate::app::AppView;
 use crate::model::fuzzy;
 use crate::panels::host::Tool;
+use crate::panels::protocols::realtime::model::Kind as RealtimeKind;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::kbd;
 
@@ -265,6 +266,46 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Show welcome screen",
         keys: "",
         run: |a, _, cx| a.close_workspace(cx),
+    },
+    Cmd {
+        title: "Realtime: open",
+        keys: "secondary-alt-W",
+        run: |a, w, cx| a.toggle_tool(Tool::Realtime, w, cx),
+    },
+    Cmd {
+        title: "New WebSocket request",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::WebSocket, w, cx),
+    },
+    Cmd {
+        title: "New Socket.IO request",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::SocketIo, w, cx),
+    },
+    Cmd {
+        title: "New SSE stream",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::Sse, w, cx),
+    },
+    Cmd {
+        title: "New GraphQL subscription",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::GraphQl, w, cx),
+    },
+    Cmd {
+        title: "New gRPC request",
+        keys: "secondary-alt-G",
+        run: |a, w, cx| a.toggle_tool(Tool::Grpc, w, cx),
+    },
+    Cmd {
+        title: "Open Kafka",
+        keys: "secondary-alt-K",
+        run: |a, w, cx| a.toggle_tool(Tool::Kafka, w, cx),
+    },
+    Cmd {
+        title: "Open Messaging (Redis, MQTT, AMQP, NATS, SQS…)",
+        keys: "secondary-alt-Q",
+        run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),
     },
 ];
 

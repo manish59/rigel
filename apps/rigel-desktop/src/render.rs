@@ -347,6 +347,14 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
             .on_action(
+                cx.listener(|t, _: &ToggleRealtime, w, cx| t.toggle_tool(Tool::Realtime, w, cx)),
+            )
+            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| t.toggle_tool(Tool::Grpc, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| t.toggle_tool(Tool::Kafka, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleMessaging, w, cx| t.toggle_tool(Tool::Messaging, w, cx)),
+            )
+            .on_action(
                 cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
             )
             .on_action(
@@ -471,6 +479,10 @@ impl AppView {
             "inbox" => Tool::Inbox,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
+            "realtime" => Tool::Realtime,
+            "grpc" => Tool::Grpc,
+            "kafka" => Tool::Kafka,
+            "messaging" => Tool::Messaging,
             _ => Tool::Codegen,
         };
         cx.spawn_in(window, async move |this, cx| {

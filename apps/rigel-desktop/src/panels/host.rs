@@ -19,6 +19,7 @@ use super::export::{ExportEvent, ExportView};
 use super::history::{HistoryEvent, HistoryView};
 use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
+use super::protocols::Protocols;
 use super::runner::RunnerView;
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
@@ -49,6 +50,14 @@ pub enum Tool {
     Examples,
     /// Collection or folder settings (sheet).
     Settings,
+    /// Realtime: WebSocket, Socket.IO, SSE, GraphQL subscriptions (sheet).
+    Realtime,
+    /// gRPC client (sheet).
+    Grpc,
+    /// Kafka: topics, consume, produce, lag (sheet).
+    Kafka,
+    /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
+    Messaging,
 }
 
 impl Tool {
@@ -63,6 +72,10 @@ impl Tool {
             Tool::Inbox => "Capture inbox",
             Tool::Examples => "Saved examples",
             Tool::Settings => "Settings",
+            Tool::Realtime => "Realtime",
+            Tool::Grpc => "gRPC",
+            Tool::Kafka => "Kafka",
+            Tool::Messaging => "Messaging",
         }
     }
 
@@ -83,6 +96,7 @@ impl Tool {
             Tool::Inbox => (980.0, Some(0.8)),
             Tool::Examples => (560.0, None),
             Tool::Settings => (820.0, Some(0.8)),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
         }
     }
 }
@@ -102,6 +116,8 @@ pub struct Tools {
     coll_settings: Option<Entity<CollSettingsView>>,
     /// Capture inbox; lives for the whole session so the servers keep running.
     pub inbox: Entity<InboxView>,
+    /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
+    pub protocols: Protocols,
     sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
@@ -121,6 +137,7 @@ impl Tools {
             examples: None,
             coll_settings: None,
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
+            protocols: Protocols::default(),
             sub: None,
             loading: false,
         }
@@ -207,6 +224,9 @@ impl AppView {
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
+                self.open_protocol(tool, window, cx)
+            }
         }
         cx.notify();
     }
@@ -535,6 +555,9 @@ impl AppView {
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
+                self.protocol_body(tool)?
+            }
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(

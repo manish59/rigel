@@ -1,0 +1,347 @@
+//! The background task behind a realtime tab: connects with the engine
+//! crate, forwards log lines and state changes, and executes commands. All
+//! I/O runs on the shared tokio runtime, never on the UI thread.
+
+use std::time::Duration;
+
+use rigel_realtime::gqlws::{GqlEvent, GqlWsClient, GqlWsOptions, Subscription};
+use rigel_realtime::socketio::{SioEvent, SioOptions, SocketIo};
+use rigel_realtime::sse::{SseItem, SseOptions, SseStream};
+use rigel_realtime::ws::{Reconnect, WsClient, WsOptions};
+use rigel_realtime::{Direction, EntryKind, LogEntry, Payload, handshake};
+use rigel_script::VariableScopes;
+use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+use super::model::{Cmd, Kind, Plan};
+use crate::exec::runtime;
+use crate::panels::protocols::model::{ConnState, Dir, Ev, Line};
+
+/// Handle to a running session.
+pub struct Session {
+    tx: UnboundedSender<Cmd>,
+}
+
+impl Session {
+    /// Queue a command; false when the session already ended.
+    pub fn send(&self, cmd: Cmd) -> bool {
+        self.tx.send(cmd).is_ok()
+    }
+}
+
+/// Start a session; events arrive on the returned receiver.
+pub fn start(plan: Plan, vars: VariableScopes) -> (Session, UnboundedReceiver<Ev>) {
+    let (tx, rx) = unbounded_channel();
+    let (ev_tx, ev_rx) = unbounded_channel();
+    runtime().spawn(run(plan, vars, rx, ev_tx));
+    (Session { tx }, ev_rx)
+}
+
+fn emit(ev: &UnboundedSender<Ev>, line: Line) {
+    let _ = ev.send(Ev::Line(line));
+}
+
+fn state(ev: &UnboundedSender<Ev>, s: ConnState) {
+    let _ = ev.send(Ev::State(s));
+}
+
+async fn run(
+    plan: Plan,
+    vars: VariableScopes,
+    cmds: UnboundedReceiver<Cmd>,
+    ev: UnboundedSender<Ev>,
+) {
+    state(&ev, ConnState::Connecting);
+    let hs = match handshake::resolve(&plan.url, &plan.headers, &plan.auth, &vars).await {
+        Ok(h) => h,
+        Err(e) => {
+            state(&ev, ConnState::Failed(e.to_string()));
+            return;
+        }
+    };
+    match plan.kind {
+        Kind::WebSocket => run_ws(plan, hs, cmds, ev).await,
+        Kind::SocketIo => run_sio(plan, hs, cmds, ev).await,
+        Kind::Sse => run_sse(plan, hs, cmds, ev).await,
+        Kind::GraphQl => run_gql(plan, hs, cmds, ev).await,
+    }
+}
+
+/// Convert an engine log entry into a UI line.
+pub fn line_from_entry(e: &LogEntry) -> Line {
+    let dir = match e.dir {
+        Direction::Sent => Dir::Sent,
+        Direction::Received => Dir::Received,
+        Direction::Info => Dir::Info,
+    };
+    let label = match e.kind {
+        EntryKind::Text => "text",
+        EntryKind::Binary => "binary",
+        EntryKind::Ping => "ping",
+        EntryKind::Pong => "pong",
+        EntryKind::Close => "close",
+        EntryKind::Info => "info",
+    };
+    let mut line = match &e.payload {
+        Payload::Text(t) => Line::new(dir, label, t.clone()),
+        Payload::Binary(b) => Line::binary(dir, label, b),
+    };
+    line.ts_ms = e.ts_ms;
+    line
+}
+
+async fn run_ws(
+    plan: Plan,
+    hs: handshake::Handshake,
+    mut cmds: UnboundedReceiver<Cmd>,
+    ev: UnboundedSender<Ev>,
+) {
+    let opts = WsOptions {
+        headers: hs.headers,
+        subprotocols: plan.subprotocols,
+        insecure: plan.insecure,
+        reconnect: plan.reconnect.then(Reconnect::default),
+        ..Default::default()
+    };
+    let client = match WsClient::connect(&hs.url, opts).await {
+        Ok(c) => c,
+        Err(e) => {
+            state(&ev, ConnState::Failed(e.to_string()));
+            return;
+        }
+    };
+    state(&ev, ConnState::Connected);
+    let log = client.log();
+    let mut next = 0u64;
+    let mut tick = tokio::time::interval(Duration::from_millis(40));
+    let mut closing = false;
+    loop {
+        tokio::select! {
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Send { fmt, text }) => {
+                    if let Err(e) = client.send_input(fmt, &text).await {
+                        emit(&ev, Line::error(e.to_string()));
+                    }
+                }
+                Some(Cmd::Close) | None => {
+                    let _ = client.close(1000, "").await;
+                    closing = true;
+                }
+                Some(_) => emit(&ev, Line::error("not supported on a WebSocket")),
+            },
+            _ = tick.tick() => {
+                for e in log.since(next) {
+                    next = e.seq + 1;
+                    emit(&ev, line_from_entry(&e));
+                }
+                if client.is_finished() {
+                    break;
+                }
+            }
+        }
+        if closing {
+            break;
+        }
+    }
+    let info = tokio::time::timeout(Duration::from_secs(3), client.join())
+        .await
+        .ok();
+    for e in log.since(next) {
+        emit(&ev, line_from_entry(&e));
+    }
+    let why = info.map(|i| format!("{} {}", i.code, i.reason)).unwrap_or_default();
+    state(&ev, ConnState::Closed(why.trim().to_owned()));
+}
+
+fn args_json(args: &[Value]) -> String {
+    match args {
+        [one] => one.to_string(),
+        many => Value::Array(many.to_vec()).to_string(),
+    }
+}
+
+async fn run_sio(
+    plan: Plan,
+    hs: handshake::Handshake,
+    mut cmds: UnboundedReceiver<Cmd>,
+    ev: UnboundedSender<Ev>,
+) {
+    let c = match SocketIo::connect(
+        &hs.url,
+        SioOptions {
+            namespace: plan.namespace.clone(),
+            headers: hs.headers,
+            insecure: plan.insecure,
+            ..Default::default()
+        },
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            state(&ev, ConnState::Failed(e.to_string()));
+            return;
+        }
+    };
+    state(&ev, ConnState::Connected);
+    emit(
+        &ev,
+        Line::info(format!("connected, sid {} ns {}", c.sid(), plan.namespace)),
+    );
+    loop {
+        tokio::select! {
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Emit { event, args }) => {
+                    let body = args_json(&args);
+                    match c.emit(&event, args) {
+                        Ok(()) => emit(&ev, Line::new(Dir::Sent, event, body)),
+                        Err(e) => emit(&ev, Line::error(e.to_string())),
+                    }
+                }
+                Some(Cmd::Close) | None => {
+                    c.disconnect();
+                    state(&ev, ConnState::Closed(String::new()));
+                    return;
+                }
+                Some(_) => emit(&ev, Line::error("not supported on Socket.IO")),
+            },
+            e = c.next_event() => match e {
+                Some(SioEvent::Event { name, args, ack_id }) => {
+                    let label = if ack_id.is_some() { format!("{name} (ack?)") } else { name };
+                    emit(&ev, Line::new(Dir::Received, label, args_json(&args)));
+                }
+                Some(SioEvent::Disconnected(why)) => {
+                    state(&ev, ConnState::Closed(why));
+                    return;
+                }
+                None => {
+                    state(&ev, ConnState::Closed(String::new()));
+                    return;
+                }
+            },
+        }
+    }
+}
+
+async fn run_sse(
+    plan: Plan,
+    hs: handshake::Handshake,
+    mut cmds: UnboundedReceiver<Cmd>,
+    ev: UnboundedSender<Ev>,
+) {
+    let mut stream = match SseStream::new(
+        &hs.url,
+        SseOptions {
+            headers: hs.headers,
+            insecure: plan.insecure,
+            reconnect: plan.reconnect,
+            ..Default::default()
+        },
+    ) {
+        Ok(s) => s,
+        Err(e) => {
+            state(&ev, ConnState::Failed(e.to_string()));
+            return;
+        }
+    };
+    state(&ev, ConnState::Connected);
+    emit(&ev, Line::info(format!("streaming {}", hs.url)));
+    loop {
+        tokio::select! {
+            cmd = cmds.recv() => {
+                if matches!(cmd, Some(Cmd::Close) | None) {
+                    state(&ev, ConnState::Closed(String::new()));
+                    return;
+                }
+                emit(&ev, Line::error("SSE is receive-only"));
+            }
+            r = stream.next() => match r {
+                Ok(Some(SseItem::Event(e))) => {
+                    let label = match &e.id {
+                        Some(id) => format!("{}#{id}", e.event),
+                        None => e.event.clone(),
+                    };
+                    emit(&ev, Line::new(Dir::Received, label, e.data));
+                }
+                Ok(Some(SseItem::Comment(c))) => emit(&ev, Line::new(Dir::Info, "comment", c)),
+                Ok(None) => {
+                    state(&ev, ConnState::Closed("stream ended".into()));
+                    return;
+                }
+                Err(e) => {
+                    state(&ev, ConnState::Failed(e.to_string()));
+                    return;
+                }
+            },
+        }
+    }
+}
+
+async fn next_gql(sub: &mut Option<Subscription>) -> Option<GqlEvent> {
+    match sub {
+        Some(s) => s.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn run_gql(
+    plan: Plan,
+    hs: handshake::Handshake,
+    mut cmds: UnboundedReceiver<Cmd>,
+    ev: UnboundedSender<Ev>,
+) {
+    let client = match GqlWsClient::connect(
+        &hs.url,
+        GqlWsOptions {
+            headers: hs.headers,
+            init_payload: plan.init_payload,
+            insecure: plan.insecure,
+            ..Default::default()
+        },
+    )
+    .await
+    {
+        Ok(c) => c,
+        Err(e) => {
+            state(&ev, ConnState::Failed(e.to_string()));
+            return;
+        }
+    };
+    state(&ev, ConnState::Connected);
+    emit(&ev, Line::info("connection_ack received"));
+    let mut sub: Option<Subscription> = None;
+    loop {
+        tokio::select! {
+            cmd = cmds.recv() => match cmd {
+                Some(Cmd::Subscribe { query, variables }) => {
+                    let shown = query.clone();
+                    match client.subscribe(&query, variables, None) {
+                        Ok(s) => {
+                            emit(&ev, Line::new(Dir::Sent, format!("subscribe {}", s.id()), shown));
+                            sub = Some(s);
+                        }
+                        Err(e) => emit(&ev, Line::error(e.to_string())),
+                    }
+                }
+                Some(Cmd::Close) | None => {
+                    drop(sub);
+                    state(&ev, ConnState::Closed(String::new()));
+                    return;
+                }
+                Some(_) => emit(&ev, Line::error("not supported on GraphQL subscriptions")),
+            },
+            e = next_gql(&mut sub) => match e {
+                Some(GqlEvent::Next(v)) => emit(&ev, Line::new(Dir::Received, "next", v.to_string())),
+                Some(GqlEvent::Error(v)) => emit(&ev, Line::new(Dir::Error, "error", v.to_string())),
+                Some(GqlEvent::Complete) => {
+                    emit(&ev, Line::info("operation complete"));
+                    sub = None;
+                }
+                None => {
+                    state(&ev, ConnState::Closed("connection ended".into()));
+                    return;
+                }
+            },
+        }
+    }
+}
