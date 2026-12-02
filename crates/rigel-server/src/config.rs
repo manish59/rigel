@@ -41,6 +41,13 @@ pub struct Config {
     pub cookie_secure: bool,
     /// Allow open self-service signup (the very first user is always allowed).
     pub allow_signup: bool,
+    /// Let a password account whose email was never verified list, accept and decline
+    /// invitations addressed to that email (closed, password-only servers; default off).
+    pub invite_unverified_email: bool,
+    /// How often the server re-evaluates every GitHub rule member (zero disables it).
+    pub github_sync_interval: Duration,
+    /// Minimum time between owner-triggered GitHub syncs of one org.
+    pub github_manual_sync_interval: Duration,
     /// Absolute session lifetime.
     pub session_ttl: Duration,
     /// Session idle timeout.
@@ -139,6 +146,9 @@ impl Config {
             public_url: "http://rigel.test".into(),
             cookie_secure: false,
             allow_signup: true,
+            invite_unverified_email: true,
+            github_sync_interval: Duration::ZERO,
+            github_manual_sync_interval: Duration::ZERO,
             session_ttl: Duration::from_secs(8 * 3600),
             session_idle: Duration::from_secs(2 * 3600),
             cors_origins: vec![],
@@ -222,6 +232,15 @@ impl Config {
             public_url,
             cookie_secure,
             allow_signup: flag("RIGEL_ALLOW_SIGNUP", false)?,
+            invite_unverified_email: flag("RIGEL_INVITE_UNVERIFIED_EMAIL", false)?,
+            github_sync_interval: Duration::from_secs(num(
+                "RIGEL_GITHUB_SYNC_INTERVAL_SECS",
+                24 * 3600,
+            )?),
+            github_manual_sync_interval: Duration::from_secs(num(
+                "RIGEL_GITHUB_MANUAL_SYNC_SECS",
+                60,
+            )?),
             session_ttl: Duration::from_secs(num("RIGEL_SESSION_TTL_SECS", 8 * 3600)?),
             session_idle: Duration::from_secs(num("RIGEL_SESSION_IDLE_SECS", 2 * 3600)?),
             cors_origins: var("RIGEL_CORS_ORIGINS")?

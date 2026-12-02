@@ -66,6 +66,8 @@ struct Behavior {
     exp_offset: i64,
     sign: Sign,
     seen: Arc<Mutex<Vec<Seen>>>,
+    /// Extra claims merged into the ID token (`tid`, `hd`, `xms_edov`, ...).
+    extra: Value,
 }
 
 struct Token(Arc<Mutex<Behavior>>);
@@ -106,6 +108,11 @@ impl Respond for Token {
         if let Some(v) = b.email_verified {
             claims["email_verified"] = json!(v);
         }
+        if let Some(o) = b.extra.as_object() {
+            for (k, v) in o {
+                claims[k] = v.clone();
+            }
+        }
         let id_token = match b.sign {
             Sign::Rs256 => {
                 let mut h = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
@@ -142,11 +149,16 @@ struct Idp {
 }
 
 async fn start_idp() -> Idp {
+    start_idp_at("").await
+}
+
+/// A mock IdP whose issuer (and every endpoint) lives under `prefix` (e.g. `/{tid}/v2.0`).
+async fn start_idp_at(prefix: &str) -> Idp {
     let server = MockServer::start().await;
     let good = Arc::new(gen_key());
-    let issuer = server.uri();
+    let issuer = format!("{}{prefix}", server.uri());
     Mock::given(method("GET"))
-        .and(path("/.well-known/openid-configuration"))
+        .and(path(format!("{prefix}/.well-known/openid-configuration")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "issuer": issuer,
             "authorization_endpoint": format!("{issuer}/authorize"),
@@ -159,7 +171,7 @@ async fn start_idp() -> Idp {
         .mount(&server)
         .await;
     Mock::given(method("GET"))
-        .and(path("/jwks"))
+        .and(path(format!("{prefix}/jwks")))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": [{
             "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1", "n": B64.encode(&good.n), "e": "AQAB"
         }]})))
@@ -177,9 +189,10 @@ async fn start_idp() -> Idp {
         exp_offset: 300,
         sign: Sign::Rs256,
         seen: Arc::default(),
+        extra: json!({}),
     }));
     Mock::given(method("POST"))
-        .and(path("/token"))
+        .and(path(format!("{prefix}/token")))
         .respond_with(Token(behavior.clone()))
         .mount(&server)
         .await;
@@ -608,7 +621,7 @@ oidc_test!(account_linking_never_crosses_orgs, async {
     // She was not linked or added to acme.
     let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
     let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM users WHERE email = 'jane@acme.com' AND oidc_sub IS NOT NULL",
+        "SELECT count(*) FROM users u JOIN identities i ON i.user_id = u.id AND i.provider LIKE 'oidc:%' WHERE u.email = 'jane@acme.com'",
     )
     .fetch_one(&pool)
     .await
@@ -619,7 +632,7 @@ oidc_test!(account_linking_never_crosses_orgs, async {
         .await;
     w.expect_login(StatusCode::FORBIDDEN).await;
     let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM users WHERE email = 'jane@acme.com' AND oidc_sub IS NOT NULL",
+        "SELECT count(*) FROM users u JOIN identities i ON i.user_id = u.id AND i.provider LIKE 'oidc:%' WHERE u.email = 'jane@acme.com'",
     )
     .fetch_one(&pool)
     .await
@@ -704,8 +717,8 @@ oidc_test!(f1_cross_org_account_takeover_is_refused, async {
     w.expect_login(StatusCode::FORBIDDEN).await;
     let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
     let sub: Option<String> =
-        sqlx::query_scalar("SELECT oidc_sub FROM users WHERE email = 'victim@corp.com'")
-            .fetch_one(&pool)
+        sqlx::query_scalar("SELECT i.subject FROM users u JOIN identities i ON i.user_id = u.id AND i.provider LIKE 'oidc:%' WHERE u.email = 'victim@corp.com'")
+            .fetch_optional(&pool)
             .await
             .unwrap();
     assert_eq!(sub, None, "identity must not be linked");
@@ -1034,7 +1047,7 @@ oidc_test!(connect_sso_links_identity_only_when_logged_in, async {
     assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
     let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
     let linked: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM users WHERE email = 'jane@acme.com' AND oidc_sub = 'idp-user-1'",
+        "SELECT count(*) FROM users u JOIN identities i ON i.user_id = u.id AND i.provider LIKE 'oidc:%' WHERE u.email = 'jane@acme.com' AND i.subject = 'idp-user-1'",
     )
     .fetch_one(&pool)
     .await
@@ -1409,3 +1422,333 @@ oidc_test!(
         );
     }
 );
+
+// ======================= security review S1: hardening tests =======================
+
+const TID: &str = "11111111-2222-3333-4444-555555555555";
+
+async fn count_sql(pool: &sqlx::PgPool, sql: String) -> i64 {
+    sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap()
+}
+
+// F14: an anonymous caller who cannot present the flow's binding cookie leaves no trace in
+// the org's audit chain (the failure lands on the platform chain).
+oidc_test!(f14_failed_binding_never_writes_to_the_org_chain, async {
+    let w = world(json!(["acme.com"]), true).await;
+    let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
+    let before = count_sql(
+        &pool,
+        format!(
+            "SELECT count(*) FROM audit_log WHERE chain_id = '{}'",
+            w.org
+        ),
+    )
+    .await;
+    for cookie in [None, Some("rigel_oidc=forged")] {
+        let s = w.start().await;
+        let auth = cookie.map_or(Auth::None, |c| Auth::Cookie(c.into()));
+        let r =
+            w.t.get(
+                &format!("/api/v1/auth/oidc/callback?code=abc&state={}", s.state),
+                &auth,
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text());
+    }
+    let after = count_sql(
+        &pool,
+        format!(
+            "SELECT count(*) FROM audit_log WHERE chain_id = '{}'",
+            w.org
+        ),
+    )
+    .await;
+    assert_eq!(
+        after, before,
+        "pre-binding failures must not enter the org chain"
+    );
+    let platform = count_sql(
+        &pool,
+        "SELECT count(*) FROM audit_log WHERE action = 'auth.login.oidc.failed'".into(),
+    )
+    .await;
+    assert!(platform >= 2, "recorded on the platform chain instead");
+});
+
+// F9: with Secure cookies the binding cookie is `__Host-` prefixed (Secure, Path=/, no Domain).
+oidc_test!(f9_secure_binding_cookie_is_host_prefixed, async {
+    let t = spawn_app_with(|c| c.cookie_secure = true).await;
+    let idp = start_idp().await;
+    let owner = t.user("owner@acme.com").await;
+    let org = t.create_org(&owner, "acme").await;
+    let r = t
+        .put(
+            &format!("/api/v1/orgs/{org}/oidc"),
+            &owner,
+            json!({"issuer": idp.server.uri(), "client_id": "rigel-client", "client_secret": "s"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r = t.get("/api/v1/auth/oidc/acme/login", &Auth::None).await;
+    assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+    let c = r
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.contains("rigel_oidc="))
+        .unwrap();
+    assert!(c.starts_with("__Host-rigel_oidc="), "{c}");
+    assert!(
+        c.contains("; Path=/;") && c.contains("Secure") && !c.contains("Domain"),
+        "{c}"
+    );
+});
+
+// F6/F7: connect enforces the org's allowed domains; sessions are bound to the org's own SSO
+// configuration (a shared issuer is not enough); the identity lives in `identities` and can be
+// unlinked, after which SSO login stops working.
+oidc_test!(f6_f7_connect_domains_org_bound_sessions_and_unlink, async {
+    let w = world(json!(["acme.com"]), true).await;
+    let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
+    let jane = w.t.user("jane@acme.com").await;
+    w.t.add_member(&w.owner, &w.org, "jane@acme.com", "member")
+        .await;
+    let connect = |jane: Auth| {
+        let w = &w;
+        async move {
+            let r =
+                w.t.post("/api/v1/auth/oidc/acme/connect", &jane, json!({}))
+                    .await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+            let loc = url::Url::parse(r.json()["authorization_url"].as_str().unwrap()).unwrap();
+            let q: std::collections::HashMap<String, String> =
+                loc.query_pairs().into_owned().collect();
+            let cookie = r
+                .set_cookies()
+                .into_iter()
+                .find(|c| c.starts_with("rigel_oidc="))
+                .unwrap();
+            {
+                let mut b = w.idp.behavior.lock().unwrap();
+                b.nonce = q["nonce"].clone();
+                b.challenge = q["code_challenge"].clone();
+            }
+            w.callback(&Started {
+                state: q["state"].clone(),
+                binding_cookie: cookie.split(';').next().unwrap().into(),
+            })
+            .await
+        }
+    };
+    // A personal account at the same issuer (email outside the org's domains) cannot connect.
+    w.tweak(|b| {
+        b.email = Some("jane.private@gmail.example".into());
+        b.sub = "personal-account".into();
+    });
+    let r = connect(jane.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+    assert_eq!(
+        count_sql(
+            &pool,
+            "SELECT count(*) FROM identities WHERE provider LIKE 'oidc:%'".into()
+        )
+        .await,
+        0
+    );
+    // The org directory's account can.
+    w.tweak(|b| {
+        b.email = Some("jane@acme.com".into());
+        b.sub = "idp-user-1".into();
+    });
+    assert_eq!(connect(jane.clone()).await.status, StatusCode::FOUND);
+    // F7: one source of truth. The legacy columns stay empty.
+    assert_eq!(count_sql(&pool, "SELECT count(*) FROM identities WHERE provider LIKE 'oidc:%' AND subject = 'idp-user-1'".into()).await, 1);
+    assert_eq!(
+        count_sql(
+            &pool,
+            "SELECT count(*) FROM users WHERE oidc_sub IS NOT NULL OR oidc_issuer IS NOT NULL"
+                .into()
+        )
+        .await,
+        0
+    );
+    let ids = w.t.get("/api/v1/auth/identities", &jane).await.json();
+    assert_eq!(ids.as_array().unwrap().len(), 1);
+    // The SSO session is bound to this org's configuration.
+    let r = w.expect_login(StatusCode::FOUND).await;
+    let sso = session_of(&r);
+    let bound: Option<uuid::Uuid> =
+        sqlx::query_scalar("SELECT oidc_org_id FROM sessions WHERE auth_method = 'oidc' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(bound.map(|u| u.to_string()), Some(w.org.clone()));
+    let r =
+        w.t.patch(
+            &format!("/api/v1/orgs/{}", w.org),
+            &w.owner,
+            json!({"enforce_sso": true}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(
+        w.t.get(&format!("/api/v1/orgs/{}/members", w.org), &sso)
+            .await
+            .status,
+        StatusCode::OK
+    );
+    // (Enforcement comparing `oidc_org_id` lives in rbac::authorize: see the S1 report.)
+});
+
+// F7 (unlink half), without enforcement getting in the way.
+oidc_test!(f7_unlinking_an_sso_identity_stops_sso_login, async {
+    let w = world(json!(["acme.com"]), true).await;
+    let jane = w.t.user("jane@acme.com").await;
+    w.t.add_member(&w.owner, &w.org, "jane@acme.com", "member")
+        .await;
+    let r =
+        w.t.post("/api/v1/auth/oidc/acme/connect", &jane, json!({}))
+            .await;
+    let loc = url::Url::parse(r.json()["authorization_url"].as_str().unwrap()).unwrap();
+    let q: std::collections::HashMap<String, String> = loc.query_pairs().into_owned().collect();
+    let cookie = r
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.starts_with("rigel_oidc="))
+        .unwrap();
+    {
+        let mut b = w.idp.behavior.lock().unwrap();
+        b.nonce = q["nonce"].clone();
+        b.challenge = q["code_challenge"].clone();
+    }
+    let r = w
+        .callback(&Started {
+            state: q["state"].clone(),
+            binding_cookie: cookie.split(';').next().unwrap().into(),
+        })
+        .await;
+    assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+    w.expect_login(StatusCode::FOUND).await; // SSO login works
+    let ids = w.t.get("/api/v1/auth/identities", &jane).await.json();
+    let id = ids[0]["id"].as_str().unwrap();
+    let r =
+        w.t.delete(&format!("/api/v1/auth/identities/{id}"), &jane)
+            .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+    w.expect_login(StatusCode::FORBIDDEN).await; // the link is gone
+});
+
+async fn ms_run(t: &TestApp, idp: &Idp, expect: StatusCode) -> Resp {
+    {
+        let r = t.get("/api/v1/auth/microsoft/login", &Auth::None).await;
+        assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+        let loc = url::Url::parse(r.headers["location"].to_str().unwrap()).unwrap();
+        let q: std::collections::HashMap<String, String> = loc.query_pairs().into_owned().collect();
+        let cookie = r
+            .set_cookies()
+            .into_iter()
+            .find(|c| c.starts_with("rigel_login="))
+            .unwrap();
+        {
+            let mut b = idp.behavior.lock().unwrap();
+            b.nonce = q["nonce"].clone();
+            b.challenge = q["code_challenge"].clone();
+        }
+        let r = t
+            .get(
+                &format!(
+                    "/api/v1/auth/microsoft/callback?code=abc&state={}",
+                    q["state"]
+                ),
+                &Auth::Cookie(cookie.split(';').next().unwrap().into()),
+            )
+            .await;
+        assert_eq!(r.status, expect, "{}", r.text());
+        r
+    }
+}
+
+// Entra: tokens carry no `email_verified`; a token from the configured tenant is trusted, a
+// token from another tenant is refused, and `xms_edov` also counts.
+oidc_test!(
+    entra_tenant_issued_email_is_verified_and_tid_is_enforced,
+    async {
+        let idp = start_idp_at(&format!("/{TID}/v2.0")).await;
+        let issuer = format!("{}/{TID}/v2.0", idp.server.uri());
+        let t = spawn_app_with(move |c| {
+            c.microsoft = Some(rigel_server::config::ProviderCreds {
+                client_id: "rigel-client".into(),
+                client_secret: rigel_server::config::Secret("s".into()),
+            });
+            c.microsoft_issuer = issuer;
+        })
+        .await;
+        idp.behavior.lock().unwrap().email_verified = None;
+        idp.behavior.lock().unwrap().extra = json!({"tid": TID});
+        ms_run(&t, &idp, StatusCode::FOUND).await;
+        // Another tenant's token (same signing key, wrong tid) is refused.
+        idp.behavior.lock().unwrap().extra = json!({"tid": "99999999-2222-3333-4444-555555555555"});
+        let r = ms_run(&t, &idp, StatusCode::FORBIDDEN).await;
+        assert!(r.set_cookies().iter().all(|c| !c.contains("rigel_session")));
+        // No tid at all: refused too.
+        idp.behavior.lock().unwrap().extra = json!({});
+        ms_run(&t, &idp, StatusCode::FORBIDDEN).await;
+    }
+);
+
+// Entra: `xms_edov` (email domain owner verified) is honoured when no tenant id is pinned.
+oidc_test!(entra_xms_edov_counts_as_verified, async {
+    let idp = start_idp().await;
+    let issuer = idp.server.uri();
+    let t = spawn_app_with(move |c| {
+        c.microsoft = Some(rigel_server::config::ProviderCreds {
+            client_id: "rigel-client".into(),
+            client_secret: rigel_server::config::Secret("s".into()),
+        });
+        c.microsoft_issuer = issuer;
+    })
+    .await;
+    idp.behavior.lock().unwrap().email_verified = None;
+    ms_run(&t, &idp, StatusCode::FORBIDDEN).await; // nothing vouches for the address
+    idp.behavior.lock().unwrap().extra = json!({"xms_edov": true});
+    ms_run(&t, &idp, StatusCode::FOUND).await;
+});
+
+// RIGEL_MICROSOFT_TENANT given as a domain name is resolved to the tenant id via discovery.
+oidc_test!(entra_domain_tenant_is_resolved_to_a_tenant_id, async {
+    let idp = start_idp_at(&format!("/{TID}/v2.0")).await;
+    // The name-based authority answers discovery with the GUID issuer.
+    Mock::given(method("GET"))
+        .and(path(
+            "/contoso.example/v2.0/.well-known/openid-configuration",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"issuer": format!("{}/{TID}/v2.0", idp.server.uri())})),
+        )
+        .mount(&idp.server)
+        .await;
+    let issuer = format!("{}/contoso.example/v2.0", idp.server.uri());
+    let t = spawn_app_with(move |c| {
+        c.microsoft = Some(rigel_server::config::ProviderCreds {
+            client_id: "rigel-client".into(),
+            client_secret: rigel_server::config::Secret("s".into()),
+        });
+        c.microsoft_issuer = issuer;
+    })
+    .await;
+    idp.behavior.lock().unwrap().email_verified = None;
+    idp.behavior.lock().unwrap().extra = json!({"tid": TID});
+    ms_run(&t, &idp, StatusCode::FOUND).await;
+});
+
+// F12: the connection itself is made to a vetted address; a name that resolves to loopback
+// fails at connect time with the resolver's refusal, not with a connection attempt.
+#[tokio::test]
+async fn f12_resolver_refuses_names_that_resolve_to_internal_addresses() {
+    let mut cfg = rigel_server::Config::for_tests("postgres://x");
+    cfg.allow_insecure_idp = false;
+    let http = rigel_server::oidc::build_http(&cfg).unwrap();
+    let err = http.get("https://localhost:9/").send().await.unwrap_err();
+    let chain = format!("{err:?}");
+    assert!(chain.contains("non-public address"), "{chain}");
+}

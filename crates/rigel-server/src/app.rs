@@ -185,9 +185,10 @@ async fn write_audit(
     let status = i32::from(status);
     // Records caused by anonymous or failed requests are attacker-driven: bound them.
     if status >= 400 && (platform || info.actor_id.is_none()) {
-        let key = info
-            .actor_id
-            .map_or_else(|| format!("ip:{ip}"), |u| format!("user:{u}"));
+        let key = info.actor_id.map_or_else(
+            || format!("ip:{}", auth::throttle_key(ip)),
+            |u| format!("user:{u}"),
+        );
         if !st.audit_throttle.allow(&key) || !st.audit_global.allow("global") {
             tracing::warn!(%key, status, "audit record dropped: failure throttle");
             return Ok(());
@@ -439,10 +440,7 @@ pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow:
     if cfg.migrate_database_url.is_none() {
         sqlx::migrate!("./migrations").run(&db).await?;
     }
-    let http = openidconnect::reqwest::ClientBuilder::new()
-        .redirect(openidconnect::reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
+    let http = oidc::build_http(&cfg)?;
     let limiter = FailureLimiter::new(cfg.login_max_attempts, cfg.login_window);
     let minute = std::time::Duration::from_secs(60);
     Ok(Arc::new(AppState {
@@ -462,6 +460,7 @@ pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow:
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let bind = cfg.bind;
     let st = build_state(cfg).await?;
+    providers::spawn_background(st.clone());
     let app = router(st).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %listener.local_addr()?, "rigel-server listening");

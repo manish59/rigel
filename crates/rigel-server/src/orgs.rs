@@ -258,6 +258,11 @@ pub async fn update_org(
     {
         return Err(AppError::bad("invite_by must be admin or owner"));
     }
+    if req.enforce_sso == Some(true) && !st.cfg.enterprise_org_sso {
+        return Err(AppError::Conflict(
+            "SSO enforcement needs enterprise org SSO to be enabled on this server".into(),
+        ));
+    }
     if req.domain_capture == Some(true) {
         let n: i64 = if st.cfg.enterprise_org_sso {
             sqlx::query_scalar(
@@ -324,7 +329,7 @@ pub async fn update_org(
              SELECT t.id, $1 FROM api_tokens t
              JOIN org_members m ON m.user_id = t.user_id AND m.org_id = $1
              JOIN org_oidc oo ON oo.org_id = $1
-             WHERE NOT (t.auth_method = 'oidc' AND t.oidc_issuer = oo.issuer)
+             WHERE NOT (t.auth_method = 'oidc' AND t.oidc_issuer = oo.issuer AND t.oidc_org_id = $1)
              ON CONFLICT DO NOTHING",
         )
         .bind(org)
@@ -554,6 +559,25 @@ pub async fn revoke_invitation(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Whether `email` is proven to belong to the user: the account email was verified by a
+/// provider, or a linked identity carries it as verified. Closed password-only servers may
+/// opt out (`RIGEL_INVITE_UNVERIFIED_EMAIL`).
+async fn email_is_verified(st: &Shared, user: Uuid, email: &str) -> ApiResult<bool> {
+    if st.cfg.invite_unverified_email {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT u.email_verified OR EXISTS (
+            SELECT 1 FROM identities i WHERE i.user_id = u.id AND i.email_verified AND i.email = $2)
+         FROM users u WHERE u.id = $1",
+    )
+    .bind(user)
+    .bind(email)
+    .fetch_optional(&st.db)
+    .await?
+    .unwrap_or(false))
+}
+
 /// An invitation addressed to the caller.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MyInvitation {
@@ -578,6 +602,9 @@ pub async fn my_invitations(
     ctx: AuthCtx,
 ) -> ApiResult<Json<Vec<MyInvitation>>> {
     ctx.require_scope(Scope::Read)?;
+    if !email_is_verified(&st, ctx.user_id, &ctx.email).await? {
+        return Ok(Json(Vec::new()));
+    }
     let rows = sqlx::query(
         "SELECT i.id, o.id AS org_id, o.slug, o.name, i.role, i.expires_at
          FROM org_invitations i JOIN orgs o ON o.id = i.org_id
@@ -616,6 +643,10 @@ pub async fn accept_invitation(
     Json(req): Json<AcceptReq>,
 ) -> ApiResult<Json<MyOrg>> {
     ctx.require_session()?;
+    // An unverified address (password signup) proves nothing about who owns the mailbox.
+    if !email_is_verified(&st, ctx.user_id, &ctx.email).await? {
+        return Err(AppError::NotFound);
+    }
     let mut tx = st.db.begin().await?;
     // Every failure mode is a plain 404 so tokens cannot be probed.
     let r = sqlx::query(
@@ -634,8 +665,22 @@ pub async fn accept_invitation(
     let org: Uuid = r.try_get("org_id")?;
     let id: Uuid = r.try_get("id")?;
     let role = OrgRole::parse(&r.try_get::<String, _>("role")?).unwrap_or(OrgRole::Viewer);
+    // An invitation is an explicit grant: it makes the membership manual (so a GitHub sync
+    // can never revoke it) and never lowers a role the member already holds.
+    let held: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(org)
+    .bind(ctx.user_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let role = held
+        .as_deref()
+        .and_then(OrgRole::parse)
+        .map_or(role, |h| if h.rank() >= role.rank() { h } else { role });
     sqlx::query(
-        "INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+        "INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3)
+         ON CONFLICT (org_id, user_id) DO UPDATE SET role = EXCLUDED.role, source = 'manual'",
     )
     .bind(org)
     .bind(ctx.user_id)
@@ -672,6 +717,9 @@ pub async fn decline_invitation(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     ctx.require_session()?;
+    if !email_is_verified(&st, ctx.user_id, &ctx.email).await? {
+        return Err(AppError::NotFound);
+    }
     let org: Uuid = sqlx::query_scalar(
         "UPDATE org_invitations SET status = 'declined'
          WHERE id = $1 AND email = $2 AND status = 'pending' RETURNING org_id",
@@ -964,12 +1012,15 @@ pub async fn set_member_role(
             "an organization must keep at least one owner".into(),
         ));
     }
-    sqlx::query("UPDATE org_members SET role = $3 WHERE org_id = $1 AND user_id = $2")
-        .bind(org)
-        .bind(user)
-        .bind(req.role.as_str())
-        .execute(&mut *tx)
-        .await?;
+    // A manual role change takes the member out of GitHub-rule management for good.
+    sqlx::query(
+        "UPDATE org_members SET role = $3, source = 'manual' WHERE org_id = $1 AND user_id = $2",
+    )
+    .bind(org)
+    .bind(user)
+    .bind(req.role.as_str())
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     ctx.slot.update(|a| {
         a.detail = Some(serde_json::json!({ "user_id": user, "from": cur, "to": req.role }))
