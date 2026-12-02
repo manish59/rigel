@@ -214,7 +214,7 @@
         {
           "name": "OAuth2 code",
           "request": { "method": "GET", "url": "http://x.test/o3", "auth": { "type": "oauth2", "oauth2": [
-            { "key": "grant_type", "value": "authorization_code" }
+            { "key": "grant_type", "value": "custom_grant" }
           ] } }
         },
         {
@@ -237,12 +237,12 @@
         {
           "name": "JWT RS256",
           "request": { "method": "GET", "url": "http://x.test/j2", "auth": { "type": "jwt", "jwt": [
-            { "key": "algorithm", "value": "RS256" }, { "key": "secret", "value": "pem" }
+            { "key": "algorithm", "value": "EdDSA" }, { "key": "secret", "value": "pem" }
           ] } }
         },
         {
-          "name": "Hawk",
-          "request": { "method": "GET", "url": "http://x.test/h", "auth": { "type": "hawk", "hawk": [] } }
+          "name": "Kerberos",
+          "request": { "method": "GET", "url": "http://x.test/h", "auth": { "type": "kerberos", "kerberos": [] } }
         },
         {
           "name": "Bearer",
