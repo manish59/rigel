@@ -8,6 +8,8 @@
 //! Set `SHOWCASE_KEEP=<dir>` to keep the reports and command output (used to
 //! produce the samples in `docs/testing-guide.md`).
 
+#![allow(clippy::cmp_owned)]
+
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
@@ -337,7 +339,7 @@ impl Respond for App {
                 let mut g = self.inner.lock().unwrap();
                 g.flaky_calls += 1;
                 // Fails on two calls out of three, passes on the third.
-                if g.flaky_calls % 3 == 0 {
+                if g.flaky_calls.is_multiple_of(3) {
                     json_resp(200, &json!({"ok": true}))
                 } else {
                     json_resp(503, &json!({"error": "try again"}))

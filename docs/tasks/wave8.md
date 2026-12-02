@@ -161,3 +161,12 @@ TR runs early: right after the current lanes, before more script-facing features
   request or collection once per selected value (a matrix), reported per value. CLI:
   `rigel run --var base_url=dev,staging` runs the matrix. Engine: choices are validated (a value not in
   the list is a warning) and exposed to scripts as `pm.variables.choices("name")`.
+
+## Bugs found by the showcase (2026-12-02)
+
+- `script.pm-request`: `pm.request.body.update(...)` in a pre-request script does not change the
+  body that is sent (showcase works around it with a `{{person}}` variable).
+- `db.core`: `rigel db query --file` with several statements fails ("no such table"): later
+  statements are prepared before the first runs. Execute statements one by one.
+- `rigel send` does not resolve `vault://`-style secret references yet (TODO in `cmd_send.rs`).
+- `send_limit_and_deadline_apply` (engine `tests/script_host.rs`) is flaky on loaded machines.
