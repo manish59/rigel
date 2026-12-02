@@ -61,6 +61,24 @@ pub fn clone_dest(data_dir: &Path, repo: &RepoInfo) -> PathBuf {
     data_dir.join("workspaces").join(slug)
 }
 
+/// The collection directory inside a cloned repo: the chosen location if it holds a
+/// `rigel.toml`, else the first Rigel collection `discover` finds.
+pub fn resolve_collection(
+    repo_root: &Path,
+    loc: &super::location::CollectionLocation,
+) -> Result<PathBuf, String> {
+    let dir = loc.collection_dir(repo_root)?;
+    if dir.join("rigel.toml").is_file() {
+        return Ok(dir);
+    }
+    let found = rigel_vcs::discover(repo_root).map_err(|e| e.to_string())?;
+    found
+        .iter()
+        .find(|c| c.kind == rigel_vcs::CollectionKind::Rigel)
+        .map(|c| repo_root.join(&c.path))
+        .ok_or_else(|| format!("No Rigel collection found in {}", dir.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,6 +110,22 @@ mod tests {
         assert_eq!(b.selected().unwrap().full_name, "acme/api");
         b.set_repos(vec![repo("acme/web", None)]);
         assert!(b.selected().is_none());
+    }
+
+    #[test]
+    fn resolves_chosen_location_then_falls_back_to_discovery() {
+        use super::super::location::CollectionLocation;
+        let dir = tempfile::tempdir().unwrap();
+        let api = dir.path().join("rigel");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::write(api.join("rigel.toml"), "name = \"x\"\n").unwrap();
+        let got = resolve_collection(dir.path(), &CollectionLocation::default()).unwrap();
+        assert_eq!(got, api);
+        // Dedicated points at the root, which has no rigel.toml: discovery finds `rigel/`.
+        let got = resolve_collection(dir.path(), &CollectionLocation::Dedicated).unwrap();
+        assert_eq!(got, dir.path().join("rigel"));
+        let empty = tempfile::tempdir().unwrap();
+        assert!(resolve_collection(empty.path(), &CollectionLocation::Dedicated).is_err());
     }
 
     #[test]

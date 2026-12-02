@@ -24,6 +24,7 @@ rigel-script.workspace = true
 rigel-import.workspace = true
 rigel-workspace.workspace = true
 rigel-vcs.workspace = true
+rigel-secrets.workspace = true
 rigel-app-core.workspace = true
 rigel-codegen.workspace = true
 

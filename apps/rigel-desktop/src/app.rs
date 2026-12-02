@@ -229,6 +229,10 @@ pub struct AppView {
     pub palette: Option<crate::palette::PaletteState>,
     /// Git drawer (palette: "Git: toggle panel").
     pub git_panel: Option<Entity<crate::panels::git::GitPanel>>,
+    /// GitHub sign-in sheet (palette: "GitHub: sign in").
+    pub gh_signin: Option<Entity<crate::panels::github::view::SignInSheet>>,
+    /// GitHub repo browser (palette: "GitHub: browse repositories").
+    pub gh_repos: Option<Entity<crate::panels::github::view::RepoSheet>>,
     /// Splitter being dragged.
     pub drag: Option<DragKind>,
     pub(crate) center_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -374,6 +378,8 @@ impl AppView {
             pending_open: None,
             palette: None,
             git_panel: None,
+            gh_signin: None,
+            gh_repos: None,
             drag: None,
             center_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
             toast: None,
