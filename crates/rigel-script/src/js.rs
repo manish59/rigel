@@ -6,17 +6,21 @@
 //! network or process APIs; CPU time and memory are capped by [`Limits`].
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use rquickjs::{Context, Ctx, Module, Runtime, Value, convert::Coerced, module::WriteOptions};
+use rquickjs::{
+    Context, Ctx, Function, Module, Runtime, Value, convert::Coerced, module::WriteOptions,
+};
 
 use crate::{Limits, ScriptEngine, ScriptError, ScriptInput, ScriptLang, ScriptOutput};
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// Leftover heap in a cached runtime that triggers a GC before reuse.
 const GC_LEFTOVER_BYTES: usize = 512 * 1024;
+/// Extra time granted to result collection after the script deadline.
+const FINISH_GRACE: Duration = Duration::from_millis(250);
 const STACK_BYTES: usize = 1024 * 1024;
 
 pub struct QuickJsEngine;
@@ -61,13 +65,15 @@ impl ScriptEngine for QuickJsEngine {
         rt.set_memory_limit(limits.memory_bytes);
         rt.set_max_stack_size(STACK_BYTES);
 
-        let deadline = Instant::now() + limits.timeout;
-        let armed = Arc::new(AtomicBool::new(true));
+        // The deadline (ns since `base`) stays armed for the whole run; result
+        // collection gets a short grace period instead of running unbounded.
+        let base = Instant::now();
+        let deadline = Arc::new(AtomicU64::new(nanos(limits.timeout)));
         let fired = Arc::new(AtomicBool::new(false));
         {
-            let (armed, fired) = (armed.clone(), fired.clone());
+            let (deadline, fired) = (deadline.clone(), fired.clone());
             rt.set_interrupt_handler(Some(Box::new(move || {
-                if armed.load(Ordering::Relaxed) && Instant::now() >= deadline {
+                if nanos(base.elapsed()) >= deadline.load(Ordering::Relaxed) {
                     fired.store(true, Ordering::Relaxed);
                     true
                 } else {
@@ -83,13 +89,16 @@ impl ScriptEngine for QuickJsEngine {
             ctx.globals()
                 .set("__rigel_input", input_json)
                 .map_err(internal)?;
-            if let Err(e) = load_prelude(&ctx) {
-                healthy = false;
-                return Err(ScriptError::Internal(format!(
-                    "prelude failed: {}",
-                    describe(&ctx, e)
-                )));
-            }
+            let finish = match load_prelude(&ctx) {
+                Ok(f) => f,
+                Err(e) => {
+                    healthy = false;
+                    return Err(ScriptError::Internal(format!(
+                        "prelude failed: {}",
+                        describe(&ctx, e)
+                    )));
+                }
+            };
 
             let mut error = match ctx.eval::<(), _>(code) {
                 Ok(()) => None,
@@ -112,8 +121,11 @@ impl ScriptEngine for QuickJsEngine {
             }
 
             // Collect state even after a timeout so recorded tests survive.
-            armed.store(false, Ordering::Relaxed);
-            let out = match ctx.eval::<String, _>("__rigel_finish()") {
+            // `finish` is the prelude's module export, which scripts cannot reach
+            // or replace; it still gets only a short grace period.
+            fired.store(false, Ordering::Relaxed);
+            deadline.store(nanos(base.elapsed() + FINISH_GRACE), Ordering::Relaxed);
+            let out = match finish.call::<_, String>(()) {
                 Ok(json) => {
                     let mut out: ScriptOutput = serde_json::from_str(&json)
                         .map_err(|e| ScriptError::Internal(e.to_string()))?;
@@ -123,7 +135,11 @@ impl ScriptEngine for QuickJsEngine {
                 // e.g. out of memory: nothing reliable to collect.
                 Err(e) => {
                     healthy = false;
-                    let finish_err = describe(&ctx, e);
+                    let finish_err = if fired.load(Ordering::Relaxed) {
+                        "script timed out while collecting results".to_string()
+                    } else {
+                        describe(&ctx, e)
+                    };
                     ScriptOutput::unchanged(input, error.unwrap_or(finish_err))
                 }
             };
@@ -173,13 +189,18 @@ fn prelude_bytecode() -> Result<&'static [u8], String> {
 }
 
 /// Run the precompiled prelude in `ctx` (no parsing).
-fn load_prelude(ctx: &Ctx<'_>) -> rquickjs::Result<()> {
+fn load_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
     let bytes = prelude_bytecode()
         .map_err(|e| rquickjs::Error::new_from_js_message("prelude", "bytecode", e))?;
     // SAFETY: the bytes came from `Module::write` in this same process.
     let module = unsafe { Module::load(ctx.clone(), bytes)? };
-    let (_module, promise) = module.eval()?;
-    promise.finish::<()>()
+    let (module, promise) = module.eval()?;
+    promise.finish::<()>()?;
+    module.get("finish")
+}
+
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
 thread_local! {
