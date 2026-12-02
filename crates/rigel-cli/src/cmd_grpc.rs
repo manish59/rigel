@@ -196,6 +196,7 @@ pub async fn run(args: GrpcArgs) -> Result<bool> {
             timeout,
             conn,
         } => {
+            let timeout = parse_timeout(timeout)?;
             let (channel, schema) = open(&addr, &conn).await?;
             let m = schema.find_method(&method)?;
             let mut requests = collect_requests(&data, m.is_client_streaming()).await?;
@@ -209,10 +210,7 @@ pub async fn run(args: GrpcArgs) -> Result<bool> {
                     .with_context(|| format!("header `{h}` must be `key: value`"))?;
                 metadata.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
             }
-            let opts = CallOptions {
-                metadata,
-                timeout: timeout.map(Duration::from_secs_f64),
-            };
+            let opts = CallOptions { metadata, timeout };
             let out = rigel_grpc::call_with(&channel, &schema, &m, requests, &opts, |v| {
                 println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
             })
@@ -230,6 +228,36 @@ pub async fn run(args: GrpcArgs) -> Result<bool> {
                 }
             }
             Ok(out.status.is_ok())
+        }
+    }
+}
+
+/// Validate `--timeout` (seconds): finite, positive and representable.
+fn parse_timeout(t: Option<f64>) -> Result<Option<Duration>> {
+    t.map(|t| {
+        if t > 0.0 {
+            Duration::try_from_secs_f64(t).ok()
+        } else {
+            None
+        }
+        .with_context(|| format!("--timeout `{t}` must be a positive number of seconds"))
+    })
+    .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_validation() {
+        assert_eq!(parse_timeout(None).unwrap(), None);
+        assert_eq!(
+            parse_timeout(Some(1.5)).unwrap(),
+            Some(Duration::from_millis(1500))
+        );
+        for bad in [-1.0, 0.0, f64::NAN, f64::INFINITY, 1e300] {
+            assert!(parse_timeout(Some(bad)).is_err(), "{bad}");
         }
     }
 }

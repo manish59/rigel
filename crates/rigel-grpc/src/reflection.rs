@@ -1,6 +1,7 @@
 //! gRPC server reflection client (v1, falling back to v1alpha).
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use prost::Message;
 use prost_reflect::DescriptorPool;
@@ -84,8 +85,29 @@ fn st(e: tonic::Status) -> GrpcError {
     GrpcError::Schema(format!("reflection: {} ({:?})", e.message(), e.code()))
 }
 
-/// Build a descriptor pool from the server's reflection service.
-pub(crate) async fn pool_from_reflection(channel: &Channel) -> Result<DescriptorPool, GrpcError> {
+/// Most descriptor files accepted from a server.
+const MAX_FILES: usize = 1000;
+/// Most reflection requests issued for one schema.
+const MAX_REQUESTS: usize = 2000;
+/// Default overall deadline for loading a schema by reflection.
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Build a descriptor pool from the server's reflection service, within `timeout`.
+pub(crate) async fn pool_from_reflection(
+    channel: &Channel,
+    timeout: Duration,
+) -> Result<DescriptorPool, GrpcError> {
+    tokio::time::timeout(timeout, fetch_pool(channel))
+        .await
+        .map_err(|_| {
+            GrpcError::Schema(format!(
+                "reflection: timed out after {:.1}s",
+                timeout.as_secs_f64()
+            ))
+        })?
+}
+
+async fn fetch_pool(channel: &Channel) -> Result<DescriptorPool, GrpcError> {
     // Detect which version the server speaks.
     let (version, services) = match query(channel, Version::V1, Req::ListServices).await {
         Ok(Resp::Services(s)) => (Version::V1, s),
@@ -104,9 +126,17 @@ pub(crate) async fn pool_from_reflection(channel: &Channel) -> Result<Descriptor
 
     let mut files: HashMap<String, FileDescriptorProto> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
+    let mut requested: HashSet<String> = HashSet::new();
+    let mut requests = 0usize;
     let mut pending: Vec<Req> = services.into_iter().map(Req::Symbol).collect();
 
     while let Some(req) = pending.pop() {
+        requests += 1;
+        if requests > MAX_REQUESTS {
+            return Err(GrpcError::Schema(format!(
+                "reflection: too many requests (limit {MAX_REQUESTS})"
+            )));
+        }
         let Resp::Files(raw) = query(channel, version, req).await.map_err(st)? else {
             return Err(GrpcError::Schema("reflection: bad file response".into()));
         };
@@ -117,8 +147,13 @@ pub(crate) async fn pool_from_reflection(channel: &Channel) -> Result<Descriptor
             if files.contains_key(&name) {
                 continue;
             }
+            if files.len() >= MAX_FILES {
+                return Err(GrpcError::Schema(format!(
+                    "reflection: too many files (limit {MAX_FILES})"
+                )));
+            }
             for dep in &fd.dependency {
-                if !files.contains_key(dep) {
+                if !files.contains_key(dep) && requested.insert(dep.clone()) {
                     pending.push(Req::File(dep.clone()));
                 }
             }
@@ -127,31 +162,29 @@ pub(crate) async fn pool_from_reflection(channel: &Channel) -> Result<Descriptor
         }
     }
 
-    // Add in dependency order.
+    // Add in dependency order (iterative post-order walk; no recursion).
     let mut pool = DescriptorPool::new();
     let mut done = HashSet::new();
-    for name in &order {
-        add_with_deps(&mut pool, &files, name, &mut done)?;
+    for root in &order {
+        let mut stack = vec![(root.as_str(), false)];
+        while let Some((name, expanded)) = stack.pop() {
+            if expanded {
+                if let Some(fd) = files.get(name) {
+                    pool.add_file_descriptor_proto(fd.clone())
+                        .map_err(|e| GrpcError::Schema(format!("descriptor `{name}`: {e}")))?;
+                }
+                continue;
+            }
+            if !done.insert(name) {
+                continue;
+            }
+            // Well-known imports may be absent from the server; the pool has them built in.
+            let Some(fd) = files.get(name) else { continue };
+            stack.push((name, true));
+            for dep in fd.dependency.iter().rev() {
+                stack.push((dep.as_str(), false));
+            }
+        }
     }
     Ok(pool)
-}
-
-fn add_with_deps(
-    pool: &mut DescriptorPool,
-    files: &HashMap<String, FileDescriptorProto>,
-    name: &str,
-    done: &mut HashSet<String>,
-) -> Result<(), GrpcError> {
-    if !done.insert(name.to_string()) {
-        return Ok(());
-    }
-    let Some(fd) = files.get(name) else {
-        // Well-known imports may be absent from the server; the pool has them built in.
-        return Ok(());
-    };
-    for dep in &fd.dependency {
-        add_with_deps(pool, files, dep, done)?;
-    }
-    pool.add_file_descriptor_proto(fd.clone())
-        .map_err(|e| GrpcError::Schema(format!("descriptor `{name}`: {e}")))
 }

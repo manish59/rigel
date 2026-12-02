@@ -39,6 +39,7 @@ service Echo {
   rpc ClientStream(stream Req) returns (Rep);
   rpc Bidi(stream Req) returns (stream Rep);
   rpc Fail(Req) returns (Rep);
+  rpc Stall(Req) returns (stream Rep);
 }
 "#;
 
@@ -125,6 +126,13 @@ impl ServerStreamingService<DynamicMessage> for Echo {
         let this = self.clone();
         Box::pin(async move {
             let (name, n) = get(req.get_ref());
+            if this.method == "Stall" {
+                // One message, then the stream never yields or ends.
+                let first = tokio_stream::iter([Ok(this.rep(name, 1))]);
+                return Ok(Response::new(
+                    Box::pin(first.chain(tokio_stream::pending())) as RepStream,
+                ));
+            }
             let items: Vec<_> = (0..n)
                 .map(|i| Ok(this.rep(format!("{name}-{i}"), i)))
                 .collect();
@@ -204,7 +212,7 @@ impl Service<http::Request<tonic::body::Body>> for EchoServer {
             let mut g = Grpc::new(DynCodec::new(input));
             Ok(match method.as_str() {
                 "Unary" | "Fail" => g.unary(h, req).await,
-                "ServerStream" => g.server_streaming(h, req).await,
+                "ServerStream" | "Stall" => g.server_streaming(h, req).await,
                 "ClientStream" => g.client_streaming(h, req).await,
                 "Bidi" => g.streaming(h, req).await,
                 _ => Status::unimplemented("no such method").into_http(),
@@ -388,7 +396,7 @@ async fn check_reflection(version: &str) {
     let schema = Schema::from_reflection(&ch).await.unwrap();
     let svcs = schema.services();
     let echo = svcs.iter().find(|s| s.name == "test.Echo").unwrap();
-    assert_eq!(echo.methods.len(), 5);
+    assert_eq!(echo.methods.len(), 6);
     let bidi = echo.methods.iter().find(|m| m.name == "Bidi").unwrap();
     assert!(bidi.client_streaming && bidi.server_streaming);
     // Call using the reflected schema.
@@ -469,4 +477,24 @@ async fn connect_failure_is_error() {
     assert!(r.is_err());
     let _ = Value::Null;
     let _ = <DynamicMessage as ReflectMessage>::descriptor;
+}
+
+#[tokio::test]
+async fn stalled_stream_hits_call_deadline() {
+    let f = start("none").await;
+    let ch = chan(&f).await;
+    let m = f.schema.find_method("test.Echo/Stall").unwrap();
+    let opts = CallOptions {
+        timeout: Some(std::time::Duration::from_millis(500)),
+        ..Default::default()
+    };
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        call(&ch, &f.schema, &m, vec![json!({"name": "a"})], &opts),
+    )
+    .await
+    .expect("call ignored its deadline")
+    .unwrap();
+    assert_eq!(out.status.code_name, "DEADLINE_EXCEEDED");
+    assert_eq!(out.messages.len(), 1, "partial results are kept");
 }

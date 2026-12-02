@@ -12,14 +12,14 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::log::{Direction, EntryKind, MessageLog, Payload};
-use crate::ws::{WsStream, open};
+use crate::ws::{WsStream, open, send_bounded};
 use crate::{RealtimeError, Result};
 
 /// The WebSocket subprotocol name.
 pub const SUBPROTOCOL: &str = "graphql-transport-ws";
 
 /// Connection options.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct GqlWsOptions {
     /// Handshake headers.
     pub headers: Vec<(String, String)>,
@@ -31,6 +31,18 @@ pub struct GqlWsOptions {
     pub connect_timeout: Duration,
     /// Log capacity.
     pub log_capacity: usize,
+}
+
+impl std::fmt::Debug for GqlWsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GqlWsOptions")
+            .field("headers", &crate::redact::header_names(&self.headers))
+            .field("init_payload", &crate::redact::secret(&self.init_payload))
+            .field("insecure", &self.insecure)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("log_capacity", &self.log_capacity)
+            .finish()
+    }
 }
 
 impl Default for GqlWsOptions {
@@ -56,14 +68,17 @@ pub enum GqlEvent {
     Complete,
 }
 
+/// Queue depth for commands and per-subscription events.
+const QUEUE: usize = 4096;
+
 enum Cmd {
-    Subscribe(String, Value, mpsc::UnboundedSender<GqlEvent>),
+    Subscribe(String, Value, mpsc::Sender<GqlEvent>),
     Complete(String),
 }
 
 /// A connected, acknowledged graphql-transport-ws session.
 pub struct GqlWsClient {
-    tx: mpsc::UnboundedSender<Cmd>,
+    tx: mpsc::Sender<Cmd>,
     next_id: AtomicU64,
     log: Arc<MessageLog>,
 }
@@ -71,8 +86,8 @@ pub struct GqlWsClient {
 /// A running subscription.
 pub struct Subscription {
     id: String,
-    rx: mpsc::UnboundedReceiver<GqlEvent>,
-    tx: mpsc::UnboundedSender<Cmd>,
+    rx: mpsc::Receiver<GqlEvent>,
+    tx: mpsc::Sender<Cmd>,
 }
 
 impl Subscription {
@@ -88,7 +103,7 @@ impl Subscription {
 
     /// Stop the operation (sends `complete`).
     pub fn cancel(&self) {
-        let _ = self.tx.send(Cmd::Complete(self.id.clone()));
+        let _ = self.tx.try_send(Cmd::Complete(self.id.clone()));
     }
 }
 
@@ -133,7 +148,7 @@ impl GqlWsClient {
                         log.push(
                             Direction::Received,
                             EntryKind::Text,
-                            Payload::Text(t.to_string()),
+                            Payload::text_clipped(t.as_str()),
                         );
                         match parse(&t) {
                             Some((ty, _)) if ty == "connection_ack" => return Ok(()),
@@ -158,7 +173,7 @@ impl GqlWsClient {
         timeout(opts.connect_timeout, wait_ack)
             .await
             .map_err(|_| RealtimeError::Timeout("connection_ack".into()))??;
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(QUEUE);
         tokio::spawn(run(stream, rx, log.clone()));
         Ok(GqlWsClient {
             tx,
@@ -187,10 +202,15 @@ impl GqlWsClient {
         if let Some(n) = operation_name {
             payload["operationName"] = json!(n);
         }
-        let (etx, erx) = mpsc::unbounded_channel();
+        let (etx, erx) = mpsc::channel(QUEUE);
         self.tx
-            .send(Cmd::Subscribe(id.clone(), payload, etx))
-            .map_err(|_| RealtimeError::Closed)?;
+            .try_send(Cmd::Subscribe(id.clone(), payload, etx))
+            .map_err(|e| match e {
+                mpsc::error::TrySendError::Full(_) => {
+                    RealtimeError::Transport("subscription queue is full".into())
+                }
+                mpsc::error::TrySendError::Closed(_) => RealtimeError::Closed,
+            })?;
         Ok(Subscription {
             id,
             rx: erx,
@@ -207,20 +227,20 @@ async fn send_json(s: &mut WsStream, log: &MessageLog, v: &Value) -> Result<()> 
         .map_err(|e| RealtimeError::Transport(e.to_string()))
 }
 
-async fn run(stream: WsStream, mut rx: mpsc::UnboundedReceiver<Cmd>, log: Arc<MessageLog>) {
+async fn run(stream: WsStream, mut rx: mpsc::Receiver<Cmd>, log: Arc<MessageLog>) {
     let (mut sink, mut rd) = stream.split();
-    let mut subs: HashMap<String, mpsc::UnboundedSender<GqlEvent>> = HashMap::new();
+    let mut subs: HashMap<String, mpsc::Sender<GqlEvent>> = HashMap::new();
     macro_rules! send {
         ($v:expr) => {{
             let t = $v.to_string();
             log.push(Direction::Sent, EntryKind::Text, Payload::Text(t.clone()));
-            sink.send(Message::text(t)).await.is_ok()
+            send_bounded(&mut sink, Message::text(t)).await.is_ok()
         }};
     }
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
-                None => { let _ = sink.send(Message::Close(None)).await; return; }
+                None => { let _ = send_bounded(&mut sink, Message::Close(None)).await; return; }
                 Some(Cmd::Subscribe(id, payload, etx)) => {
                     subs.insert(id.clone(), etx);
                     if !send!(json!({"id": id, "type": "subscribe", "payload": payload})) { return; }
@@ -232,7 +252,7 @@ async fn run(stream: WsStream, mut rx: mpsc::UnboundedReceiver<Cmd>, log: Arc<Me
             },
             frame = rd.next() => match frame {
                 Some(Ok(Message::Text(t))) => {
-                    log.push(Direction::Received, EntryKind::Text, Payload::Text(t.to_string()));
+                    log.push(Direction::Received, EntryKind::Text, Payload::text_clipped(t.as_str()));
                     let Some((ty, v)) = parse(&t) else { continue };
                     let id = v.get("id").and_then(Value::as_str).map(str::to_owned);
                     match ty.as_str() {
@@ -246,10 +266,16 @@ async fn run(stream: WsStream, mut rx: mpsc::UnboundedReceiver<Cmd>, log: Arc<Me
                                 _ => GqlEvent::Complete,
                             };
                             let done = !matches!(ev, GqlEvent::Next(_));
+                            let mut overflow = false;
                             if let Some(s) = subs.get(&id) {
-                                let _ = s.send(ev);
+                                overflow = s.try_send(ev).is_err();
                             }
                             if done { subs.remove(&id); }
+                            else if overflow {
+                                // Slow consumer: end this subscription instead of buffering.
+                                subs.remove(&id);
+                                if !send!(json!({"id": id, "type": "complete"})) { return; }
+                            }
                         }
                         _ => {}
                     }

@@ -47,7 +47,6 @@ fn leaf(ca: &Ca, san: &str, client: bool) -> Leaf {
 
 /// Start a TLS reflection server; returns its `https://` address.
 async fn serve(server: &Leaf, client_ca: Option<&Ca>) -> String {
-    rigel_grpc::ensure_crypto_provider();
     let mut compiler = protox::Compiler::new(["."]).unwrap();
     compiler.include_imports(true);
     let reflection = tonic_reflection::server::Builder::configure()
