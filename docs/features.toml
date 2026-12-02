@@ -106,7 +106,7 @@ features = [
   { id = "test.report", area = "End-to-end testing", name = "One report for API, database, message, mail and webhook steps (HTML + JUnit)", status = "todo" },
   { id = "test.contract", area = "End-to-end testing", name = "Contract testing: validate responses against OpenAPI; consumer/provider contracts", status = "todo" },
   { id = "test.mock-verify", area = "End-to-end testing", name = "Mock call verification (called N times with X) + fault injection (slow, error, garbage)", status = "todo" },
-  { id = "test.messages", area = "End-to-end testing", name = "Message assertions: expect a message on a topic/queue matching X within T", status = "todo" },
+  { id = "test.messages", area = "End-to-end testing", name = "Message assertions: expect a message on a topic/queue matching X within T", status = "partial", verify = ["unit"], task = "wave8-queues" },
   { id = "test.storage", area = "End-to-end testing", name = "File storage assertions (S3 / MinIO / GCS / Azure Blob)", status = "todo" },
   { id = "test.observability", area = "End-to-end testing", name = "Log and trace assertions (Loki, Elasticsearch, OpenTelemetry spans)", status = "todo" },
   { id = "test.browser", area = "End-to-end testing", name = "Browser step: run a Playwright script inside a collection, result in the same report", status = "todo" },
@@ -170,11 +170,11 @@ features = [
   { id = "proto.soap", area = "Protocols", name = "SOAP", status = "todo" },
   { id = "proto.kafka", area = "Protocols", name = "Kafka client: browse topics/partitions, consume (from offset/time, filters), produce (key, headers), consumer-group lag", status = "done", verify = ["unit", "mock", "live", "review"], task = "kafka" },
   { id = "proto.kafka-schema", area = "Protocols", name = "Kafka Schema Registry: Avro / Protobuf / JSON Schema decode + encode", status = "done", verify = ["unit", "mock", "live", "review"], task = "kafka" },
-  { id = "proto.kafka-auth", area = "Protocols", name = "Kafka security: SASL PLAIN/SCRAM/OAUTHBEARER, mTLS, AWS MSK IAM", status = "partial", verify = ["unit", "review"], defects = 1, task = "kafka" },
+  { id = "proto.kafka-auth", area = "Protocols", name = "Kafka security: SASL PLAIN/SCRAM/OAUTHBEARER, mTLS, AWS MSK IAM", status = "done", verify = ["unit", "review"], task = "kafka" },
   { id = "proto.amqp", area = "Protocols", name = "RabbitMQ / AMQP 0-9-1", status = "done", verify = ["unit", "mock"], task = "wave8-messaging" },
   { id = "proto.nats", area = "Protocols", name = "NATS + JetStream", status = "done", verify = ["unit", "mock"], task = "wave8-messaging" },
-  { id = "proto.redis-pubsub", area = "Protocols", name = "Redis pub/sub + streams", status = "todo" },
-  { id = "proto.cloud-queues", area = "Protocols", name = "SQS / SNS / Google Pub/Sub / Azure Service Bus", status = "todo" },
+  { id = "proto.redis-pubsub", area = "Protocols", name = "Redis pub/sub + streams", status = "done", verify = ["unit", "mock"], task = "wave8-queues" },
+  { id = "proto.cloud-queues", area = "Protocols", name = "SQS / SNS / Google Pub/Sub / Azure Service Bus", status = "done", verify = ["unit", "mock"], task = "wave8-queues" },
   { id = "proto.graphql-subs", area = "Protocols", name = "GraphQL subscriptions (graphql-ws)", status = "done", verify = ["unit", "mock", "review"], task = "realtime" },
 
   # ---- API lifecycle
