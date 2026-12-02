@@ -25,6 +25,7 @@ rigel-mock = { path = "../rigel-mock" }
 uuid.workspace = true
 rigel-stream.workspace = true
 rigel-messaging.workspace = true
+rigel-queues.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio = { workspace = true, features = ["signal"] }

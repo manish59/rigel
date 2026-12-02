@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::error::Error;
+use std::ffi::{CStr, CString, c_char};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -347,9 +348,12 @@ impl KafkaClient {
     }
 
     fn admin(&self) -> Result<AdminClient<KafkaCtx>> {
-        self.cfg
+        let admin: AdminClient<KafkaCtx> = self
+            .cfg
             .create_with_context(self.fresh_ctx())
-            .context("creating Kafka admin client")
+            .context("creating Kafka admin client")?;
+        set_admin_token(&admin)?;
+        Ok(admin)
     }
 
     /// Creates a topic.
@@ -546,6 +550,47 @@ fn prime_oauth(c: &BaseConsumer<KafkaCtx>) {
     while !ctx.token_served.load(Ordering::Acquire) && Instant::now() < end {
         let _ = c.poll(Duration::from_millis(20));
     }
+}
+
+/// Hands an OAUTHBEARER token to an admin client up front.
+///
+/// The admin client's poll thread only serves the admin result queue. librdkafka's
+/// token-refresh event lands on the main queue, which nobody polls, so without this the
+/// admin client would wait for a token forever. Admin calls are short-lived, so one
+/// token set here covers them.
+fn set_admin_token(admin: &AdminClient<KafkaCtx>) -> Result<()> {
+    let client = admin.inner();
+    let ctx = client.context();
+    let Some(p) = ctx.tokens.as_ref() else {
+        return Ok(());
+    };
+    let t = p
+        .token()
+        .context("getting OAuth token for the admin client")?;
+    let token = CString::new(t.token).context("OAuth token contains a NUL byte")?;
+    let principal = CString::new(t.principal).context("OAuth principal contains a NUL byte")?;
+    let mut err = [0 as c_char; 512];
+    // SAFETY: the client pointer is valid for the lifetime of `admin`; the strings are
+    // NUL-terminated and outlive the call; librdkafka copies them; `err` has the length passed.
+    let code = unsafe {
+        rdkafka::bindings::rd_kafka_oauthbearer_set_token(
+            client.native_ptr(),
+            token.as_ptr(),
+            t.expires_at_ms,
+            principal.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            err.as_mut_ptr(),
+            err.len(),
+        )
+    };
+    if code != rdkafka::types::RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR {
+        // SAFETY: librdkafka NUL-terminates the buffer it fills.
+        let msg = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy();
+        bail!("librdkafka rejected the OAuth token: {msg}");
+    }
+    ctx.token_served.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// Handles a partition-EOF event; true when every awaited partition has finished.
@@ -816,6 +861,20 @@ mod tests {
             .await
             .unwrap();
         assert!(seen >= 1, "token callback must have run before the call");
+    }
+
+    #[tokio::test]
+    async fn admin_client_gets_its_oauth_token_without_polling() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let client = oauth_client(&calls);
+        let admin = client.admin().unwrap();
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "admin must be handed a token"
+        );
+        assert!(admin.inner().context().token_served.load(Ordering::Acquire));
+        drop_blocking(admin).await;
     }
 
     #[test]
