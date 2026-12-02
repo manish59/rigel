@@ -1,4 +1,11 @@
+use std::sync::Arc;
 use std::time::Duration;
+
+use rustls::DigitallySignedStruct;
+use rustls::SignatureScheme;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, ring};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
 
@@ -17,6 +24,8 @@ pub struct ConnectOptions {
     pub client_key_pem: Option<Vec<u8>>,
     /// Override the TLS server name.
     pub domain: Option<String>,
+    /// Skip server certificate verification (dangerous; TLS only).
+    pub insecure: bool,
     /// TCP connect timeout.
     pub connect_timeout: Option<Duration>,
 }
@@ -37,11 +46,13 @@ pub async fn connect(addr: &str, opts: &ConnectOptions) -> Result<Channel, GrpcE
         ep = ep.connect_timeout(t);
     }
     if tls {
-        let mut cfg = ClientTlsConfig::new()
-            .with_native_roots()
-            .with_webpki_roots();
-        if let Some(ca) = &opts.ca_pem {
-            cfg = cfg.ca_certificate(Certificate::from_pem(ca));
+        ensure_crypto_provider();
+        let mut cfg = ClientTlsConfig::new();
+        if !opts.insecure {
+            cfg = cfg.with_native_roots().with_webpki_roots();
+            if let Some(ca) = &opts.ca_pem {
+                cfg = cfg.ca_certificate(Certificate::from_pem(ca));
+            }
         }
         match (&opts.client_cert_pem, &opts.client_key_pem) {
             (Some(c), Some(k)) => cfg = cfg.identity(Identity::from_pem(c, k)),
@@ -55,9 +66,12 @@ pub async fn connect(addr: &str, opts: &ConnectOptions) -> Result<Channel, GrpcE
         if let Some(d) = &opts.domain {
             cfg = cfg.domain_name(d.clone());
         }
-        ep = ep
-            .tls_config(cfg)
-            .map_err(|e| GrpcError::Connect(e.to_string()))?;
+        ep = if opts.insecure {
+            ep.tls_config_with_verifier(cfg, Arc::new(NoVerify::new()))
+        } else {
+            ep.tls_config(cfg)
+        }
+        .map_err(|e| GrpcError::Connect(e.to_string()))?;
     }
     ep.connect().await.map_err(|e| {
         let mut msg = e.to_string();
@@ -69,4 +83,67 @@ pub async fn connect(addr: &str, opts: &ConnectOptions) -> Result<Channel, GrpcE
         }
         GrpcError::Connect(msg)
     })
+}
+
+/// Accepts any server certificate (used for `--insecure`).
+#[derive(Debug)]
+struct NoVerify(Arc<CryptoProvider>);
+
+impl NoVerify {
+    fn new() -> Self {
+        Self(Arc::new(ring::default_provider()))
+    }
+}
+
+impl ServerCertVerifier for NoVerify {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// Install the `ring` rustls provider as process default if none is set.
+///
+/// Needed because other crates in the build may enable a second provider
+/// (aws-lc-rs), which makes rustls refuse to pick one automatically.
+pub fn ensure_crypto_provider() {
+    let _ = ring::default_provider().install_default();
 }
