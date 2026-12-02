@@ -43,6 +43,6 @@ tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 [dev-dependencies]
 wiremock.workspace = true
 http-body-util = "0.1"
-jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
+jsonwebtoken = { version = ">=10.3", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true

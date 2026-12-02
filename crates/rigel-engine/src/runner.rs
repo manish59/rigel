@@ -14,7 +14,10 @@ use serde::Serialize;
 
 use crate::auth::TokenCache;
 use crate::http::HttpClient;
-use crate::single::{ExecParams, Flow, execute_request, initial_scopes};
+use crate::single::{
+    ExecParams, Flow, RunRuntime, RuntimeLog, SendGuard, execute_request, initial_scopes,
+    secret_keys,
+};
 
 /// Hard cap on executed requests per iteration, so `setNextRequest`
 /// loops cannot run forever.
@@ -52,6 +55,8 @@ pub struct RunOptions {
     /// Default proxy/TLS/protocol settings for the client (a request's own
     /// `settings.network` still wins).
     pub network: Option<NetworkSettings>,
+    /// Policy hook called before every network send (see [`SendGuard`]).
+    pub guard: Option<Arc<dyn SendGuard>>,
 }
 
 impl Default for RunOptions {
@@ -72,6 +77,7 @@ impl Default for RunOptions {
             max_steps_per_iteration: MAX_STEPS_PER_ITERATION,
             interactive: false,
             network: None,
+            guard: None,
         }
     }
 }
@@ -161,8 +167,21 @@ impl Runner {
         &self,
         collection: &Collection,
         opts: &RunOptions,
-        mut on_result: impl FnMut(&RequestResult),
+        on_result: impl FnMut(&RequestResult),
     ) -> RunSummary {
+        self.run_full(collection, opts, on_result).await.0
+    }
+
+    /// Like [`run`](Self::run), also returning the secrets and wire headers
+    /// seen at run time so callers can mask them.
+    pub async fn run_full(
+        &self,
+        collection: &Collection,
+        opts: &RunOptions,
+        mut on_result: impl FnMut(&RequestResult),
+    ) -> (RunSummary, RunRuntime) {
+        let log = Arc::new(RuntimeLog::default());
+        let keys = Arc::new(secret_keys(collection, opts.environment.as_ref()));
         let started = Instant::now();
         let flat: Vec<(Vec<&Folder>, &RequestItem)> = collection
             .flatten()
@@ -177,6 +196,7 @@ impl Runner {
             })
             .collect();
 
+        self.http.set_base_dir(opts.base_dir.clone());
         if let Some(n) = &opts.network {
             self.http.set_network(n.clone());
         }
@@ -264,6 +284,9 @@ impl Runner {
                         environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
                         iteration,
                         iteration_count: iterations,
+                        guard: opts.guard.clone(),
+                        log: log.clone(),
+                        secret_keys: keys.clone(),
                     },
                 )
                 .await;
@@ -298,13 +321,14 @@ impl Runner {
             }
         }
 
-        RunSummary {
+        let summary = RunSummary {
             collection: collection.meta.name.clone(),
             environment: opts.environment.as_ref().map(|e| e.name.clone()),
             results,
             stats,
             duration_ms: started.elapsed().as_millis() as u64,
             variables: vars,
-        }
+        };
+        (summary, log.finish())
     }
 }

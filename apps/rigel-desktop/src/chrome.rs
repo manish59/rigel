@@ -7,7 +7,7 @@ use gpui::{
     div, px,
 };
 
-use crate::app::{AppView, Confirm, CtxMenu, MenuTarget};
+use crate::app::{AfterUnsaved, AppView, Confirm, CtxMenu, MenuTarget};
 use crate::theme::{font, pal, radius, s};
 use crate::ui::{icon_btn, kbd, label, mod_key};
 
@@ -647,7 +647,28 @@ impl AppView {
                 format!("“{label}” has unsaved changes."),
                 "Discard",
             ),
+            Confirm::SaveAs { .. } => (
+                "Save as".to_owned(),
+                "Folder and name inside the collection, e.g. users/Get user.".to_owned(),
+                "Save",
+            ),
+            Confirm::Unsaved { then, count } => (
+                "Unsaved changes".to_owned(),
+                format!(
+                    "{count} tab(s) have unsaved changes. Save them before {}?",
+                    match then {
+                        AfterUnsaved::Quit => "quitting",
+                        AfterUnsaved::Open(_) => "opening another collection",
+                    }
+                ),
+                "Discard",
+            ),
         };
+        let save_input = match self.confirm.as_ref() {
+            Some(Confirm::SaveAs { input, .. }) => Some(input.clone()),
+            _ => None,
+        };
+        let save_all = matches!(self.confirm.as_ref(), Some(Confirm::Unsaved { .. }));
         let btn = |id: &'static str, text: &'static str, primary: bool| {
             div()
                 .id(id)
@@ -705,12 +726,33 @@ impl AppView {
                                     .text_color(p.c(p.muted))
                                     .child(body),
                             )
+                            .children(
+                                save_input.map(|i| {
+                                    gpui_component::input::Input::new(&i).into_any_element()
+                                }),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .justify_end()
                                     .gap(s(8.))
                                     .pt(s(8.))
+                                    .when(save_all, |d| {
+                                        d.child(
+                                            btn("confirm-save-all", "Save all", false).on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    if let Some(Confirm::Unsaved { then, .. }) =
+                                                        this.confirm.take()
+                                                    {
+                                                        this.resolve_unsaved(
+                                                            true, then, window, cx,
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                }),
+                                            ),
+                                        )
+                                    })
                                     .child(btn("confirm-cancel", "Cancel", false).on_click(
                                         cx.listener(|this, _, _, cx| {
                                             this.confirm = None;
@@ -737,8 +779,13 @@ impl AppView {
         )
     }
 
-    fn confirm_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.confirm.take() {
+            Some(Confirm::SaveAs { input, .. }) => {
+                let text = input.read(cx).value().to_string();
+                self.save_as(&text, cx);
+            }
+            Some(Confirm::Unsaved { then, .. }) => self.resolve_unsaved(false, then, window, cx),
             Some(Confirm::Delete {
                 path, is_folder, ..
             }) => self.do_delete(&path, is_folder, window, cx),

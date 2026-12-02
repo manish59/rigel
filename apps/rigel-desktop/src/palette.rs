@@ -93,6 +93,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_git_panel(w, cx),
     },
     Cmd {
+        title: "Cookies: manage",
+        keys: "",
+        run: |a, w, cx| a.toggle_cookies(w, cx),
+    },
+    Cmd {
+        title: "Compare: responses and requests",
+        keys: "",
+        run: |a, w, cx| a.toggle_compare(w, cx),
+    },
+    Cmd {
         title: "GitHub: sign in",
         keys: "",
         run: |a, w, cx| a.toggle_github_signin(w, cx),
@@ -116,6 +126,11 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Save request",
         keys: "secondary-S",
         run: |a, w, cx| a.save(w, cx),
+    },
+    Cmd {
+        title: "Save request as…",
+        keys: "secondary-shift-S",
+        run: |a, w, cx| a.start_save_as(w, cx),
     },
     Cmd {
         title: "Close tab",

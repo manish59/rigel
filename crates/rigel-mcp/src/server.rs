@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use regex::RegexBuilder;
 use rigel_engine::auth::{self, AuthContext, TokenCache};
 use rigel_engine::http::{prepare, script_view};
+use rigel_engine::single::SendGuard;
 use rigel_engine::{
     HttpClient, HttpResponse, PreparedBody, PreparedRequest, RunOptions, Runner, interpolate,
 };
@@ -1151,7 +1152,7 @@ impl RigelMcp {
 
     /// Run a folder or the whole collection.
     #[tool(
-        description = "Run a folder (or whole collection) with its test scripts and return only a summary: counts, and details for failures. Bodies are not returned. Refused when the agent policy restricts hosts/methods/confirmations and any request has a script."
+        description = "Run a folder (or whole collection) with its test scripts and return only a summary: counts, and details for failures. Bodies are not returned. Every send, including script and redirect sends, is checked against the agent policy."
     )]
     async fn run_collection(
         &self,
@@ -1572,21 +1573,10 @@ impl RigelMcp {
         check_auth_overrides(&auths, &scopes.saved_vars, &agent_vars)?;
         // Pre-flight every request the run would send.
         let mut confirm: Option<String> = None;
+        // Confirmation prompts the human approves with this run; a script's
+        // own sends that need any other confirmation are refused.
+        let mut approved: BTreeSet<String> = BTreeSet::new();
         for (anc, item) in &selected {
-            let has_script =
-                |s: &rigel_model::Scripts| s.pre_request.is_some() || s.tests.is_some();
-            if policy.is_restrictive()
-                && (has_script(&item.request.scripts) || anc.iter().any(|f| has_script(&f.scripts)))
-            {
-                let r = format!(
-                    "request {:?} (or a folder above it) has a script; scripts can change a \
-                     request's host or method or send their own requests, so run_collection is \
-                     refused while the agent policy restricts hosts, methods or confirmations",
-                    item.path
-                );
-                call.decision = format!("deny: {r}");
-                return Err(format!("blocked by agent policy: {r}"));
-            }
             let url = resolve_url(&script_view(&item.request).url, &scopes.vars);
             let saved_url = resolve_url(&script_view(&item.request).url, &scopes.saved_vars);
             Self::check_origin_change(&policy, &saved_url, &url, !agent_vars.is_empty()).map_err(
@@ -1601,7 +1591,10 @@ impl RigelMcp {
                 d @ Decision::Deny(_) => {
                     return self.enforce(peer, call, d).await.map(|()| Value::Null);
                 }
-                Decision::Confirm(p) => confirm = Some(p),
+                Decision::Confirm(p) => {
+                    approved.insert(p.clone());
+                    confirm = Some(p);
+                }
             }
             let resolved =
                 auth::resolve(Collection::effective_auth(anc, &item.request), &scopes.vars);
@@ -1624,7 +1617,17 @@ impl RigelMcp {
         self.take_rate(&policy, selected.len() * iterations as usize)
             .inspect_err(|e| call.decision = format!("deny: {e}"))?;
 
+        // Scripts run, but every network send they cause (the request itself
+        // after script edits, redirect hops, `pm.sendRequest`) is checked
+        // against the policy at send time.
+        let guard = Arc::new(McpGuard {
+            policy: policy.clone(),
+            env: a.env.clone(),
+            approved,
+            denials: Mutex::new(Vec::new()),
+        });
         let opts = RunOptions {
+            guard: Some(guard.clone()),
             environment: scopes.env.clone(),
             environment_overrides: scopes.env_overrides.clone(),
             collection_overrides: scopes.collection_overrides.clone(),
@@ -1635,22 +1638,23 @@ impl RigelMcp {
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
-        let mut c2 = c.clone();
-        if policy.is_restrictive() {
-            // The runner follows redirects itself; under a policy, hand back
-            // 3xx responses instead of following them off-list.
-            fn no_redirects(f: &mut Folder) {
-                for it in &mut f.items {
-                    match it {
-                        Item::Folder(sub) => no_redirects(sub),
-                        Item::Request(ri) => ri.request.settings.follow_redirects = false,
-                    }
+        let c2 = c.clone();
+        let (summary, runtime) =
+            off_thread(move || async move { runner.run_full(&c2, &opts, |_| {}).await }).await?;
+        let denials = std::mem::take(&mut *guard.denials.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(first) = denials.first() {
+            call.decision = format!("deny: {first}");
+        }
+        call.redactor
+            .extend(runtime.secrets.iter().map(String::as_str));
+        for h in &runtime.wire_headers {
+            if is_sensitive_header(&h.key) {
+                call.redactor.add(&h.value);
+                if let Some((_, rest)) = h.value.split_once(' ') {
+                    call.redactor.add(rest);
                 }
             }
-            no_redirects(&mut c2.root);
         }
-        let summary =
-            off_thread(move || async move { runner.run(&c2, &opts, |_| {}).await }).await?;
 
         // Secrets created or changed at run time (scripts, token flows).
         let sv = &summary.variables;
@@ -1710,7 +1714,34 @@ impl RigelMcp {
             "failures": failures,
             "failures_total": all_failed.len(),
             "failures_truncated": all_failed.len() > failures.len(),
+            "policy_denials": denials.iter().take(10).collect::<Vec<_>>(),
         }))
+    }
+}
+
+/// Checks every send a run makes (including script-driven ones) against the
+/// agent policy.
+#[derive(Debug)]
+struct McpGuard {
+    policy: EffectivePolicy,
+    env: Option<String>,
+    approved: BTreeSet<String>,
+    denials: Mutex<Vec<String>>,
+}
+
+impl SendGuard for McpGuard {
+    fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        let why = match self.policy.decide_url(self.env.as_deref(), method, url) {
+            Decision::Allow => return Ok(()),
+            Decision::Deny(r) => r,
+            Decision::Confirm(p) if self.approved.contains(&p) => return Ok(()),
+            Decision::Confirm(_) => {
+                "needs human confirmation that was not granted for this run".to_owned()
+            }
+        };
+        let mut d = self.denials.lock().unwrap_or_else(|e| e.into_inner());
+        d.push(format!("{method} {}: {why}", redact_url(url)));
+        Err(why)
     }
 }
 

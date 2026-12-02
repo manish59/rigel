@@ -4,8 +4,9 @@
 //! Pipeline: pre-request scripts (collection, folders, request), prepare,
 //! auth, send with 401 challenge retry, test scripts.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -20,7 +21,8 @@ use rigel_script::{
 
 use crate::auth::{self, AuthContext, TokenCache};
 use crate::http::{
-    HttpClient, HttpResponse, PreparedBody, PreparedRequest, Timing, prepare, script_view,
+    HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest, Timing, prepare,
+    script_view,
 };
 use crate::runner::RequestResult;
 
@@ -49,6 +51,8 @@ pub struct SendOptions {
     pub network: Option<NetworkSettings>,
     /// Shared OAuth token cache; a fresh one is used when `None`.
     pub tokens: Option<Arc<TokenCache>>,
+    /// Policy hook called before every network send (see [`SendGuard`]).
+    pub guard: Option<Arc<dyn SendGuard>>,
 }
 
 impl Default for SendOptions {
@@ -65,6 +69,7 @@ impl Default for SendOptions {
             run_scripts: true,
             network: None,
             tokens: None,
+            guard: None,
         }
     }
 }
@@ -119,6 +124,138 @@ pub struct SendOutcome {
     pub visualizer: Option<Visualizer>,
     /// Variable scopes after scripts ran.
     pub variables: VariableScopes,
+    /// Secret values seen at run time, for masking (see [`RunRuntime`]).
+    pub runtime: RunRuntime,
+}
+
+/// A policy hook consulted before **every** network send of a request or
+/// run: the main request, each redirect hop and every `pm.sendRequest`.
+/// Returning an error aborts that send with the message.
+///
+/// The engine follows redirects itself, so the guard sees each hop; it also
+/// drops credential headers when a hop changes origin.
+pub trait SendGuard: Send + Sync + std::fmt::Debug {
+    /// Allow (`Ok`) or refuse (`Err(reason)`) one send of `method` to `url`.
+    fn check(&self, method: &str, url: &str) -> Result<(), String>;
+}
+
+/// What a send or run learned at run time that callers may need to mask.
+#[derive(Debug, Clone, Default)]
+pub struct RunRuntime {
+    /// Values of variables marked secret (including ones scripts set).
+    pub secrets: Vec<String>,
+    /// Every distinct header (name, value) put on the wire, redirect hops and
+    /// `pm.sendRequest` included.
+    pub wire_headers: Vec<Header>,
+    /// Requests as sent (bodies omitted), capped at [`WIRE_CAP`] entries.
+    pub wire: Vec<PreparedRequest>,
+}
+
+/// Most wire requests kept per run (headers are always kept, deduplicated).
+pub const WIRE_CAP: usize = 10_000;
+
+/// Shared collector behind [`RunRuntime`].
+#[derive(Default)]
+pub(crate) struct RuntimeLog {
+    secrets: Mutex<BTreeSet<String>>,
+    headers: Mutex<BTreeSet<(String, String)>>,
+    wire: Mutex<Vec<PreparedRequest>>,
+}
+
+impl RuntimeLog {
+    fn record_wire(&self, method: &str, url: &str, headers: &[Header]) {
+        let mut h = self.headers.lock().unwrap_or_else(|e| e.into_inner());
+        for x in headers {
+            h.insert((x.key.clone(), x.value.clone()));
+        }
+        drop(h);
+        let mut w = self.wire.lock().unwrap_or_else(|e| e.into_inner());
+        if w.len() < WIRE_CAP {
+            w.push(PreparedRequest {
+                method: method.to_owned(),
+                url: url.to_owned(),
+                headers: headers.to_vec(),
+                body: PreparedBody::None,
+            });
+        }
+    }
+
+    /// Remember the values of secret-flagged variables currently in scope.
+    pub(crate) fn note_secrets(&self, keys: &BTreeSet<String>, vars: &VariableScopes) {
+        if keys.is_empty() {
+            return;
+        }
+        let mut out = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+        for scope in [
+            &vars.globals,
+            &vars.collection,
+            &vars.environment,
+            &vars.data,
+            &vars.local,
+        ] {
+            for k in keys {
+                if let Some(v) = scope.get(k)
+                    && !v.is_empty()
+                {
+                    out.insert(v.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(&self) -> RunRuntime {
+        RunRuntime {
+            secrets: self
+                .secrets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .cloned()
+                .collect(),
+            wire_headers: self
+                .headers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .map(|(k, v)| Header {
+                    key: k.clone(),
+                    value: v.clone(),
+                })
+                .collect(),
+            wire: std::mem::take(&mut *self.wire.lock().unwrap_or_else(|e| e.into_inner())),
+        }
+    }
+}
+
+/// Keys of variables marked secret in the collection or environment.
+pub(crate) fn secret_keys(collection: &Collection, env: Option<&Environment>) -> BTreeSet<String> {
+    collection
+        .meta
+        .variables
+        .iter()
+        .chain(env.iter().flat_map(|e| &e.variables))
+        .filter(|v| v.secret)
+        .map(|v| v.key.clone())
+        .collect()
+}
+
+/// Send `req`, recording every hop (headers as sent) on the wire log. With a
+/// guard, it is consulted before the request and each redirect hop.
+pub(crate) async fn guarded_send(
+    http: &HttpClient,
+    req: &PreparedRequest,
+    settings: &RequestSettings,
+    guard: Option<&Arc<dyn SendGuard>>,
+    log: &RuntimeLog,
+) -> Result<HttpResponse, HttpError> {
+    http.send_hooked(req, settings, &|method, url, headers| {
+        if let Some(g) = guard {
+            g.check(method, url)?;
+        }
+        log.record_wire(method, url, headers);
+        Ok(())
+    })
+    .await
 }
 
 /// What happens after a request, per `pm.execution.setNextRequest`.
@@ -138,6 +275,9 @@ pub(crate) struct ExecParams<'a> {
     pub environment_name: Option<String>,
     pub iteration: u32,
     pub iteration_count: u32,
+    pub guard: Option<Arc<dyn SendGuard>>,
+    pub log: Arc<RuntimeLog>,
+    pub secret_keys: Arc<BTreeSet<String>>,
 }
 
 /// Output of the shared pipeline.
@@ -219,6 +359,7 @@ pub async fn send_one(
     request: &Request,
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
+    http.set_base_dir(opts.base_dir.clone());
     if let Some(n) = &opts.network {
         http.set_network(n.clone());
     }
@@ -238,6 +379,7 @@ pub async fn send_one(
             &local_tokens
         }
     };
+    let log = Arc::new(RuntimeLog::default());
     let params = ExecParams {
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,
@@ -247,6 +389,9 @@ pub async fn send_one(
         environment_name: opts.environment.as_ref().map(|e| e.name.clone()),
         iteration: 0,
         iteration_count: 1,
+        guard: opts.guard.clone(),
+        log: log.clone(),
+        secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
     };
     let exec = execute_request(
         http, engines, tokens, &ancestors, path, request, &mut vars, &params,
@@ -257,6 +402,7 @@ pub async fn send_one(
         response: exec.response.map(FullResponse::from),
         result: exec.result,
         variables: vars,
+        runtime: log.finish(),
     })
 }
 
@@ -295,6 +441,7 @@ pub(crate) async fn execute_request(
         skipped: false,
         visualizer: None,
     };
+    p.log.note_secrets(&p.secret_keys, vars);
     let mut next: Option<NextRequest> = None;
     let mut skip = false;
     let fail = |mut result: RequestResult, next, error: String| {
@@ -322,9 +469,10 @@ pub(crate) async fn execute_request(
                 response: None,
                 info: info.clone(),
             });
-            match run_script(http, engines, script, input, p.script_limits, &req.settings).await {
+            match run_script(http, engines, script, input, p, &req.settings).await {
                 Ok(out) => {
                     *vars = out.variables;
+                    p.log.note_secrets(&p.secret_keys, vars);
                     view = out.request;
                     result.console.extend(out.console);
                     result.tests.extend(out.tests);
@@ -387,19 +535,22 @@ pub(crate) async fn execute_request(
     // Report the URL as it was before credentials were added to the query.
     result.url = display_url;
 
-    let mut response = match http.send(&prepared, &req.settings).await {
-        Ok(r) => r,
-        Err(e) => return fail(result, next, e.to_string()),
-    };
+    let mut response =
+        match guarded_send(http, &prepared, &req.settings, p.guard.as_ref(), &p.log).await {
+            Ok(r) => r,
+            Err(e) => return fail(result, next, e.to_string()),
+        };
     if response.status == 401 {
         match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
-            Ok(Some(retry)) => match http.send(&retry, &req.settings).await {
-                Ok(r) => {
-                    response = r;
-                    prepared = retry;
+            Ok(Some(retry)) => {
+                match guarded_send(http, &retry, &req.settings, p.guard.as_ref(), &p.log).await {
+                    Ok(r) => {
+                        response = r;
+                        prepared = retry;
+                    }
+                    Err(e) => return fail(result, next, e.to_string()),
                 }
-                Err(e) => return fail(result, next, e.to_string()),
-            },
+            }
             Ok(None) => {}
             Err(e) => return fail(result, next, e.to_string()),
         }
@@ -439,18 +590,10 @@ pub(crate) async fn execute_request(
         for script in tests {
             // The previous script's Arc clone is gone, so this never copies.
             Arc::make_mut(&mut input).variables = vars.clone();
-            match run_script(
-                http,
-                engines,
-                script,
-                input.clone(),
-                p.script_limits,
-                &req.settings,
-            )
-            .await
-            {
+            match run_script(http, engines, script, input.clone(), p, &req.settings).await {
                 Ok(out) => {
                     *vars = out.variables;
+                    p.log.note_secrets(&p.secret_keys, vars);
                     result.console.extend(out.console);
                     result.tests.extend(out.tests);
                     if out.next_request.is_some() {
@@ -484,9 +627,10 @@ async fn run_script(
     engines: &Arc<Engines>,
     script: &Script,
     input: Arc<ScriptInput>,
-    limits: Limits,
+    p: &ExecParams<'_>,
     settings: &RequestSettings,
 ) -> Result<ScriptOutput, ScriptError> {
+    let limits = p.script_limits;
     let engines = engines.clone();
     let code = script.code.clone();
     let lang = script.lang;
@@ -496,6 +640,8 @@ async fn run_script(
         http: http.clone(),
         settings: settings.clone(),
         handle: tokio::runtime::Handle::current(),
+        guard: p.guard.clone(),
+        log: p.log.clone(),
     });
     // Scripts are CPU-bound; keep them off the async worker threads.
     tokio::task::spawn_blocking(move || {
@@ -512,6 +658,8 @@ struct RunnerHost {
     http: HttpClient,
     settings: RequestSettings,
     handle: tokio::runtime::Handle,
+    guard: Option<Arc<dyn SendGuard>>,
+    log: Arc<RuntimeLog>,
 }
 
 impl RunnerHost {
@@ -537,7 +685,13 @@ impl ScriptHost for RunnerHost {
         };
         let res = self
             .handle
-            .block_on(self.http.send(&prepared, &settings))
+            .block_on(guarded_send(
+                &self.http,
+                &prepared,
+                &settings,
+                self.guard.as_ref(),
+                &self.log,
+            ))
             .map_err(|e| e.to_string())?;
         Ok(ScriptResponse {
             code: res.status,
@@ -550,7 +704,6 @@ impl ScriptHost for RunnerHost {
     }
 
     fn cookies(&self, url: &str) -> Result<Vec<CookieEntry>, String> {
-        use reqwest::cookie::CookieStore;
         let url = Self::parse(url)?;
         let header = self.http.cookie_jar().cookies(&url);
         let line = header.as_ref().and_then(|h| h.to_str().ok()).unwrap_or("");
@@ -565,9 +718,7 @@ impl ScriptHost for RunnerHost {
     }
 
     fn set_cookie(&self, url: &str, set_cookie: &str) -> Result<(), String> {
-        self.http
-            .cookie_jar()
-            .add_cookie_str(set_cookie, &Self::parse(url)?);
+        self.http.add_cookie_str(set_cookie, &Self::parse(url)?);
         Ok(())
     }
 
@@ -583,7 +734,7 @@ impl ScriptHost for RunnerHost {
             paths.push(path.clone());
         }
         for p in paths {
-            self.http.cookie_jar().add_cookie_str(
+            self.http.add_cookie_str(
                 &format!("{name}=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path={p}"),
                 &url,
             );

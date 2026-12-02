@@ -3,6 +3,8 @@
 //! [`CodeEditor`]; the tables follow the Params panel. Switching modes keeps
 //! every mode's content (`rigel_app_core::state::body`).
 
+mod graphql;
+mod graphql_plan;
 mod plan;
 
 use std::path::{Path, PathBuf};
@@ -68,6 +70,7 @@ pub struct BodyPanel {
     last_lang: RawLanguage,
     editor: Option<Entity<CodeEditor>>,
     gql: Option<(Entity<CodeEditor>, Entity<CodeEditor>)>,
+    gql_view: Option<Entity<graphql::GraphqlView>>,
     rows: Vec<TRow>,
     /// A picked file outside the collection waiting for the user's choice.
     ask: Option<(FileTarget, PathBuf)>,
@@ -104,6 +107,7 @@ impl BodyPanel {
             last_lang: RawLanguage::Json,
             editor: None,
             gql: None,
+            gql_view: None,
             rows: Vec::new(),
             ask: None,
             note: None,
@@ -119,6 +123,7 @@ impl BodyPanel {
     fn rebuild(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor = None;
         self.gql = None;
+        self.gql_view = None;
         self.rows.clear();
         self.ed_subs.clear();
         self.ask = None;
@@ -161,6 +166,11 @@ impl BodyPanel {
                         }),
                     );
                 }
+                let draft = self.draft.clone();
+                self.gql_view =
+                    Some(cx.new(|cx| {
+                        graphql::GraphqlView::new(draft, q.clone(), v.clone(), window, cx)
+                    }));
                 self.gql = Some((q, v));
             }
             Body::FormUrlencoded { fields } => {
@@ -874,12 +884,8 @@ impl Render for BodyPanel {
                 }
             }
             BodyMode::Graphql => {
-                if let Some((q, v)) = &self.gql {
-                    col = col
-                        .child(label("Query", p))
-                        .child(editor_box(q.clone().into()))
-                        .child(label("Variables (JSON)", p))
-                        .child(editor_box(v.clone().into()));
+                if let Some(g) = &self.gql_view {
+                    col = col.child(div().flex_1().min_h_0().child(g.clone()));
                 }
             }
             BodyMode::FormUrlencoded => col = col.child(self.table(false, p, cx)),

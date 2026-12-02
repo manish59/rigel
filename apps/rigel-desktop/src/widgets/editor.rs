@@ -153,6 +153,31 @@ impl CodeEditor {
         window.focus(&self.focus);
     }
 
+    /// The primary caret as a byte offset into [`CodeEditor::text`].
+    pub fn caret_byte(&self) -> usize {
+        let head = self.model.selections().primary().head;
+        let text = self.model.text();
+        text.char_indices().nth(head).map_or(text.len(), |(b, _)| b)
+    }
+
+    /// Replace a byte range with `new`, leave the caret after it and emit
+    /// [`Edited`]. Out-of-range or non-boundary ranges are ignored.
+    pub fn replace_bytes(&mut self, range: Range<usize>, new: &str, cx: &mut Context<Self>) {
+        let text = self.model.text();
+        if range.start > range.end
+            || range.end > text.len()
+            || !text.is_char_boundary(range.start)
+            || !text.is_char_boundary(range.end)
+        {
+            return;
+        }
+        let a = text[..range.start].chars().count();
+        let b = a + text[range.start..range.end].chars().count();
+        self.model.set_selection(a, b);
+        let changed = self.model.apply(Cmd::Insert(new.to_owned()), None);
+        self.after_input(changed, cx);
+    }
+
     /// Beautify the whole text (one undo step). On failure the text is
     /// untouched and the error is shown in the editor.
     pub fn beautify(&mut self, cx: &mut Context<Self>) -> Result<(), FormatError> {

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use gpui::Focusable as _;
 use gpui::{
     AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point,
     Subscription, Window,
@@ -17,12 +18,16 @@ use rigel_engine::auth::TokenCache;
 use rigel_model::{Environment, Request, Variable};
 use rigel_script::VariableScopes;
 use rigel_workspace::{
-    ResponseCache, ResponseMeta, ResponseRef, SessionState, TabState, WorkspaceIndex,
+    ResponseCache, ResponseMeta, ResponseRef, SessionState, SessionWriter, TabState,
+    WorkspaceIndex, session_file,
 };
 
 use crate::exec::{self, Env, Resp, RespState, runtime};
 use crate::json::Doc;
-use crate::model::{Draft, DraftEvent, Settings, move_item, pin_boundary};
+use crate::model::{
+    Draft, DraftEvent, Inflight, Settings, base_dir_for, confirmed_removed, move_item,
+    pin_boundary, remap_path,
+};
 use crate::panels::request::{PANELS, PanelCtx};
 use crate::panels::response::ResponseView;
 use crate::{ops, theme};
@@ -60,8 +65,12 @@ pub struct Live {
     pub panel_ix: usize,
     /// Response section.
     pub resp: Entity<ResponseView>,
-    /// Abort handle of the in-flight request.
-    pub inflight: Option<exec::Cancel>,
+    /// The in-flight request (generation-checked, see [`Inflight`]).
+    pub inflight: Inflight<exec::Cancel>,
+    /// This tab's own URL input (never `set_value`d while unfocused: that
+    /// restarts the caret blink loop and burns idle CPU).
+    pub url: Entity<InputState>,
+    _url_sub: Subscription,
     _subs: Vec<Subscription>,
 }
 
@@ -152,6 +161,28 @@ pub enum Confirm {
         /// Title.
         label: String,
     },
+    /// "Save as": a `folder/name` text field.
+    SaveAs {
+        /// The path input.
+        input: Entity<InputState>,
+        _sub: Subscription,
+    },
+    /// Dirty tabs stand in the way of quitting or opening another collection.
+    Unsaved {
+        /// What to do once resolved.
+        then: AfterUnsaved,
+        /// Number of tabs with unsaved changes.
+        count: usize,
+    },
+}
+
+/// What happens after the unsaved-changes prompt is resolved.
+#[derive(Clone, Debug)]
+pub enum AfterUnsaved {
+    /// Quit the app.
+    Quit,
+    /// Open another collection.
+    Open(PathBuf),
 }
 
 /// Inline rename state.
@@ -229,6 +260,10 @@ pub struct AppView {
     pub palette: Option<crate::palette::PaletteState>,
     /// Git drawer (palette: "Git: toggle panel").
     pub git_panel: Option<Entity<crate::panels::git::GitPanel>>,
+    /// Cookie manager drawer (palette: "Cookies: manage").
+    pub cookie_panel: Option<Entity<crate::panels::cookies::CookiePanel>>,
+    /// Compare drawer (palette: "Compare: responses and requests").
+    pub compare_panel: Option<Entity<crate::panels::compare::ComparePanel>>,
     /// GitHub sign-in sheet (palette: "GitHub: sign in").
     pub gh_signin: Option<Entity<crate::panels::github::view::SignInSheet>>,
     /// GitHub repo browser (palette: "GitHub: browse repositories").
@@ -257,6 +292,11 @@ pub struct AppView {
     pub tools: crate::panels::host::Tools,
     /// Sent-request history (in memory, this session).
     pub history: rigel_app_core::state::history::History,
+    /// Background session writer (debounced, off the UI thread).
+    pub(crate) writer: SessionWriter,
+    session_timer: bool,
+    open_gen: u64,
+    reval_gen: u64,
     _subs: Vec<Subscription>,
 }
 
@@ -296,20 +336,6 @@ impl AppView {
             cx.new(|cx| InputState::new(window, cx).placeholder("github.com/owner/repo or URL"));
 
         let mut subs = Vec::new();
-        subs.push(cx.subscribe_in(
-            &url_input,
-            window,
-            |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
-                InputEvent::Change => {
-                    let text = input.read(cx).value().to_string();
-                    if let Some(live) = this.tabs.get(this.active).and_then(|t| t.live.as_ref()) {
-                        live.draft.update(cx, |d, cx| d.set_url_text(&text, cx));
-                    }
-                }
-                InputEvent::PressEnter { .. } => this.send(window, cx),
-                _ => {}
-            },
-        ));
         subs.push(cx.subscribe_in(
             &filter,
             window,
@@ -368,7 +394,10 @@ impl AppView {
             url_input,
             method_input,
             settings,
-            client: HttpClient::default(),
+            client: HttpClient::with_cookie_store(
+                None,
+                crate::panels::cookies::store::shared().clone(),
+            ),
             tokens: Arc::new(TokenCache::default()),
             focus,
             sidebar_open: true,
@@ -382,6 +411,8 @@ impl AppView {
             pending_open: None,
             palette: None,
             git_panel: None,
+            cookie_panel: None,
+            compare_panel: None,
             gh_signin: None,
             gh_repos: None,
             drag: None,
@@ -399,8 +430,18 @@ impl AppView {
             env_panel: Default::default(),
             tools: crate::panels::host::Tools::new(window, cx),
             history: crate::panels::host::new_history(),
+            writer: SessionWriter::new(std::time::Duration::from_millis(250)),
+            session_timer: false,
+            open_gen: 0,
+            reval_gen: 0,
             _subs: subs,
         };
+        // Last chance: write the session synchronously when the app quits.
+        let quit_sub = cx.on_app_quit(|this: &mut Self, cx| {
+            this.flush_session(cx);
+            async {}
+        });
+        this._subs.push(quit_sub);
         this.apply_theme(window, cx);
         if let Some(root) = root {
             this.open_workspace(root, window, cx);
@@ -477,14 +518,41 @@ impl AppView {
 
     /// Open a collection folder: index from cache, session restore,
     /// background revalidation. The window has already painted.
+    ///
+    /// With unsaved tabs open it asks first (Save all / Discard / Cancel).
     pub fn open_workspace(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.dirty_count();
+        if self.ws.is_some() && count > 0 {
+            self.confirm = Some(Confirm::Unsaved {
+                then: AfterUnsaved::Open(root),
+                count,
+            });
+            cx.notify();
+            return;
+        }
+        self.open_workspace_now(root, window, cx);
+    }
+
+    fn open_workspace_now(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        // Keep the collection we are leaving restorable.
+        self.flush_session(cx);
         let root = std::fs::canonicalize(&root).unwrap_or(root);
         let cache_dir = self.cache_dir.clone();
-        let session_path = cache_dir.join("session.bin");
+        let session_path = session_file(&cache_dir, &root);
+        let legacy_path = cache_dir.join("session.bin");
         let r2 = root.clone();
+        self.open_gen += 1;
+        let gen_ = self.open_gen;
         let job = runtime().spawn_blocking(move || {
             let idx = WorkspaceIndex::open(&r2, &cache_dir);
-            let session = rigel_workspace::load_session(&session_path);
+            let mut session = rigel_workspace::load_session(&session_path);
+            if session.tabs.is_empty() {
+                // Sessions written before they were keyed per collection.
+                let old = rigel_workspace::load_session(&legacy_path);
+                if old.collections.first() == Some(&r2) {
+                    session = old;
+                }
+            }
             let mut envs = load_envs(&r2);
             let ctx = exec::read_context(&r2, None);
             let mut vars = ctx.variables;
@@ -501,6 +569,8 @@ impl AppView {
                 return;
             };
             this.update_in(cx, |this, window, cx| match idx {
+                // A newer open superseded this one.
+                _ if this.open_gen != gen_ => {}
                 Err(e) => {
                     this.welcome.message = Some(format!("Cannot open {}: {e}", root.display()));
                     cx.notify();
@@ -522,6 +592,7 @@ impl AppView {
                     });
                     this.tabs.clear();
                     this.active = 0;
+                    this.reval_gen += 1;
                     this.expanded.clear();
                     if let Some(ws) = &this.ws {
                         for r in &ws.index.root.items {
@@ -546,8 +617,15 @@ impl AppView {
         let Some(ws) = &self.ws else { return };
         let (root, index) = (ws.root.clone(), ws.index.clone());
         let cache_dir = self.cache_dir.clone();
+        self.reval_gen += 1;
+        let gen_ = self.reval_gen;
         let job = runtime().spawn_blocking(move || {
             let res = index.revalidate(&root);
+            let res = res.map(|(new, mut delta)| {
+                // A file that fails to parse still exists: not a deletion.
+                delta.removed = confirmed_removed(&root, std::mem::take(&mut delta.removed));
+                (new, delta)
+            });
             if let Ok((new, delta)) = &res
                 && !delta.is_empty()
             {
@@ -558,6 +636,9 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             let Ok((root, res)) = job.await else { return };
             this.update(cx, |this, cx| {
+                if this.reval_gen != gen_ {
+                    return; // superseded by a newer revalidate or a new open
+                }
                 if let (Some(ws), Ok((new, delta))) = (&mut this.ws, res)
                     && ws.root == root
                     && !delta.is_empty()
@@ -777,9 +858,8 @@ impl AppView {
         self.menu = None;
         self.ensure_live(ix, window, cx);
         if let Some(live) = &self.tabs[ix].live {
-            let text = live.draft.read(cx).url_text();
-            self.url_input
-                .update(cx, |s, cx| s.set_value(text, window, cx));
+            // Each tab owns its URL input: switching never calls `set_value`.
+            self.url_input = live.url.clone();
         }
         self.reveal_tab = true;
         self.save_session(cx);
@@ -806,6 +886,8 @@ impl AppView {
         let dirty = t.dirty;
         let draft = cx.new(|_| Draft::new(req, dirty));
         let resp = cx.new(|_| ResponseView::new());
+        let text = draft.read(cx).url_text();
+        let (url, url_sub) = self.make_url_input(id, text, window, cx);
         let sub = cx.subscribe_in(
             &draft,
             window,
@@ -819,29 +901,102 @@ impl AppView {
                         let t = &mut this.tabs[pos];
                         t.dirty = d.dirty;
                         t.method = d.request.method.to_uppercase();
+                        this.schedule_session_save(cx);
                         cx.notify();
                     }
-                    DraftEvent::UrlChanged if pos == this.active => {
+                    DraftEvent::UrlChanged => {
                         let text = draft.read(cx).url_text();
-                        this.url_input
-                            .update(cx, |s, cx| s.set_value(text, window, cx));
+                        this.refresh_url_input(pos, text, window, cx);
                     }
                     _ => {}
                 }
             },
         );
+        let t = &mut self.tabs[ix];
         let resp_ref = t.resp_ref.clone();
         t.live = Some(Live {
             draft,
             panels: PANELS.iter().map(|_| None).collect(),
             panel_ix: 0,
             resp: resp.clone(),
-            inflight: None,
+            inflight: Inflight::default(),
+            url,
+            _url_sub: url_sub,
             _subs: vec![sub],
         });
         if let Some(r) = resp_ref {
             self.restore_response(r, resp, cx);
         }
+    }
+
+    /// A URL input for tab `id`, created with its text as the default value
+    /// (no `set_value`: that would start the caret blink loop).
+    fn make_url_input(
+        &mut self,
+        id: u64,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<InputState>, Subscription) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Enter URL, e.g. {{base_url}}/users")
+                .default_value(text)
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            move |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    if let Some(live) = this
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .and_then(|t| t.live.as_ref())
+                    {
+                        live.draft.update(cx, |d, cx| d.set_url_text(&text, cx));
+                    }
+                }
+                InputEvent::PressEnter { .. }
+                    if this.tabs.get(this.active).map(|t| t.id) == Some(id) =>
+                {
+                    this.send(window, cx)
+                }
+                _ => {}
+            },
+        );
+        (input, sub)
+    }
+
+    /// The draft's URL changed from a panel: update tab `pos`'s URL bar. An
+    /// unfocused input is replaced rather than `set_value`d.
+    fn refresh_url_input(
+        &mut self,
+        pos: usize,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.tabs.get(pos) else { return };
+        let id = t.id;
+        let Some(live) = &t.live else { return };
+        if live.url.read(cx).value().as_ref() == text.as_str() {
+            return;
+        }
+        if live.url.read(cx).focus_handle(cx).is_focused(window) {
+            live.url.update(cx, |s, cx| s.set_value(text, window, cx));
+            return;
+        }
+        let (input, sub) = self.make_url_input(id, text, window, cx);
+        if let Some(live) = self.tabs[pos].live.as_mut() {
+            live.url = input.clone();
+            live._url_sub = sub;
+        }
+        if pos == self.active {
+            self.url_input = input;
+        }
+        cx.notify();
     }
 
     /// Map the cached response for a restored tab (body is memory-mapped; the
@@ -908,15 +1063,13 @@ impl AppView {
             return;
         }
         if let Some(live) = self.tabs[ix].live.as_mut()
-            && let Some(c) = live.inflight.take()
+            && let Some(c) = live.inflight.cancel()
         {
             c.cancel();
         }
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
             self.active = 0;
-            self.url_input
-                .update(cx, |s, cx| s.set_value("", window, cx));
             self.save_session(cx);
             cx.notify();
         } else {
@@ -1023,11 +1176,8 @@ impl AppView {
         }
         self.ensure_live(ix, window, cx);
         let scopes = self.scopes();
-        let root = self
-            .ws
-            .as_ref()
-            .map(|w| w.root.clone())
-            .unwrap_or_else(|| PathBuf::from("."));
+        // No collection: an empty private dir, never the process cwd.
+        let root = base_dir_for(self.root(), &self.cache_dir);
         let client = self.client.clone();
         let allow_outside_files = self.settings.allow_outside_files;
         let tokens = self.tokens.clone();
@@ -1037,7 +1187,7 @@ impl AppView {
         let Some(live) = tab.live.as_mut() else {
             return;
         };
-        if live.inflight.is_some() {
+        if live.inflight.is_active() {
             return;
         }
         let req = live.draft.read(cx).request.clone();
@@ -1048,6 +1198,9 @@ impl AppView {
         console.update(cx, |c, cx| c.log_request(&req.method, &req.url, cx));
         let (handle, cancel) = exec::spawn(
             move || {
+                if !root.exists() {
+                    let _ = std::fs::create_dir_all(&root);
+                }
                 let ctxinfo = exec::read_context(&root, src.as_deref());
                 let mut vars = scopes;
                 for v in ctxinfo.variables.iter().filter(|v| v.enabled) {
@@ -1070,13 +1223,23 @@ impl AppView {
             req,
             true,
         );
-        live.inflight = Some(cancel);
+        let gen_ = live.inflight.begin(cancel);
         cx.spawn(async move |this, cx| {
             let res = match handle.await {
                 Ok(r) => r,
                 Err(e) => Err(e.to_string()),
             };
             this.update(cx, |this, cx| {
+                // A completion from a cancelled or superseded send is dropped.
+                let current = this
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.live.as_mut())
+                    .is_some_and(|l| l.inflight.finish(gen_));
+                if !current {
+                    return;
+                }
                 let state = match res {
                     Ok(r) => RespState::Done(Arc::new(r)),
                     Err(e) => RespState::Error(e),
@@ -1085,10 +1248,12 @@ impl AppView {
                     this.cache_response(id, r.clone(), cx);
                 }
                 this.after_send(sent, &state, cx);
-                if let Some(t) = this.tabs.iter_mut().find(|t| t.id == id)
-                    && let Some(live) = t.live.as_mut()
+                if let Some(live) = this
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.live.as_mut())
                 {
-                    live.inflight = None;
                     live.resp.update(cx, |v, cx| v.set_state(state, cx));
                 }
                 cx.notify();
@@ -1102,16 +1267,20 @@ impl AppView {
     /// Cancel the active tab's in-flight request.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut())
-            && let Some(c) = live.inflight.take()
+            && let Some(c) = live.inflight.cancel()
         {
             c.cancel();
+            // The aborted send's completion is now stale; show the outcome here.
+            live.resp.update(cx, |v, cx| {
+                v.set_state(RespState::Error("Cancelled".into()), cx)
+            });
         }
         cx.notify();
     }
 
     /// Whether the active tab is sending.
     pub fn is_sending(&self) -> bool {
-        self.active_live().is_some_and(|l| l.inflight.is_some())
+        self.active_live().is_some_and(|l| l.inflight.is_active())
     }
 
     fn cache_response(&mut self, id: u64, r: Arc<Resp>, cx: &mut Context<Self>) {
@@ -1146,55 +1315,244 @@ impl AppView {
 
     /// Save the active request to its file.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
         let ix = self.active;
-        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            self.toast("Open a collection first", cx);
+        if ix >= self.tabs.len() {
             return;
-        };
-        let Some(tab) = self.tabs.get_mut(ix) else {
-            return;
-        };
-        let Some(live) = &tab.live else { return };
-        let req = live.draft.read(cx).request.clone();
-        let path = match &tab.src {
-            Some(p) => p.clone(),
-            None => match ops::new_request(&root, "", &req.name, 1) {
-                Ok(p) => p,
-                Err(e) => {
-                    self.toast(format!("Save failed: {e}"), cx);
-                    return;
-                }
-            },
-        };
-        match rigel_model::fs::save_request(&root.join(&path), &req) {
+        }
+        match self.save_tab(ix, cx) {
             Ok(()) => {
-                let tab = &mut self.tabs[ix];
-                tab.src = Some(path);
-                tab.dirty = false;
-                tab.title = req.name.clone();
-                if let Some(live) = &tab.live {
-                    live.draft.update(cx, |d, cx| {
-                        d.dirty = false;
-                        cx.notify();
-                    });
-                }
                 self.toast("Saved", cx);
                 self.revalidate(cx);
                 self.save_session(cx);
-                let _ = window;
             }
             Err(e) => self.toast(format!("Save failed: {e}"), cx),
         }
     }
 
-    // ---- session -------------------------------------------------------------
+    /// Write tab `ix` to its file (a scratch tab gets a new file at the root).
+    fn save_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        let root = self
+            .ws
+            .as_ref()
+            .map(|w| w.root.clone())
+            .ok_or("Open a collection first")?;
+        let tab = self.tabs.get(ix).ok_or("no such tab")?;
+        let req = match (&tab.live, &tab.pending) {
+            (Some(l), _) => l.draft.read(cx).request.clone(),
+            (None, Some(p)) => p.clone(),
+            _ => return Ok(()),
+        };
+        let path = match &tab.src {
+            Some(p) => p.clone(),
+            None => ops::new_request(&root, "", &req.name, 1)?,
+        };
+        rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
+        self.mark_saved(ix, path, &req.name, cx);
+        Ok(())
+    }
 
-    /// Persist tabs (small, synchronous: serialization is well under a ms).
-    pub fn save_session(&self, cx: &App) {
-        if self.ephemeral {
+    fn mark_saved(&mut self, ix: usize, path: String, name: &str, cx: &mut Context<Self>) {
+        let tab = &mut self.tabs[ix];
+        tab.src = Some(path);
+        tab.dirty = false;
+        tab.title = name.to_owned();
+        tab.pending = None;
+        if let Some(live) = &tab.live {
+            live.draft.update(cx, |d, cx| {
+                d.request.name = name.to_owned();
+                d.dirty = false;
+                cx.notify();
+            });
+        }
+    }
+
+    /// Save every tab with unsaved changes; stops at the first failure.
+    fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
+        for ix in 0..self.tabs.len() {
+            if self.tabs[ix].dirty
+                && let Err(e) = self.save_tab(ix, cx)
+            {
+                self.toast(format!("Save failed: {e}"), cx);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Drop unsaved edits: scratch tabs close, file tabs reload from disk.
+    fn discard_dirty(&mut self) {
+        self.tabs.retain(|t| !(t.dirty && t.src.is_none()));
+        for t in self.tabs.iter_mut().filter(|t| t.dirty) {
+            t.dirty = false;
+            t.pending = None;
+            t.live = None;
+        }
+        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+    }
+
+    /// Ask for "Save as": a `folder/name` path inside the collection.
+    pub fn start_save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if self.ws.is_none() {
+            self.toast("Open a collection first", cx);
             return;
         }
-        let Some(ws) = &self.ws else { return };
+        let folder = tab
+            .src
+            .as_deref()
+            .and_then(|s| s.rsplit_once('/').map(|(f, _)| f))
+            .unwrap_or("");
+        let name = tab.live.as_ref().map_or_else(
+            || tab.title.clone(),
+            |l| l.draft.read(cx).request.name.clone(),
+        );
+        let text = if folder.is_empty() {
+            name
+        } else {
+            format!("{folder}/{name}")
+        };
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("folder/name")
+                .default_value(text)
+        });
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_accept(window, cx);
+                }
+            },
+        );
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.confirm = Some(Confirm::SaveAs { input, _sub: sub });
+        cx.notify();
+    }
+
+    /// Write the active tab to `folder/name` (new folders are created).
+    pub fn save_as(&mut self, text: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(Path::to_owned) else {
+            return;
+        };
+        let ix = self.active;
+        let Some((folders, name)) = crate::model::split_save_as(text) else {
+            self.toast("Enter a name, e.g. users/Get user", cx);
+            return;
+        };
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let mut req = match (&tab.live, &tab.pending) {
+            (Some(l), _) => l.draft.read(cx).request.clone(),
+            (None, Some(p)) => p.clone(),
+            _ => return,
+        };
+        req.name = name.clone();
+        let mut opened: Vec<String> = Vec::new();
+        let res: Result<String, String> = (|| {
+            let mut parent = String::new();
+            for seg in &folders {
+                let slug = rigel_model::fs::slugify(seg);
+                let rel = if parent.is_empty() {
+                    slug
+                } else {
+                    format!("{parent}/{slug}")
+                };
+                parent = if root.join(&rel).is_dir() {
+                    rel
+                } else {
+                    ops::new_folder(&root, &parent, seg, 1)?
+                };
+                opened.push(parent.clone());
+            }
+            let path = ops::new_request(&root, &parent, &name, 1)?;
+            rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
+            Ok(path)
+        })();
+        match res {
+            Ok(path) => {
+                self.mark_saved(ix, path, &name, cx);
+                self.toast("Saved", cx);
+                self.expanded.extend(opened);
+                self.revalidate(cx);
+                self.save_session(cx);
+            }
+            Err(e) => self.toast(format!("Save failed: {e}"), cx),
+        }
+    }
+
+    /// Tabs with unsaved changes.
+    pub fn dirty_count(&self) -> usize {
+        self.tabs.iter().filter(|t| t.dirty).count()
+    }
+
+    /// Quit (asks first when tabs have unsaved changes).
+    pub fn request_quit(&mut self, cx: &mut Context<Self>) {
+        if self.should_close(cx) {
+            cx.quit();
+        }
+    }
+
+    /// Window-close / quit gate: `true` when it is fine to go (the session is
+    /// flushed); otherwise the unsaved-changes prompt is shown.
+    pub fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let count = self.dirty_count();
+        if count > 0 && !self.ephemeral {
+            self.confirm = Some(Confirm::Unsaved {
+                then: AfterUnsaved::Quit,
+                count,
+            });
+            cx.notify();
+            return false;
+        }
+        self.flush_session(cx);
+        true
+    }
+
+    /// The unsaved-changes prompt was answered (`save`: Save all, else Discard).
+    pub fn resolve_unsaved(
+        &mut self,
+        save: bool,
+        then: AfterUnsaved,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if save {
+            if !self.save_all(cx) {
+                return;
+            }
+        } else {
+            self.discard_dirty();
+        }
+        match then {
+            AfterUnsaved::Quit => {
+                self.flush_session(cx);
+                cx.quit();
+            }
+            AfterUnsaved::Open(root) => self.open_workspace_now(root, window, cx),
+        }
+    }
+
+    /// A request or folder moved: keep open tabs attached to its new path.
+    pub fn remap_tabs(&mut self, from: &str, to: &str) {
+        for t in &mut self.tabs {
+            if let Some(n) = t.src.as_deref().and_then(|s| remap_path(s, from, to)) {
+                t.src = Some(n);
+            }
+        }
+    }
+
+    // ---- session -------------------------------------------------------------
+
+    /// Copy what must survive a restart (cheap, UI thread); `None` when there
+    /// is nothing to persist.
+    fn snapshot_session(&self, cx: &App) -> Option<(PathBuf, SessionState)> {
+        if self.ephemeral {
+            return None;
+        }
+        let ws = self.ws.as_ref()?;
         let tabs = self
             .tabs
             .iter()
@@ -1221,7 +1579,41 @@ impl AppView {
             tabs,
             active: (!self.tabs.is_empty()).then_some(self.active),
         };
-        let _ = rigel_workspace::save_session(&self.cache_dir.join("session.bin"), &state);
+        Some((session_file(&self.cache_dir, &ws.root), state))
+    }
+
+    /// Persist tabs and drafts (to app data, never into the collection): the
+    /// snapshot is taken here, the debounced fsync'd write happens on a
+    /// background thread.
+    pub fn save_session(&self, cx: &App) {
+        if let Some((path, state)) = self.snapshot_session(cx) {
+            self.writer.submit(path, state);
+        }
+    }
+
+    /// Snapshot and write synchronously (quit, window close, leaving a collection).
+    pub fn flush_session(&self, cx: &App) {
+        self.save_session(cx);
+        self.writer.flush();
+    }
+
+    /// Autosave after edits: at most one snapshot per 400 ms.
+    fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
+        if self.session_timer || self.ephemeral {
+            return;
+        }
+        self.session_timer = true;
+        cx.spawn(async move |this, cx| {
+            let _ = runtime()
+                .spawn(async { tokio::time::sleep(std::time::Duration::from_millis(400)).await })
+                .await;
+            this.update(cx, |this, cx| {
+                this.session_timer = false;
+                this.save_session(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn restore_session(&mut self, s: SessionState, window: &mut Window, cx: &mut Context<Self>) {
