@@ -9,7 +9,9 @@ use gpui::{
 
 use crate::app::{AfterUnsaved, AppView, Confirm, CtxMenu, MenuTarget};
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{icon_btn, kbd, label, mod_key};
+use crate::ui::{
+    BtnKind, BtnSize, button, icon, icon_btn, kbd, label, menu_item, menu_sep, mod_key, status_item,
+};
 
 /// An action in a context menu.
 #[derive(Clone)]
@@ -28,6 +30,24 @@ enum Act {
     CloseOthers(u64),
     Settings(Option<String>),
     Tool(crate::panels::host::Tool),
+}
+
+/// Icon for a context-menu action.
+fn act_icon(act: &Act) -> &'static str {
+    match act {
+        Act::NewRequest(_) => "file-plus",
+        Act::NewFolder(_) => "folder-plus",
+        Act::Rename(_) | Act::RenameTab(_) => "pencil",
+        Act::Duplicate(_) => "copy",
+        Act::Delete(..) => "trash-2",
+        Act::Reveal(_) => "external-link",
+        Act::ExportFolder(_) => "upload",
+        Act::Open(_) => "file",
+        Act::TogglePin(_) => "pin",
+        Act::CloseTab(_) | Act::CloseOthers(_) => "x",
+        Act::Settings(_) => "settings",
+        Act::Tool(_) => "import",
+    }
 }
 
 fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
@@ -137,7 +157,7 @@ impl AppView {
             .gap(s(10.))
             .bg(p.c(p.chrome))
             .border_b_1()
-            .border_color(p.c(p.border))
+            .border_color(p.c(p.hairline))
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
@@ -146,15 +166,13 @@ impl AppView {
                     .gap(s(7.))
                     .child(
                         div()
-                            .size(s(20.))
-                            .rounded_full()
+                            .size(s(22.))
+                            .rounded(s(6.))
                             .bg(p.c(p.accent))
-                            .text_color(p.c(p.on_accent))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(s(12.))
-                            .child("✦"),
+                            .child(icon("star", 13.0, p.c(p.on_accent))),
                     )
                     .child(
                         div()
@@ -168,8 +186,8 @@ impl AppView {
                 div()
                     .flex()
                     .items_center()
-                    .gap(s(10.))
-                    .child(div().text_color(p.c(p.faint)).child("/"))
+                    .gap(s(6.))
+                    .child(icon("chevron-right", 13.0, p.c(p.faint)))
                     .child(
                         div()
                             .text_size(s(font::M))
@@ -189,10 +207,12 @@ impl AppView {
                                 .items_center()
                                 .gap(s(6.))
                                 .h(s(26.))
-                                .px(s(10.))
+                                .pl(s(8.))
+                                .pr(s(6.))
                                 .rounded(s(radius::M))
                                 .border_1()
                                 .border_color(p.c(p.border))
+                                .bg(p.c(p.panel))
                                 .cursor_pointer()
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.text))
@@ -210,7 +230,7 @@ impl AppView {
                                     p.c(p.faint)
                                 }))
                                 .child(env_name.unwrap_or_else(|| "No environment".into()))
-                                .child(div().text_size(s(8.)).text_color(p.c(p.faint)).child("▼")),
+                                .child(icon("chevrons-up-down", 12.0, p.c(p.faint))),
                         )
                         .children(self.env_open.then(|| self.env_popover(cx))),
                 )
@@ -248,8 +268,8 @@ impl AppView {
             .child(
                 icon_btn(
                     "open-palette",
-                    format!("{}K", mod_key()),
-                    "Command palette",
+                    "@search",
+                    format!("Command palette ({}K)", mod_key()),
                     p,
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
@@ -291,11 +311,11 @@ impl AppView {
                         }
                     }))
                     .on_click(cx.listener(move |this, _, _, cx| this.set_env(ix, cx)))
-                    .child(div().w(s(10.)).text_color(p.c(p.accent)).child(if on {
-                        "✓"
-                    } else {
-                        ""
-                    }))
+                    .child(
+                        div()
+                            .w(s(14.))
+                            .children(on.then(|| icon("check", 14.0, p.c(p.accent)))),
+                    )
                     .child(name)
             });
         let vars = preview.map(|e| {
@@ -419,7 +439,7 @@ impl AppView {
             .gap(s(14.))
             .bg(p.c(p.chrome))
             .border_t_1()
-            .border_color(p.c(p.border))
+            .border_color(p.c(p.hairline))
             .text_size(s(font::XS + 0.5))
             .text_color(p.c(p.muted))
             .child(
@@ -434,18 +454,21 @@ impl AppView {
                     }))
                     .child(env.unwrap_or_else(|| "No environment".into())),
             )
-            .children(branch.map(|b| div().child(format!("⎇ {b}"))))
-            .child(format!("{count} requests"))
-            .child(format!(
-                "{} tab{}",
-                self.tabs.len(),
-                if self.tabs.len() == 1 { "" } else { "s" }
+            .children(branch.map(|b| status_item(Some("git-branch"), b, p)))
+            .child(status_item(
+                Some("file"),
+                format!("{count} request{}", if count == 1 { "" } else { "s" }),
+                p,
             ))
-            .children(
-                self.toast
-                    .clone()
-                    .map(|t| div().text_color(p.c(p.accent)).child(t)),
-            )
+            .child(status_item(
+                Some("panel-top"),
+                format!(
+                    "{} tab{}",
+                    self.tabs.len(),
+                    if self.tabs.len() == 1 { "" } else { "s" }
+                ),
+                p,
+            ))
             .child(div().flex_1())
             .child(
                 div()
@@ -536,25 +559,22 @@ impl AppView {
             .into_iter()
             .enumerate()
             .map(|(i, (name, act, danger))| {
-                div()
-                    .id(("ctx", i))
-                    .flex()
-                    .items_center()
-                    .h(s(28.))
-                    .px(s(10.))
-                    .rounded(s(6.))
-                    .cursor_pointer()
-                    .text_size(s(font::M))
-                    .text_color(if danger { p.c(p.err) } else { p.c(p.text) })
-                    .hover(move |h| h.bg(p.c(p.raised)))
+                let (label, shortcut) = match name.split_once("  (") {
+                    Some((l, k)) => (l.to_owned(), Some(k.trim_end_matches(')').to_owned())),
+                    None => (name.clone(), None),
+                };
+                let ic = act_icon(&act);
+                let item = menu_item(("ctx", i), Some(ic), &label, shortcut.as_deref(), danger, p)
                     // The overlay closes the menu on mouse-down; a click needs
                     // its mouse-down on this row, so keep it from bubbling.
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.menu = None;
                         this.run_act(act.clone(), window, cx);
-                    }))
-                    .child(name)
+                    }));
+                div()
+                    .children((danger && i > 0).then(|| menu_sep(p)))
+                    .child(item)
             });
         Some(
             deferred(
@@ -583,7 +603,7 @@ impl AppView {
                             .absolute()
                             .left(pos.x)
                             .top(pos.y)
-                            .w(s(210.))
+                            .w(s(230.))
                             .p(s(4.))
                             .rounded(s(radius::L))
                             .bg(p.c(p.panel))
@@ -707,25 +727,14 @@ impl AppView {
             _ => None,
         };
         let save_all = matches!(self.confirm.as_ref(), Some(Confirm::Unsaved { .. }));
-        let btn = |id: &'static str, text: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .h(s(30.))
-                .px(s(14.))
-                .rounded(s(radius::M))
-                .cursor_pointer()
-                .text_size(s(font::M))
-                .border_1()
-                .border_color(if primary { p.c(p.err) } else { p.c(p.border) })
-                .when(primary, |d| {
-                    d.bg(p.c(p.err).opacity(0.16)).text_color(p.c(p.err))
-                })
-                .when(!primary, |d| d.text_color(p.c(p.text)))
-                .focus(move |d| d.border_color(p.c(p.accent)))
-                .tab_index(0)
-                .child(text)
+        let safe = ok == "Save";
+        let btn = move |id: &'static str, text: &'static str, primary: bool| {
+            let kind = match (primary, safe) {
+                (false, _) => BtnKind::Secondary,
+                (true, true) => BtnKind::Primary,
+                (true, false) => BtnKind::Danger,
+            };
+            button(id, text, None, kind, BtnSize::Md, false, p)
         };
         Some(
             deferred(
@@ -753,10 +762,21 @@ impl AppView {
                             .shadow_lg()
                             .child(
                                 div()
-                                    .text_size(s(font::L))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.c(p.text))
-                                    .child(title),
+                                    .flex()
+                                    .items_center()
+                                    .gap(s(8.))
+                                    .child(icon(
+                                        if safe { "info" } else { "triangle-alert" },
+                                        18.0,
+                                        p.c(if safe { p.info } else { p.warn }),
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(s(font::L))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.c(p.text))
+                                            .child(title),
+                                    ),
                             )
                             .child(
                                 div()

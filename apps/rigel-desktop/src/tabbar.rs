@@ -4,8 +4,7 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, SharedString,
-    Window, div, px,
+    Context, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, SharedString, Window, div, px,
 };
 use gpui_component::PixelsExt as _;
 
@@ -203,7 +202,7 @@ impl AppView {
                         }),
                     )
                     .when(pinned, |d| {
-                        d.child(div().text_size(s(9.)).text_color(p.c(p.accent)).child("◆"))
+                        d.child(crate::ui::icon("pin", 12.0, p.c(p.accent)))
                     })
                     .child(method_badge(&t.method, p, if pinned { 0.0 } else { 34.0 }))
                     .when(renaming.is_none() && (!pinned || active), |d| {
@@ -240,7 +239,6 @@ impl AppView {
                             .items_center()
                             .justify_center()
                             .rounded(s(4.))
-                            .text_size(s(11.))
                             .text_color(if dirty { p.c(p.warn) } else { p.c(p.faint) })
                             .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -249,7 +247,11 @@ impl AppView {
                                     this.close_tab(ix, false, window, cx);
                                 }
                             }))
-                            .child(if dirty { "●" } else { "✕" }),
+                            .child(if dirty {
+                                div().size(s(8.)).rounded_full().bg(p.c(p.warn))
+                            } else {
+                                div().child(crate::ui::icon("x", 13.0, p.c(p.faint)))
+                            }),
                     )
             })
             .collect();
@@ -317,12 +319,7 @@ impl AppView {
                     .tab_index(0)
                     .tooltip(crate::ui::tip("New request tab (⌘T)"))
                     .on_click(cx.listener(|this, _, window, cx| this.new_scratch(window, cx)))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_size(px(16.))
-                            .child("+"),
-                    ),
+                    .child(crate::ui::icon("plus", 16.0, p.c(p.muted))),
             )
             .when(overflowing, |d| {
                 d.child(

@@ -448,6 +448,17 @@ impl Render for AppView {
             .children(self.render_github_sheets(cx))
             .children(self.render_tool_window(cx))
             .children(env_overlays)
+            .children(self.toast.clone().map(|msg| {
+                let p = crate::theme::pal(cx);
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .right(crate::theme::s(16.))
+                        .bottom(crate::theme::s(38.))
+                        .child(crate::ui::toast(&msg, crate::ui::is_error_msg(&msg), p)),
+                )
+                .with_priority(90)
+            }))
     }
 }
 
@@ -563,6 +574,15 @@ impl AppView {
             (Some("rename"), Some(path)) => self.start_rename(&path, window, cx),
             (Some("delete-confirm"), Some(path)) => self.ask_delete(&path, false, cx),
             (Some("settings"), _) => self.toggle_tool(Tool::Settings, window, cx),
+            (Some("context-menu"), Some(path)) => {
+                self.menu = Some(crate::app::CtxMenu {
+                    pos: gpui::point(gpui::px(120.), gpui::px(150.)),
+                    target: crate::app::MenuTarget::Row {
+                        path,
+                        is_folder: false,
+                    },
+                });
+            }
             _ => {}
         }
         cx.notify();

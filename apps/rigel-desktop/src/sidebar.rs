@@ -89,7 +89,7 @@ impl AppView {
             .h_full()
             .bg(p.c(p.chrome))
             .border_r_1()
-            .border_color(p.c(p.border))
+            .border_color(p.c(p.hairline))
             .child(
                 div()
                     .flex()
@@ -122,7 +122,7 @@ impl AppView {
                             .flex()
                             .gap(s(2.))
                             .child(
-                                icon_btn("sb-import", "Import", "Import a collection (⇧⌘I)", p)
+                                icon_btn("sb-import", "@import", "Import a collection (⇧⌘I)", p)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_tool(
                                             crate::panels::host::Tool::Import,
@@ -132,25 +132,24 @@ impl AppView {
                                     })),
                             )
                             .child(
-                                icon_btn("sb-settings", "⚙", "Collection settings", p).on_click(
-                                    cx.listener(|this, _, window, cx| {
+                                icon_btn("sb-settings", "@settings", "Collection settings", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_tool(
                                             crate::panels::host::Tool::Settings,
                                             window,
                                             cx,
                                         )
-                                    }),
-                                ),
+                                    })),
                             )
                             .child(
-                                icon_btn("sb-new-req", "+ Request", "New request (⌘N)", p)
+                                icon_btn("sb-new-req", "@file-plus", "New request (⌘N)", p)
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         let f = this.default_folder();
                                         this.show_type_picker(f, cx)
                                     })),
                             )
                             .child(
-                                icon_btn("sb-new-folder", "+ Folder", "New folder (⇧⌘N)", p)
+                                icon_btn("sb-new-folder", "@folder-plus", "New folder (⇧⌘N)", p)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let f = this.default_folder();
                                         this.new_folder_in(&f, cx)
@@ -168,6 +167,10 @@ impl AppView {
                         .border_1()
                         .border_color(p.c(p.border))
                         .text_size(s(font::S + 0.5))
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .child(crate::ui::icon("search", 14.0, p.c(p.faint)))
                         .child(
                             Input::new(&self.filter)
                                 .appearance(false)
@@ -278,15 +281,37 @@ impl AppView {
             .id(("row", ix))
             .flex()
             .items_center()
-            .h(s(28.))
+            .h(s(crate::theme::row_h()))
             .pl(pad)
             .pr(s(8.))
-            .gap(s(7.))
+            .gap(s(6.))
             .rounded(s(radius::M))
             .cursor_pointer()
             .text_size(s(font::M))
             .border_1()
             .border_color(gpui::Hsla::transparent_black())
+            .relative()
+            .children((0..row.depth).map(|d| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(s(6. + d as f32 * 14. + 7.))
+                    .w(px(1.))
+                    .bg(p.c(p.hairline))
+            }))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(s(5.))
+                        .bottom(s(5.))
+                        .w(s(2.))
+                        .rounded_full()
+                        .bg(p.c(p.accent)),
+                )
+            })
             .when(selected || menu_target, |d| d.bg(p.c(p.raised)))
             .when(menu_target, |d| d.border_1().border_color(p.c(p.accent)))
             .hover(move |d| d.bg(p.c(p.raised)))
@@ -355,13 +380,20 @@ impl AppView {
                     this.rebuild_rows(cx);
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .w(s(10.))
-                        .text_size(s(9.))
-                        .text_color(p.c(p.faint))
-                        .child(if *open { "▼" } else { "▶" }),
-                )
+                .child(crate::ui::icon(
+                    if *open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    13.0,
+                    p.c(p.faint),
+                ))
+                .child(crate::ui::icon(
+                    if *open { "folder-open" } else { "folder" },
+                    15.0,
+                    p.c(p.muted),
+                ))
                 .child(label_el)
                 .child(
                     div()
