@@ -2,8 +2,25 @@
 //!
 //! The ID token is validated by the `openidconnect` crate: signature against the
 //! provider's JWKS, issuer, audience, expiry and nonce. We additionally verify
-//! `at_hash`, require a verified email, enforce the org's domain allow-list and
-//! never link an OIDC identity to an account of a different org by email.
+//! `at_hash`, require a verified email and enforce the org's domain allow-list.
+//!
+//! Identity binding rules (an org's IdP is controlled by the org, so it is never trusted
+//! to speak for accounts it does not own):
+//! * an existing account is **never** linked by email from the login callback; linking
+//!   happens only through [`connect`], an explicit action by a logged-in user;
+//! * just-in-time provisioning only works for domains the org proved it owns (DNS TXT);
+//! * sessions record the issuer that authenticated them, and SSO-enforced orgs accept
+//!   only credentials minted by their own issuer.
+//!
+//! Outbound IdP traffic (discovery, JWKS, token exchange) goes through [`Guarded`],
+//! which requires https and refuses private, loopback and link-local destinations.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::net::IpAddr;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -11,16 +28,16 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use openidconnect::core::{CoreClient, CoreProviderMetadata, CoreResponseType};
 use openidconnect::{
-    AccessTokenHash, AuthenticationFlow, AuthorizationCode, ClientId, ClientSecret, CsrfToken,
-    IssuerUrl, Nonce, OAuth2TokenResponse, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
-    TokenResponse,
+    AccessTokenHash, AsyncHttpClient, AuthenticationFlow, AuthorizationCode, ClientId,
+    ClientSecret, CsrfToken, HttpRequest, HttpResponse, IssuerUrl, Nonce, OAuth2TokenResponse,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::app::{AuditSlot, Shared};
+use crate::app::{AuditSlot, ClientIp, Shared};
 use crate::auth::{self, AuthCtx, build_cookie, cookie_value};
 use crate::crypto;
 use crate::error::{ApiResult, AppError};
@@ -28,9 +45,48 @@ use crate::rbac::{Action, OrgRole};
 
 const BINDING_COOKIE: &str = "rigel_oidc";
 const FLOW_TTL_SECS: f64 = 600.0;
+/// Live (unexpired) SSO flows allowed per org: bounds table growth from anonymous hits.
+const MAX_LIVE_FLOWS_PER_ORG: i64 = 500;
+/// How long a discovery document (and JWKS) is reused.
+const IDP_CACHE_TTL: Duration = Duration::from_secs(600);
 
-/// Accept https issuers, and http only for loopback (local development / tests).
-pub fn issuer_ok(s: &str) -> bool {
+/// Whether `ip` is a globally routable unicast address (not private, loopback, link-local…).
+pub fn ip_is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_unspecified()
+                || v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_broadcast()
+                || v.is_multicast()
+                || v.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v) => {
+            if let Some(m) = v.to_ipv4_mapped() {
+                return ip_is_public(IpAddr::V4(m));
+            }
+            let s = v.segments();
+            !(v.is_unspecified()
+                || v.is_loopback()
+                || v.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x64 && s[1] == 0xff9b))
+        }
+    }
+}
+
+/// Accept https issuers on public hosts; http loopback only when `allow_loopback_http`
+/// (development / tests).
+pub fn issuer_ok(s: &str, allow_loopback_http: bool) -> bool {
     let Ok(u) = url::Url::parse(s) else {
         return false;
     };
@@ -38,11 +94,127 @@ pub fn issuer_ok(s: &str) -> bool {
         return false;
     }
     match (u.scheme(), u.host()) {
-        ("https", Some(_)) => true,
-        ("http", Some(url::Host::Domain("localhost"))) => true,
-        ("http", Some(url::Host::Ipv4(ip))) => ip.is_loopback(),
-        ("http", Some(url::Host::Ipv6(ip))) => ip.is_loopback(),
+        ("https", Some(url::Host::Domain(d))) => !d.eq_ignore_ascii_case("localhost"),
+        ("https", Some(url::Host::Ipv4(ip))) => ip_is_public(IpAddr::V4(ip)),
+        ("https", Some(url::Host::Ipv6(ip))) => ip_is_public(IpAddr::V6(ip)),
+        ("http", Some(url::Host::Domain("localhost"))) => allow_loopback_http,
+        ("http", Some(url::Host::Ipv4(ip))) => allow_loopback_http && ip.is_loopback(),
+        ("http", Some(url::Host::Ipv6(ip))) => allow_loopback_http && ip.is_loopback(),
         _ => false,
+    }
+}
+
+/// Error from the guarded HTTP client.
+#[derive(Debug)]
+pub struct GuardError(String);
+
+impl std::fmt::Display for GuardError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GuardError {}
+
+/// Decide whether the server may contact `target` while talking to the IdP at `issuer`.
+pub async fn check_outbound(
+    target: &str,
+    issuer: &url::Url,
+    allow_insecure_idp: bool,
+) -> Result<(), String> {
+    let u = url::Url::parse(target).map_err(|_| "unparsable IdP endpoint".to_string())?;
+    if !u.username().is_empty() || u.password().is_some() {
+        return Err("IdP endpoint must not carry credentials".into());
+    }
+    if allow_insecure_idp && issuer.scheme() == "http" {
+        // Dev/test IdP on loopback: every endpoint must stay on the issuer's origin.
+        return if u.origin() == issuer.origin() {
+            Ok(())
+        } else {
+            Err("IdP endpoint is not on the issuer's origin".into())
+        };
+    }
+    if u.scheme() != "https" {
+        return Err("IdP endpoints must use https".into());
+    }
+    let port = u.port_or_known_default().unwrap_or(443);
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) if ip_is_public(IpAddr::V4(ip)) => Ok(()),
+        Some(url::Host::Ipv6(ip)) if ip_is_public(IpAddr::V6(ip)) => Ok(()),
+        Some(url::Host::Domain(d)) => {
+            let addrs: Vec<_> = tokio::net::lookup_host((d, port))
+                .await
+                .map_err(|_| "IdP host did not resolve".to_string())?
+                .collect();
+            if !addrs.is_empty() && addrs.iter().all(|a| ip_is_public(a.ip())) {
+                Ok(())
+            } else {
+                Err("IdP host resolves to a non-public address".into())
+            }
+        }
+        _ => Err("IdP endpoint host is not allowed".into()),
+    }
+}
+
+/// HTTP client that vets every destination before sending anything.
+pub struct Guarded {
+    inner: openidconnect::reqwest::Client,
+    issuer: url::Url,
+    allow_insecure_idp: bool,
+}
+
+impl<'c> AsyncHttpClient<'c> for Guarded {
+    type Error = GuardError;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, GuardError>> + Send + 'c>>;
+
+    fn call(&'c self, request: HttpRequest) -> Self::Future {
+        Box::pin(async move {
+            check_outbound(
+                &request.uri().to_string(),
+                &self.issuer,
+                self.allow_insecure_idp,
+            )
+            .await
+            .map_err(GuardError)?;
+            self.inner
+                .call(request)
+                .await
+                .map_err(|e| GuardError(e.to_string()))
+        })
+    }
+}
+
+fn guard(st: &Shared, cfg: &OrgOidc) -> ApiResult<Guarded> {
+    Ok(Guarded {
+        inner: st.http.clone(),
+        issuer: url::Url::parse(&cfg.issuer)
+            .map_err(|_| AppError::Internal("bad issuer".into()))?,
+        allow_insecure_idp: st.cfg.allow_insecure_idp,
+    })
+}
+
+/// Per-org cache of IdP discovery documents (with their JWKS).
+#[derive(Default)]
+pub struct IdpCache(Mutex<HashMap<Uuid, (Instant, String, CoreProviderMetadata)>>);
+
+impl IdpCache {
+    fn get(&self, org: Uuid, issuer: &str) -> Option<CoreProviderMetadata> {
+        let m = self.0.lock().ok()?;
+        let (at, iss, meta) = m.get(&org)?;
+        (iss == issuer && at.elapsed() < IDP_CACHE_TTL).then(|| meta.clone())
+    }
+
+    fn put(&self, org: Uuid, issuer: &str, meta: &CoreProviderMetadata) {
+        if let Ok(mut m) = self.0.lock() {
+            m.insert(org, (Instant::now(), issuer.to_string(), meta.clone()));
+        }
+    }
+
+    /// Forget an org's cached document (its IdP configuration changed).
+    pub fn invalidate(&self, org: Uuid) {
+        if let Ok(mut m) = self.0.lock() {
+            m.remove(&org);
+        }
     }
 }
 
@@ -87,16 +259,25 @@ type ConfiguredClient = openidconnect::core::CoreClient<
     openidconnect::EndpointMaybeSet,
 >;
 
-async fn build_client(st: &Shared, cfg: &OrgOidc) -> ApiResult<ConfiguredClient> {
-    let issuer =
-        IssuerUrl::new(cfg.issuer.clone()).map_err(|_| AppError::Internal("bad issuer".into()))?;
-    // Discovery verifies that the document's `issuer` equals the configured issuer.
-    let meta = CoreProviderMetadata::discover_async(issuer, &st.http)
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = %e, "oidc discovery failed");
-            AppError::Internal("oidc discovery failed".into())
-        })?;
+async fn build_client(st: &Shared, org: Uuid, cfg: &OrgOidc) -> ApiResult<ConfiguredClient> {
+    let meta = match st.idp_cache.get(org, &cfg.issuer) {
+        Some(m) => m,
+        None => {
+            let issuer = IssuerUrl::new(cfg.issuer.clone())
+                .map_err(|_| AppError::Internal("bad issuer".into()))?;
+            let g = guard(st, cfg)?;
+            // Discovery verifies that the document's `issuer` equals the configured one;
+            // every URL it fetches (discovery, JWKS) is vetted by `Guarded` first.
+            let m = CoreProviderMetadata::discover_async(issuer, &g)
+                .await
+                .map_err(|e| {
+                    tracing::warn!(error = %e, "oidc discovery failed");
+                    AppError::Internal("oidc discovery failed".into())
+                })?;
+            st.idp_cache.put(org, &cfg.issuer, &m);
+            m
+        }
+    };
     let redirect = RedirectUrl::new(redirect_uri(st))
         .map_err(|_| AppError::Internal("bad redirect uri".into()))?;
     Ok(CoreClient::from_provider_metadata(
@@ -107,17 +288,29 @@ async fn build_client(st: &Shared, cfg: &OrgOidc) -> ApiResult<ConfiguredClient>
     .set_redirect_uri(redirect))
 }
 
-/// Start the login: redirect to the IdP with state, nonce and a PKCE challenge.
-#[utoipa::path(get, path = "/api/v1/auth/oidc/{org_slug}/login", tag = "auth",
-    params(("org_slug" = String, Path, description = "Org slug")), responses((status = 302), (status = 404)))]
-pub async fn login(State(st): State<Shared>, Path(slug): Path<String>) -> ApiResult<Response> {
-    let org: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
-        .bind(&slug)
-        .fetch_optional(&st.db)
-        .await?
-        .ok_or(AppError::NotFound)?;
-    let cfg = load_cfg(&st, org).await?;
-    let client = build_client(&st, &cfg).await?;
+/// Create the flow row and authorization URL. Bounded: per-IP budget and a cap on live
+/// flows per org keep anonymous callers from growing the table or hammering IdPs.
+async fn start_flow(
+    st: &Shared,
+    ip: &str,
+    org: Uuid,
+    connect_user: Option<Uuid>,
+) -> ApiResult<(url::Url, String)> {
+    if !st.sso_throttle.allow(&format!("ip:{ip}")) {
+        return Err(AppError::TooManyRequests);
+    }
+    sqlx::query("DELETE FROM oidc_flows WHERE expires_at < now()")
+        .execute(&st.db)
+        .await?;
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM oidc_flows WHERE org_id = $1")
+        .bind(org)
+        .fetch_one(&st.db)
+        .await?;
+    if live >= MAX_LIVE_FLOWS_PER_ORG {
+        return Err(AppError::TooManyRequests);
+    }
+    let cfg = load_cfg(st, org).await?;
+    let client = build_client(st, org, &cfg).await?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (url, state, nonce) = client
         .authorize_url(
@@ -130,12 +323,9 @@ pub async fn login(State(st): State<Shared>, Path(slug): Path<String>) -> ApiRes
         .set_pkce_challenge(challenge)
         .url();
     let binding = crypto::random_token(32);
-    sqlx::query("DELETE FROM oidc_flows WHERE expires_at < now()")
-        .execute(&st.db)
-        .await?;
     sqlx::query(
-        "INSERT INTO oidc_flows (state_hash, org_id, nonce, pkce_verifier, binding_hash, expires_at)
-         VALUES ($1,$2,$3,$4,$5, now() + make_interval(secs => $6))",
+        "INSERT INTO oidc_flows (state_hash, org_id, nonce, pkce_verifier, binding_hash, expires_at, connect_user_id)
+         VALUES ($1,$2,$3,$4,$5, now() + make_interval(secs => $6), $7)",
     )
     .bind(crypto::sha256(state.secret()))
     .bind(org)
@@ -143,24 +333,82 @@ pub async fn login(State(st): State<Shared>, Path(slug): Path<String>) -> ApiRes
     .bind(verifier.secret())
     .bind(crypto::sha256(&binding))
     .bind(FLOW_TTL_SECS)
+    .bind(connect_user)
     .execute(&st.db)
     .await?;
+    Ok((url, binding))
+}
+
+fn binding_cookie(st: &Shared, binding: &str) -> HeaderValue {
+    // Lax: the IdP redirects back with a cross-site top-level navigation.
+    build_cookie(
+        BINDING_COOKIE,
+        binding,
+        600,
+        st.cfg.cookie_secure,
+        "Lax",
+        "/api/v1/auth/oidc",
+    )
+}
+
+/// Start the login: redirect to the IdP with state, nonce and a PKCE challenge.
+#[utoipa::path(get, path = "/api/v1/auth/oidc/{org_slug}/login", tag = "auth",
+    params(("org_slug" = String, Path, description = "Org slug")), responses((status = 302), (status = 404), (status = 429)))]
+pub async fn login(
+    State(st): State<Shared>,
+    axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
+    Path(slug): Path<String>,
+) -> ApiResult<Response> {
+    let org: Uuid = sqlx::query_scalar("SELECT id FROM orgs WHERE slug = $1")
+        .bind(&slug)
+        .fetch_optional(&st.db)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let (url, binding) = start_flow(&st, &ip, org, None).await?;
     let mut resp = StatusCode::FOUND.into_response();
     let loc = HeaderValue::from_str(url.as_str())
         .map_err(|_| AppError::Internal("bad auth url".into()))?;
     resp.headers_mut().insert(header::LOCATION, loc);
-    // Lax: the IdP redirects back with a cross-site top-level navigation.
-    resp.headers_mut().append(
-        header::SET_COOKIE,
-        build_cookie(
-            BINDING_COOKIE,
-            &binding,
-            600,
-            st.cfg.cookie_secure,
-            "Lax",
-            "/api/v1/auth/oidc",
-        ),
-    );
+    resp.headers_mut()
+        .append(header::SET_COOKIE, binding_cookie(&st, &binding));
+    Ok(resp)
+}
+
+/// Where to send the browser to link an IdP identity to the caller's account.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConnectOut {
+    /// Navigate the browser here to authenticate at the org's IdP.
+    pub authorization_url: String,
+}
+
+/// Start "connect SSO": link the org's IdP identity to the logged-in user's account.
+/// This is the only way an existing account gets an SSO identity.
+#[utoipa::path(post, path = "/api/v1/auth/oidc/{org_slug}/connect", tag = "auth",
+    params(("org_slug" = String, Path, description = "Org slug")), responses((status = 200, body = ConnectOut), (status = 404)))]
+pub async fn connect(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    axum::Extension(ClientIp(ip)): axum::Extension<ClientIp>,
+    Path(slug): Path<String>,
+) -> ApiResult<Response> {
+    ctx.require_session()?;
+    let org: Uuid = sqlx::query_scalar(
+        "SELECT o.id FROM orgs o JOIN org_members m ON m.org_id = o.id
+         WHERE o.slug = $1 AND m.user_id = $2",
+    )
+    .bind(&slug)
+    .bind(ctx.user_id)
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    ctx.slot.update(|a| a.chains = vec![org]);
+    let (url, binding) = start_flow(&st, &ip, org, Some(ctx.user_id)).await?;
+    let mut resp = Json(ConnectOut {
+        authorization_url: url.to_string(),
+    })
+    .into_response();
+    resp.headers_mut()
+        .append(header::SET_COOKIE, binding_cookie(&st, &binding));
     Ok(resp)
 }
 
@@ -183,6 +431,10 @@ fn deny(slot: &AuditSlot, reason: &str, forbidden: bool) -> AppError {
     } else {
         AppError::Unauthorized
     }
+}
+
+fn email_domain(email: &str) -> &str {
+    email.rsplit('@').next().unwrap_or_default()
 }
 
 /// Complete the login: validate everything, provision the user, start a session.
@@ -208,7 +460,7 @@ pub async fn callback(
     // Single-use flow record, deleted on first lookup.
     let flow = sqlx::query(
         "DELETE FROM oidc_flows WHERE state_hash = $1
-         RETURNING org_id, nonce, pkce_verifier, binding_hash, (expires_at > now()) AS live",
+         RETURNING org_id, nonce, pkce_verifier, binding_hash, connect_user_id, (expires_at > now()) AS live",
     )
     .bind(crypto::sha256(&state))
     .fetch_optional(&st.db)
@@ -218,6 +470,7 @@ pub async fn callback(
         return Err(deny(&slot, "flow_expired", false));
     }
     let org: Uuid = flow.try_get("org_id")?;
+    let connect_user: Option<Uuid> = flow.try_get("connect_user_id")?;
     slot.update(|a| a.chains = vec![org]);
 
     // The browser that started the flow must be the one finishing it (login CSRF).
@@ -232,7 +485,8 @@ pub async fn callback(
     }
 
     let cfg = load_cfg(&st, org).await?;
-    let client = build_client(&st, &cfg).await?;
+    let client = build_client(&st, org, &cfg).await?;
+    let g = guard(&st, &cfg)?;
     let verifier = PkceCodeVerifier::new(flow.try_get::<String, _>("pkce_verifier")?);
     let nonce = Nonce::new(flow.try_get::<String, _>("nonce")?);
 
@@ -240,7 +494,7 @@ pub async fn callback(
         .exchange_code(AuthorizationCode::new(code))
         .map_err(|_| AppError::Internal("token endpoint missing".into()))?
         .set_pkce_verifier(verifier)
-        .request_async(&st.http)
+        .request_async(&g)
         .await
         .map_err(|e| {
             tracing::warn!(error = %e, "oidc token exchange failed");
@@ -285,33 +539,43 @@ pub async fn callback(
         .unwrap_or_else(|| email.clone());
     slot.update(|a| a.actor = Some(email.clone()));
 
-    let domains: Vec<String> = sqlx::query_scalar("SELECT allowed_domains FROM orgs WHERE id = $1")
+    let uid = if let Some(uid) = connect_user {
+        finish_connect(&st, &slot, org, &cfg, uid, &sub).await?;
+        slot.update(|a| a.action = Some("auth.sso.connect".into()));
+        uid
+    } else {
+        let domains: Vec<String> =
+            sqlx::query_scalar("SELECT allowed_domains FROM orgs WHERE id = $1")
+                .bind(org)
+                .fetch_one(&st.db)
+                .await?;
+        if !domains.is_empty() && !domains.iter().any(|x| x == email_domain(&email)) {
+            return Err(deny(&slot, "domain_not_allowed", true));
+        }
+        // JIT / membership grants need proof that the org owns the email's domain.
+        let verified: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM org_domains WHERE org_id = $1 AND domain = $2 AND verified_at IS NOT NULL",
+        )
         .bind(org)
-        .fetch_one(&st.db)
+        .bind(email_domain(&email))
+        .fetch_optional(&st.db)
         .await?;
-    if !domains.is_empty()
-        && !email
-            .rsplit('@')
-            .next()
-            .is_some_and(|d| domains.iter().any(|x| x == d))
-    {
-        return Err(deny(&slot, "domain_not_allowed", true));
-    }
-
-    let uid = provision(
-        &st,
-        &slot,
-        org,
-        &cfg,
-        &sub,
-        &email,
-        &display,
-        !domains.is_empty(),
-    )
-    .await?;
-    let (sid, _csrf) = auth::create_session(&st, uid, "oidc").await?;
+        let uid = provision(
+            &st,
+            &slot,
+            org,
+            &cfg,
+            &sub,
+            &email,
+            &display,
+            verified.is_some(),
+        )
+        .await?;
+        slot.update(|a| a.action = Some("auth.login.oidc".into()));
+        uid
+    };
+    let (sid, _csrf) = auth::create_session(&st, uid, "oidc", Some(&cfg.issuer)).await?;
     slot.update(|a| {
-        a.action = Some("auth.login.oidc".into());
         a.actor_id = Some(uid);
         a.detail = Some(serde_json::json!({ "issuer": cfg.issuer }));
     });
@@ -334,7 +598,54 @@ pub async fn callback(
     Ok(resp)
 }
 
-/// Find or create the local user for an OIDC identity.
+/// Bind the IdP identity `(issuer, sub)` to the account that started a connect flow.
+async fn finish_connect(
+    st: &Shared,
+    slot: &AuditSlot,
+    org: Uuid,
+    cfg: &OrgOidc,
+    uid: Uuid,
+    sub: &str,
+) -> ApiResult<()> {
+    let r = sqlx::query(
+        "SELECT u.disabled, u.oidc_issuer, u.oidc_sub,
+                EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = $2 AND m.user_id = u.id) AS member
+         FROM users u WHERE u.id = $1",
+    )
+    .bind(uid)
+    .bind(org)
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or_else(|| deny(slot, "connect_user_missing", true))?;
+    if r.try_get::<bool, _>("disabled")? || !r.try_get::<bool, _>("member")? {
+        return Err(deny(slot, "connect_not_permitted", true));
+    }
+    let cur_iss: Option<String> = r.try_get("oidc_issuer")?;
+    let cur_sub: Option<String> = r.try_get("oidc_sub")?;
+    match (cur_iss, cur_sub) {
+        (Some(i), Some(s)) if i == cfg.issuer && s == sub => Ok(()),
+        (Some(_), Some(_)) => Err(deny(slot, "account_already_linked", true)),
+        _ => {
+            let done =
+                sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_sub = $3 WHERE id = $1 AND oidc_sub IS NULL")
+                    .bind(uid)
+                    .bind(&cfg.issuer)
+                    .bind(sub)
+                    .execute(&st.db)
+                    .await;
+            match done {
+                Ok(r) if r.rows_affected() == 1 => Ok(()),
+                Ok(_) => Err(deny(slot, "account_already_linked", true)),
+                Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
+                    Err(deny(slot, "identity_in_use", true))
+                }
+                Err(e) => Err(e.into()),
+            }
+        }
+    }
+}
+
+/// Find or create the local user for an OIDC identity. Never links by email.
 #[allow(clippy::too_many_arguments)]
 async fn provision(
     st: &Shared,
@@ -344,7 +655,7 @@ async fn provision(
     sub: &str,
     email: &str,
     name: &str,
-    domain_controlled: bool,
+    domain_verified: bool,
 ) -> ApiResult<Uuid> {
     // 1. Known identity.
     if let Some(r) =
@@ -367,49 +678,25 @@ async fn provision(
         if member.is_some() {
             return Ok(uid);
         }
-        return jit_membership(st, slot, org, cfg, uid, domain_controlled).await;
+        return jit_membership(st, slot, org, cfg, uid, domain_verified).await;
     }
-    // 2. Existing account with this email.
-    if let Some(r) = sqlx::query("SELECT id, disabled, oidc_sub FROM users WHERE email = $1")
+    // 2. An account with this email exists: the IdP asserting the email proves nothing
+    //    about who owns that account, so it is never linked here (use "connect SSO").
+    let exists: Option<i32> = sqlx::query_scalar("SELECT 1 FROM users WHERE email = $1")
         .bind(email)
         .fetch_optional(&st.db)
-        .await?
-    {
-        let uid: Uuid = r.try_get("id")?;
-        if r.try_get::<bool, _>("disabled")?
-            || r.try_get::<Option<String>, _>("oidc_sub")?.is_some()
-        {
-            return Err(deny(slot, "account_conflict", true));
-        }
-        // Link by email only if the account already belongs to this org: otherwise an IdP
-        // admin of org B could take over accounts that belong to org A.
-        let member: Option<i32> =
-            sqlx::query_scalar("SELECT 1 FROM org_members WHERE org_id = $1 AND user_id = $2")
-                .bind(org)
-                .bind(uid)
-                .fetch_optional(&st.db)
-                .await?;
-        if member.is_none() {
-            return Err(deny(slot, "email_belongs_to_other_account", true));
-        }
-        sqlx::query(
-            "UPDATE users SET oidc_issuer = $2, oidc_sub = $3 WHERE id = $1 AND oidc_sub IS NULL",
-        )
-        .bind(uid)
-        .bind(&cfg.issuer)
-        .bind(sub)
-        .execute(&st.db)
         .await?;
-        return Ok(uid);
+    if exists.is_some() {
+        return Err(deny(slot, "account_exists_connect_sso_first", true));
     }
-    // 3. Just-in-time provisioning (only with an explicit domain allow-list).
-    if !cfg.jit_enabled || !domain_controlled {
+    // 3. Just-in-time provisioning (only for a domain the org has proven it owns).
+    if !cfg.jit_enabled || !domain_verified {
         return Err(deny(slot, "jit_not_permitted", true));
     }
     let uid = Uuid::new_v4();
     let mut tx = st.db.begin().await?;
     sqlx::query(
-        "INSERT INTO users (id, email, name, oidc_issuer, oidc_sub) VALUES ($1,$2,$3,$4,$5)",
+        "INSERT INTO users (id, email, name, oidc_issuer, oidc_sub, email_verified) VALUES ($1,$2,$3,$4,$5,true)",
     )
     .bind(uid)
     .bind(email)
@@ -434,9 +721,9 @@ async fn jit_membership(
     org: Uuid,
     cfg: &OrgOidc,
     uid: Uuid,
-    domain_controlled: bool,
+    domain_verified: bool,
 ) -> ApiResult<Uuid> {
-    if !cfg.jit_enabled || !domain_controlled {
+    if !cfg.jit_enabled || !domain_verified {
         return Err(deny(slot, "jit_not_permitted", true));
     }
     sqlx::query(
@@ -514,9 +801,9 @@ pub async fn put_config(
     Json(req): Json<PutOidcReq>,
 ) -> ApiResult<Json<OidcOut>> {
     ctx.authorize(&st, org, Action::OidcManage, None).await?;
-    if !issuer_ok(&req.issuer) {
+    if !issuer_ok(&req.issuer, st.cfg.allow_insecure_idp) {
         return Err(AppError::bad(
-            "issuer must be an https URL without query or credentials",
+            "issuer must be an https URL on a public host, without query or credentials",
         ));
     }
     if req.client_id.trim().is_empty()
@@ -546,6 +833,7 @@ pub async fn put_config(
     .bind(jit_enabled)
     .execute(&st.db)
     .await?;
+    st.idp_cache.invalidate(org);
     ctx.slot.update(|a| {
         a.detail =
             Some(serde_json::json!({ "issuer": req.issuer, "client_id": req.client_id.trim() }))
@@ -572,6 +860,7 @@ pub async fn delete_config(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    st.idp_cache.invalidate(org);
     if r.rows_affected() == 0 {
         return Err(AppError::NotFound);
     }
@@ -584,13 +873,72 @@ mod tests {
 
     #[test]
     fn issuer_rules() {
-        assert!(issuer_ok("https://login.example.com/realms/acme"));
-        assert!(issuer_ok("http://127.0.0.1:9000"));
-        assert!(issuer_ok("http://localhost:9000"));
-        assert!(!issuer_ok("http://idp.example.com"));
-        assert!(!issuer_ok("https://user:pw@idp.example.com"));
-        assert!(!issuer_ok("https://idp.example.com/?x=1"));
-        assert!(!issuer_ok("javascript:alert(1)"));
-        assert!(!issuer_ok("not a url"));
+        assert!(issuer_ok("https://login.example.com/realms/acme", false));
+        assert!(issuer_ok("http://127.0.0.1:9000", true));
+        assert!(issuer_ok("http://localhost:9000", true));
+        // Loopback http is a development flag only.
+        assert!(!issuer_ok("http://127.0.0.1:9000", false));
+        assert!(!issuer_ok("http://localhost:9000", false));
+        assert!(!issuer_ok("https://localhost", false));
+        assert!(!issuer_ok("https://10.0.0.5/realms/x", false));
+        assert!(!issuer_ok("http://idp.example.com", true));
+        assert!(!issuer_ok("https://user:pw@idp.example.com", false));
+        assert!(!issuer_ok("https://idp.example.com/?x=1", false));
+        assert!(!issuer_ok("javascript:alert(1)", false));
+        assert!(!issuer_ok("not a url", false));
+    }
+
+    #[test]
+    fn public_address_classification() {
+        for bad in [
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+            "::ffff:10.0.0.1",
+        ] {
+            assert!(!ip_is_public(bad.parse().unwrap()), "{bad}");
+        }
+        for ok in ["8.8.8.8", "1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(ip_is_public(ok.parse().unwrap()), "{ok}");
+        }
+    }
+
+    #[tokio::test]
+    async fn outbound_guard_blocks_internal_targets() {
+        let iss = url::Url::parse("https://idp.example.com").unwrap();
+        for t in [
+            "http://idp.example.com/jwks",
+            "https://127.0.0.1/jwks",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[::1]/x",
+            "https://user:pw@8.8.8.8/x",
+        ] {
+            assert!(check_outbound(t, &iss, false).await.is_err(), "{t}");
+        }
+        assert!(
+            check_outbound("https://8.8.8.8/jwks", &iss, false)
+                .await
+                .is_ok()
+        );
+        // Dev mode: loopback http IdP, but only on its own origin.
+        let dev = url::Url::parse("http://127.0.0.1:9000").unwrap();
+        assert!(
+            check_outbound("http://127.0.0.1:9000/jwks", &dev, true)
+                .await
+                .is_ok()
+        );
+        assert!(
+            check_outbound("http://127.0.0.1:9001/jwks", &dev, true)
+                .await
+                .is_err()
+        );
     }
 }

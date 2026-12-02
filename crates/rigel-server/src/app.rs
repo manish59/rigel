@@ -19,7 +19,9 @@ use uuid::Uuid;
 
 use crate::audit::{self, NewEvent, PLATFORM_CHAIN};
 use crate::config::Config;
-use crate::ratelimit::FailureLimiter;
+use crate::dns::{DnsResolver, UnconfiguredResolver};
+use crate::error::AppError;
+use crate::ratelimit::{FailureLimiter, Throttle};
 use crate::{auth, oidc, openapi, orgs};
 
 /// Shared server state.
@@ -32,6 +34,16 @@ pub struct AppState {
     pub limiter: FailureLimiter,
     /// HTTP client for IdP calls (no redirects: SSRF hardening).
     pub http: openidconnect::reqwest::Client,
+    /// DNS TXT resolver used for domain ownership checks.
+    pub dns: Arc<dyn DnsResolver>,
+    /// Per-IP budget for starting SSO logins.
+    pub sso_throttle: Throttle,
+    /// Per-actor budget for audit records of failed/unauthenticated requests.
+    pub audit_throttle: Throttle,
+    /// Global budget for the same.
+    pub audit_global: Throttle,
+    /// Cached IdP discovery documents.
+    pub idp_cache: oidc::IdpCache,
 }
 
 /// Shared handle to [`AppState`].
@@ -67,12 +79,26 @@ impl AuditSlot {
     }
 }
 
+/// Set once the "X-Forwarded-For seen but not trusted" warning has been logged.
+pub static XFF_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Client address as determined by the audit middleware.
 #[derive(Clone, Debug)]
 pub struct ClientIp(pub String);
 
 /// Best-effort client address.
 pub fn client_ip(trust_proxy: bool, headers: &HeaderMap, ext: &axum::http::Extensions) -> String {
+    if !trust_proxy
+        && headers.contains_key("x-forwarded-for")
+        && !XFF_WARNED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        tracing::warn!(
+            "X-Forwarded-For received while RIGEL_TRUST_PROXY=false: behind a reverse proxy \
+             every client shares the proxy's address, so the per-IP login limiter acts as a \
+             global lockout. Set RIGEL_TRUST_PROXY=true if (and only if) a proxy you control \
+             appends the header."
+        );
+    }
     if trust_proxy {
         // The last hop is appended by our own proxy; earlier entries are client-controlled.
         if let Some(ip) = headers
@@ -90,6 +116,15 @@ pub fn client_ip(trust_proxy: bool, headers: &HeaderMap, ext: &axum::http::Exten
         .unwrap_or_else(|| "unknown".into())
 }
 
+/// Per-actor budget of audit records for failed / unauthenticated requests per minute.
+const AUDIT_FAIL_PER_MINUTE: u32 = 20;
+/// Server-wide budget of such records per minute.
+const AUDIT_FAIL_GLOBAL_PER_MINUTE: u32 = 600;
+
+fn clip(s: &str, max: usize) -> String {
+    s.chars().take(max).collect()
+}
+
 async fn audit_mw(State(st): State<Shared>, mut req: Request, next: Next) -> Response {
     let slot = AuditSlot::default();
     req.extensions_mut().insert(slot.clone());
@@ -101,45 +136,94 @@ async fn audit_mw(State(st): State<Shared>, mut req: Request, next: Next) -> Res
         .extensions()
         .get::<MatchedPath>()
         .map_or_else(|| path.clone(), |m| m.as_str().to_string());
-    let resp = next.run(req).await;
+    // Handler and audit run in one detached task: a client that disconnects mid-request
+    // can neither abort a half-finished mutation nor make us skip its audit record.
+    let task = tokio::spawn(async move {
+        let resp = next.run(req).await;
+        let mutating = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
+        let info = slot
+            .0
+            .lock()
+            .map(|mut g| std::mem::take(&mut *g))
+            .unwrap_or_default();
+        if !(mutating || info.force) {
+            return resp;
+        }
+        match write_audit(
+            &st,
+            info,
+            &method,
+            &route,
+            &path,
+            &ip,
+            resp.status().as_u16(),
+        )
+        .await
+        {
+            Ok(()) => resp,
+            Err(e) => {
+                // Fail closed: the caller must not believe an unaudited action is clean.
+                tracing::error!(error = ?e, "FAILED TO WRITE AUDIT RECORD");
+                AppError::Internal("audit log write failed".into()).into_response()
+            }
+        }
+    });
+    task.await
+        .unwrap_or_else(|_| AppError::Internal("handler task failed".into()).into_response())
+}
 
-    let info = slot
-        .0
-        .lock()
-        .map(|mut g| std::mem::take(&mut *g))
-        .unwrap_or_default();
-    let mutating = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
-    if mutating || info.force {
-        let chains = if info.chains.is_empty() {
-            vec![PLATFORM_CHAIN]
-        } else {
-            info.chains
-        };
-        let status = i32::from(resp.status().as_u16());
-        for chain in chains {
-            let ev = NewEvent {
-                chain_id: chain,
-                actor_id: info.actor_id,
-                actor: info.actor.clone().unwrap_or_else(|| "anonymous".into()),
-                action: info
+async fn write_audit(
+    st: &Shared,
+    info: AuditInfo,
+    method: &Method,
+    route: &str,
+    path: &str,
+    ip: &str,
+    status: u16,
+) -> Result<(), AppError> {
+    let platform = info.chains.is_empty();
+    let status = i32::from(status);
+    // Records caused by anonymous or failed requests are attacker-driven: bound them.
+    if status >= 400 && (platform || info.actor_id.is_none()) {
+        let key = info
+            .actor_id
+            .map_or_else(|| format!("ip:{ip}"), |u| format!("user:{u}"));
+        if !st.audit_throttle.allow(&key) || !st.audit_global.allow("global") {
+            tracing::warn!(%key, status, "audit record dropped: failure throttle");
+            return Ok(());
+        }
+    }
+    let chains = if platform {
+        vec![PLATFORM_CHAIN]
+    } else {
+        info.chains
+    };
+    for chain in chains {
+        let ev = NewEvent {
+            chain_id: chain,
+            actor_id: info.actor_id,
+            actor: clip(info.actor.as_deref().unwrap_or("anonymous"), 254),
+            action: clip(
+                &info
                     .action
                     .clone()
                     .unwrap_or_else(|| format!("{method} {route}")),
-                method: method.to_string(),
-                path: path.clone(),
-                status,
-                ip: ip.clone(),
-                detail: info
-                    .detail
-                    .as_ref()
-                    .map_or_else(|| "{}".into(), ToString::to_string),
-            };
-            if let Err(e) = audit::append(&st.db, ev).await {
-                tracing::error!(error = ?e, "FAILED TO WRITE AUDIT RECORD");
-            }
-        }
+                200,
+            ),
+            method: method.to_string(),
+            path: clip(path, 512),
+            status,
+            ip: clip(ip, 64),
+            detail: info
+                .detail
+                .as_ref()
+                .map_or_else(|| "{}".into(), ToString::to_string),
+        };
+        audit::append(&st.db, ev)
+            .await
+            .map_err(|e| AppError::Internal(format!("{e:?}")))?;
     }
-    resp
+    Ok(())
 }
 
 async fn healthz() -> &'static str {
@@ -167,6 +251,10 @@ pub fn router(st: Shared) -> Router {
         .route("/auth/me", get(auth::me))
         .route("/auth/oidc/callback", get(oidc::callback))
         .route("/auth/oidc/{org_slug}/login", get(oidc::login))
+        .route("/auth/oidc/{org_slug}/connect", post(oidc::connect))
+        .route("/invitations", get(orgs::my_invitations))
+        .route("/invitations/accept", post(orgs::accept_invitation))
+        .route("/invitations/{id}/decline", post(orgs::decline_invitation))
         .route("/tokens", get(auth::list_tokens).post(auth::create_token))
         .route("/tokens/{id}", delete(auth::revoke_token))
         .route("/orgs", get(orgs::list_orgs).post(orgs::create_org))
@@ -184,6 +272,24 @@ pub fn router(st: Shared) -> Router {
         .route(
             "/orgs/{org_id}/members/{user_id}",
             axum::routing::patch(orgs::set_member_role).delete(orgs::remove_member),
+        )
+        .route("/orgs/{org_id}/leave", post(orgs::leave_org))
+        .route("/orgs/{org_id}/invitations", get(orgs::list_invitations))
+        .route(
+            "/orgs/{org_id}/invitations/{id}",
+            delete(orgs::revoke_invitation),
+        )
+        .route(
+            "/orgs/{org_id}/domains",
+            get(orgs::list_domains).post(orgs::add_domain),
+        )
+        .route(
+            "/orgs/{org_id}/domains/{domain}",
+            delete(orgs::delete_domain),
+        )
+        .route(
+            "/orgs/{org_id}/domains/{domain}/verify",
+            post(orgs::verify_domain),
         )
         .route(
             "/orgs/{org_id}/teams",
@@ -273,23 +379,44 @@ pub fn router(st: Shared) -> Router {
     }
 }
 
-/// Connect, migrate and build the shared state.
+/// Connect, migrate and build the shared state (no DNS resolver is configured).
 pub async fn build_state(cfg: Config) -> anyhow::Result<Shared> {
+    build_state_with(cfg, Arc::new(UnconfiguredResolver)).await
+}
+
+/// Like [`build_state`] with an explicit DNS resolver for domain verification.
+pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow::Result<Shared> {
+    if let Some(url) = &cfg.migrate_database_url {
+        let admin = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url.0)
+            .await?;
+        sqlx::migrate!("./migrations").run(&admin).await?;
+        admin.close().await;
+    }
     let db = PgPoolOptions::new()
         .max_connections(20)
         .connect(&cfg.database_url.0)
         .await?;
-    sqlx::migrate!("./migrations").run(&db).await?;
+    if cfg.migrate_database_url.is_none() {
+        sqlx::migrate!("./migrations").run(&db).await?;
+    }
     let http = openidconnect::reqwest::ClientBuilder::new()
         .redirect(openidconnect::reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
     let limiter = FailureLimiter::new(cfg.login_max_attempts, cfg.login_window);
+    let minute = std::time::Duration::from_secs(60);
     Ok(Arc::new(AppState {
         db,
         cfg,
         limiter,
         http,
+        dns,
+        sso_throttle: Throttle::new(30, minute),
+        audit_throttle: Throttle::new(AUDIT_FAIL_PER_MINUTE, minute),
+        audit_global: Throttle::new(AUDIT_FAIL_GLOBAL_PER_MINUTE, minute),
+        idp_cache: oidc::IdpCache::default(),
     }))
 }
 

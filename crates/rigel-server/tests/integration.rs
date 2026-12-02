@@ -1269,15 +1269,19 @@ docker_test!(
             .status,
             StatusCode::OK
         );
-        // Existing password sessions are cut off for that org, and new password logins are refused.
+        // Password sessions are cut off for that org only; password login itself still
+        // works (it is refused only for emails on a domain the org has verified).
         assert_eq!(
             t.get(&format!("/api/v1/orgs/{org}"), &a).await.status,
             StatusCode::FORBIDDEN
         );
-        assert!(
-            t.login("a@example.com", "correct-horse-battery")
-                .await
-                .is_none()
+        let again = t
+            .login("a@example.com", "correct-horse-battery")
+            .await
+            .expect("password login still works");
+        assert_eq!(
+            t.get(&format!("/api/v1/orgs/{org}"), &again).await.status,
+            StatusCode::FORBIDDEN
         );
     }
 );

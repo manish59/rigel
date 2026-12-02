@@ -42,7 +42,9 @@ curl -H 'authorization: Bearer rgl_...' :8080/api/v1/orgs        # tokens need n
 | `RIGEL_ALLOW_SIGNUP` | `false` | Open self-service signup (first user always allowed) |
 | `RIGEL_SESSION_TTL_SECS` / `RIGEL_SESSION_IDLE_SECS` | 28800 / 7200 | Absolute / idle session lifetime |
 | `RIGEL_CORS_ORIGINS` | empty (CORS off) | Comma-separated allowed origins |
-| `RIGEL_TRUST_PROXY` | `false` | Use the last `X-Forwarded-For` hop as client IP |
+| `RIGEL_TRUST_PROXY` | `false` | Use the last `X-Forwarded-For` hop as client IP. **Set `true` behind a reverse proxy**: otherwise every client shares the proxy's address and the per-IP login limiter becomes a global lockout (the server logs a warning when it sees the header with this off) |
+| `RIGEL_ALLOW_INSECURE_IDP` | `false` | Development only: allow an `http` loopback IdP |
+| `RIGEL_MIGRATE_DATABASE_URL` | unset | Optional owner-role URL used only for migrations, so `RIGEL_DATABASE_URL` can be the least-privilege `rigel_app` role (see `deploy/postgres-init`) |
 | `RIGEL_LOGIN_MAX_ATTEMPTS` / `RIGEL_LOGIN_WINDOW_SECS` | 5 / 900 | Failed-login lockout (per IP and per account) |
 | `RIGEL_LOG` | `info` | `tracing` filter; logs are JSON |
 
@@ -87,21 +89,48 @@ user's role: `read` = read actions, `write` = + workspace create/write,
   and wrong-password logins are indistinguishable (a dummy hash is verified).
   Failed logins are limited per IP and per account (in-memory, per process).
 - **API tokens**: `rgl_` + 256 random bits, SHA-256 at rest, shown once,
-  1-365 day expiry (default 90), revocable, `last_used_at` tracked.
+  1-365 day expiry (default 90), revocable, `last_used_at` tracked. Tokens can
+  only be created from a login session (never from another token) and record
+  how that session authenticated (`auth_method`, OIDC issuer).
+- **Membership needs consent.** `POST orgs/{org}/members` creates an
+  *invitation* (hashed single-use `rgi_` token, 7-day expiry, role) and returns
+  the same response whether or not the email has an account. The invitee
+  accepts with `POST invitations/accept {token}` from a login session whose
+  email matches; only then does membership exist. Also: `GET invitations`
+  (mine), `POST invitations/{id}/decline`, `GET orgs/{org}/invitations`,
+  `DELETE orgs/{org}/invitations/{id}`, `POST orgs/{org}/leave` (last owner
+  cannot leave). There is no mailer: the inviter delivers the token (invite
+  link) out of band.
+- **Verified domains.** `POST orgs/{org}/domains {domain}` returns a TXT
+  challenge for `_rigel-challenge.<domain>`; `POST .../domains/{d}/verify`
+  checks DNS (behind the `DnsResolver` trait; the shipped
+  `UnconfiguredResolver` always fails until a real resolver is wired in via
+  `build_state_with`). Only verified domains may enter `allowed_domains`, drive
+  JIT provisioning, or cause password login to be refused for an SSO-enforcing
+  org.
 - **OIDC SSO** (per org, owner-configured): discovery (issuer must match),
   authorization code + **PKCE S256**, random **state** (single use, stored
   hashed, 10 min) bound to the browser by an HttpOnly cookie (login CSRF), random
   **nonce**. The ID token is validated by `openidconnect`: signature against
   the JWKS (RS256 only), issuer, audience, expiry, nonce; we also check
-  `at_hash`. We require `email_verified=true`, enforce the org's domain
-  allow-list, and only auto-provision (JIT, default role `viewer`, never
-  `owner`) when the org has a non-empty allow-list. An existing local account
-  is linked by email only if it is already a member of that org, so one org's
-  IdP cannot take over accounts from another. IdP client secrets are encrypted
-  with `RIGEL_SECRET_KEY`, bound to the org id as AAD, and never returned.
-  **Enforce SSO** blocks password logins and password sessions for members of
-  that org. Register `${RIGEL_PUBLIC_URL}/api/v1/auth/oidc/callback` at the IdP;
-  start login at `GET /api/v1/auth/oidc/{org_slug}/login`.
+  `at_hash`. We require `email_verified=true` and enforce the org's domain
+  allow-list. An org's IdP is controlled by the org, so the callback **never
+  links an existing account by email**: an existing account gets an SSO identity
+  only via `POST auth/oidc/{org_slug}/connect` while logged in (connect before
+  enforcing SSO). JIT provisioning (default role `viewer`, never `owner`)
+  requires a verified domain. Sessions and tokens record the issuer; for an
+  `enforce_sso` org `authorize` accepts only credentials minted by that org's
+  issuer, and enabling enforcement flags pre-existing tokens unusable for that
+  org. Password login is never blocked globally: only per org (in `authorize`)
+  or for emails on a domain the enforcing org has verified. IdP traffic is
+  guarded: https only, endpoints resolving to private/loopback/link-local
+  addresses are refused before any request (DNS-rebinding between check and
+  connect is a residual risk; use egress filtering), discovery documents are
+  cached 10 min, `/login` is rate-limited per IP and live flows are capped per
+  org. IdP client secrets are encrypted with `RIGEL_SECRET_KEY`, bound to the
+  org id as AAD, and never returned. Register
+  `${RIGEL_PUBLIC_URL}/api/v1/auth/oidc/callback` at the IdP; start login at
+  `GET /api/v1/auth/oidc/{org_slug}/login`.
 
 ## Audit log
 
@@ -113,12 +142,18 @@ API call (including denied ones, with status), successful and failed logins
 (password and OIDC), and audit exports. Detail fields never contain secrets.
 Database triggers reject UPDATE/DELETE/TRUNCATE; `GET .../audit/verify`
 recomputes the whole chain and returns `first_bad_seq` plus the head hash.
+Only members write into an org chain; records for anonymous or failed requests
+are rate-limited (20 per actor per minute, clipped) and the handler plus its
+audit write run in one detached task. If the audit write fails the response
+becomes a 500 (the mutation itself is already committed; logins hand out no
+cookie). The chain is unkeyed: anchor the head hash externally.
 Export as JSON or CSV (CSV cells are formula-injection-neutralised).
 
 ## Endpoints (`/api/v1`, OpenAPI at `/api/v1/openapi.json`)
 
 `/healthz`, `/readyz` (root). Auth: `POST auth/signup|login|logout`,
-`GET auth/me`, `GET auth/oidc/{org_slug}/login`, `GET auth/oidc/callback`.
+`GET auth/me`, `GET auth/oidc/{org_slug}/login`, `POST auth/oidc/{org_slug}/connect`,
+`GET auth/oidc/callback`; invitations and domains as described above.
 Tokens: `GET|POST tokens`, `DELETE tokens/{id}`. Orgs: `GET|POST orgs`,
 `GET|PATCH orgs/{org}`, `GET|PUT|DELETE orgs/{org}/oidc`. Members, teams,
 workspaces (+ user/team grants) and audit (`audit`, `audit/verify`,
@@ -129,7 +164,8 @@ workspaces (+ user/team grants) and audit (`audit`, `audit/verify`,
 No break-glass login when SSO is enforced (recover through the database); no
 SCIM/SAML/MFA; the login limiter is per process (use proxy limits when scaling
 out); audit tail truncation is only detectable if you record the head hash
-externally; no email invitations (admins add existing users).
+externally; invitations are not emailed (the token is returned to the inviter);
+no HMAC-keyed audit chain (use the least-privilege DB role and external anchoring).
 
 ## Tests
 

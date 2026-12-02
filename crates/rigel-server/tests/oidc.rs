@@ -198,6 +198,9 @@ async fn world(domains: Value, jit: bool) -> World {
     let idp = start_idp().await;
     let owner = t.user("owner@acme.com").await;
     let org = t.create_org(&owner, "acme").await;
+    for d in domains.as_array().unwrap() {
+        t.verify_domain(&owner, &org, d.as_str().unwrap()).await;
+    }
     let r = t
         .patch(
             &format!("/api/v1/orgs/{org}"),
@@ -611,10 +614,425 @@ oidc_test!(account_linking_never_crosses_orgs, async {
     .await
     .unwrap();
     assert_eq!(linked, 0);
-    // Once an acme admin adds her, her existing account is linked on first SSO login.
+    // Even once she is a member, the login callback never links by email.
     w.t.add_member(&w.owner, &w.org, "jane@acme.com", "member")
         .await;
-    w.expect_login(StatusCode::FOUND).await;
+    w.expect_login(StatusCode::FORBIDDEN).await;
+    let linked: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM users WHERE email = 'jane@acme.com' AND oidc_sub IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(linked, 0);
+    assert_eq!(w.user_count().await, 2, "no duplicate account");
+});
+
+// ---------------------------------------------------------------------------
+// Security review regressions (F1-F4, F6). Each test drives the original attack
+// using only the pre-fix API surface (`POST /members`), then asserts it FAILS.
+
+fn session_of(r: &Resp) -> Auth {
+    let c = r
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.starts_with("rigel_session="))
+        .expect("session");
+    Auth::Cookie(c.split(';').next().unwrap().to_string())
+}
+
+/// Like `world`, but the allow-list PATCH is attempted without asserting it succeeds
+/// (unverified domains are rejected after the fix; the attacker just tries).
+async fn attacker_world(domains: Value, jit: bool) -> World {
+    let t = spawn_app().await;
+    let idp = start_idp().await;
+    let owner = t.user("owner@acme.com").await;
+    let org = t.create_org(&owner, "acme").await;
+    let _ = t
+        .patch(
+            &format!("/api/v1/orgs/{org}"),
+            &owner,
+            json!({"allowed_domains": domains}),
+        )
+        .await;
+    let r = t
+        .put(
+            &format!("/api/v1/orgs/{org}/oidc"),
+            &owner,
+            json!({"issuer": idp.server.uri(), "client_id": "rigel-client", "client_secret": "s3cr3t", "jit_enabled": jit}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    World { t, idp, owner, org }
+}
+
+// F1: an org owner with their own IdP must not take over an account by adding it and
+// asserting its email.
+oidc_test!(f1_cross_org_account_takeover_is_refused, async {
+    let w = attacker_world(json!([]), false).await;
+    let victim = w.t.user("victim@corp.com").await;
+    let corp = w.t.create_org(&victim, "corp").await;
+    let r =
+        w.t.put(
+            &format!("/api/v1/orgs/{corp}/oidc"),
+            &victim,
+            json!({"issuer": w.idp.server.uri(), "client_id": "corp-client", "client_secret": "x"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // The attacker tries to add the victim (pre-fix: instant membership).
+    let _ =
+        w.t.post(
+            &format!("/api/v1/orgs/{}/members", w.org),
+            &w.owner,
+            json!({"email": "victim@corp.com", "role": "viewer"}),
+        )
+        .await;
+    let r =
+        w.t.patch(
+            &format!("/api/v1/orgs/{corp}"),
+            &victim,
+            json!({"enforce_sso": true}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // The attacker's IdP asserts the victim's email.
+    w.tweak(|b| {
+        b.email = Some("victim@corp.com".into());
+        b.sub = "attacker-controlled".into();
+    });
+    w.expect_login(StatusCode::FORBIDDEN).await;
+    let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
+    let sub: Option<String> =
+        sqlx::query_scalar("SELECT oidc_sub FROM users WHERE email = 'victim@corp.com'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(sub, None, "identity must not be linked");
+});
+
+// F2: adding someone to an SSO-enforced org must not lock them out of password login.
+oidc_test!(
+    f2_forced_membership_does_not_lock_out_password_login,
+    async {
+        let w = attacker_world(json!([]), false).await;
+        let _victim = w.t.user("victim3@corp.com").await;
+        let _ =
+            w.t.post(
+                &format!("/api/v1/orgs/{}/members", w.org),
+                &w.owner,
+                json!({"email": "victim3@corp.com", "role": "viewer"}),
+            )
+            .await;
+        let r =
+            w.t.patch(
+                &format!("/api/v1/orgs/{}", w.org),
+                &w.owner,
+                json!({"enforce_sso": true}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        assert!(
+            w.t.login("victim3@corp.com", "correct-horse-battery")
+                .await
+                .is_some(),
+            "an unrelated user keeps password login"
+        );
+    }
+);
+
+// F3: JIT must not create accounts for domains the org has not proven it owns.
+oidc_test!(f3_jit_for_unverified_domain_is_refused, async {
+    let w = attacker_world(json!(["bigcorp.com"]), true).await;
+    w.tweak(|b| {
+        b.email = Some("cfo@bigcorp.com".into());
+        b.sub = "evil-cfo".into();
+    });
+    w.expect_login(StatusCode::FORBIDDEN).await;
+    assert_eq!(w.user_count().await, 1, "no squatter account created");
+});
+
+// F4: a token minted from a password session must not bypass SSO enforcement.
+oidc_test!(f4_password_era_token_cannot_bypass_enforce_sso, async {
+    let w = attacker_world(json!([]), false).await;
+    let tok = w.t.token(&w.owner, "admin").await;
+    let r =
+        w.t.patch(
+            &format!("/api/v1/orgs/{}", w.org),
+            &w.owner,
+            json!({"enforce_sso": true}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r = w.t.get(&format!("/api/v1/orgs/{}", w.org), &tok).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text());
+});
+
+// F6: a non-member must not be able to write records into another org's audit chain.
+oidc_test!(f6_outsider_cannot_inject_audit_records, async {
+    let w = attacker_world(json!([]), false).await;
+    let outsider = w.t.user("outsider@evil.com").await;
+    for _ in 0..3 {
+        let r =
+            w.t.post(
+                &format!("/api/v1/orgs/{}/teams", w.org),
+                &outsider,
+                json!({"name": "x"}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::NOT_FOUND);
+    }
+    let a =
+        w.t.get(&format!("/api/v1/orgs/{}/audit", w.org), &w.owner)
+            .await
+            .json();
+    let n = a
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["actor"] == "outsider@evil.com")
+        .count();
+    assert_eq!(n, 0, "outsider records in the org chain");
+});
+
+// ---------------------------------------------------------------------------
+// Design-level tests: invitations, verified domains, identity binding, hardening.
+
+oidc_test!(invitations_need_consent_and_do_not_leak_accounts, async {
+    let w = attacker_world(json!([]), false).await;
+    let _carol = w.t.user("carol@x.com").await;
+    let org = &w.org;
+    let url = format!("/api/v1/orgs/{org}/members");
+    let a =
+        w.t.post(
+            &url,
+            &w.owner,
+            json!({"email": "carol@x.com", "role": "member"}),
+        )
+        .await;
+    let b =
+        w.t.post(
+            &url,
+            &w.owner,
+            json!({"email": "nobody@x.com", "role": "member"}),
+        )
+        .await;
+    // Same status and same shape whether or not the account exists (no enumeration).
+    assert_eq!(a.status, StatusCode::CREATED);
+    assert_eq!(a.status, b.status);
+    let keys = |v: &Value| {
+        let mut k: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        k.sort();
+        k
+    };
+    assert_eq!(keys(&a.json()), keys(&b.json()));
+    // Nothing granted yet.
+    let members = w.t.get(&url, &w.owner).await.json();
+    assert_eq!(members.as_array().unwrap().len(), 1);
+    // Wrong user cannot use someone else's token; tokens cannot accept at all.
+    let tok = a.json()["token"].as_str().unwrap().to_string();
+    let eve = w.t.user("eve@x.com").await;
+    let r =
+        w.t.post("/api/v1/invitations/accept", &eve, json!({"token": tok}))
+            .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    let carol =
+        w.t.login("carol@x.com", "correct-horse-battery")
+            .await
+            .unwrap();
+    let mine = w.t.get("/api/v1/invitations", &carol).await.json();
+    assert_eq!(mine.as_array().unwrap().len(), 1);
+    let api = w.t.token(&carol, "admin").await;
+    let r =
+        w.t.post("/api/v1/invitations/accept", &api, json!({"token": tok}))
+            .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    // Accept works once, as the invitee.
+    let r =
+        w.t.post("/api/v1/invitations/accept", &carol, json!({"token": tok}))
+            .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r =
+        w.t.post("/api/v1/invitations/accept", &carol, json!({"token": tok}))
+            .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "single use");
+    assert_eq!(
+        w.t.get(&url, &w.owner)
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    // Decline and leave.
+    let tok2 = w.t.invite(&w.owner, org, "eve@x.com", "viewer").await;
+    let _ = tok2;
+    let inv = w.t.get("/api/v1/invitations", &eve).await.json();
+    let id = inv[0]["id"].as_str().unwrap();
+    let r =
+        w.t.post(
+            &format!("/api/v1/invitations/{id}/decline"),
+            &eve,
+            json!({}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert!(
+        w.t.get("/api/v1/invitations", &eve)
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let r =
+        w.t.post(&format!("/api/v1/orgs/{org}/leave"), &carol, json!({}))
+            .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let r =
+        w.t.post(&format!("/api/v1/orgs/{org}/leave"), &w.owner, json!({}))
+            .await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "last owner cannot leave");
+});
+
+oidc_test!(expired_invitation_is_refused, async {
+    let w = attacker_world(json!([]), false).await;
+    let _c = w.t.user("carol@x.com").await;
+    let tok = w.t.invite(&w.owner, &w.org, "carol@x.com", "viewer").await;
+    let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
+    sqlx::query("UPDATE org_invitations SET expires_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let carol =
+        w.t.login("carol@x.com", "correct-horse-battery")
+            .await
+            .unwrap();
+    let r =
+        w.t.post("/api/v1/invitations/accept", &carol, json!({"token": tok}))
+            .await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+});
+
+oidc_test!(domain_verification_uses_dns_challenge, async {
+    let w = attacker_world(json!([]), false).await;
+    let base = format!("/api/v1/orgs/{}", w.org);
+    // Unverified domains cannot enter the allow-list.
+    let r =
+        w.t.patch(&base, &w.owner, json!({"allowed_domains": ["acme.com"]}))
+            .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    let r =
+        w.t.post(
+            &format!("{base}/domains"),
+            &w.owner,
+            json!({"domain": "acme.com"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::CREATED);
+    let j = r.json();
+    assert_eq!(j["txt_name"], "_rigel-challenge.acme.com");
+    // No record, wrong record: not verified.
+    let v = format!("{base}/domains/acme.com/verify");
+    assert_eq!(
+        w.t.post(&v, &w.owner, json!({})).await.status,
+        StatusCode::CONFLICT
+    );
+    w.t.dns.set(
+        "_rigel-challenge.acme.com",
+        vec!["rigel-verify=wrong".into()],
+    );
+    assert_eq!(
+        w.t.post(&v, &w.owner, json!({})).await.status,
+        StatusCode::CONFLICT
+    );
+    w.t.dns.set(
+        "_rigel-challenge.acme.com",
+        vec![j["txt_value"].as_str().unwrap().into()],
+    );
+    assert_eq!(
+        w.t.post(&v, &w.owner, json!({})).await.status,
+        StatusCode::OK
+    );
+    let r =
+        w.t.patch(&base, &w.owner, json!({"allowed_domains": ["acme.com"]}))
+            .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    // Removing the domain also removes it from the allow-list.
+    let r =
+        w.t.delete(&format!("{base}/domains/acme.com"), &w.owner)
+            .await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    let org = w.t.get(&base, &w.owner).await.json();
+    assert!(org["allowed_domains"].as_array().unwrap().is_empty());
+});
+
+oidc_test!(
+    verified_domain_blocks_password_login_only_when_enforced,
+    async {
+        let w = world(json!(["acme.com"]), true).await;
+        let base = format!("/api/v1/orgs/{}", w.org);
+        assert!(
+            w.t.login("owner@acme.com", "correct-horse-battery")
+                .await
+                .is_some()
+        );
+        let r =
+            w.t.patch(&base, &w.owner, json!({"enforce_sso": true}))
+                .await;
+        assert_eq!(r.status, StatusCode::OK);
+        assert!(
+            w.t.login("owner@acme.com", "correct-horse-battery")
+                .await
+                .is_none()
+        );
+        // An unrelated domain is untouched.
+        let _o = w.t.user("someone@other.org").await;
+        assert!(
+            w.t.login("someone@other.org", "correct-horse-battery")
+                .await
+                .is_some()
+        );
+    }
+);
+
+oidc_test!(connect_sso_links_identity_only_when_logged_in, async {
+    let w = world(json!(["acme.com"]), true).await;
+    let jane = w.t.user("jane@acme.com").await;
+    w.t.add_member(&w.owner, &w.org, "jane@acme.com", "member")
+        .await;
+    // The IdP asserting jane's email does not link her account.
+    w.expect_login(StatusCode::FORBIDDEN).await;
+    // Anonymous connect is refused.
+    let r =
+        w.t.post("/api/v1/auth/oidc/acme/connect", &Auth::None, json!({}))
+            .await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    // Logged in: start the flow, arm the IdP from the authorization URL, finish the callback.
+    let r =
+        w.t.post("/api/v1/auth/oidc/acme/connect", &jane, json!({}))
+            .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let loc = url::Url::parse(r.json()["authorization_url"].as_str().unwrap()).unwrap();
+    let q: std::collections::HashMap<String, String> = loc.query_pairs().into_owned().collect();
+    let cookie = r
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.starts_with("rigel_oidc="))
+        .unwrap();
+    {
+        let mut b = w.idp.behavior.lock().unwrap();
+        b.nonce = q["nonce"].clone();
+        b.challenge = q["code_challenge"].clone();
+    }
+    let s = Started {
+        state: q["state"].clone(),
+        binding_cookie: cookie.split(';').next().unwrap().into(),
+    };
+    let r = w.callback(&s).await;
+    assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+    let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
     let linked: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM users WHERE email = 'jane@acme.com' AND oidc_sub = 'idp-user-1'",
     )
@@ -622,8 +1040,233 @@ oidc_test!(account_linking_never_crosses_orgs, async {
     .await
     .unwrap();
     assert_eq!(linked, 1);
-    assert_eq!(w.user_count().await, 2, "no duplicate account");
-    // The same email from a different IdP subject is refused (identity already bound).
-    w.tweak(|b| b.sub = "idp-user-2".into());
-    w.expect_login(StatusCode::FORBIDDEN).await;
+    // Now SSO login works for her, and sessions/tokens carry the issuer.
+    let r = w.expect_login(StatusCode::FOUND).await;
+    let sso = session_of(&r);
+    let issuer: Option<String> =
+        sqlx::query_scalar("SELECT oidc_issuer FROM sessions WHERE auth_method = 'oidc' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(issuer.as_deref(), Some(w.idp.server.uri().as_str()));
+    // An SSO session can mint a token that keeps working under enforcement; a password
+    // session cannot do the same.
+    let r =
+        w.t.patch(
+            &format!("/api/v1/orgs/{}", w.org),
+            &w.owner,
+            json!({"enforce_sso": true}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let me = w.t.get("/api/v1/auth/me", &sso).await.json();
+    let csrf = me["csrf_token"].as_str().unwrap().to_string();
+    let cookie = match &sso {
+        Auth::Cookie(c) => c.clone(),
+        _ => unreachable!(),
+    };
+    let sso = Auth::Session { cookie, csrf };
+    let tok = w.t.token(&sso, "read").await;
+    assert_eq!(
+        w.t.get(&format!("/api/v1/orgs/{}", w.org), &tok)
+            .await
+            .status,
+        StatusCode::OK
+    );
 });
+
+oidc_test!(tokens_cannot_mint_tokens, async {
+    let w = attacker_world(json!([]), false).await;
+    let tok = w.t.token(&w.owner, "admin").await;
+    let r =
+        w.t.post(
+            "/api/v1/tokens",
+            &tok,
+            json!({"name": "x", "scope": "admin"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+});
+
+oidc_test!(discovery_endpoints_pointing_inside_are_refused, async {
+    let t = spawn_app().await;
+    let internal = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"keys": []})))
+        .mount(&internal)
+        .await;
+    let idp = MockServer::start().await;
+    let iss = idp.uri();
+    Mock::given(method("GET"))
+        .and(path("/.well-known/openid-configuration"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "issuer": iss,
+            "authorization_endpoint": format!("{iss}/authorize"),
+            "token_endpoint": format!("{iss}/token"),
+            "jwks_uri": format!("{}/jwks", internal.uri()),
+            "response_types_supported": ["code"],
+            "subject_types_supported": ["public"],
+            "id_token_signing_alg_values_supported": ["RS256"],
+        })))
+        .mount(&idp)
+        .await;
+    let owner = t.user("owner@acme.com").await;
+    let org = t.create_org(&owner, "acme").await;
+    let r = t
+        .put(
+            &format!("/api/v1/orgs/{org}/oidc"),
+            &owner,
+            json!({"issuer": iss, "client_id": "c", "client_secret": "s"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = t.get("/api/v1/auth/oidc/acme/login", &Auth::None).await;
+    assert_ne!(r.status, StatusCode::FOUND);
+    assert!(
+        internal.received_requests().await.unwrap().is_empty(),
+        "internal host was contacted"
+    );
+    // Non-https issuers on non-loopback hosts or public internal IPs are refused at config time.
+    let r = t
+        .put(
+            &format!("/api/v1/orgs/{org}/oidc"),
+            &owner,
+            json!({"issuer": "https://10.0.0.5", "client_id": "c", "client_secret": "s"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+});
+
+oidc_test!(sso_login_start_is_rate_limited, async {
+    let w = world(json!([]), false).await;
+    let mut limited = 0;
+    for _ in 0..40 {
+        if w.t
+            .get("/api/v1/auth/oidc/acme/login", &Auth::None)
+            .await
+            .status
+            == StatusCode::TOO_MANY_REQUESTS
+        {
+            limited += 1;
+        }
+    }
+    assert!(limited >= 5, "limited {limited}");
+});
+
+oidc_test!(anonymous_failures_write_bounded_audit_records, async {
+    let t = spawn_app().await;
+    for _ in 0..100 {
+        let r = t
+            .post(
+                "/api/v1/orgs",
+                &Auth::None,
+                json!({"slug": "x", "name": "x"}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    }
+    let pool = sqlx::PgPool::connect(&t.db_url).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(n <= 25, "audit rows {n}");
+    // Attacker-chosen path/actor are clipped.
+    let long = "a".repeat(5000);
+    let _ = t
+        .post(&format!("/api/v1/{long}"), &Auth::None, json!({}))
+        .await;
+    let max: i32 = sqlx::query_scalar("SELECT coalesce(max(length(path)),0)::int FROM audit_log")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(max <= 512);
+});
+
+oidc_test!(audit_failure_fails_closed_with_500, async {
+    let w = attacker_world(json!([]), false).await;
+    let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
+    sqlx::query("ALTER TABLE audit_log ADD CONSTRAINT no_more CHECK (false) NOT VALID")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r =
+        w.t.post(
+            &format!("/api/v1/orgs/{}/teams", w.org),
+            &w.owner,
+            json!({"name": "t"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    // A login whose audit cannot be written hands out no session cookie.
+    let r =
+        w.t.post(
+            "/api/v1/auth/login",
+            &Auth::None,
+            json!({"email": "owner@acme.com", "password": "correct-horse-battery"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(r.set_cookies().is_empty());
+});
+
+oidc_test!(forwarded_for_is_ignored_unless_proxy_is_trusted, async {
+    // Pinned behaviour: with RIGEL_TRUST_PROXY=false the limiter keys on the socket peer,
+    // so spoofed X-Forwarded-For values cannot dodge it (and a shared proxy IP shares a budget).
+    let t = spawn_app().await;
+    let _u = t.user("u@x.com").await;
+    let mut last = StatusCode::OK;
+    for i in 0..7 {
+        let ip = format!("10.0.0.{i}");
+        let r = t
+            .req_h(
+                Method::POST,
+                "/api/v1/auth/login",
+                &Auth::None,
+                Some(
+                    json!({"email": format!("nobody{i}@x.com"), "password": "wrong-password-123"}),
+                ),
+                &[("x-forwarded-for", &ip)],
+            )
+            .await;
+        last = r.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+});
+
+oidc_test!(concurrent_first_signups_create_one_account, async {
+    let t = spawn_app_with(|c| c.allow_signup = false).await;
+    let mut hs = vec![];
+    for i in 0..8 {
+        let app = t.app.clone();
+        hs.push(tokio::spawn(async move {
+            use tower::ServiceExt;
+            let req = axum::http::Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/signup")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({"email": format!("u{i}@x.com"), "password": "correct-horse-battery", "name": "u"}).to_string(),
+                ))
+                .unwrap();
+            app.oneshot(req).await.unwrap().status()
+        }));
+    }
+    let mut created = 0;
+    for h in hs {
+        if h.await.unwrap() == StatusCode::CREATED {
+            created += 1;
+        }
+    }
+    assert_eq!(created, 1);
+});
+
+#[test]
+fn git_remote_rejects_option_like_hosts() {
+    use rigel_server::orgs::git_remote_ok;
+    assert!(git_remote_ok("git@github.com:org/repo.git"));
+    assert!(git_remote_ok("https://github.com/org/repo.git"));
+    assert!(!git_remote_ok("git@-oProxyCommand=evil:path"));
+    assert!(!git_remote_ok("-oProxyCommand=evil@host:path"));
+    assert!(!git_remote_ok("ssh://-oProxyCommand=evil/repo"));
+}

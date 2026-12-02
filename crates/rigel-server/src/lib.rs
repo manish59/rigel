@@ -6,6 +6,7 @@ pub mod audit;
 pub mod auth;
 pub mod config;
 pub mod crypto;
+pub mod dns;
 pub mod error;
 pub mod oidc;
 pub mod openapi;
@@ -13,5 +14,5 @@ pub mod orgs;
 pub mod ratelimit;
 pub mod rbac;
 
-pub use app::{AppState, Shared, build_state, router, serve};
+pub use app::{AppState, Shared, build_state, build_state_with, router, serve};
 pub use config::Config;

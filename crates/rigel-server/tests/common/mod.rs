@@ -8,7 +8,8 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use http_body_util::BodyExt;
-use rigel_server::{Config, Shared, build_state, router};
+use rigel_server::dns::{DnsFuture, DnsResolver};
+use rigel_server::{Config, Shared, build_state_with, router};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -104,8 +105,26 @@ fn start_pg() -> Arc<Pg> {
     panic!("postgres did not become ready");
 }
 
+/// In-memory DNS: name -> TXT records.
+#[derive(Default)]
+pub struct MockDns(pub Mutex<std::collections::HashMap<String, Vec<String>>>);
+
+impl MockDns {
+    pub fn set(&self, name: &str, records: Vec<String>) {
+        self.0.lock().unwrap().insert(name.to_string(), records);
+    }
+}
+
+impl DnsResolver for MockDns {
+    fn txt_records<'a>(&'a self, name: &'a str) -> DnsFuture<'a> {
+        let r = self.0.lock().unwrap().get(name).cloned();
+        Box::pin(async move { r.ok_or_else(|| "NXDOMAIN".to_string()) })
+    }
+}
+
 /// One isolated database plus a router bound to it.
 pub struct TestApp {
+    pub dns: Arc<MockDns>,
     pub st: Shared,
     pub app: Router,
     pub db_url: String,
@@ -129,9 +148,11 @@ pub async fn spawn_app_with(tweak: impl FnOnce(&mut Config)) -> TestApp {
     let db_url = format!("postgres://postgres:pw@127.0.0.1:{}/{db}", pg.port);
     let mut cfg = Config::for_tests(&db_url);
     tweak(&mut cfg);
-    let st = build_state(cfg).await.unwrap();
+    let dns = Arc::new(MockDns::default());
+    let st = build_state_with(cfg, dns.clone()).await.unwrap();
     let app = router(st.clone());
     TestApp {
+        dns,
         st,
         app,
         db_url,
@@ -299,7 +320,26 @@ impl TestApp {
         r.json()["id"].as_str().unwrap().to_string()
     }
 
+    /// Invite `email` (the invitee must already exist with the standard test password)
+    /// and have them accept; returns once they are a member.
     pub async fn add_member(&self, who: &Auth, org: &str, email: &str, role: &str) {
+        let token = self.invite(who, org, email, role).await;
+        let invitee = self
+            .login(email, "correct-horse-battery")
+            .await
+            .expect("invitee login");
+        let r = self
+            .post(
+                "/api/v1/invitations/accept",
+                &invitee,
+                serde_json::json!({"token": token}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    }
+
+    /// Create an invitation and return its secret.
+    pub async fn invite(&self, who: &Auth, org: &str, email: &str, role: &str) -> String {
         let r = self
             .post(
                 &format!("/api/v1/orgs/{org}/members"),
@@ -308,5 +348,31 @@ impl TestApp {
             )
             .await;
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        r.json()["token"].as_str().unwrap().to_string()
+    }
+
+    /// Claim `domain` for the org and prove ownership through the mock DNS.
+    pub async fn verify_domain(&self, who: &Auth, org: &str, domain: &str) {
+        let r = self
+            .post(
+                &format!("/api/v1/orgs/{org}/domains"),
+                who,
+                serde_json::json!({"domain": domain}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text());
+        let j = r.json();
+        self.dns.set(
+            j["txt_name"].as_str().unwrap(),
+            vec![j["txt_value"].as_str().unwrap().to_string()],
+        );
+        let r = self
+            .post(
+                &format!("/api/v1/orgs/{org}/domains/{domain}/verify"),
+                who,
+                serde_json::json!({}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     }
 }

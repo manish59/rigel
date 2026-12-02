@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::app::Shared;
 use crate::audit::{self, AuditRecord, VerifyResult};
-use crate::auth::{AuthCtx, normalize_email};
+use crate::auth::{AuthCtx, MyOrg, normalize_email};
 use crate::error::{ApiResult, AppError};
 use crate::rbac::{Action, OrgRole, Scope, WsRole};
 
@@ -63,13 +63,17 @@ pub fn git_remote_ok(s: &str) -> bool {
     }
     if let Ok(u) = url::Url::parse(s) {
         return matches!(u.scheme(), "https" | "ssh")
-            && u.host_str().is_some()
+            && u.host_str().is_some_and(|h| !h.starts_with('-'))
             && u.password().is_none();
     }
-    // scp-like: user@host:path
+    // scp-like: user@host:path (neither user nor host may look like an option)
     match s.split_once(':') {
         Some((host, path)) => {
-            host.contains('@') && !host.contains('/') && !path.is_empty() && !path.starts_with("//")
+            host.contains('@')
+                && !host.contains('/')
+                && !host.split('@').any(|p| p.starts_with('-'))
+                && !path.is_empty()
+                && !path.starts_with("//")
         }
         None => false,
     }
@@ -235,10 +239,24 @@ pub async fn update_org(
         .as_deref()
         .map(normalize_domains)
         .transpose()?;
+    if let Some(ds) = &domains {
+        let verified: Vec<String> = sqlx::query_scalar(
+            "SELECT domain FROM org_domains WHERE org_id = $1 AND verified_at IS NOT NULL",
+        )
+        .bind(org)
+        .fetch_all(&st.db)
+        .await?;
+        if let Some(bad) = ds.iter().find(|d| !verified.contains(d)) {
+            return Err(AppError::bad(format!(
+                "domain {bad} is not verified for this organization"
+            )));
+        }
+    }
+    let mut tx = st.db.begin().await?;
     if req.enforce_sso == Some(true) {
         let has: Option<i32> = sqlx::query_scalar("SELECT 1 FROM org_oidc WHERE org_id = $1")
             .bind(org)
-            .fetch_optional(&st.db)
+            .fetch_optional(&mut *tx)
             .await?;
         if has.is_none() {
             return Err(AppError::Conflict(
@@ -254,8 +272,23 @@ pub async fn update_org(
     .bind(name)
     .bind(domains)
     .bind(req.enforce_sso)
-    .execute(&st.db)
+    .execute(&mut *tx)
     .await?;
+    if req.enforce_sso == Some(true) {
+        // Credentials minted before enforcement (or by another IdP) stop working for this org.
+        sqlx::query(
+            "INSERT INTO token_sso_blocks (token_id, org_id)
+             SELECT t.id, $1 FROM api_tokens t
+             JOIN org_members m ON m.user_id = t.user_id AND m.org_id = $1
+             JOIN org_oidc oo ON oo.org_id = $1
+             WHERE NOT (t.auth_method = 'oidc' AND t.oidc_issuer = oo.issuer)
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     ctx.slot.update(|a| {
         a.detail = Some(serde_json::json!({
             "enforce_sso": req.enforce_sso, "domains_changed": req.allowed_domains.is_some(), "renamed": req.name.is_some()
@@ -307,24 +340,43 @@ pub async fn list_members(
     Ok(Json(out))
 }
 
-/// Add-member request.
+/// Invite request.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AddMemberReq {
-    /// Email of an existing user.
+    /// Email to invite (an account need not exist yet).
     pub email: String,
-    /// Role to grant.
+    /// Role granted on acceptance.
     pub role: OrgRole,
 }
 
-/// Add an existing user to the org.
+/// A pending invitation.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct InviteOut {
+    /// Invitation id.
+    pub id: Uuid,
+    /// Invited email.
+    pub email: String,
+    /// Role granted on acceptance.
+    pub role: OrgRole,
+    /// Expiry.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// Single-use secret to hand to the invitee out of band (only on creation).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+const INVITE_DAYS: i64 = 7;
+
+/// Invite an email to the org. The response is identical whether or not an account
+/// exists; membership is created only when the invitee accepts while logged in.
 #[utoipa::path(post, path = "/api/v1/orgs/{org_id}/members", request_body = AddMemberReq, tag = "members",
-    params(("org_id" = Uuid, Path, description = "Org id")), responses((status = 201, body = MemberOut), (status = 403), (status = 409)))]
+    params(("org_id" = Uuid, Path, description = "Org id")), responses((status = 201, body = InviteOut), (status = 403), (status = 409)))]
 pub async fn add_member(
     State(st): State<Shared>,
     ctx: AuthCtx,
     Path(org): Path<Uuid>,
     Json(req): Json<AddMemberReq>,
-) -> ApiResult<(StatusCode, Json<MemberOut>)> {
+) -> ApiResult<(StatusCode, Json<InviteOut>)> {
     let z = ctx.authorize(&st, org, Action::MemberManage, None).await?;
     if !can_assign(z.org_role, None, Some(req.role)) {
         return Err(AppError::forbidden(
@@ -346,29 +398,456 @@ pub async fn add_member(
             "email domain is not allowed for this organization",
         ));
     }
-    let user = sqlx::query("SELECT id, name FROM users WHERE email = $1 AND NOT disabled")
-        .bind(&email)
-        .fetch_optional(&st.db)
-        .await?
-        .ok_or_else(|| AppError::bad("no user with that email exists"))?;
-    let uid: Uuid = user.try_get("id")?;
-    sqlx::query("INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3)")
-        .bind(org)
-        .bind(uid)
-        .bind(req.role.as_str())
-        .execute(&st.db)
-        .await?;
+    // Existing members are already visible to the caller via the member list.
+    let already: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM org_members m JOIN users u ON u.id = m.user_id WHERE m.org_id = $1 AND u.email = $2",
+    )
+    .bind(org)
+    .bind(&email)
+    .fetch_optional(&st.db)
+    .await?;
+    if already.is_some() {
+        return Err(AppError::Conflict("already a member".into()));
+    }
+    let token = format!("rgi_{}", crate::crypto::random_token(32));
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(INVITE_DAYS);
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO org_invitations (id, org_id, email, role, token_hash, invited_by, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (org_id, email) WHERE status = 'pending' DO UPDATE
+           SET role = EXCLUDED.role, token_hash = EXCLUDED.token_hash, invited_by = EXCLUDED.invited_by,
+               created_at = now(), expires_at = EXCLUDED.expires_at
+         RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org)
+    .bind(&email)
+    .bind(req.role.as_str())
+    .bind(crate::crypto::sha256(&token))
+    .bind(ctx.user_id)
+    .bind(expires_at)
+    .fetch_one(&st.db)
+    .await?;
     ctx.slot
-        .update(|a| a.detail = Some(serde_json::json!({ "user_id": uid, "role": req.role })));
+        .update(|a| a.detail = Some(serde_json::json!({ "invitation_id": id, "role": req.role })));
     Ok((
         StatusCode::CREATED,
-        Json(MemberOut {
-            user_id: uid,
+        Json(InviteOut {
+            id,
             email,
-            name: user.try_get("name")?,
             role: req.role,
+            expires_at,
+            token: Some(token),
         }),
     ))
+}
+
+/// List the org's pending invitations.
+#[utoipa::path(get, path = "/api/v1/orgs/{org_id}/invitations", tag = "members",
+    params(("org_id" = Uuid, Path, description = "Org id")), responses((status = 200, body = Vec<InviteOut>)))]
+pub async fn list_invitations(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path(org): Path<Uuid>,
+) -> ApiResult<Json<Vec<InviteOut>>> {
+    ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    let rows = sqlx::query(
+        "SELECT id, email, role, expires_at FROM org_invitations
+         WHERE org_id = $1 AND status = 'pending' AND expires_at > now() ORDER BY created_at",
+    )
+    .bind(org)
+    .fetch_all(&st.db)
+    .await?;
+    let mut out = Vec::new();
+    for r in &rows {
+        out.push(InviteOut {
+            id: r.try_get("id")?,
+            email: r.try_get("email")?,
+            role: OrgRole::parse(&r.try_get::<String, _>("role")?).unwrap_or(OrgRole::Viewer),
+            expires_at: r.try_get("expires_at")?,
+            token: None,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Revoke a pending invitation.
+#[utoipa::path(delete, path = "/api/v1/orgs/{org_id}/invitations/{id}", tag = "members",
+    params(("org_id" = Uuid, Path, description = "Org id"), ("id" = Uuid, Path, description = "Invitation id")),
+    responses((status = 204), (status = 404)))]
+pub async fn revoke_invitation(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path((org, id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    let z = ctx.authorize(&st, org, Action::MemberManage, None).await?;
+    let role: String = sqlx::query_scalar(
+        "SELECT role FROM org_invitations WHERE id = $1 AND org_id = $2 AND status = 'pending'",
+    )
+    .bind(id)
+    .bind(org)
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if !can_assign(z.org_role, None, OrgRole::parse(&role)) {
+        return Err(AppError::forbidden(
+            "only an owner can revoke owner invitations",
+        ));
+    }
+    sqlx::query(
+        "UPDATE org_invitations SET status = 'revoked' WHERE id = $1 AND status = 'pending'",
+    )
+    .bind(id)
+    .execute(&st.db)
+    .await?;
+    ctx.slot
+        .update(|a| a.detail = Some(serde_json::json!({ "invitation_id": id })));
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// An invitation addressed to the caller.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MyInvitation {
+    /// Invitation id.
+    pub id: Uuid,
+    /// Org id.
+    pub org_id: Uuid,
+    /// Org slug.
+    pub org_slug: String,
+    /// Org name.
+    pub org_name: String,
+    /// Offered role.
+    pub role: OrgRole,
+    /// Expiry.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Pending invitations for the caller's email.
+#[utoipa::path(get, path = "/api/v1/invitations", tag = "members", responses((status = 200, body = Vec<MyInvitation>)))]
+pub async fn my_invitations(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+) -> ApiResult<Json<Vec<MyInvitation>>> {
+    ctx.require_scope(Scope::Read)?;
+    let rows = sqlx::query(
+        "SELECT i.id, o.id AS org_id, o.slug, o.name, i.role, i.expires_at
+         FROM org_invitations i JOIN orgs o ON o.id = i.org_id
+         WHERE i.email = $1 AND i.status = 'pending' AND i.expires_at > now() ORDER BY i.created_at",
+    )
+    .bind(&ctx.email)
+    .fetch_all(&st.db)
+    .await?;
+    let mut out = Vec::new();
+    for r in &rows {
+        out.push(MyInvitation {
+            id: r.try_get("id")?,
+            org_id: r.try_get("org_id")?,
+            org_slug: r.try_get("slug")?,
+            org_name: r.try_get("name")?,
+            role: OrgRole::parse(&r.try_get::<String, _>("role")?).unwrap_or(OrgRole::Viewer),
+            expires_at: r.try_get("expires_at")?,
+        });
+    }
+    Ok(Json(out))
+}
+
+/// Accept-invitation request.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AcceptReq {
+    /// The invitation secret.
+    pub token: String,
+}
+
+/// Accept an invitation (needs a login session whose email matches the invitation).
+#[utoipa::path(post, path = "/api/v1/invitations/accept", request_body = AcceptReq, tag = "members",
+    responses((status = 200, body = MyOrg), (status = 404)))]
+pub async fn accept_invitation(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Json(req): Json<AcceptReq>,
+) -> ApiResult<Json<MyOrg>> {
+    ctx.require_session()?;
+    let mut tx = st.db.begin().await?;
+    // Every failure mode is a plain 404 so tokens cannot be probed.
+    let r = sqlx::query(
+        "SELECT id, org_id, email, role, status, (expires_at > now()) AS live
+         FROM org_invitations WHERE token_hash = $1 FOR UPDATE",
+    )
+    .bind(crate::crypto::sha256(&req.token))
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    let status: String = r.try_get("status")?;
+    let email: String = r.try_get("email")?;
+    if status != "pending" || !r.try_get::<bool, _>("live")? || email != ctx.email {
+        return Err(AppError::NotFound);
+    }
+    let org: Uuid = r.try_get("org_id")?;
+    let id: Uuid = r.try_get("id")?;
+    let role = OrgRole::parse(&r.try_get::<String, _>("role")?).unwrap_or(OrgRole::Viewer);
+    sqlx::query(
+        "INSERT INTO org_members (org_id, user_id, role) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+    )
+    .bind(org)
+    .bind(ctx.user_id)
+    .bind(role.as_str())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE org_invitations SET status = 'accepted' WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let o = sqlx::query("SELECT slug, name FROM orgs WHERE id = $1")
+        .bind(org)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    ctx.slot.update(|a| {
+        a.chains = vec![org];
+        a.detail = Some(serde_json::json!({ "invitation_id": id, "role": role }));
+    });
+    Ok(Json(MyOrg {
+        id: org,
+        slug: o.try_get("slug")?,
+        name: o.try_get("name")?,
+        role,
+    }))
+}
+
+/// Decline an invitation addressed to the caller.
+#[utoipa::path(post, path = "/api/v1/invitations/{id}/decline", tag = "members",
+    params(("id" = Uuid, Path, description = "Invitation id")), responses((status = 204), (status = 404)))]
+pub async fn decline_invitation(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path(id): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    ctx.require_session()?;
+    let org: Uuid = sqlx::query_scalar(
+        "UPDATE org_invitations SET status = 'declined'
+         WHERE id = $1 AND email = $2 AND status = 'pending' RETURNING org_id",
+    )
+    .bind(id)
+    .bind(&ctx.email)
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    ctx.slot.update(|a| {
+        a.chains = vec![org];
+        a.detail = Some(serde_json::json!({ "invitation_id": id }));
+    });
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Leave an org (works even when the org enforces SSO and the session is a password one).
+#[utoipa::path(post, path = "/api/v1/orgs/{org_id}/leave", tag = "members",
+    params(("org_id" = Uuid, Path, description = "Org id")), responses((status = 204), (status = 404), (status = 409)))]
+pub async fn leave_org(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path(org): Path<Uuid>,
+) -> ApiResult<StatusCode> {
+    ctx.require_session()?;
+    let mut tx = st.db.begin().await?;
+    let (cur, other_owners) = lock_owner_guard(&mut tx, org, ctx.user_id).await?;
+    let cur = cur.ok_or(AppError::NotFound)?;
+    if cur == OrgRole::Owner && other_owners == 0 {
+        return Err(AppError::Conflict(
+            "an organization must keep at least one owner".into(),
+        ));
+    }
+    sqlx::query("DELETE FROM team_members WHERE user_id = $2 AND team_id IN (SELECT id FROM teams WHERE org_id = $1)")
+        .bind(org)
+        .bind(ctx.user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "DELETE FROM workspace_members WHERE user_id = $2 AND workspace_id IN (SELECT id FROM workspaces WHERE org_id = $1)",
+    )
+    .bind(org)
+    .bind(ctx.user_id)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM org_members WHERE org_id = $1 AND user_id = $2")
+        .bind(org)
+        .bind(ctx.user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    ctx.slot.update(|a| a.chains = vec![org]);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----------------------------------------------------------------- domains
+
+/// A domain the org claims, with its verification state.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DomainOut {
+    /// The domain.
+    pub domain: String,
+    /// Whether ownership was proven.
+    pub verified: bool,
+    /// DNS name that must carry the TXT record.
+    pub txt_name: String,
+    /// Exact TXT value to publish.
+    pub txt_value: String,
+}
+
+/// Add-domain request.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddDomainReq {
+    /// Domain to claim.
+    pub domain: String,
+}
+
+fn domain_out(domain: String, challenge: String, verified: bool) -> DomainOut {
+    DomainOut {
+        txt_name: crate::dns::challenge_name(&domain),
+        domain,
+        verified,
+        txt_value: challenge,
+    }
+}
+
+/// List the org's domains.
+#[utoipa::path(get, path = "/api/v1/orgs/{org_id}/domains", tag = "orgs",
+    params(("org_id" = Uuid, Path, description = "Org id")), responses((status = 200, body = Vec<DomainOut>)))]
+pub async fn list_domains(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path(org): Path<Uuid>,
+) -> ApiResult<Json<Vec<DomainOut>>> {
+    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    let rows = sqlx::query(
+        "SELECT domain, challenge, verified_at IS NOT NULL AS verified FROM org_domains WHERE org_id = $1 ORDER BY domain",
+    )
+    .bind(org)
+    .fetch_all(&st.db)
+    .await?;
+    let mut out = Vec::new();
+    for r in &rows {
+        out.push(domain_out(
+            r.try_get("domain")?,
+            r.try_get("challenge")?,
+            r.try_get("verified")?,
+        ));
+    }
+    Ok(Json(out))
+}
+
+/// Claim a domain and get its DNS TXT challenge (owner only).
+#[utoipa::path(post, path = "/api/v1/orgs/{org_id}/domains", request_body = AddDomainReq, tag = "orgs",
+    params(("org_id" = Uuid, Path, description = "Org id")), responses((status = 201, body = DomainOut)))]
+pub async fn add_domain(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path(org): Path<Uuid>,
+    Json(req): Json<AddDomainReq>,
+) -> ApiResult<(StatusCode, Json<DomainOut>)> {
+    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    let domain = normalize_domains(std::slice::from_ref(&req.domain))?
+        .pop()
+        .ok_or_else(|| AppError::bad("domain required"))?;
+    let challenge = format!("rigel-verify={}", crate::crypto::random_token(24));
+    let r = sqlx::query(
+        "INSERT INTO org_domains (org_id, domain, challenge) VALUES ($1,$2,$3)
+         ON CONFLICT (org_id, domain) DO UPDATE SET domain = EXCLUDED.domain
+         RETURNING challenge, verified_at IS NOT NULL AS verified",
+    )
+    .bind(org)
+    .bind(&domain)
+    .bind(&challenge)
+    .fetch_one(&st.db)
+    .await?;
+    ctx.slot
+        .update(|a| a.detail = Some(serde_json::json!({ "domain": domain })));
+    Ok((
+        StatusCode::CREATED,
+        Json(domain_out(
+            domain,
+            r.try_get("challenge")?,
+            r.try_get("verified")?,
+        )),
+    ))
+}
+
+/// Check the DNS TXT challenge and mark the domain verified (owner only).
+#[utoipa::path(post, path = "/api/v1/orgs/{org_id}/domains/{domain}/verify", tag = "orgs",
+    params(("org_id" = Uuid, Path, description = "Org id"), ("domain" = String, Path, description = "Domain")),
+    responses((status = 200, body = DomainOut), (status = 404), (status = 409)))]
+pub async fn verify_domain(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path((org, domain)): Path<(Uuid, String)>,
+) -> ApiResult<Json<DomainOut>> {
+    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    let domain = domain.to_lowercase();
+    let challenge: String =
+        sqlx::query_scalar("SELECT challenge FROM org_domains WHERE org_id = $1 AND domain = $2")
+            .bind(org)
+            .bind(&domain)
+            .fetch_optional(&st.db)
+            .await?
+            .ok_or(AppError::NotFound)?;
+    let records = st
+        .dns
+        .txt_records(&crate::dns::challenge_name(&domain))
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, %domain, "dns lookup failed");
+            AppError::Conflict("DNS lookup failed; try again later".into())
+        })?;
+    let found = records
+        .iter()
+        .any(|r| r.trim().trim_matches('"') == challenge);
+    if !found {
+        return Err(AppError::Conflict(
+            "TXT challenge record not found at the expected name".into(),
+        ));
+    }
+    sqlx::query(
+        "UPDATE org_domains SET verified_at = COALESCE(verified_at, now()) WHERE org_id = $1 AND domain = $2",
+    )
+    .bind(org)
+    .bind(&domain)
+    .execute(&st.db)
+    .await?;
+    ctx.slot
+        .update(|a| a.detail = Some(serde_json::json!({ "domain": domain })));
+    Ok(Json(domain_out(domain, challenge, true)))
+}
+
+/// Remove a domain (also drops it from the allow-list).
+#[utoipa::path(delete, path = "/api/v1/orgs/{org_id}/domains/{domain}", tag = "orgs",
+    params(("org_id" = Uuid, Path, description = "Org id"), ("domain" = String, Path, description = "Domain")),
+    responses((status = 204), (status = 404)))]
+pub async fn delete_domain(
+    State(st): State<Shared>,
+    ctx: AuthCtx,
+    Path((org, domain)): Path<(Uuid, String)>,
+) -> ApiResult<StatusCode> {
+    ctx.authorize(&st, org, Action::OrgUpdate, None).await?;
+    let domain = domain.to_lowercase();
+    let mut tx = st.db.begin().await?;
+    let r = sqlx::query("DELETE FROM org_domains WHERE org_id = $1 AND domain = $2")
+        .bind(org)
+        .bind(&domain)
+        .execute(&mut *tx)
+        .await?;
+    if r.rows_affected() == 0 {
+        return Err(AppError::NotFound);
+    }
+    sqlx::query(
+        "UPDATE orgs SET allowed_domains = array_remove(allowed_domains, $2) WHERE id = $1",
+    )
+    .bind(org)
+    .bind(&domain)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    ctx.slot
+        .update(|a| a.detail = Some(serde_json::json!({ "domain": domain })));
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Role-change request.

@@ -22,6 +22,8 @@ pub enum Via {
     Session {
         /// `password` or `oidc`.
         auth_method: String,
+        /// Issuer of the IdP that authenticated the session (`oidc` sessions).
+        oidc_issuer: Option<String>,
         /// The session's CSRF token.
         csrf: String,
     },
@@ -33,6 +35,10 @@ pub enum Via {
         scope: Scope,
         /// Public prefix (for audit).
         prefix: String,
+        /// How the session that minted the token authenticated.
+        auth_method: String,
+        /// Issuer of the IdP behind the minting session (`oidc` tokens).
+        oidc_issuer: Option<String>,
     },
 }
 
@@ -147,7 +153,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
             .filter(|t| t.starts_with("rgl_"))
             .ok_or(AppError::Unauthorized)?;
         let row = sqlx::query(
-            "SELECT t.id, t.prefix, t.scope, u.id AS uid, u.email, u.name
+            "SELECT t.id, t.prefix, t.scope, t.auth_method, t.oidc_issuer, u.id AS uid, u.email, u.name
              FROM api_tokens t JOIN users u ON u.id = t.user_id
              WHERE t.token_hash = $1 AND t.expires_at > now() AND NOT u.disabled",
         )
@@ -173,6 +179,8 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
                 id,
                 scope,
                 prefix: row.try_get("prefix")?,
+                auth_method: row.try_get("auth_method")?,
+                oidc_issuer: row.try_get("oidc_issuer")?,
             },
             slot,
         });
@@ -181,7 +189,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
     let name = session_cookie_name(st.cfg.cookie_secure);
     let sid = cookie_value(&parts.headers, name).ok_or(AppError::Unauthorized)?;
     let row = sqlx::query(
-        "SELECT s.csrf_token, s.auth_method, u.id AS uid, u.email, u.name
+        "SELECT s.csrf_token, s.auth_method, s.oidc_issuer, u.id AS uid, u.email, u.name
          FROM sessions s JOIN users u ON u.id = s.user_id
          WHERE s.id_hash = $1 AND s.expires_at > now()
            AND s.last_seen_at > now() - make_interval(secs => $2) AND NOT u.disabled",
@@ -212,6 +220,7 @@ async fn authenticate(parts: &Parts, st: &Shared, slot: AuditSlot) -> Result<Aut
         name: row.try_get("name")?,
         via: Via::Session {
             auth_method: row.try_get("auth_method")?,
+            oidc_issuer: row.try_get("oidc_issuer")?,
             csrf,
         },
         slot,
@@ -229,6 +238,17 @@ impl AuthCtx {
         }
     }
 
+    /// Require a cookie session (not an API token): used for credential-minting and
+    /// consent actions that a leaked token must not be able to perform.
+    pub fn require_session(&self) -> ApiResult<()> {
+        match &self.via {
+            Via::Session { .. } => Ok(()),
+            Via::Token { .. } => Err(AppError::forbidden(
+                "this action requires an interactive login session, not an API token",
+            )),
+        }
+    }
+
     /// The single authorization gate: resolves the caller's org role (and workspace
     /// grant), enforces SSO and token scope, then applies the RBAC policy.
     /// Non-members get 404 so org ids cannot be probed.
@@ -239,9 +259,10 @@ impl AuthCtx {
         action: Action,
         ws: Option<Uuid>,
     ) -> ApiResult<Authz> {
-        self.slot.update(|a| a.chains = vec![org]);
         let row = sqlx::query(
-            "SELECT m.role, o.enforce_sso FROM org_members m JOIN orgs o ON o.id = m.org_id
+            "SELECT m.role, o.enforce_sso, oo.issuer AS org_issuer
+             FROM org_members m JOIN orgs o ON o.id = m.org_id
+             LEFT JOIN org_oidc oo ON oo.org_id = o.id
              WHERE m.org_id = $1 AND m.user_id = $2",
         )
         .bind(org)
@@ -252,11 +273,42 @@ impl AuthCtx {
         let org_role = OrgRole::parse(&row.try_get::<String, _>("role")?)
             .ok_or_else(|| AppError::Internal("bad role in db".into()))?;
         let enforce_sso: bool = row.try_get("enforce_sso")?;
+        // Only members may write into the org's audit chain; outsiders land on the
+        // platform chain (set nothing).
+        self.slot.update(|a| a.chains = vec![org]);
 
-        if enforce_sso
-            && matches!(&self.via, Via::Session { auth_method, .. } if auth_method != "oidc")
-        {
-            return Err(AppError::forbidden("this organization requires SSO login"));
+        if enforce_sso {
+            // The credential must have been minted by *this org's* IdP.
+            let org_issuer: Option<String> = row.try_get("org_issuer")?;
+            let (method, issuer) = match &self.via {
+                Via::Session {
+                    auth_method,
+                    oidc_issuer,
+                    ..
+                }
+                | Via::Token {
+                    auth_method,
+                    oidc_issuer,
+                    ..
+                } => (auth_method.as_str(), oidc_issuer.as_deref()),
+            };
+            if method != "oidc" || org_issuer.is_none() || issuer != org_issuer.as_deref() {
+                return Err(AppError::forbidden("this organization requires SSO login"));
+            }
+        }
+        if let Via::Token { id, .. } = &self.via {
+            let blocked: Option<i32> = sqlx::query_scalar(
+                "SELECT 1 FROM token_sso_blocks WHERE token_id = $1 AND org_id = $2",
+            )
+            .bind(id)
+            .bind(org)
+            .fetch_optional(&st.db)
+            .await?;
+            if blocked.is_some() {
+                return Err(AppError::forbidden(
+                    "this token predates SSO enforcement for the organization; create a new one after SSO login",
+                ));
+            }
         }
         if matches!(&self.via, Via::Token { scope, .. } if !rbac::scope_allows(*scope, action)) {
             return Err(AppError::forbidden("token scope is insufficient"));
@@ -308,17 +360,23 @@ pub async fn effective_ws_role(st: &Shared, ws: Uuid, user: Uuid) -> ApiResult<O
 }
 
 /// Create a session and return `(cookie value, csrf token)`.
-pub async fn create_session(st: &Shared, user: Uuid, method: &str) -> ApiResult<(String, String)> {
+pub async fn create_session(
+    st: &Shared,
+    user: Uuid,
+    method: &str,
+    issuer: Option<&str>,
+) -> ApiResult<(String, String)> {
     let sid = crypto::random_token(32);
     let csrf = crypto::random_token(32);
     sqlx::query(
-        "INSERT INTO sessions (id_hash, user_id, csrf_token, auth_method, expires_at)
-         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
+        "INSERT INTO sessions (id_hash, user_id, csrf_token, auth_method, oidc_issuer, expires_at)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6))",
     )
     .bind(crypto::sha256(&sid))
     .bind(user)
     .bind(&csrf)
     .bind(method)
+    .bind(issuer)
     .bind(st.cfg.session_ttl.as_secs_f64())
     .execute(&st.db)
     .await?;
@@ -366,6 +424,9 @@ fn check_password(pw: &str) -> ApiResult<()> {
 
 // ---------------------------------------------------------------- handlers
 
+/// Advisory-lock key serialising account creation.
+const SIGNUP_LOCK: i64 = 0x5249_4745_4c01;
+
 /// Signup request.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SignupReq {
@@ -401,6 +462,7 @@ pub async fn signup(
     if name.is_empty() || name.chars().count() > 100 {
         return Err(AppError::bad("name must be 1 to 100 characters"));
     }
+    // Cheap early refusal (not authoritative; the locked re-check below is).
     if !st.cfg.allow_signup {
         let n: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
             .fetch_one(&st.db)
@@ -414,13 +476,28 @@ pub async fn signup(
         .await
         .map_err(|e| AppError::Internal(e.to_string()))??;
     let id = Uuid::new_v4();
+    // Serialise signups so "the very first user" cannot be claimed twice concurrently.
+    let mut tx = st.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SIGNUP_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    if !st.cfg.allow_signup {
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&mut *tx)
+            .await?;
+        if n > 0 {
+            return Err(AppError::forbidden("signup is disabled"));
+        }
+    }
     sqlx::query("INSERT INTO users (id, email, name, password_hash) VALUES ($1,$2,$3,$4)")
         .bind(id)
         .bind(&email)
         .bind(&name)
         .bind(hash)
-        .execute(&st.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(UserOut { id, email, name })))
 }
 
@@ -457,7 +534,12 @@ pub async fn login(
         a.action = Some("auth.login.failed".into());
         a.actor = Some(email.chars().take(254).collect());
     });
-    if st.limiter.blocked(&ip_key) || st.limiter.blocked(&acct_key) {
+    // Atomically reserve one attempt per key (no check-then-act race); successes refund it.
+    if !st.limiter.try_attempt(&ip_key) {
+        return Err(AppError::TooManyRequests);
+    }
+    if !st.limiter.try_attempt(&acct_key) {
+        st.limiter.refund(&ip_key);
         return Err(AppError::TooManyRequests);
     }
     let row = sqlx::query("SELECT id, name, password_hash, disabled FROM users WHERE email = $1")
@@ -478,11 +560,7 @@ pub async fn login(
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let user = match user {
         Some(r) if matched && stored.is_some() && !r.try_get::<bool, _>("disabled")? => r,
-        _ => {
-            st.limiter.fail(&ip_key);
-            st.limiter.fail(&acct_key);
-            return Err(AppError::Unauthorized);
-        }
+        _ => return Err(AppError::Unauthorized),
     };
     let uid: Uuid = user.try_get("id")?;
     let orgs: Vec<(Uuid, bool)> = sqlx::query_as(
@@ -492,14 +570,26 @@ pub async fn login(
     .fetch_all(&st.db)
     .await?;
     let chains: Vec<Uuid> = orgs.iter().map(|o| o.0).collect();
-    if orgs.iter().any(|o| o.1) {
-        slot.update(|a| a.chains = chains.clone());
-        return Err(AppError::forbidden(
-            "an organization you belong to requires SSO login",
-        ));
+    // Password login is refused only where an org has *proven* ownership of the user's
+    // email domain and enforces SSO. Membership in some org never blocks it globally;
+    // per-org enforcement happens in `authorize`.
+    let domain = email.rsplit('@').next().unwrap_or_default().to_string();
+    let enforcing: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT o.id FROM org_domains d JOIN orgs o ON o.id = d.org_id
+         WHERE d.domain = $1 AND d.verified_at IS NOT NULL AND o.enforce_sso",
+    )
+    .bind(&domain)
+    .fetch_all(&st.db)
+    .await?;
+    if !enforcing.is_empty() {
+        st.limiter.refund(&ip_key);
+        st.limiter.refund(&acct_key);
+        slot.update(|a| a.chains = enforcing.clone());
+        return Err(AppError::forbidden("your email domain requires SSO login"));
     }
     st.limiter.clear(&acct_key);
-    let (sid, csrf) = create_session(&st, uid, "password").await?;
+    st.limiter.refund(&ip_key);
+    let (sid, csrf) = create_session(&st, uid, "password", None).await?;
     slot.update(|a| {
         a.action = Some("auth.login".into());
         a.actor_id = Some(uid);
@@ -661,8 +751,17 @@ pub async fn create_token(
     ctx: AuthCtx,
     Json(req): Json<CreateTokenReq>,
 ) -> ApiResult<(StatusCode, Json<CreatedToken>)> {
-    ctx.require_scope(Scope::Admin)?;
+    // Credentials are minted only from an interactive session, never from another token.
+    ctx.require_session()?;
     let name = req.name.trim().to_string();
+    let (auth_method, oidc_issuer) = match &ctx.via {
+        Via::Session {
+            auth_method,
+            oidc_issuer,
+            ..
+        } => (auth_method.clone(), oidc_issuer.clone()),
+        Via::Token { .. } => return Err(AppError::forbidden("session required")),
+    };
     if name.is_empty() || name.chars().count() > 100 {
         return Err(AppError::bad("name must be 1 to 100 characters"));
     }
@@ -676,7 +775,8 @@ pub async fn create_token(
     let id = Uuid::new_v4();
     let expires_at = chrono::Utc::now() + chrono::Duration::days(i64::from(days));
     sqlx::query(
-        "INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, scope, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO api_tokens (id, user_id, name, prefix, token_hash, scope, expires_at, auth_method, oidc_issuer)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
     )
     .bind(id)
     .bind(ctx.user_id)
@@ -685,6 +785,8 @@ pub async fn create_token(
     .bind(crypto::sha256(&token))
     .bind(req.scope.as_str())
     .bind(expires_at)
+    .bind(&auth_method)
+    .bind(&oidc_issuer)
     .execute(&st.db)
     .await?;
     ctx.slot

@@ -44,6 +44,12 @@ pub struct Config {
     pub login_max_attempts: u32,
     /// Login rate-limit window.
     pub login_window: Duration,
+    /// Development/test only: allow an `http` IdP on loopback (all its endpoints must
+    /// then share the issuer's origin). Never enable in production.
+    pub allow_insecure_idp: bool,
+    /// Optional owner-role connection used only to run migrations; lets the runtime
+    /// role (`database_url`) be least-privilege (no DDL, no audit-log rewrite).
+    pub migrate_database_url: Option<Secret>,
 }
 
 impl std::fmt::Debug for Config {
@@ -75,6 +81,8 @@ impl Config {
             trust_proxy: false,
             login_max_attempts: 5,
             login_window: Duration::from_secs(900),
+            allow_insecure_idp: true,
+            migrate_database_url: None,
         }
     }
 
@@ -108,6 +116,8 @@ impl Config {
             login_max_attempts: u32::try_from(num("RIGEL_LOGIN_MAX_ATTEMPTS", 5)?)
                 .context("RIGEL_LOGIN_MAX_ATTEMPTS")?,
             login_window: Duration::from_secs(num("RIGEL_LOGIN_WINDOW_SECS", 900)?),
+            allow_insecure_idp: flag("RIGEL_ALLOW_INSECURE_IDP", false)?,
+            migrate_database_url: var("RIGEL_MIGRATE_DATABASE_URL")?.map(Secret),
         })
     }
 }

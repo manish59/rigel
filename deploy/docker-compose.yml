@@ -8,6 +8,9 @@
 # https URL so cookies are marked Secure).
 services:
   db:
+    # Pin by digest in production:  postgres:16-alpine@sha256:<digest>
+    # (digest not recorded here: it cannot be resolved offline; `docker pull` then
+    # `docker inspect --format '{{index .RepoDigests 0}}'`).
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -16,6 +19,8 @@ services:
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (hex, openssl rand -hex 24)}"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      # Creates the least-privilege runtime role `rigel_app` (see the script).
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U rigel -d rigel"]
       interval: 5s
@@ -37,9 +42,13 @@ services:
       - "127.0.0.1:${RIGEL_HOST_PORT:-8080}:8080"
     environment:
       RIGEL_DATABASE_URL: postgres://rigel:${POSTGRES_PASSWORD}@db:5432/rigel
+      # Prefer a docker secret in production: set RIGEL_SECRET_KEY_FILE (and
+      # RIGEL_DATABASE_URL_FILE) to /run/secrets/... instead of passing values here.
       RIGEL_SECRET_KEY: "${RIGEL_SECRET_KEY:?set RIGEL_SECRET_KEY (openssl rand -base64 32)}"
       RIGEL_PUBLIC_URL: ${RIGEL_PUBLIC_URL:-http://localhost:8080}
       RIGEL_ALLOW_SIGNUP: ${RIGEL_ALLOW_SIGNUP:-false}
+      # MUST be true when a reverse proxy fronts the server, else all clients share the
+      # proxy's IP and the per-IP login limiter becomes a global lockout.
       RIGEL_TRUST_PROXY: ${RIGEL_TRUST_PROXY:-false}
       RIGEL_LOG: ${RIGEL_LOG:-info}
     read_only: true

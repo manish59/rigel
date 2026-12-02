@@ -34,9 +34,9 @@ impl Modify for Security {
         description = "Orgs, RBAC, tokens, OIDC SSO and a tamper-evident audit log. Cookie sessions must send X-CSRF-Token on mutating requests."),
     paths(
         auth::signup, auth::login, auth::logout, auth::me, auth::create_token, auth::list_tokens, auth::revoke_token,
-        oidc::login, oidc::callback, oidc::get_config, oidc::put_config, oidc::delete_config,
+        oidc::login, oidc::connect, oidc::callback, oidc::get_config, oidc::put_config, oidc::delete_config,
         orgs::create_org, orgs::list_orgs, orgs::get_org, orgs::update_org,
-        orgs::list_members, orgs::add_member, orgs::set_member_role, orgs::remove_member,
+        orgs::list_members, orgs::add_member, orgs::list_invitations, orgs::revoke_invitation, orgs::my_invitations, orgs::accept_invitation, orgs::decline_invitation, orgs::leave_org, orgs::list_domains, orgs::add_domain, orgs::verify_domain, orgs::delete_domain, orgs::set_member_role, orgs::remove_member,
         orgs::list_teams, orgs::create_team, orgs::delete_team, orgs::add_team_member, orgs::remove_team_member,
         orgs::list_workspaces, orgs::create_workspace, orgs::get_workspace, orgs::update_workspace, orgs::delete_workspace,
         orgs::grant_workspace_user, orgs::revoke_workspace_user, orgs::grant_workspace_team, orgs::revoke_workspace_team,
@@ -45,7 +45,7 @@ impl Modify for Security {
     components(schemas(
         auth::SignupReq, auth::UserOut, auth::LoginReq, auth::LoginResp, auth::MeResp, auth::MyOrg,
         auth::CreateTokenReq, auth::TokenOut, auth::CreatedToken,
-        oidc::PutOidcReq, oidc::OidcOut,
+        oidc::PutOidcReq, oidc::OidcOut, oidc::ConnectOut, orgs::InviteOut, orgs::MyInvitation, orgs::AcceptReq, orgs::DomainOut, orgs::AddDomainReq,
         orgs::OrgOut, orgs::CreateOrgReq, orgs::UpdateOrgReq, orgs::MemberOut, orgs::AddMemberReq, orgs::SetRoleReq,
         orgs::TeamOut, orgs::NameReq, orgs::WorkspaceOut, orgs::CreateWorkspaceReq, orgs::UpdateWorkspaceReq, orgs::GrantReq,
         audit::AuditRecord, audit::VerifyResult, rbac::OrgRole, rbac::WsRole, rbac::Scope,
