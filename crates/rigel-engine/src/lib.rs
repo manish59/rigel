@@ -2,6 +2,7 @@
 //! collection runner. Shared by the CLI, desktop app and runner agents.
 
 pub mod auth;
+pub mod checks;
 pub mod graphql;
 pub mod http;
 pub mod net;

@@ -37,9 +37,11 @@ p256 = { version = "0.14", features = ["ecdsa", "pem"] }
 p384 = { version = "0.14", features = ["ecdsa", "pem"] }
 p12-keystore = "0.4.1"
 minijinja.workspace = true
+hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
+x509-parser = { version = "0.18", default-features = false }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 
 [dev-dependencies]
 rcgen = "0.14"
-tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
 wiremock.workspace = true
 tempfile.workspace = true

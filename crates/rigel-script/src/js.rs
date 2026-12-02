@@ -386,6 +386,7 @@ fn host_call(
             "remove_cookie" => host
                 .remove_cookie(&text("url"), &text("name"))
                 .map(|()| Value::Null),
+            "probe" => host.probe(arg, remaining.max(Duration::from_millis(1))),
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
             _ => Err(format!("unknown host operation {op:?}")),
         }

@@ -1,6 +1,7 @@
 //! `rigel` — run API collections from the terminal and CI.
 
 mod cmd_capture;
+mod cmd_check;
 mod cmd_codegen;
 mod cmd_export;
 mod cmd_grpc;
@@ -97,6 +98,10 @@ enum Command {
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
     Capture(cmd_capture::CaptureArgs),
+    /// Infrastructure checks: DNS, TCP, TLS certificates, HTTP health.
+    Check(cmd_check::CheckArgs),
+    /// Generated tests, e.g. `rigel test auth` (negative authentication variants).
+    Test(cmd_check::TestArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -610,6 +615,8 @@ async fn main() -> ExitCode {
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
         Command::Capture(a) => cmd_capture::run(a).await,
+        Command::Check(a) => cmd_check::run(a, json).await,
+        Command::Test(a) => cmd_check::test(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -642,5 +649,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
         Command::Capture(_) => "capture",
+        Command::Check(_) => "check",
+        Command::Test(_) => "test",
     }
 }
