@@ -116,13 +116,25 @@ impl ScriptEngine for QuickJsEngine {
                 Ok(()) => None,
                 Err(e) => Some(describe(&ctx, e)),
             };
-            if error.is_none()
-                && let Err(job) = ctx.drain_jobs()
-            {
-                error = Some(match job.into_value(&ctx) {
-                    Ok(v) => format!("unhandled promise rejection: {}", describe_value(&v)),
-                    Err(_) => job.to_string(),
-                });
+            // Always drain the whole queue (even after a throw) so no job can
+            // leak into the next script; keep going past failing jobs and
+            // report the first failure.
+            loop {
+                match ctx.drain_jobs() {
+                    Ok(()) => break,
+                    Err(job) => {
+                        let msg = match job.into_value(&ctx) {
+                            Ok(v) => describe_value(&v),
+                            Err(_) => "job failed".to_string(),
+                        };
+                        if error.is_none() {
+                            error = Some(msg);
+                        }
+                        if fired.load(Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                }
             }
             if fired.load(Ordering::Relaxed) {
                 healthy = false;
@@ -159,6 +171,11 @@ impl ScriptEngine for QuickJsEngine {
         });
         drop(ctx);
         rt.set_interrupt_handler(None);
+        // Jobs left queued (drain cut short by a limit) must not reach the
+        // next script on this cached runtime.
+        if rt.is_job_pending() {
+            healthy = false;
+        }
         // Dropping the context frees its heap by refcount. Cyclic garbage is
         // collected only when leftovers grow, since a full GC costs about as
         // much as a whole script run. A runtime that hit a limit, errored, or
