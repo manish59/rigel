@@ -1,0 +1,175 @@
+# Rigel for AI agents (`rigel mcp`)
+
+`rigel mcp` is an [MCP](https://modelcontextprotocol.io) server that lets an
+agent (Claude Code, Claude Desktop, any MCP client) call the APIs in your
+collections. An agent can already run `curl`; Rigel earns a place in the middle
+only if it makes agents **cheaper, safer and observable**. This page says what
+it does, and what it measured.
+
+## Setup
+
+```sh
+rigel mcp ~/work/my-api            # stdio (default), one or more collections
+rigel mcp ~/work/my-api --http 127.0.0.1:8808 --token "$TOKEN"   # streamable HTTP, bearer-protected
+```
+
+Claude Code / Claude Desktop (`.mcp.json`, or `claude_desktop_config.json`):
+
+```json
+{
+  "mcpServers": {
+    "rigel": {
+      "command": "rigel",
+      "args": ["mcp", "/absolute/path/to/your/collection"]
+    }
+  }
+}
+```
+
+Secrets are read from the environment as for `rigel run`
+(`RIGEL_SECRET_<KEY>`), so put them in the server's `env` block, not in the
+collection:
+
+```json
+{ "mcpServers": { "rigel": { "command": "rigel", "args": ["mcp", "/path/to/col"],
+  "env": { "RIGEL_SECRET_API_TOKEN": "..." } } } }
+```
+
+For `--http`, send `Authorization: Bearer <token>` (printed to stderr if you do
+not pass `--token` / `RIGEL_MCP_TOKEN`). Bind to loopback unless you front it
+with TLS.
+
+## Tools
+
+| Tool | What it does |
+|---|---|
+| `list_collections` | Served collections with request and environment counts. |
+| `list_requests` | Tree of saved requests: name, method, URL, `path`. |
+| `describe_request` | One request with `{{var}}` references (never values), plus the policy decision it would get. |
+| `list_environments` | Environments and variable names; secrets are flagged, values never shown. |
+| `run_request` | Runs a saved request by `path` or `name` (`env`, `vars`, `timeout`). Returns a **compact result** and a `response_id`. |
+| `get_response` | Pulls only what is needed from a stored response: `jsonpath`, byte `range`, `headers`, or `grep`. |
+| `run_collection` | Runs a folder or the collection (test scripts included); returns counts and **failures only**. |
+| `history` | The agent's last N calls. |
+
+Compact result of `run_request`: `status`, `time_ms`, `size`, `url`, the useful
+headers (content-type, link, retry-after, rate-limit, ...), and the body as:
+
+- the body itself when it is at most 1 KB;
+- JSON: a shape summary capped at 1 KB: keys, types (`int`, `string`, ...),
+  array lengths and one example element per array (`{"[]": 8000, "e": {...}}`);
+- HTML: `<title>` and the first 300 characters of visible text;
+- other text: length and first 300 characters; binary: a note.
+
+The agent only invents `jsonpath` / `grep` arguments for what it needs next.
+JSONPath supports `$`, `.key`, `['key']`, `[n]`, `[-n]`, `[a:b]`, `[*]`, `.*`
+and `..key`; filters are not supported.
+
+## Secrets never reach the model
+
+- The agent can only run **saved requests**. It cannot send an arbitrary URL
+  with a header of its choosing; auth (bearer, basic, API key, OAuth 2.0,
+  SigV4, ...) is applied inside Rigel.
+- Every string returned goes through a masker holding: all `secret` variables
+  (including `RIGEL_SECRET_*` values), literal credentials in auth config,
+  and every credential-like value that ended up on the wire (sensitive headers
+  such as `Authorization`/`Cookie`/`X-Api-Key`, added query parameters, OAuth
+  tokens obtained at run time). Raw, JSON-escaped and percent-encoded forms are
+  masked. A pattern layer also masks `Bearer <token>`-shaped text.
+- Response bodies are masked **before** slicing, with same-length `*` so byte
+  ranges stay valid and a secret cut by a range boundary cannot leak. This
+  matters when an API echoes the credentials it received.
+- `describe_request` prints `{{api_token}}`, and `[REDACTED]` for literals.
+- Limits: secrets shorter than 4 characters are not masked; a server that
+  returns a *transformed* secret (hash, reversed) is not detected.
+
+## Guardrails: `agent-policy.toml`
+
+Looked up in `<collection>/.rigel/agent-policy.toml` and
+`~/.config/rigel/agent-policy.toml`. Files combine restrictively (every
+allow-list must allow; denials, confirmations union; smallest limits win).
+The files are re-read on every call. An invalid file **fails closed** (every
+call is refused with the parse error).
+
+```toml
+allowed_hosts = ["api.example.com", "*.internal.dev"]  # globs; empty = any
+max_response_bytes = 16384        # cap on content returned by get_response
+rate_limit_per_minute = 60        # across all agent requests
+
+[denied_methods]                   # per environment name; "*" = every environment
+prod = ["DELETE", "PUT", "PATCH", "POST"]
+
+[[confirm]]                        # needs a human: MCP elicitation
+envs = ["staging"]
+methods = ["POST", "DELETE"]
+hosts = ["*.example.com"]
+```
+
+- Checks run on the **fully resolved** request (after variables and `vars`
+  overrides), before any network use, so `vars: {base_url: "https://evil"}`
+  cannot bypass `allowed_hosts`.
+- `confirm` uses elicitation when the client supports it, and **refuses** when
+  it does not (or when the human declines).
+- `run_collection` checks every request it would send. While `allowed_hosts`
+  is set it refuses runs that contain pre-request scripts, because a script
+  could rewrite the host.
+- The default (no files) is permissive, but responses carry an `advisory`
+  when a mutating method hits an environment called `prod`/`production`/`live`,
+  naming the rule that would have blocked it.
+
+## Observability
+
+Every tool call is appended to `agent-history.jsonl` in the Rigel app-data
+directory (macOS: `~/Library/Application Support/dev.rigel.Rigel/`):
+
+```json
+{"ts_ms":1764700000000,"agent":"claude-code","tool":"run_request","request":"items/list.req.toml","env":"dev","status":200,"duration_ms":41,"bytes_returned":611,"decision":"allow"}
+```
+
+`agent` is the client name from MCP `initialize`; `decision` is `allow`,
+`deny: <reason>` or `confirm: approved|declined|unavailable`. The file never
+contains secrets (tool output is masked before it is measured and logged).
+
+## Benchmark
+
+`cargo test -p rigel-mcp --test benchmark -- --nocapture` runs five scripted
+tasks against local fixture servers. "Bytes" is everything that enters the
+model's context: the command or tool call it writes plus the output it reads
+(`curl -si URL` prints status line, headers and body). Tokens are bytes / 4.
+
+| Task | curl -i bytes | curl tokens | Rigel bytes | Rigel tokens | Saved | Secret in context (curl / Rigel) |
+|---|---:|---:|---:|---:|---:|---|
+| 1. Find one field in a 2 MB JSON list | 2,262,244 | 565,561 | 611 | 153 | 100.0% | no / no |
+| 2. Walk a 5-page paginated API | 55,193 | 13,799 | 2,279 | 570 | 95.9% | no / no |
+| 3. Authenticated call, small JSON | 335 | 84 | 407 | 102 | -21.5% | yes / no |
+| 4. Find one passage in a 150 KB HTML page | 181,113 | 45,279 | 813 | 204 | 99.6% | no / no |
+| 5. Debug a 500 error (small body) | 347 | 87 | 458 | 115 | -32.0% | no / no |
+
+One-time cost: the eight tool definitions are 4,764 bytes (~1,200 tokens) in
+the agent's context for the session.
+
+Reading it honestly:
+
+- **Large responses are where it pays**: 96-100% fewer bytes, because the
+  agent never sees the body, only its shape and the slice it asks for.
+- **Small responses cost slightly more** (tasks 3 and 5: +20-30%) because the
+  result is JSON with extra fields (`response_id`, `time_ms`, ...), and the
+  tool-call envelope is larger than a short `curl` line. On a handful of tiny
+  calls the ~1,200-token tool definitions are never recovered.
+- The baseline is raw `curl -i`, as specified. A careful agent could pipe to
+  `jq` or `head`, but it must first learn the shape (a probe of the same body)
+  and then call again; Rigel's shape summary is that probe, capped at 1 KB.
+- The secret column is the other claim: in task 3 the token is typed in the
+  agent's `curl` command (and so sits in its context and transcripts); with
+  Rigel it is never present in anything the model sees (asserted in
+  `tests/mcp.rs`, which also feeds hostile servers that echo credentials).
+- Success rate was not measured here (the scripted tasks are deterministic);
+  that needs a live-model harness.
+
+## Not done / limits
+
+- `run_request` does not execute pre-request or test scripts (it says so in a
+  `note`); use `run_collection` for scripted flows.
+- Interactive OAuth flows (browser, device code) are disabled for agents.
+- `get_response` handles live in memory per server process (512 kept); bodies
+  live in the on-disk response cache and may be evicted.

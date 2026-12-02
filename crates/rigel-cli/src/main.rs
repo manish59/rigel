@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_mcp;
 mod report;
 mod vcs;
 
@@ -62,6 +63,8 @@ enum Command {
     Push(vcs::PushArgs),
     /// List your GitHub repositories.
     Repos(vcs::ReposArgs),
+    /// Serve collections to AI agents over MCP (stdio, or --http).
+    Mcp(cmd_mcp::McpArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -459,6 +462,7 @@ async fn main() -> ExitCode {
         Command::Status(a) => vcs::status(a).await.map(|()| true),
         Command::Push(a) => vcs::push(a).await.map(|()| true),
         Command::Repos(a) => vcs::repos(a).await.map(|()| true),
+        Command::Mcp(a) => cmd_mcp::run(a).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

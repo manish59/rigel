@@ -1,0 +1,32 @@
+[package]
+name = "rigel-mcp"
+description = "AI-native MCP server for Rigel: compact results, secret-blind, guardrails, audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-workspace.workspace = true
+rigel-script.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal", "io-util", "net", "sync"] }
+uuid.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+regex.workspace = true
+directories.workspace = true
+url.workspace = true
+rmcp = { version = "3.12", features = ["server", "client", "macros", "elicitation", "transport-io", "transport-streamable-http-server"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
+tokio-util = "0.7"
+schemars = "1.2.3"
+
+[dev-dependencies]
+wiremock.workspace = true
+tempfile.workspace = true
+reqwest.workspace = true
