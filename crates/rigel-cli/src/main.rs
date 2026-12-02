@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_grpc;
 mod report;
 mod vcs;
 
@@ -60,6 +61,8 @@ enum Command {
     Status(vcs::StatusArgs),
     /// Commit local changes and push (optionally on a new branch).
     Push(vcs::PushArgs),
+    /// gRPC client: list, describe and call methods (reflection or .proto).
+    Grpc(cmd_grpc::GrpcArgs),
     /// List your GitHub repositories.
     Repos(vcs::ReposArgs),
 }
@@ -459,6 +462,7 @@ async fn main() -> ExitCode {
         Command::Status(a) => vcs::status(a).await.map(|()| true),
         Command::Push(a) => vcs::push(a).await.map(|()| true),
         Command::Repos(a) => vcs::repos(a).await.map(|()| true),
+        Command::Grpc(a) => cmd_grpc::run(a).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
