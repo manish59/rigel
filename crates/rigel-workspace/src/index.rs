@@ -169,6 +169,7 @@ impl WorkspaceIndex {
         out.extend_from_slice(blake3::hash(&payload).as_bytes());
         out.extend_from_slice(&payload);
         let path = cache_file(cache_dir, &self.root_hash);
+        crate::util::sweep_stale_tmp(cache_dir, crate::util::TMP_MAX_AGE);
         write_atomic(&path, &out).map_err(|source| WorkspaceError::Io { path, source })
     }
 

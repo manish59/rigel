@@ -80,6 +80,9 @@ pub fn save_session(path: &Path, state: &SessionState) -> Result<(), WorkspaceEr
         what: "session",
         message: e.to_string(),
     })?;
+    if let Some(dir) = path.parent() {
+        crate::util::sweep_stale_tmp(dir, crate::util::TMP_MAX_AGE);
+    }
     write_atomic(path, &bytes).map_err(|source| WorkspaceError::Io {
         path: path.to_owned(),
         source,

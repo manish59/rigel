@@ -463,3 +463,101 @@ fn response_cache_detects_corruption() {
     fs::write(body, b"short").unwrap();
     assert!(cache.get(&r).is_none());
 }
+
+// ------------------------------------------------- review regressions
+
+#[cfg(unix)]
+#[test]
+fn private_permissions_on_unix() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempdir().unwrap();
+    let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+    let sess = dir.path().join("a/b/session.bin");
+    save_session(&sess, &sample_session()).unwrap();
+    assert_eq!(mode(&sess), 0o600);
+    assert_eq!(mode(sess.parent().unwrap()), 0o700);
+    assert_eq!(mode(dir.path().join("a").as_path()), 0o700);
+
+    let rc = dir.path().join("resp/cache");
+    let cache = ResponseCache::new(&rc, 1 << 20);
+    cache.put(&meta(200), b"secret").unwrap();
+    assert_eq!(mode(&rc), 0o700);
+    for e in fs::read_dir(&rc).unwrap().flatten() {
+        assert_eq!(mode(&e.path()), 0o600, "{:?}", e.path());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_dir_loops_terminate_and_match_sequential() {
+    use std::os::unix::fs::symlink;
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "rigel.toml", "name = \"Loops\"\n");
+    write(root, "x.req.toml", &req("X", 1));
+    write(root, "one/a.req.toml", &req("A", 1));
+    write(root, "two/b.req.toml", &req("B", 1));
+    symlink(".", root.join("a")).unwrap();
+    symlink(".", root.join("b")).unwrap();
+    symlink("../two", root.join("one/to-two")).unwrap();
+    symlink("../one", root.join("two/to-one")).unwrap();
+    // A symlinked *file* inside the root is still read.
+    symlink("x.req.toml", root.join("link.req.toml")).unwrap();
+
+    let t = std::time::Instant::now();
+    let seq = load_collection(root).unwrap();
+    let par = load_collection_parallel(root).unwrap();
+    let cache = tempdir().unwrap();
+    let (idx, _) = WorkspaceIndex::open(root, cache.path()).unwrap();
+    assert!(t.elapsed().as_secs() < 5);
+    assert_eq!(seq, par);
+    assert_eq!(seq.flatten().len(), 4); // x, link, one/a, two/b
+    assert_eq!(idx.requests().len(), 4);
+}
+
+#[test]
+fn stale_tmp_files_are_swept() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempdir().unwrap();
+    let old = dir.path().join(".dead.1.0.tmp");
+    let fresh = dir.path().join(".live.1.1.tmp");
+    let other = dir.path().join("keep.body");
+    for p in [&old, &fresh, &other] {
+        fs::write(p, b"x").unwrap();
+    }
+    let age = |p: &Path| {
+        fs::File::options()
+            .write(true)
+            .open(p)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(2 * 3600))
+            .unwrap()
+    };
+    age(&old);
+    let _ = ResponseCache::new(dir.path(), 1 << 20);
+    assert!(!old.exists());
+    assert!(fresh.exists());
+    assert!(other.exists());
+
+    // Session saves sweep their directory too.
+    age(&fresh);
+    save_session(&dir.path().join("session.bin"), &sample_session()).unwrap();
+    assert!(!fresh.exists());
+}
+
+#[test]
+fn recently_read_entry_survives_eviction() {
+    let dir = tempdir().unwrap();
+    let cache = ResponseCache::new(dir.path(), 1000);
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(20));
+    let a = cache.put(&meta(200), &[b'a'; 400]).unwrap();
+    pause();
+    let b = cache.put(&meta(200), &[b'b'; 400]).unwrap();
+    pause();
+    drop(cache.get(&a).unwrap());
+    pause();
+    cache.put(&meta(200), &[b'c'; 400]).unwrap();
+    assert!(cache.get(&a).is_some());
+    assert!(cache.get(&b).is_none());
+}

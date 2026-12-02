@@ -174,7 +174,8 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
         if name.starts_with('.') {
             continue;
         }
-        if path.is_dir() {
+        // Symlinked directories are not followed: `a -> .` loops would explode.
+        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
             if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
                 continue;
             }

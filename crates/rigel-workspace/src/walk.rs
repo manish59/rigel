@@ -102,8 +102,8 @@ where
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default();
             let is_dir = match ft {
-                Some(ft) if !ft.is_symlink() => ft.is_dir(),
-                _ => path.is_dir(),
+                Some(ft) => ft.is_dir(),
+                None => std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()),
             };
             if is_dir {
                 if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
