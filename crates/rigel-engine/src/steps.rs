@@ -1,0 +1,102 @@
+//! The e2e timeline: what a request's scripts did outside HTTP (database queries,
+//! message waits, mail/webhook/SMS waits, infrastructure probes).
+//!
+//! Steps carry names, targets, durations and short outcomes only. Row data, message
+//! bodies, query parameters and secret values never enter a step.
+
+use std::sync::Mutex;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+/// Longest text kept in a step field (targets, outcomes, errors).
+pub const STEP_TEXT_MAX: usize = 300;
+
+/// One thing a script did beyond HTTP, as the combined e2e report shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    /// What kind: `db`, `messages`, `mail`, `webhook`, `sms`, `dns`, `tcp` or `tls`.
+    pub kind: String,
+    /// The operation: `query`, `one`, `exec`, `wait`, `list`, `resolve`, ...
+    pub name: String,
+    /// What it was aimed at: connection and statement, message source, mailbox filter, host.
+    pub target: String,
+    /// Milliseconds from the start of the request's execution to the start of the step.
+    pub at_ms: u64,
+    /// How long the step took.
+    pub duration_ms: u64,
+    /// Whether it succeeded.
+    pub ok: bool,
+    /// Short result (`3 rows`, `matched`, `timed out`) or the error message.
+    pub outcome: String,
+}
+
+/// Collector for one request's (or hook's) steps.
+#[derive(Debug)]
+pub struct StepSink {
+    origin: Instant,
+    steps: Mutex<Vec<Step>>,
+}
+
+impl Default for StepSink {
+    fn default() -> Self {
+        Self {
+            origin: Instant::now(),
+            steps: Mutex::default(),
+        }
+    }
+}
+
+impl StepSink {
+    /// Run `f`, timing it and recording a step whose outcome comes from `describe`.
+    /// `scrub` masks secret values in the recorded text.
+    pub fn time<T>(
+        &self,
+        kind: &str,
+        name: &str,
+        target: String,
+        scrub: &dyn Fn(&str) -> String,
+        f: impl FnOnce() -> Result<T, String>,
+        describe: impl FnOnce(&T) -> String,
+    ) -> Result<T, String> {
+        let start = Instant::now();
+        let res = f();
+        let (ok, outcome) = match &res {
+            Ok(v) => (true, describe(v)),
+            Err(e) => (false, e.clone()),
+        };
+        let step = Step {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            target: clip(&scrub(&target)),
+            at_ms: u64::try_from(start.duration_since(self.origin).as_millis()).unwrap_or(u64::MAX),
+            duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ok,
+            outcome: clip(&scrub(&outcome)),
+        };
+        self.steps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(step);
+        res
+    }
+
+    /// Take the recorded steps, in order.
+    pub fn take(&self) -> Vec<Step> {
+        std::mem::take(&mut *self.steps.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Cut `s` to [`STEP_TEXT_MAX`] characters, single line.
+pub fn clip(s: &str) -> String {
+    let one: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if one.chars().count() <= STEP_TEXT_MAX {
+        return one;
+    }
+    let mut out: String = one.chars().take(STEP_TEXT_MAX).collect();
+    out.push('…');
+    out
+}

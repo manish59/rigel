@@ -76,6 +76,10 @@ pub struct SendOptions {
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
+    /// Databases behind `pm.db`.
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    /// Message sources behind `pm.messages`.
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
 }
 
 impl Default for SendOptions {
@@ -95,6 +99,8 @@ impl Default for SendOptions {
             tokens: None,
             guard: None,
             capture: None,
+            db: None,
+            messages: None,
             secret_resolver: None,
         }
     }
@@ -219,6 +225,16 @@ impl RuntimeLog {
                 body: PreparedBody::None,
             });
         }
+    }
+
+    /// `s` with every known secret value replaced by `***`.
+    pub(crate) fn scrub(&self, s: &str) -> String {
+        let secrets = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = s.to_owned();
+        for v in secrets.iter().filter(|v| v.len() >= 3) {
+            out = out.replace(v.as_str(), "***");
+        }
+        out
     }
 
     /// Register a resolved secret value for masking.
@@ -354,6 +370,12 @@ pub(crate) struct ExecParams<'a> {
     pub guard: Option<Arc<dyn SendGuard>>,
     /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    /// Databases behind `pm.db`.
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    /// Message sources behind `pm.messages`.
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Steps (db, message, mail, probe calls) the scripts of this request performed.
+    pub steps: Arc<crate::steps::StepSink>,
     pub log: Arc<RuntimeLog>,
     pub secret_keys: Arc<BTreeSet<String>>,
     /// Run id, seed, fixtures and cancellation seen by scripts.
@@ -495,6 +517,9 @@ pub async fn send_one(
         iteration_count: 1,
         guard: opts.guard.clone(),
         capture: opts.capture.clone(),
+        db: opts.db.clone(),
+        messages: opts.messages.clone(),
+        steps: Arc::default(),
         log: log.clone(),
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
         run: RunScope::default(),
@@ -514,6 +539,23 @@ pub async fn send_one(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_request(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    tokens: &TokenCache,
+    ancestors: &[&Folder],
+    path: &str,
+    req: &Request,
+    vars: &mut VariableScopes,
+    p: &ExecParams<'_>,
+) -> Exec {
+    let mut exec =
+        execute_request_inner(http, engines, tokens, ancestors, path, req, vars, p).await;
+    exec.result.steps = p.steps.take();
+    exec
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_request_inner(
     http: &HttpClient,
     engines: &Arc<Engines>,
     tokens: &TokenCache,
@@ -552,6 +594,7 @@ pub(crate) async fn execute_request(
         attempts: 1,
         flaky: false,
         quarantined: false,
+        steps: vec![],
     };
     p.log.note_secrets(&p.secret_keys, vars);
     let mut next: Option<NextRequest> = None;
@@ -802,6 +845,10 @@ pub(crate) async fn run_script(
         handle: tokio::runtime::Handle::current(),
         guard: p.guard.clone(),
         capture: p.capture.clone(),
+        db: p.db.clone(),
+        messages: p.messages.clone(),
+        steps: p.steps.clone(),
+        trusted: p.trust == Trust::Full,
         log: p.log.clone(),
         fixtures: p.run.fixtures.clone(),
         cancel: p.run.cancel.clone(),
@@ -824,6 +871,11 @@ pub(crate) struct RunnerHost {
     pub(crate) handle: tokio::runtime::Handle,
     pub(crate) guard: Option<Arc<dyn SendGuard>>,
     pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    pub(crate) db: Option<Arc<dyn rigel_script::DbService>>,
+    pub(crate) messages: Option<Arc<dyn rigel_script::MessageService>>,
+    pub(crate) steps: Arc<crate::steps::StepSink>,
+    /// False for a restricted (untrusted) collection: db and messages are refused.
+    pub(crate) trusted: bool,
     pub(crate) log: Arc<RuntimeLog>,
     pub(crate) fixtures: Option<Arc<crate::fixtures::Fixtures>>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
@@ -882,8 +934,26 @@ impl ScriptHost for RunnerHost {
         arg: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, String> {
-        self.handle
-            .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
+        let op = text_of(&arg, "op");
+        let target = match op.as_str() {
+            "dns" => format!("{} {}", text_of(&arg, "name"), text_of(&arg, "type")),
+            _ => format!(
+                "{}:{}",
+                text_of(&arg, "host"),
+                arg.get("port").and_then(|p| p.as_u64()).unwrap_or(0)
+            ),
+        };
+        self.steps.time(
+            &op.clone(),
+            "probe",
+            target,
+            &|s| self.log.scrub(s),
+            || {
+                self.handle
+                    .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
+            },
+            |_| "ok".into(),
+        )
     }
 
     fn rigel(
@@ -902,10 +972,97 @@ impl ScriptHost for RunnerHost {
         arg: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, String> {
-        match &self.capture {
-            Some(c) => c.call(arg, timeout),
-            None => Err("capture servers are not enabled (use `rigel run --capture`)".into()),
+        let channel = text_of(&arg, "channel");
+        let op = text_of(&arg, "op");
+        let target = arg
+            .get("filter")
+            .filter(|f| !f.is_null())
+            .map_or_else(String::new, |f| f.to_string());
+        self.steps.time(
+            &channel,
+            &op,
+            target,
+            &|s| self.log.scrub(s),
+            || match &self.capture {
+                Some(c) => c.call(arg, timeout),
+                None => Err("capture servers are not enabled (use `rigel run --capture`)".into()),
+            },
+            |v| match v {
+                serde_json::Value::Array(a) => format!("{} item(s)", a.len()),
+                serde_json::Value::Null => "ok".into(),
+                _ => "received".into(),
+            },
+        )
+    }
+
+    fn db(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String> {
+        let op = text_of(&arg, "op");
+        let name = match op.as_str() {
+            "nosql" => text_of(&arg, "nosql_op"),
+            _ => op.clone(),
+        };
+        let mut target = text_of(&arg, "conn");
+        for k in ["sql", "target"] {
+            let t = text_of(&arg, k);
+            if !t.is_empty() {
+                // Statement text, never parameter values.
+                target = format!("{target}: {t}");
+            }
         }
+        self.steps.time(
+            "db",
+            &name,
+            target,
+            &|s| self.log.scrub(s),
+            || {
+                if !self.trusted {
+                    return Err("pm.db is refused: the collection is not trusted".into());
+                }
+                match &self.db {
+                    Some(d) => d.call(arg, timeout),
+                    None => {
+                        Err("pm.db is not available: no databases are enabled for this run".into())
+                    }
+                }
+            },
+            |v| match v {
+                serde_json::Value::Array(a) => format!("{} row(s)", a.len()),
+                serde_json::Value::Object(_) => "1 row".into(),
+                serde_json::Value::Number(n) => format!("{n} row(s) affected"),
+                _ => "ok".into(),
+            },
+        )
+    }
+
+    fn messages(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let op = text_of(&arg, "op");
+        self.steps.time(
+            "messages",
+            &op,
+            text_of(&arg, "source"),
+            &|s| self.log.scrub(s),
+            || {
+                if !self.trusted {
+                    return Err("pm.messages is refused: the collection is not trusted".into());
+                }
+                match &self.messages {
+                    Some(m) => m.call(arg, timeout),
+                    None => Err(
+                        "pm.messages is not available: no message sources are enabled for this run"
+                            .into(),
+                    ),
+                }
+            },
+            |v| match v.get("key").and_then(|k| k.as_str()) {
+                Some(k) if !k.is_empty() => format!("matched (key {k})"),
+                _ if op == "wait" => "matched".into(),
+                _ => "ok".into(),
+            },
+        )
     }
 
     fn sleep(&self, d: Duration) -> Result<(), String> {
@@ -976,6 +1133,13 @@ impl ScriptHost for RunnerHost {
         }
         Ok(())
     }
+}
+
+fn text_of(v: &serde_json::Value, key: &str) -> String {
+    v.get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn flow_of(next: Option<NextRequest>) -> Flow {

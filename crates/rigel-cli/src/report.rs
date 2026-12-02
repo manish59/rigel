@@ -105,6 +105,17 @@ impl CliPrinter {
         if let Some(e) = &r.error {
             println!("  {} {}", self.red("error:"), e);
         }
+        for st in &r.steps {
+            let line = format!(
+                "{} {} {} ({} ms): {}",
+                st.kind, st.name, st.target, st.duration_ms, st.outcome
+            );
+            if st.ok {
+                println!("  {} {}", self.dim("·"), self.dim(&line));
+            } else {
+                println!("  {} {}", self.red("✗"), line);
+            }
+        }
         if self.verbose {
             for line in &r.console {
                 println!(
@@ -229,6 +240,26 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
+/// One line per e2e step, for JUnit `system-out` and the terminal.
+pub fn step_lines(steps: &[rigel_engine::Step]) -> String {
+    steps
+        .iter()
+        .map(|s| {
+            format!(
+                "+{}ms {} {} {} ({} ms) {}: {}",
+                s.at_ms,
+                s.kind,
+                s.name,
+                s.target,
+                s.duration_ms,
+                if s.ok { "ok" } else { "FAILED" },
+                s.outcome
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// JUnit XML: one suite per request execution, one case per test.
 pub fn junit(s: &RunSummary) -> anyhow::Result<String> {
     let mut report = Report::new(format!("rigel: {}", s.collection));
@@ -269,6 +300,9 @@ pub fn junit(s: &RunSummary) -> anyhow::Result<String> {
             let mut case = TestCase::new(t.name.clone(), status);
             case.set_classname(name.clone());
             suite.add_test_case(case);
+        }
+        if !r.steps.is_empty() {
+            suite.system_out = Some(step_lines(&r.steps).into());
         }
         report.add_test_suite(suite);
     }

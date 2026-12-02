@@ -96,6 +96,10 @@ pub fn mask_result(r: &RequestResult, red: &Redactor) -> RequestResult {
             m(e);
         }
     }
+    for st in &mut r.steps {
+        m(&mut st.target);
+        m(&mut st.outcome);
+    }
     r
 }
 
@@ -110,6 +114,10 @@ pub fn mask_summary(s: &mut RunSummary, red: &Redactor) {
         }
         for c in &mut h.console {
             c.message = red.mask(&c.message).into_owned();
+        }
+        for st in &mut h.steps {
+            st.target = red.mask(&st.target).into_owned();
+            st.outcome = red.mask(&st.outcome).into_owned();
         }
         for t in &mut h.tests {
             t.name = red.mask(&t.name).into_owned();
@@ -275,6 +283,15 @@ mod tests {
             attempts: 1,
             flaky: false,
             quarantined: false,
+            steps: vec![rigel_engine::Step {
+                kind: "db".into(),
+                name: "query".into(),
+                target: "app: SELECT 'hunter2-secret'".into(),
+                at_ms: 0,
+                duration_ms: 1,
+                ok: false,
+                outcome: "bad hunter2-secret".into(),
+            }],
         };
         let m = serde_json::to_string(&mask_result(&r, &red)).unwrap();
         assert!(!m.contains("hunter2-secret"), "{m}");

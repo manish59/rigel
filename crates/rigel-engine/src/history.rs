@@ -215,6 +215,7 @@ mod tests {
             attempts: if flaky { 2 } else { 1 },
             flaky,
             quarantined: false,
+            steps: vec![],
         }
     }
 

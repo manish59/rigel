@@ -14,6 +14,7 @@ pub mod runner;
 pub mod secret_refs;
 pub mod single;
 pub mod soap;
+pub mod steps;
 pub mod template;
 pub mod vars;
 
@@ -25,4 +26,5 @@ pub use secret_refs::{ResolveFuture, SecretResolver, is_reference};
 pub use single::{
     FullResponse, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use, send_one,
 };
+pub use steps::Step;
 pub use vars::interpolate;

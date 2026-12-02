@@ -407,6 +407,8 @@ fn host_call(
             "probe" => host.probe(arg, remaining.max(Duration::from_millis(1))),
             "rigel" => host.rigel(arg, remaining.max(Duration::from_millis(1))),
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
+            "db" => host.db(arg, remaining.max(Duration::from_millis(1))),
+            "messages" => host.messages(arg, remaining.max(Duration::from_millis(1))),
             _ => Err(format!("unknown host operation {op:?}")),
         }
     };

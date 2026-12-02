@@ -341,6 +341,38 @@ module.exports = function (env) {
   const webhook = captureApi("webhook");
   const sms = captureApi("sms");
 
+  // ------------------------------------------------------------ pm.db
+  // Rows come back as plain objects. `opts.timeout` is in milliseconds.
+  const dbCall = (arg, opts) => {
+    const o = opts || {};
+    if (o.timeout !== undefined) arg.timeout_ms = Number(o.timeout);
+    return hostCall("db", arg);
+  };
+  const dbParams = (p) => (p === undefined || p === null ? [] : p);
+  const nosqlOpts = (o) => { const a = Object.assign({}, o || {}); delete a.timeout; return a; };
+  const db = {
+    query: (conn, sql, params, opts) => deliver(() => dbCall({ op: "query", conn: String(conn), sql: String(sql), params: dbParams(params) }, opts)),
+    one: (conn, sql, params, opts) => deliver(() => dbCall({ op: "one", conn: String(conn), sql: String(sql), params: dbParams(params) }, opts)),
+    exec: (conn, sql, params, opts) => deliver(() => dbCall({ op: "exec", conn: String(conn), sql: String(sql), params: dbParams(params) }, opts)),
+    find: (conn, target, filter, opts) => deliver(() => dbCall({ op: "nosql", nosql_op: "find", conn: String(conn), target: String(target), args: Object.assign({ filter: filter || {} }, nosqlOpts(opts)) }, opts)),
+    aggregate: (conn, target, pipeline, opts) => deliver(() => dbCall({ op: "nosql", nosql_op: "aggregate", conn: String(conn), target: String(target), args: { pipeline: pipeline || [] } }, opts)),
+    get: (conn, target, key, opts) => deliver(() => dbCall({ op: "nosql", nosql_op: "get", conn: String(conn), target: String(target), args: { key: key === undefined ? null : key } }, opts)),
+  };
+
+  // ------------------------------------------------------- pm.messages
+  const messages = {
+    waitFor: (spec, options) => deliver(() => {
+      const s = spec || {};
+      const o = options || {};
+      return hostCall("messages", { op: "wait", source: String(s.source || ""), profile: s.profile, match: s.match || {}, timeout_ms: o.timeout, from: s.from });
+    }),
+    // Start buffering a source now (call before the action that publishes).
+    listen: (source, options) => deliver(() => {
+      const s = typeof source === "object" && source !== null ? source : { source: source };
+      hostCall("messages", { op: "listen", source: String(s.source || ""), profile: s.profile || (options && options.profile) });
+    }),
+  };
+
   // ------------------------------------------------ infrastructure probes
   // pm.dns.resolve / pm.tcp.check / pm.tls.inspect: results are plain objects
   // for Chai (`pm.expect(cert.days_left).to.be.above(14)`).
@@ -405,5 +437,5 @@ module.exports = function (env) {
   // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
 
-  return { rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

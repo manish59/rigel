@@ -1,0 +1,3 @@
+# Where the app publishes its domain events. Secrets go in `*_env` keys that name an
+# environment variable (for example `password_env`); literal secrets are rejected.
+brokers = "localhost:9092"
