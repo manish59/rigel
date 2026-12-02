@@ -19,11 +19,9 @@ impl Token {
     pub fn new(s: impl Into<String>) -> Token {
         Token(s.into())
     }
-}
 
-impl Token {
-    /// The raw token, for building authorization headers inside this crate.
-    pub(crate) fn expose(&self) -> &str {
+    /// The raw token string. Never log it.
+    pub fn expose(&self) -> &str {
         &self.0
     }
 }

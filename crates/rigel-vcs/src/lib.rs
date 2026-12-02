@@ -10,6 +10,7 @@ mod discover;
 mod git;
 pub mod github;
 pub mod publish;
+pub mod github_auth;
 
 pub use diff::{ChangeSummary, CollectionChanges, Modified, RenamedRequest, RequestRef};
 pub use discover::{CollectionKind, FoundCollection, discover};

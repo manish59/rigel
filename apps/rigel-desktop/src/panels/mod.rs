@@ -7,6 +7,7 @@ pub mod console;
 pub mod env;
 pub mod export;
 pub mod git;
+pub mod github;
 pub mod history;
 pub mod import;
 pub mod placeholder;
