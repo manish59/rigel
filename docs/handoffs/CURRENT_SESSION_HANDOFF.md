@@ -25,15 +25,25 @@ reading this file:
 | 5 | Scripts panel + Tests results view | `panels/request/scripts.rs`, `panels/response/tests.rs` |
 | 6 | Environments & variables editor (+ env colors, diff, usages, bulk edit, var hover) | `src/panels/env/**` |
 | 7 | OS keychain secrets (`vars.keychain`) | new `crates/rigel-secrets` |
-| 8 | Git panel (A) + publish flow (branch+PR or direct, per section 4 item 6 — confirm with user) | `src/panels/git/**`, `rigel-vcs` additions |
+| 8 | Git panel (A) + **Publish flow (APPROVED)**: branch+PR or direct push per `[git] publish`, section 4 item 6 | `src/panels/git/**`, `rigel-vcs` additions |
 | 9 | GitHub sign-in (device flow) + repo browser + collection-location choice (B) | `rigel-vcs/src/github_auth.rs`, `src/panels/github/**` |
 | 10 | GitHub Action (C) + markdown reporter | `integrations/github-action/**`, `rigel-cli` reporter module |
 | 11 | Runner UI + History + Console | `src/panels/{runner,history,console}/**` |
 | 12 | Import/Export dialogs + Codegen panel + response Preview (HTML/image) | `src/panels/{import,export,codegen}/**`, `panels/response/preview.rs` |
 
+| 13 | **Jinja-style templating (APPROVED)**: `minijinja` expressions in `{{ }}`, helpers, preview, seed (section 4, item 6) | `rigel-engine/src/vars/template*.rs` + `vars` interpolation hook, app-core variable spans, `docs/templating.md` |
+
 Lanes 2–6 and 11–12 also register in `panels/*/mod.rs` (add-only lines). Merge conflicts
-there are expected and trivial. Jinja-style templating (section 4, item 6) becomes a 13th
-lane once the user confirms the proposal.
+there are expected and trivial.
+
+**Contract note for lane 13:** plain `{{name}}` and dotted `{{a.b}}` stay variable lookups
+(Postman/Insomnia compatibility; resolve a variable first, then fall back to an expression).
+Anything else is a minijinja expression. Rendering is sandboxed (no file/env/network access,
+bounded loops and output size). Values generated per send are recorded in history and exposed
+to scripts as `pm.variables`. Lane 13 changes `rigel-engine` interpolation, which lane 1 also
+touches; give lane 13 its own module and a single hook call, so the merge stays small.
+Lane 8's Publish button depends on lane 9's GitHub token for opening PRs. Until lane 9 merges,
+use the `gh`/git credential fallback that `rigel-vcs` already has.
 
 ## 1. Where things stand
 
@@ -138,7 +148,7 @@ Launch: `cargo run -p rigel-desktop --release -- <collection dir>` (or `-- --dem
    - Import dialog (drag-drop, paste cURL, from GitHub), Export, Codegen panel.
    - Settings and Docs panels.
 5. **GitHub B and C.** Sign-in (device flow, keychain), the repo browser, and the collection-location choice. Then a GitHub Action in `integrations/github-action/` that runs collections, writes a JUnit and markdown job summary, and posts a PR comment.
-6. **Proposals waiting for the user's confirmation** (Claude recommended both):
+6. **Both proposals APPROVED by the user (2026-12-02); they are lanes 8 and 13 of wave 6:**
    - **Save → GitHub publish flow.** Cmd+S always saves locally and instantly. A separate **Publish** action has a per-collection policy in `rigel.toml` (`[git] publish = "pr" | "direct" | "ask"`):
      - `direct` commits and pushes to the base branch;
      - `pr` creates the branch `rigel/<user>/<summary>`, commits, pushes and opens a PR. The body holds a request-level diff and, if the Action is set up, test results.
