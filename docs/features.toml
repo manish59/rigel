@@ -175,7 +175,7 @@ features = [
   # ---- Desktop GUI
   { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
-  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit", "review"], defects = 1, task = "workspace-fast-open" },
+  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "done", verify = ["bench"], task = "gui-spike-gpui" },
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "done", verify = ["unit", "live", "review"], defects = 7, task = "desktop-foundation" },
@@ -207,7 +207,7 @@ features = [
   { id = "gui.json-folding", area = "Desktop GUI", name = "JSON folding / tree view, copy path, filter (JSONPath)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
   { id = "gui.var-highlight", area = "Desktop GUI", name = "{{var}} highlighting: hover shows value + scope, unresolved flagged", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.env-quicklook", area = "Desktop GUI", name = "Environment selector + quick look", status = "partial", verify = ["unit"], task = "app-core-state" },
-  { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit", "review"], defects = 2, task = "app-core-state" },
+  { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit", "review"], task = "app-core-state" },
   { id = "gui.save", area = "Desktop GUI", name = "Save / save as / autosave drafts", status = "partial" },
   { id = "gui.codegen-panel", area = "Desktop GUI", name = "Code snippet panel", status = "partial", verify = ["unit"], task = "wave6-import-export" },
   { id = "gui.import-dialog", area = "Desktop GUI", name = "Import: drag-drop files, paste cURL, from URL/GitHub", status = "partial", verify = ["unit"], task = "wave6-import-export" },
