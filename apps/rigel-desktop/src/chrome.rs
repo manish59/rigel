@@ -590,17 +590,37 @@ impl AppView {
         let p = pal(cx);
         let (title, body, ok) = match self.confirm.as_ref()? {
             Confirm::Delete {
-                is_folder, label, ..
+                path,
+                is_folder,
+                label,
             } => (
                 format!("Delete {}?", if *is_folder { "folder" } else { "request" }),
-                format!(
-                    "“{label}” will be removed from disk{}. This cannot be undone.",
-                    if *is_folder {
-                        " with everything inside"
-                    } else {
-                        ""
-                    }
-                ),
+                {
+                    let prefix = format!("{path}/");
+                    let unsaved = self
+                        .tabs
+                        .iter()
+                        .filter(|t| {
+                            t.dirty
+                                && t.src.as_deref().is_some_and(|s| {
+                                    s == path || (*is_folder && s.starts_with(&prefix))
+                                })
+                        })
+                        .count();
+                    format!(
+                        "“{label}” will be removed from disk{}. This cannot be undone.{}",
+                        if *is_folder {
+                            " with everything inside"
+                        } else {
+                            ""
+                        },
+                        match unsaved {
+                            0 => String::new(),
+                            n =>
+                                format!(" {n} open tab(s) have unsaved changes that will be lost."),
+                        }
+                    )
+                },
                 "Delete",
             ),
             Confirm::CloseDirty { label, .. } => (

@@ -32,6 +32,24 @@ pub fn repo_name(url: &str) -> String {
     }
 }
 
+/// Collision-free clone directory: `<owner>-<repo>-<hash of the full URL>`, so
+/// same-named repos (or forks on other hosts) never share a checkout.
+pub fn clone_dir(url: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let t = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let mut parts = t.rsplit(['/', ':']);
+    let _ = parts.next();
+    let owner = rigel_model::fs::slugify(parts.next().unwrap_or(""));
+    let owner = if owner.is_empty() {
+        String::new()
+    } else {
+        format!("{owner}-")
+    };
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    t.hash(&mut h);
+    format!("{owner}{}-{:08x}", repo_name(url), h.finish() as u32)
+}
+
 impl AppView {
     /// File → Open: choose a collection folder.
     pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -68,7 +86,7 @@ impl AppView {
             return;
         }
         let url = rigel_vcs::expand_repo_url(&raw);
-        let dest = data_dir().join("workspaces").join(repo_name(&url));
+        let dest = data_dir().join("workspaces").join(clone_dir(&url));
         self.welcome.busy = true;
         self.welcome.message = Some(format!("Cloning {url}…"));
         cx.notify();
@@ -415,6 +433,15 @@ fn import_into_workspace(text: &str, format: Option<&str>) -> Result<PathBuf, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clone_dirs_do_not_collide() {
+        let a = clone_dir("https://github.com/acme/api");
+        let b = clone_dir("https://github.com/other/api");
+        assert_ne!(a, b);
+        assert!(a.starts_with("acme-api-"));
+        assert_eq!(a, clone_dir("https://github.com/acme/api.git"));
+    }
 
     #[test]
     fn repo_names() {

@@ -86,8 +86,13 @@ impl ParamsPanel {
     fn make_row(&self, p: &KeyValue, window: &mut Window, cx: &mut Context<Self>) -> Row {
         let mk = |ph: &'static str, text: &str, window: &mut Window, cx: &mut Context<Self>| {
             let text = text.to_owned();
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(ph));
-            input.update(cx, |s, cx| s.set_value(text, window, cx));
+            // `default_value`, not `set_value`: set_value restarts the caret
+            // blink loop even for unfocused inputs (idle CPU).
+            let input = cx.new(|cx| {
+                InputState::new(window, cx)
+                    .placeholder(ph)
+                    .default_value(text)
+            });
             let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.commit(cx);

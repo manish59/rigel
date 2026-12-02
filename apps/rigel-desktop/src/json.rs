@@ -18,6 +18,17 @@ pub struct Doc {
     lower: OnceLock<String>,
 }
 
+/// How [`Doc::build_mode`] treats the body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Verbatim text, never reformatted.
+    Raw,
+    /// Pretty-print only if the body starts with `{`/`[` and validates.
+    Auto,
+    /// Caller believes it is JSON: pretty-print if it validates.
+    Json,
+}
+
 /// A text position: line and column (in chars).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct Pos {
@@ -28,8 +39,21 @@ pub struct Pos {
 }
 
 impl Doc {
-    /// Pretty-print (when JSON) and index. Heavy: call off the UI thread.
+    /// Pretty-print (when the body validates as JSON) and index. Heavy: call
+    /// off the UI thread. `looks_json` is a hint (content type); other bodies
+    /// are sniffed, but nothing is reformatted unless it really is JSON.
     pub fn build(body: Vec<u8>, looks_json: bool) -> Arc<Doc> {
+        Self::build_mode(body, if looks_json { Mode::Json } else { Mode::Auto })
+    }
+
+    /// Index the body verbatim: never reformatted, never treated as JSON.
+    #[allow(dead_code)]
+    pub fn raw(body: Vec<u8>) -> Arc<Doc> {
+        Self::build_mode(body, Mode::Raw)
+    }
+
+    /// Like [`Doc::build`] with an explicit [`Mode`].
+    pub fn build_mode(body: Vec<u8>, mode: Mode) -> Arc<Doc> {
         let bytes = match String::from_utf8(body) {
             Ok(s) => s.into_bytes(),
             Err(e) => String::from_utf8_lossy(e.as_bytes())
@@ -37,29 +61,44 @@ impl Doc {
                 .into_bytes(),
         };
         let first = bytes.iter().find(|b| !b.is_ascii_whitespace()).copied();
-        let try_json = looks_json || matches!(first, Some(b'{') | Some(b'['));
-        let pretty = if try_json { prettify(&bytes) } else { None };
-        let (text, is_json) = match pretty {
+        let try_json = match mode {
+            Mode::Raw => false,
+            Mode::Json => true,
+            Mode::Auto => matches!(first, Some(b'{') | Some(b'[')),
+        };
+        let pretty = if try_json && validate_json(&bytes) {
+            prettify(&bytes)
+        } else {
+            None
+        };
+        let (mut text, is_json) = match pretty {
             // Only ASCII structure bytes are added or removed, so UTF-8 is preserved.
             Some(p) => (String::from_utf8(p).unwrap_or_default(), true),
             None => (String::from_utf8(bytes).unwrap_or_default(), false),
         };
+        // Line starts are u32: refuse (truncate) anything past 4 GiB.
+        if text.len() > u32::MAX as usize {
+            let mut cut = u32::MAX as usize;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+        }
         let mut starts = Vec::with_capacity(text.len() / 24 + 2);
         starts.push(0u32);
+        let mut max_line = 0usize;
+        let mut prev = 0usize;
         for i in memchr::memchr_iter(b'\n', text.as_bytes()) {
-            starts.push((i + 1) as u32);
+            max_line = max_line.max(i + 1 - prev);
+            prev = i + 1;
+            starts.push(prev as u32);
         }
-        if starts.len() > 1 && starts.last().copied().unwrap_or(0) as usize == text.len() {
+        if starts.len() > 1 && prev == text.len() {
             starts.pop();
+        } else {
+            max_line = max_line.max(text.len() - prev);
         }
         let is_ascii = text.is_ascii();
-        let mut max_line = 0usize;
-        for w in starts.windows(2) {
-            max_line = max_line.max((w[1] - w[0]) as usize);
-        }
-        if let Some(&l) = starts.last() {
-            max_line = max_line.max(text.len() - l as usize);
-        }
         Arc::new(Doc {
             text,
             starts,
@@ -140,13 +179,8 @@ impl Doc {
         if needle.is_empty() {
             return Vec::new();
         }
-        let hay = self.lower.get_or_init(|| self.text.to_lowercase());
-        let needle = needle.to_lowercase();
-        // `to_lowercase` can change byte lengths for non-ASCII text; only trust
-        // offsets when the lengths agree.
-        if hay.len() != self.text.len() {
-            return Vec::new();
-        }
+        let hay = self.lower.get_or_init(|| fold_lower(&self.text));
+        let needle = fold_lower(needle);
         let finder = memchr::memmem::Finder::new(needle.as_bytes());
         let mut out = Vec::new();
         for off in finder.find_iter(hay.as_bytes()) {
@@ -181,6 +215,150 @@ impl Doc {
     }
 }
 
+/// Deepest indentation level emitted (deeper nesting is flattened).
+const MAX_INDENT: usize = 64;
+
+/// Case-fold for search. Each char maps to a char of the same UTF-8 length
+/// (otherwise it is kept), so byte offsets in the result match the original.
+fn fold_lower(s: &str) -> String {
+    if s.is_ascii() {
+        return s.to_ascii_lowercase();
+    }
+    s.chars()
+        .map(|c| {
+            let mut it = c.to_lowercase();
+            match (it.next(), it.next()) {
+                (Some(l), None) if l.len_utf8() == c.len_utf8() => l,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// Cheap structural JSON check (no DOM, no recursion).
+pub fn validate_json(src: &[u8]) -> bool {
+    #[derive(PartialEq)]
+    enum E {
+        Val,
+        ValOrClose,
+        KeyOrClose,
+        Key,
+        Colon,
+        After,
+    }
+    let n = src.len();
+    let mut stack: Vec<u8> = Vec::new();
+    let mut e = E::Val;
+    let mut i = 0;
+    let skip_str = |i: &mut usize| -> bool {
+        *i += 1;
+        loop {
+            let Some(rest) = src.get(*i..) else {
+                return false;
+            };
+            let Some(p) = memchr::memchr2(b'"', b'\\', rest) else {
+                return false;
+            };
+            *i += p;
+            if src[*i] == b'\\' {
+                *i += 2;
+            } else {
+                *i += 1;
+                return true;
+            }
+        }
+    };
+    while i < n {
+        let c = src[i];
+        if c.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        match e {
+            E::Val | E::ValOrClose => match c {
+                b'{' => {
+                    stack.push(b'{');
+                    e = E::KeyOrClose;
+                    i += 1;
+                }
+                b'[' => {
+                    stack.push(b'[');
+                    e = E::ValOrClose;
+                    i += 1;
+                }
+                b']' if e == E::ValOrClose => {
+                    stack.pop();
+                    e = E::After;
+                    i += 1;
+                }
+                b'"' => {
+                    if !skip_str(&mut i) {
+                        return false;
+                    }
+                    e = E::After;
+                }
+                b'-' | b'0'..=b'9' | b't' | b'f' | b'n' => {
+                    let s = i;
+                    while i < n
+                        && !matches!(src[i], b',' | b']' | b'}')
+                        && !src[i].is_ascii_whitespace()
+                    {
+                        i += 1;
+                    }
+                    let t = &src[s..i];
+                    let ok = matches!(t, b"true" | b"false" | b"null")
+                        || (matches!(t[0], b'-' | b'0'..=b'9')
+                            && t.iter().all(|b| {
+                                matches!(b, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')
+                            }));
+                    if !ok {
+                        return false;
+                    }
+                    e = E::After;
+                }
+                _ => return false,
+            },
+            E::KeyOrClose | E::Key => match c {
+                b'}' if e == E::KeyOrClose => {
+                    stack.pop();
+                    e = E::After;
+                    i += 1;
+                }
+                b'"' => {
+                    if !skip_str(&mut i) {
+                        return false;
+                    }
+                    e = E::Colon;
+                }
+                _ => return false,
+            },
+            E::Colon => {
+                if c != b':' {
+                    return false;
+                }
+                e = E::Val;
+                i += 1;
+            }
+            E::After => match (c, stack.last()) {
+                (b',', Some(b'{')) => {
+                    e = E::Key;
+                    i += 1;
+                }
+                (b',', Some(b'[')) => {
+                    e = E::Val;
+                    i += 1;
+                }
+                (b'}', Some(b'{')) | (b']', Some(b'[')) => {
+                    stack.pop();
+                    i += 1;
+                }
+                _ => return false,
+            },
+        }
+    }
+    stack.is_empty() && e == E::After
+}
+
 /// Re-indent JSON with two spaces without building a DOM. `None` if the
 /// structure is unbalanced (then the caller shows the raw text).
 pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
@@ -188,9 +366,10 @@ pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
     let mut depth: usize = 0;
     let mut i = 0;
     let n = src.len();
+    let budget = src.len().saturating_mul(4).saturating_add(1 << 20);
     let indent = |out: &mut Vec<u8>, d: usize| {
         out.push(b'\n');
-        out.resize(out.len() + d * 2, b' ');
+        out.resize(out.len() + d.min(MAX_INDENT) * 2, b' ');
     };
     while i < n {
         let c = src[i];
@@ -212,6 +391,9 @@ pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
                 continue;
             }
             b'{' | b'[' => {
+                if out.len() > budget {
+                    return None;
+                }
                 let close = if c == b'{' { b'}' } else { b']' };
                 let mut j = i + 1;
                 while j < n && src[j].is_ascii_whitespace() {
@@ -227,11 +409,17 @@ pub fn prettify(src: &[u8]) -> Option<Vec<u8>> {
                 indent(&mut out, depth);
             }
             b'}' | b']' => {
+                if out.len() > budget {
+                    return None;
+                }
                 depth = depth.checked_sub(1)?;
                 indent(&mut out, depth);
                 out.push(c);
             }
             b',' => {
+                if out.len() > budget {
+                    return None;
+                }
                 out.push(b',');
                 indent(&mut out, depth);
             }
@@ -405,5 +593,57 @@ mod tests {
         let d = Doc::build(long.into_bytes(), false);
         assert!(d.max_line >= 100_000);
         assert_eq!(d.col_to_byte(0, 50_000), 50_000);
+    }
+
+    #[test]
+    fn non_json_brackets_stay_verbatim() {
+        let src = b"[a]\nk = v";
+        assert_eq!(Doc::build(src.to_vec(), false).text.as_bytes(), src);
+        let log = b"{ not json }  \n  x";
+        assert_eq!(Doc::build(log.to_vec(), true).text.as_bytes(), log);
+    }
+
+    #[test]
+    fn deep_nesting_is_bounded() {
+        for depth in [5_000usize, 100_000] {
+            let mut src = vec![b'['; depth];
+            src.extend(std::iter::repeat_n(b']', depth));
+            let d = Doc::build(src.clone(), true);
+            assert!(
+                d.text.len() <= 4 * src.len() + (1 << 20) + 1024,
+                "{}",
+                d.text.len()
+            );
+        }
+    }
+
+    #[test]
+    fn find_survives_case_folding_oddities() {
+        let d = Doc::build("K\u{212a} \u{130}\u{23a} x".as_bytes().to_vec(), false);
+        let _ = d.find_all("k", 10);
+        assert_eq!(d.find_all("x", 10).len(), 1);
+        let d = Doc::build("Caf\u{c9} CAF\u{c9}".as_bytes().to_vec(), false);
+        assert_eq!(d.find_all("caf\u{e9}", 10).len(), 2);
+    }
+
+    #[test]
+    fn raw_mode_never_transforms() {
+        let src = br#"{"a":1}"#;
+        let d = Doc::raw(src.to_vec());
+        assert_eq!(d.text.as_bytes(), src);
+        assert!(!d.is_json);
+        assert!(Doc::build(src.to_vec(), false).is_json);
+        assert!(validate_json(
+            br#"{"a":[1,-2.5e3,true,null,"x\"y"],"b":{}}"#
+        ));
+        assert!(!validate_json(b"[1,]"));
+        assert!(!validate_json(b"{\"a\" 1}"));
+    }
+
+    #[test]
+    fn max_line_and_starts() {
+        let d = Doc::build(b"ab\nabcd\nx\n".to_vec(), false);
+        assert_eq!(d.line_count(), 3);
+        assert_eq!(d.max_line, 5);
     }
 }
