@@ -41,6 +41,9 @@ actions!(
         ToggleImport,
         ToggleExport,
         ToggleCodegen,
+        ToggleInbox,
+        ToggleExamples,
+        SaveExample,
         // Viewer-local
         ViewerCopy,
         ViewerSelectAll,
@@ -98,6 +101,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-shift-i", ToggleImport, app),
         KeyBinding::new("secondary-shift-e", ToggleExport, app),
         KeyBinding::new("secondary-shift-c", ToggleCodegen, app),
+        KeyBinding::new("secondary-alt-m", ToggleInbox, app),
         KeyBinding::new("secondary-1", Tab1, app),
         KeyBinding::new("secondary-2", Tab2, app),
         KeyBinding::new("secondary-3", Tab3, app),

@@ -27,6 +27,7 @@ rigel-vcs.workspace = true
 rigel-secrets.workspace = true
 rigel-app-core.workspace = true
 rigel-codegen.workspace = true
+rigel-capture.workspace = true
 
 anyhow.workspace = true
 serde.workspace = true
@@ -47,6 +48,7 @@ bytes = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
+gpui = { version = "=0.2.2", features = ["runtime_shaders", "test-support"] }
 
 [package.metadata.deb]
 name = "rigel-desktop"

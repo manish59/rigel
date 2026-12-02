@@ -56,12 +56,31 @@ pub struct HookResult {
     pub tests: Vec<TestResult>,
     /// Console output.
     pub console: Vec<ConsoleLine>,
+    /// Database, message and mail steps the hook performed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::steps::Step>,
 }
 
 /// Run one hook script. `vars` is updated so hooks can pass data (created
 /// ids, tokens) to requests and to teardown.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_hook(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    kind: HookKind,
+    scope: &str,
+    script: &Script,
+    vars: &mut VariableScopes,
+    iteration: u32,
+    p: &ExecParams<'_>,
+) -> HookResult {
+    let mut out = run_hook_inner(http, engines, kind, scope, script, vars, iteration, p).await;
+    out.steps = p.steps.take();
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_hook_inner(
     http: &HttpClient,
     engines: &Arc<Engines>,
     kind: HookKind,
@@ -99,6 +118,7 @@ pub(crate) async fn run_hook(
         error: None,
         tests: vec![],
         console: vec![],
+        steps: vec![],
     };
     if !p.run_scripts {
         p.log.warn(crate::single::SCRIPTS_SKIPPED);

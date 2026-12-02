@@ -38,10 +38,9 @@ pub struct AppState {
     pub dns: Arc<dyn DnsResolver>,
     /// Per-IP budget for starting SSO logins.
     pub sso_throttle: Throttle,
-    /// Per-actor budget for audit records of failed/unauthenticated requests.
-    pub audit_throttle: Throttle,
-    /// Global budget for the same.
-    pub audit_global: Throttle,
+    /// Per-org (and per-actor inside an org) budget for audit records of failed or
+    /// unauthenticated requests; drops are counted and audited.
+    pub audit_guard: audit::throttle::AuditGuard,
     /// Cached IdP discovery documents.
     pub idp_cache: oidc::IdpCache,
 }
@@ -116,10 +115,11 @@ pub fn client_ip(trust_proxy: bool, headers: &HeaderMap, ext: &axum::http::Exten
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Per-actor budget of audit records for failed / unauthenticated requests per minute.
+/// Per-actor budget (inside one org) of audit records for failed / unauthenticated requests
+/// per minute.
 const AUDIT_FAIL_PER_MINUTE: u32 = 20;
-/// Server-wide budget of such records per minute.
-const AUDIT_FAIL_GLOBAL_PER_MINUTE: u32 = 600;
+/// Per-org budget of such records per minute (the platform chain has its own).
+const AUDIT_FAIL_ORG_PER_MINUTE: u32 = 600;
 
 fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
@@ -130,6 +130,23 @@ pub(crate) async fn audit_mw(State(st): State<Shared>, mut req: Request, next: N
     req.extensions_mut().insert(slot.clone());
     let ip = client_ip(st.cfg.trust_proxy, req.headers(), req.extensions());
     req.extensions_mut().insert(ClientIp(ip.clone()));
+    let request_id = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 64
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+        .map_or_else(|| Uuid::new_v4().to_string(), str::to_string);
+    let user_agent = req
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| clip(v, 256))
+        .unwrap_or_default();
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let route = req
@@ -138,6 +155,7 @@ pub(crate) async fn audit_mw(State(st): State<Shared>, mut req: Request, next: N
         .map_or_else(|| path.clone(), |m| m.as_str().to_string());
     // Handler and audit run in one detached task: a client that disconnects mid-request
     // can neither abort a half-finished mutation nor make us skip its audit record.
+    let rid = request_id.clone();
     let task = tokio::spawn(async move {
         let resp = next.run(req).await;
         let mutating = !matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
@@ -152,10 +170,14 @@ pub(crate) async fn audit_mw(State(st): State<Shared>, mut req: Request, next: N
         match write_audit(
             &st,
             info,
-            &method,
-            &route,
-            &path,
-            &ip,
+            &RequestMeta {
+                method: &method,
+                route: &route,
+                path: &path,
+                ip: &ip,
+                user_agent: &user_agent,
+                request_id: &rid,
+            },
             resp.status().as_u16(),
         )
         .await
@@ -168,38 +190,66 @@ pub(crate) async fn audit_mw(State(st): State<Shared>, mut req: Request, next: N
             }
         }
     });
-    task.await
-        .unwrap_or_else(|_| AppError::Internal("handler task failed".into()).into_response())
+    let mut resp = task
+        .await
+        .unwrap_or_else(|_| AppError::Internal("handler task failed".into()).into_response());
+    if let Ok(v) = HeaderValue::from_str(&request_id) {
+        resp.headers_mut().insert("x-request-id", v);
+    }
+    resp
+}
+
+/// Request facts recorded with every audit entry.
+struct RequestMeta<'a> {
+    method: &'a Method,
+    route: &'a str,
+    path: &'a str,
+    ip: &'a str,
+    user_agent: &'a str,
+    request_id: &'a str,
 }
 
 async fn write_audit(
     st: &Shared,
     info: AuditInfo,
-    method: &Method,
-    route: &str,
-    path: &str,
-    ip: &str,
+    meta: &RequestMeta<'_>,
     status: u16,
 ) -> Result<(), AppError> {
+    let RequestMeta {
+        method,
+        route,
+        path,
+        ip,
+        user_agent,
+        request_id,
+    } = *meta;
     let platform = info.chains.is_empty();
     let status = i32::from(status);
-    // Records caused by anonymous or failed requests are attacker-driven: bound them.
-    if status >= 400 && (platform || info.actor_id.is_none()) {
-        let key = info.actor_id.map_or_else(
-            || format!("ip:{}", auth::throttle_key(ip)),
-            |u| format!("user:{u}"),
-        );
-        if !st.audit_throttle.allow(&key) || !st.audit_global.allow("global") {
-            tracing::warn!(%key, status, "audit record dropped: failure throttle");
-            return Ok(());
-        }
-    }
+    // Records caused by anonymous or failed requests are attacker-driven: bound them per org.
+    let throttled = status >= 400;
     let chains = if platform {
         vec![PLATFORM_CHAIN]
     } else {
         info.chains
     };
+    let kind = audit::catalog::lookup(method.as_str(), route, info.action.as_deref());
+    let (event, category) = kind.map_or_else(
+        || ("uncatalogued".to_string(), audit::catalog::Category::Admin),
+        |k| (k.name, k.category),
+    );
+    let detail = audit::sanitize::detail(info.detail.unwrap_or_else(|| serde_json::json!({})));
     for chain in chains {
+        if throttled {
+            let key = info
+                .actor_id
+                .map_or_else(|| format!("ip:{ip}"), |u| format!("user:{u}"));
+            if !st.audit_guard.admit(chain, &key) {
+                tracing::warn!(%key, %chain, status, "audit record dropped: failure throttle");
+                continue;
+            }
+            // The next admitted record carries the news that some were dropped.
+            audit::worker::flush_chain_drops(&st.db, &st.audit_guard, chain).await?;
+        }
         let ev = NewEvent {
             chain_id: chain,
             actor_id: info.actor_id,
@@ -215,10 +265,13 @@ async fn write_audit(
             path: clip(path, 512),
             status,
             ip: clip(ip, 64),
-            detail: info
-                .detail
-                .as_ref()
-                .map_or_else(|| "{}".into(), ToString::to_string),
+            detail: detail.to_string(),
+            event: event.clone(),
+            category: category.as_str().to_string(),
+            outcome: audit::catalog::outcome(status).to_string(),
+            target: audit::catalog::target(path),
+            user_agent: user_agent.to_string(),
+            request_id: request_id.to_string(),
         };
         audit::append(&st.db, ev)
             .await
@@ -358,6 +411,54 @@ pub fn router(st: Shared) -> Router {
         .route("/orgs/{org_id}/audit/verify", get(orgs::verify_audit))
         .route("/orgs/{org_id}/audit/export", get(orgs::export_audit))
         .merge(crate::identity::api_routes())
+        .route(
+            "/orgs/{org_id}/audit/search",
+            get(audit::endpoints::search_audit),
+        )
+        .route(
+            "/orgs/{org_id}/audit/events",
+            get(audit::endpoints::list_event_types),
+        )
+        .route(
+            "/orgs/{org_id}/siem/sinks",
+            get(audit::endpoints::list_sinks).post(audit::endpoints::create_sink),
+        )
+        .route(
+            "/orgs/{org_id}/siem/sinks/{sink_id}",
+            axum::routing::patch(audit::endpoints::update_sink).delete(audit::endpoints::delete_sink),
+        )
+        .route(
+            "/orgs/{org_id}/siem/sinks/{sink_id}/test",
+            post(audit::endpoints::test_sink),
+        )
+        .route(
+            "/orgs/{org_id}/siem/dead-letters",
+            get(audit::endpoints::list_dead_letters),
+        )
+        .route(
+            "/orgs/{org_id}/siem/dead-letters/requeue",
+            post(audit::endpoints::requeue_dead_letters),
+        )
+        .route(
+            "/orgs/{org_id}/retention",
+            get(audit::endpoints::get_retention).put(audit::endpoints::put_retention),
+        )
+        .route(
+            "/orgs/{org_id}/retention/legal-hold",
+            put(audit::endpoints::set_legal_hold).delete(audit::endpoints::release_legal_hold),
+        )
+        .route(
+            "/orgs/{org_id}/retention/purge",
+            post(audit::endpoints::purge_now),
+        )
+        .route(
+            "/orgs/{org_id}/secret-scan/policy",
+            get(audit::endpoints::get_scan_policy).put(audit::endpoints::put_scan_policy),
+        )
+        .route(
+            "/orgs/{org_id}/secret-scan",
+            post(audit::endpoints::scan_content),
+        )
         .layer(from_fn_with_state(st.clone(), audit_mw));
     let scim = crate::identity::scim_routes().layer(from_fn_with_state(st.clone(), audit_mw));
 
@@ -450,8 +551,11 @@ pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow:
         http,
         dns,
         sso_throttle: Throttle::new(30, minute),
-        audit_throttle: Throttle::new(AUDIT_FAIL_PER_MINUTE, minute),
-        audit_global: Throttle::new(AUDIT_FAIL_GLOBAL_PER_MINUTE, minute),
+        audit_guard: audit::throttle::AuditGuard::new(
+            AUDIT_FAIL_PER_MINUTE,
+            AUDIT_FAIL_ORG_PER_MINUTE,
+            minute,
+        ),
         idp_cache: oidc::IdpCache::default(),
     }))
 }
@@ -461,6 +565,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let bind = cfg.bind;
     let st = build_state(cfg).await?;
     providers::spawn_background(st.clone());
+    audit::worker::spawn(st.clone());
     let app = router(st).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %listener.local_addr()?, "rigel-server listening");

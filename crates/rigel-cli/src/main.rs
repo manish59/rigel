@@ -10,14 +10,20 @@ mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_plugin;
 mod cmd_policy;
 mod cmd_queues;
+mod cmd_scan;
 mod cmd_secrets;
 mod cmd_send;
 mod cmd_spec;
 mod cmd_test;
 mod cmd_trust;
 mod cmd_ws;
+mod e2e_db;
+mod e2e_messages;
+#[cfg(test)]
+mod e2e_tests;
 mod json_out;
 mod report;
 mod report_html;
@@ -105,6 +111,8 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Validate governance policy files and explain what they would block.
     Policy(cmd_policy::PolicyArgs),
+    /// Scan a directory for committed secrets (`rigel scan secrets <dir>`).
+    Scan(cmd_scan::ScanArgs),
     /// Serve a collection's saved examples as a mock HTTP server.
     Mock(cmd_mock::MockArgs),
     /// Lint an OpenAPI/Swagger spec (human, --json or SARIF output).
@@ -141,6 +149,8 @@ enum Command {
     Test(cmd_check::TestArgs),
     /// Databases: list connections, run SQL, show the schema.
     Db(cmd_db::DbArgs),
+    /// WASM plugins: install, list, grant capabilities, remove.
+    Plugin(cmd_plugin::PluginArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -232,6 +242,8 @@ struct RunArgs {
     capture: bool,
     #[command(flatten)]
     capture_server: cmd_capture::ServerArgs,
+    #[command(flatten)]
+    e2e: e2e_db::E2eArgs,
     /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
     /// the seed a report printed to reproduce its data (0..2^53).
     #[arg(long, value_name = "N")]
@@ -549,7 +561,48 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         ));
     }
 
+    // `pm.db` and `pm.messages`: only when the collection has connections/profiles.
+    let (db_hub, msg_hub) = {
+        let mut v = rigel_script::VariableScopes::default();
+        for var in collection.meta.variables.iter().filter(|x| x.enabled) {
+            v.collection.insert(var.key.clone(), var.value.clone());
+        }
+        v.collection.extend(collection_overrides.clone());
+        if let Some(e) = &environment {
+            for var in e.variables.iter().filter(|x| x.enabled) {
+                v.environment.insert(var.key.clone(), var.value.clone());
+            }
+        }
+        v.environment.extend(overrides.clone());
+        v.globals.extend(globals.clone());
+        let production = args.e2e.production || e2e_db::env_is_production(env_name.as_deref());
+        let root = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let db = root
+            .join(rigel_db::config::DATABASES_DIR)
+            .is_dir()
+            .then(|| {
+                e2e_db::DbHub::new(
+                    root.clone(),
+                    v,
+                    env_name.clone(),
+                    production,
+                    args.e2e.allow_prod_writes,
+                )
+            });
+        let msg = root
+            .join(e2e_messages::MESSAGING_DIR)
+            .is_dir()
+            .then(|| e2e_messages::MessageHub::new(root.clone()));
+        (db, msg)
+    };
+
     let opts = RunOptions {
+        db: db_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
+        messages: msg_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
         secret_resolver: secret_resolver
             .clone()
             .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
@@ -653,6 +706,13 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         for r in &summary.results {
             printer.result(r);
         }
+    }
+
+    if let Some(h) = &db_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &msg_hub {
+        h.close_all().await;
     }
 
     // Scripts that never ran mean the results are partial, not clean.
@@ -966,6 +1026,7 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Policy(a) => cmd_policy::run(a, json),
+        Command::Scan(a) => cmd_scan::run(a, json),
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
@@ -984,6 +1045,7 @@ async fn main() -> ExitCode {
         Command::Test(a) => cmd_check::test(a, json).await,
         Command::Send(a) => cmd_send::run(*a, json).await,
         Command::Db(a) => cmd_db::run(a, json).await,
+        Command::Plugin(a) => cmd_plugin::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -1017,6 +1079,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
         Command::Policy(_) => "policy",
+        Command::Scan(_) => "scan",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
         Command::Capture(_) => "capture",
@@ -1033,5 +1096,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Test(_) => "test",
         Command::Send(_) => "send",
         Command::Db(_) => "db",
+        Command::Plugin(_) => "plugin",
     }
 }

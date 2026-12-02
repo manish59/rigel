@@ -1,4 +1,4 @@
-//! `rigel db`: list connections, run SQL, show the schema.
+//! `rigel db`: list connections, run SQL or NoSQL operations, show the schema.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use rigel_db::{
-    ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, Registry,
-    ResolveContext, SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
+    ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, ResolveContext,
+    SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
 };
 use rigel_model::fs::{load_collection, load_environment};
 use rigel_script::VariableScopes;
@@ -72,12 +72,23 @@ struct Common {
 struct QueryArgs {
     #[command(flatten)]
     common: Common,
-    /// SQL text.
-    #[arg(long, conflicts_with = "file")]
+    /// SQL text. For MongoDB, Redis and DynamoDB connections: `SELECT {"op":...}` for reads or
+    /// `UPDATE {"op":...}` for writes (see `--op`).
+    #[arg(long, conflicts_with_all = ["file", "op"])]
     sql: Option<String>,
     /// Read SQL from a file (`-` for stdin).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "op")]
     file: Option<PathBuf>,
+    /// NoSQL operation (MongoDB `find`, Redis `get`, DynamoDB `query`, ...). The statement is
+    /// built for the connection's driver; writes still need `allow_writes` or `--allow-writes`.
+    #[arg(long)]
+    op: Option<String>,
+    /// NoSQL target: Mongo collection, Redis key, DynamoDB table.
+    #[arg(long, requires = "op")]
+    target: Option<String>,
+    /// NoSQL arguments as a JSON value.
+    #[arg(long, requires = "op", value_name = "JSON")]
+    args: Option<String>,
     /// Bind a positional parameter (repeatable). `null`, `true`/`false`, numbers are typed;
     /// prefix with `s:` to force text.
     #[arg(long = "param", value_name = "VALUE")]
@@ -198,7 +209,10 @@ async fn open(
         env_is_production: c.production,
         confirm: hook,
     };
-    let db = Database::open(&Registry::with_builtin(), &spec, policy).await?;
+    let mut registry =
+        rigel_plugin::manager::registry_with_plugins(&rigel_plugin::PluginStore::default_store());
+    rigel_db_nosql::register(&mut registry);
+    let db = Database::open(&registry, &spec, policy).await?;
     Ok((db, config))
 }
 
@@ -240,7 +254,45 @@ fn parse_param(s: &str) -> DbValue {
     DbValue::Text(s.to_owned())
 }
 
+/// Canonical NoSQL driver name for a connection kind, if it is one.
+fn nosql_kind(kind: &str) -> Option<&'static str> {
+    match kind.to_ascii_lowercase().as_str() {
+        "mongodb" | "mongo" => Some("mongodb"),
+        "redis" => Some("redis"),
+        "dynamodb" | "dynamo" => Some("dynamodb"),
+        _ => None,
+    }
+}
+
+/// The `SELECT|UPDATE {json}` statement for `--op/--target/--args`.
+fn nosql_statement(
+    kind: &str,
+    op: &str,
+    target: Option<&str>,
+    args: Option<&str>,
+) -> Result<String> {
+    let kind = nosql_kind(kind).with_context(|| {
+        format!("--op needs a mongodb, redis or dynamodb connection, not {kind:?}")
+    })?;
+    let mut q = rigel_db_nosql::Query::new(op, target);
+    if let Some(a) = args {
+        let v: serde_json::Value = serde_json::from_str(a).context("--args is not valid JSON")?;
+        q = q.with_args(v);
+    }
+    Ok(rigel_db_nosql::statement(kind, &q)?)
+}
+
 async fn query(args: QueryArgs, json: bool) -> Result<bool> {
+    if let Some(op) = &args.op {
+        let config = load_connection(&args.common.collection, &args.common.connection)?;
+        let sql = nosql_statement(
+            &config.kind,
+            op,
+            args.target.as_deref(),
+            args.args.as_deref(),
+        )?;
+        return run_statement(&args, sql, json).await;
+    }
     let sql = match (&args.sql, &args.file) {
         (Some(s), _) => s.clone(),
         (None, Some(f)) if f == Path::new("-") => {
@@ -251,8 +303,12 @@ async fn query(args: QueryArgs, json: bool) -> Result<bool> {
         (None, Some(f)) => {
             std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?
         }
-        (None, None) => bail!("give the statement with --sql or --file"),
+        (None, None) => bail!("give the statement with --sql, --file or --op"),
     };
+    run_statement(&args, sql, json).await
+}
+
+async fn run_statement(args: &QueryArgs, sql: String, json: bool) -> Result<bool> {
     let params: Vec<DbValue> = args.params.iter().map(|p| parse_param(p)).collect();
     let (db, config) = open(&args.common, args.allow_writes, args.common.production).await?;
     let opts = QueryOptions {

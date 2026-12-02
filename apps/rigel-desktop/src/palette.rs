@@ -73,6 +73,21 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Console, w, cx),
     },
     Cmd {
+        title: "Collection: settings",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Settings, w, cx),
+    },
+    Cmd {
+        title: "Capture: open inbox",
+        keys: "secondary-alt-M",
+        run: |a, w, cx| a.toggle_tool(Tool::Inbox, w, cx),
+    },
+    Cmd {
+        title: "Examples: show saved examples",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Examples, w, cx),
+    },
+    Cmd {
         title: "Import collection…",
         keys: "secondary-shift-I",
         run: |a, w, cx| a.toggle_tool(Tool::Import, w, cx),

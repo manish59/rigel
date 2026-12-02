@@ -1,0 +1,7 @@
+id = "csv-requests"
+version = "0.1.0"
+description = "Imports `METHOD,URL,name` lines as requests"
+kinds = ["importer"]
+sha256 = "39d0224a5c7cd5766d8d15167e2b26afb669078f96afc3106dcb003024acc9ca"
+
+[capabilities]

@@ -1,0 +1,14 @@
+id = "probe"
+version = "0.1.0"
+description = "Test probe: script functions that exercise capabilities and limits"
+kinds = ["script"]
+sha256 = "088ef00b857f4c2c54329f70beb5b74d3f66d65bd8ef92bf8cd1284f65fd1859"
+
+[capabilities]
+network = ["127.0.0.1"]
+env = ["PATH"]
+time = true
+random = true
+
+[capabilities.filesystem]
+write = false

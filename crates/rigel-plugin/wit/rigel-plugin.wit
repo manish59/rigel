@@ -1,0 +1,103 @@
+/// The Rigel plugin contract. Data crosses the boundary as JSON strings so the
+/// contract stays small and stable; the shapes are documented in docs/plugins.md.
+package rigel:plugin@0.1.0;
+
+/// What the host offers to plugins. Every function is capability-checked and
+/// fails with an error string when the user has not granted the capability.
+interface host {
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+
+    /// Make an HTTP(S) request. Needs `network` granted for the URL's host.
+    http: func(req: http-request) -> result<http-response, string>;
+    /// Read a named secret. Needs `secrets` granted for that name.
+    secret: func(name: string) -> result<string, string>;
+    /// Milliseconds since the Unix epoch. Needs `time`.
+    now-ms: func() -> result<u64, string>;
+    /// Cryptographically secure random bytes. Needs `random`.
+    random-bytes: func(len: u32) -> result<list<u8>, string>;
+    /// Write a line to the host log (always allowed).
+    log: func(message: string);
+}
+
+/// A database driver (maps to rigel-db `DbDriver`/`DbConnection`/`RowStream`).
+/// `spec`, `params`, columns, rows and schema are JSON in the rigel-db serde shapes.
+interface db-driver {
+    /// The `kind` this driver serves.
+    kind: func() -> string;
+    /// Open a connection from a resolved `ConnectionSpec` JSON; returns a handle.
+    connect: func(spec: string) -> result<u32, string>;
+    /// Start a statement; returns a cursor handle.
+    query: func(conn: u32, sql: string, params: string, max-rows: u32) -> result<u32, string>;
+    /// Columns of a cursor, JSON `[{"name","type_name"}]`.
+    columns: func(cursor: u32) -> result<string, string>;
+    /// Up to `max` rows as JSON `[[DbValue,...],...]`; an empty list ends the cursor.
+    next-batch: func(cursor: u32, max: u32) -> result<string, string>;
+    /// Run a statement and return the affected row count.
+    execute: func(conn: u32, sql: string, params: string) -> result<u64, string>;
+    /// Schema introspection, JSON `SchemaInfo`.
+    schema: func(conn: u32) -> result<string, string>;
+    /// Cancel the running statement (best effort).
+    cancel: func(conn: u32) -> result<_, string>;
+    /// Liveness check.
+    ping: func(conn: u32) -> result<_, string>;
+    /// Close the connection.
+    close: func(conn: u32) -> result<_, string>;
+}
+
+/// An importer producing a collection.
+interface importer {
+    /// The format id, e.g. `csv-requests`.
+    id: func() -> string;
+    /// Cheap sniff test.
+    detect: func(input: string) -> bool;
+    /// Convert; returns JSON `{"name":..,"requests":[..],"warnings":[..]}`.
+    convert: func(input: string) -> result<string, string>;
+}
+
+/// An authentication scheme.
+interface auth-scheme {
+    /// The scheme id.
+    id: func() -> string;
+    /// Given `{"method","url","headers":[[k,v]],"body_base64","config":{..}}`,
+    /// return the headers to add.
+    sign: func(request: string) -> result<list<tuple<string, string>>, string>;
+}
+
+/// Functions callable from scripts as `pm.plugins.<id>.<fn>(json)`.
+interface script-library {
+    /// Exported function names.
+    functions: func() -> list<string>;
+    /// Call `name` with a JSON argument; returns JSON.
+    call: func(name: string, args: string) -> result<string, string>;
+}
+
+world database-driver {
+    import host;
+    export db-driver;
+}
+
+world import-format {
+    import host;
+    export importer;
+}
+
+world auth {
+    import host;
+    export auth-scheme;
+}
+
+world script-functions {
+    import host;
+    export script-library;
+}

@@ -106,6 +106,55 @@ fn failure(out: &mut String, r: &RequestResult) {
     out.push_str("</div></details>\n");
 }
 
+/// The e2e timeline: per request (and hook), the database, message, mail and probe steps.
+fn timeline(out: &mut String, s: &RunSummary) {
+    let with: Vec<&RequestResult> = s.results.iter().filter(|r| !r.steps.is_empty()).collect();
+    let hooks: Vec<_> = s.hooks.iter().filter(|h| !h.steps.is_empty()).collect();
+    if with.is_empty() && hooks.is_empty() {
+        return;
+    }
+    out.push_str("<h2>End-to-end timeline</h2>\n");
+    let table = |out: &mut String, title: &str, class: &str, steps: &[rigel_engine::Step]| {
+        let _ = writeln!(
+            out,
+            "<details open class=\"{class}\"><summary><b>{}</b> <span class=\"mut\">{} step(s)</span></summary><div>",
+            esc(title),
+            steps.len()
+        );
+        out.push_str("<table><tr><th class=\"n\">At</th><th>Step</th><th>Target</th><th class=\"n\">Took</th><th>Outcome</th></tr>\n");
+        for st in steps {
+            let _ = writeln!(
+                out,
+                "<tr><td class=\"n\">+{} ms</td><td><code>{} {}</code></td><td><code>{}</code></td><td class=\"n\">{} ms</td><td class=\"{}\">{}</td></tr>",
+                st.at_ms,
+                esc(&st.kind),
+                esc(&st.name),
+                esc(&st.target),
+                st.duration_ms,
+                if st.ok { "ok" } else { "bad" },
+                esc(&st.outcome)
+            );
+        }
+        out.push_str("</table></div></details>\n");
+    };
+    for h in hooks {
+        table(
+            out,
+            &format!("{:?} hook ({})", h.kind, h.scope),
+            if h.ok { "pass" } else { "fail" },
+            &h.steps,
+        );
+    }
+    for r in with {
+        table(
+            out,
+            &full_name(r),
+            if r.failed() { "fail" } else { "pass" },
+            &r.steps,
+        );
+    }
+}
+
 /// Render the run as one self-contained HTML document.
 pub fn html(s: &RunSummary) -> String {
     let st = &s.stats;
@@ -217,6 +266,7 @@ pub fn html(s: &RunSummary) -> String {
             out.push_str("</div></details>\n");
         }
     }
+    timeline(&mut out, s);
     let _ = writeln!(out, "<script>{JS}</script></main></body></html>");
     out
 }
@@ -252,6 +302,7 @@ mod tests {
             attempts: 1,
             flaky: false,
             quarantined: false,
+            steps: vec![],
         }
     }
 

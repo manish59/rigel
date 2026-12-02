@@ -198,6 +198,7 @@ mod tests {
             attempts: 1,
             flaky: false,
             quarantined: false,
+            steps: vec![],
         }
     }
 

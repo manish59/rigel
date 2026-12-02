@@ -20,7 +20,9 @@ use serde_json::{Value, json};
 use crate::runner::{
     BoxFut, RequestResult, RunOptions, RunStats, RunSummary, Runner, account, join_bounded,
 };
-use crate::single::{RigelCall, RunnerHost, RuntimeLog, SendOptions, initial_scopes, send_one};
+use crate::single::{
+    RigelCall, RunnerHost, RuntimeLog, SendOptions, Trust, initial_scopes, send_one,
+};
 
 /// One test file to run.
 #[derive(Debug, Clone)]
@@ -262,6 +264,8 @@ impl Runner {
             tokens: Some(self.tokens.clone()),
             guard: opts.guard.clone(),
             capture: opts.capture.clone(),
+            db: opts.db.clone(),
+            messages: opts.messages.clone(),
             trust: opts.trust,
             secret_resolver: opts.secret_resolver.clone(),
         };
@@ -348,7 +352,9 @@ impl Runner {
             attempts: 1,
             flaky: false,
             quarantined: false,
+            steps: vec![],
         };
+        let steps: Arc<crate::steps::StepSink> = Arc::default();
         let code = rigel_script::codefirst::wrap(&file.code, &file.path, grep);
         let input = Arc::new(ScriptInput {
             phase: Phase::PreRequest,
@@ -385,6 +391,10 @@ impl Runner {
             handle: tokio::runtime::Handle::current(),
             guard: opts.guard.clone(),
             capture: opts.capture.clone(),
+            db: opts.db.clone(),
+            messages: opts.messages.clone(),
+            steps: steps.clone(),
+            trusted: opts.trust == Trust::Full,
             log: Arc::new(RuntimeLog::default()),
             fixtures: Some(Arc::new(crate::fixtures::Fixtures::new(
                 &opts.base_dir,
@@ -408,6 +418,7 @@ impl Runner {
             }
             Err(e) => result.error = Some(e.to_string()),
         }
+        result.steps = steps.take();
         result.time_ms = started.elapsed().as_millis() as u64;
         result
     }

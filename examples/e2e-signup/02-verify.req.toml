@@ -1,0 +1,18 @@
+name = "Verify"
+method = "POST"
+url = "{{base_url}}/verify"
+
+[body]
+type = "json"
+text = '{"email": "run-{{$runId}}+signup@test.local", "code": "{{code}}"}'
+
+[scripts.tests]
+code = '''
+pm.test("verified", () => pm.response.to.have.status(200));
+pm.test("user.verified event published", async () => {
+  const m = await pm.messages.waitFor(
+    { source: "kafka:user-events", match: { json: { path: "$.type", value: "user.verified" }, bodyContains: pm.run.email("signup") } },
+    { timeout: 5000 });
+  pm.expect(m.json.user_id).to.exist;
+});
+'''
