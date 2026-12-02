@@ -18,10 +18,9 @@ use crate::ui::kbd;
 /// Methods offered by the picker (custom ones are typed).
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-impl AppView {
-    /// Names of `{{variables}}` used in `text` that no scope defines.
-    pub fn unresolved(&self, text: &str) -> Vec<String> {
-        let sc = self.scopes();
+/// Names of `{{variables}}` used in `text` that no scope defines.
+fn unresolved_in(sc: &rigel_script::VariableScopes, text: &str) -> Vec<String> {
+    {
         let mut out: Vec<String> = Vec::new();
         for seg in var_segments(text) {
             if let Segment::Var(_, name) = seg
@@ -35,7 +34,9 @@ impl AppView {
         }
         out
     }
+}
 
+impl AppView {
     /// Render the request bar and the request panels.
     pub fn render_request_section(
         &mut self,
@@ -48,13 +49,13 @@ impl AppView {
         };
         let draft = live.draft.clone();
         let panel_ix = live.panel_ix;
-        let (method, url_text, request) = {
+        // Only small derived values leave the draft: the request (and its
+        // body) is never cloned per render.
+        let (method, url_text, badges) = {
             let d = draft.read(cx);
-            (
-                d.request.method.to_uppercase(),
-                d.url_text(),
-                d.request.clone(),
-            )
+            let badges: Vec<Option<String>> =
+                PANELS.iter().map(|def| (def.badge)(&d.request)).collect();
+            (d.request.method.to_uppercase(), d.url_text(), badges)
         };
         let loading = self.is_sending();
 
@@ -69,7 +70,7 @@ impl AppView {
         let url_focus = self.url_input.read(cx).focus_handle(cx);
         let url_focused = url_focus.is_focused(window);
         let sc = self.scopes();
-        let unresolved = self.unresolved(&url_text);
+        let unresolved = unresolved_in(&sc, &url_text);
 
         // ---- URL field: highlighted preview when not focused
         let url_el: AnyElement = if url_focused || url_text.is_empty() {
@@ -327,7 +328,7 @@ impl AppView {
 
         let tabs = PANELS.iter().enumerate().map(|(i, def)| {
             let on = i == panel_ix;
-            let badge = (def.badge)(&request);
+            let badge = badges[i].clone();
             div()
                 .id(def.id)
                 .flex()

@@ -55,6 +55,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("New Folder", NewFolder),
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
+                MenuItem::action("Save As…", SaveAs),
                 MenuItem::action("Close Tab", CloseTab),
             ],
         },
@@ -166,6 +167,13 @@ fn main() {
                         bench::run(weak, port, cx).await;
                     })
                     .detach();
+            }
+            {
+                // Closing the window must not silently drop unsaved tabs.
+                let v = view.clone();
+                window.on_window_should_close(cx, move |_, cx| {
+                    v.update(cx, |this, cx| this.should_close(cx))
+                });
             }
             cx.new(|cx| Root::new(view, window, cx))
         });

@@ -24,4 +24,6 @@ pub use index::{
 };
 pub use loader::{load_collection_parallel, load_request};
 pub use response_cache::{CachedResponse, ResponseCache, ResponseMeta, ResponseRef};
-pub use session::{SessionState, TabState, load_session, save_session};
+pub use session::{
+    SessionState, SessionWriter, TabState, load_session, save_session, session_file,
+};
