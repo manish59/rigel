@@ -1,0 +1,21 @@
+cask "rigel-desktop" do
+  arch arm: "aarch64", intel: "x86_64"
+
+  version "@VERSION@"
+  sha256 arm:   "@SHA_DMG_AARCH64_APPLE_DARWIN@",
+         intel: "@SHA_DMG_X86_64_APPLE_DARWIN@"
+
+  url "https://github.com/manish59/rigel/releases/download/v#{version}/rigel-desktop-#{version}-#{arch}-apple-darwin.dmg"
+  name "Rigel"
+  desc "Fast, native, open-source API client"
+  homepage "https://github.com/manish59/rigel"
+
+  depends_on macos: ">= :big_sur"
+
+  app "Rigel.app"
+
+  zap trash: [
+    "~/Library/Application Support/dev.rigel.Rigel",
+    "~/Library/Caches/dev.rigel.Rigel",
+  ]
+end

@@ -1,0 +1,15 @@
+PackageIdentifier: Rigel.RigelCLI
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: Rigel contributors
+PackageName: Rigel CLI
+PackageUrl: https://github.com/manish59/rigel
+License: Apache-2.0
+LicenseUrl: https://github.com/manish59/rigel/blob/main/LICENSE
+ShortDescription: Command-line runner for Rigel API collections
+Tags:
+  - api
+  - cli
+  - http
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

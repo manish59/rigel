@@ -42,3 +42,57 @@ bytes = "1"
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[package.metadata.deb]
+name = "rigel-desktop"
+maintainer = "Rigel contributors <https://github.com/manish59/rigel>"
+copyright = "Rigel contributors"
+license-file = ["../../LICENSE", "0"]
+extended-description = "Rigel is a fast, native, open-source API client. This package provides the desktop app."
+section = "devel"
+priority = "optional"
+depends = "$auto, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libx11-xcb1"
+assets = [
+    ["target/release/rigel-desktop", "usr/bin/", "755"],
+    ["../../packaging/linux/dev.rigel.Rigel.desktop", "usr/share/applications/", "644"],
+    ["../../packaging/icons/rigel-16.png", "usr/share/icons/hicolor/16x16/apps/dev.rigel.Rigel.png", "644"],
+    ["../../packaging/icons/rigel-32.png", "usr/share/icons/hicolor/32x32/apps/dev.rigel.Rigel.png", "644"],
+    ["../../packaging/icons/rigel-48.png", "usr/share/icons/hicolor/48x48/apps/dev.rigel.Rigel.png", "644"],
+    ["../../packaging/icons/rigel-64.png", "usr/share/icons/hicolor/64x64/apps/dev.rigel.Rigel.png", "644"],
+    ["../../packaging/icons/rigel-128.png", "usr/share/icons/hicolor/128x128/apps/dev.rigel.Rigel.png", "644"],
+    ["../../packaging/icons/rigel-256.png", "usr/share/icons/hicolor/256x256/apps/dev.rigel.Rigel.png", "644"],
+    ["../../packaging/icons/rigel-512.png", "usr/share/icons/hicolor/512x512/apps/dev.rigel.Rigel.png", "644"],
+    ["../../README.md", "usr/share/doc/rigel-desktop/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "rigel-desktop"
+summary = "Fast, native, open-source API client (desktop app)"
+url = "https://github.com/manish59/rigel"
+license = "Apache-2.0"
+assets = [
+    { source = "target/release/rigel-desktop", dest = "/usr/bin/rigel-desktop", mode = "755" },
+    { source = "packaging/linux/dev.rigel.Rigel.desktop", dest = "/usr/share/applications/dev.rigel.Rigel.desktop", mode = "644" },
+    { source = "packaging/icons/rigel-16.png", dest = "/usr/share/icons/hicolor/16x16/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "packaging/icons/rigel-32.png", dest = "/usr/share/icons/hicolor/32x32/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "packaging/icons/rigel-48.png", dest = "/usr/share/icons/hicolor/48x48/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "packaging/icons/rigel-64.png", dest = "/usr/share/icons/hicolor/64x64/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "packaging/icons/rigel-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "packaging/icons/rigel-256.png", dest = "/usr/share/icons/hicolor/256x256/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "packaging/icons/rigel-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/dev.rigel.Rigel.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/rigel-desktop/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+vulkan-loader = "*"
+fontconfig = "*"
+libwayland-client = "*"
+libxcb = "*"
+
+[package.metadata.wix]
+upgrade-guid = "7F738E78-CB1C-40DE-A868-803566C2FF60"
+path-guid = "E3090AA0-C092-41ED-AC17-D534F595DB0A"
+license = false
+eula = false

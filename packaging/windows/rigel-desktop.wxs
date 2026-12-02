@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WiX v3 source for the Rigel desktop MSI. Built by cargo-wix:
+     cargo wix -p rigel-desktop --no-build --nocapture -o <out>.msi packaging/windows/rigel-desktop.wxs -->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="Rigel" Manufacturer="Rigel contributors"
+           UpgradeCode="7F738E78-CB1C-40DE-A868-803566C2FF60"
+           Language="1033" Codepage="1252" Version="$(var.Version)">
+    <Package Id="*" Keywords="Installer" Description="Rigel API client"
+             Manufacturer="Rigel contributors" InstallerVersion="450" Languages="1033"
+             Compressed="yes" InstallScope="perMachine" SummaryCodepage="1252"/>
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Rigel is already installed."/>
+    <Media Id="1" Cabinet="media1.cab" EmbedCab="yes" DiskPrompt="CD-ROM #1"/>
+    <Property Id="DiskPrompt" Value="Rigel Installation"/>
+    <Icon Id="RigelIcon" SourceFile="$(sys.SOURCEFILEDIR)\..\icons\rigel.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="RigelIcon"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="APPLICATIONFOLDER" Name="Rigel">
+          <Component Id="MainExecutable" Guid="E3090AA0-C092-41ED-AC17-D534F595DB0A" Win64="yes">
+            <File Id="RigelDesktopExe" Name="rigel-desktop.exe" DiskId="1" KeyPath="yes"
+                  Source="$(var.CargoTargetBinDir)\rigel-desktop.exe"/>
+          </Component>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenuShortcut" Guid="08B6F8BA-9B66-4A49-BAE0-6EEAEFD86837" Win64="yes">
+          <Shortcut Id="RigelShortcut" Name="Rigel" Description="Fast, native API client"
+                    Target="[APPLICATIONFOLDER]rigel-desktop.exe" WorkingDirectory="APPLICATIONFOLDER"
+                    Icon="RigelIcon"/>
+          <RegistryValue Root="HKCU" Key="Software\Rigel\Rigel" Name="installed"
+                         Type="integer" Value="1" KeyPath="yes"/>
+        </Component>
+      </Directory>
+    </Directory>
+
+    <Feature Id="Complete" Title="Rigel" Level="1" ConfigurableDirectory="APPLICATIONFOLDER">
+      <ComponentRef Id="MainExecutable"/>
+      <ComponentRef Id="StartMenuShortcut"/>
+    </Feature>
+  </Product>
+</Wix>
