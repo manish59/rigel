@@ -8651,6 +8651,7 @@ name = "rigel-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
  "csv",
  "quick-junit",
@@ -8676,6 +8677,7 @@ dependencies = [
  "rigel-secretscan",
  "rigel-spec",
  "rigel-stream",
+ "rigel-testkit",
  "rigel-vcs",
  "rigel-workspace",
  "serde",
@@ -8772,6 +8774,7 @@ dependencies = [
  "rigel-script",
  "rigel-secrets",
  "rigel-stream",
+ "rigel-testkit",
  "rigel-vcs",
  "rigel-workspace",
  "serde",
@@ -9185,6 +9188,29 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "rigel-testkit"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "hex",
+ "hmac 0.13.0",
+ "md-5 0.11.0",
+ "protox",
+ "rcgen",
+ "rigel-grpc",
+ "rustls",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tonic-reflection",
+ "url",
 ]
 
 [[package]]

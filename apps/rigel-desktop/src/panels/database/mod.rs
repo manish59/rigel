@@ -1978,4 +1978,6 @@ impl DefaultStatus for Option<(String, Level)> {
 }
 
 #[cfg(test)]
+mod e2e_hooks;
+#[cfg(test)]
 mod tests_view;

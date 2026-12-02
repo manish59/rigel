@@ -175,3 +175,22 @@ All four fixed: `pm.request.body.update/raw` now change the sent body (also when
 `rigel db query --file` splits statements (dialect-aware) and runs them one by one (`--all-results`);
 `rigel send` resolves and masks secret references; `send_limit_applies` / `send_deadline_applies` replace the
 flaky combined test (the 500 ms script deadline had denied extra sends under load).
+
+## Bugs found by the E2E suite (2026-12-02)
+
+Each has an `#[ignore = "BUG: ..."]` test that fails today and passes once fixed.
+
+1. `net.collection-settings`: `[network]` in `rigel.toml` (proxy, TLS, CA bundles) is never applied by
+   `rigel run`: `RunOptions.network` stays `None` (`crates/rigel-cli/src/main.rs` ~624).
+   Repro: `cargo test -p rigel-cli --test e2e_settings -- --ignored collection_level_network`.
+2. `runner.folder-select`: `rigel run --folder no-such-folder` runs nothing and exits 0 (green). Should be an error.
+   Repro: `cargo test -p rigel-cli --test e2e_negative_space -- --ignored selecting_a_folder`.
+3. `runner.data`: `rigel run -d empty.csv` (header only) runs nothing and exits 0. Should be an error.
+4. `script.unhandled-rejection`: `Promise.reject(...)` outside `pm.test` is swallowed; the run is green.
+5. `desktop.runner-data`: the runner panel ignores the data file's row count. `RunConfig::to_options`
+   passes `iterations.max(1)`, so a 2-row CSV runs once (the CLI passes 0 = one per row).
+   Repro: `cargo test -p rigel-desktop -- --ignored runner_data_file_rows_drive`.
+
+Observations: config errors (missing collection, bad TOML, policy refusal) exit 4, usage errors exit 2, test
+failures and transport errors exit 1 (CLI docs: 0 ok, 1 tests, 2 usage, 3 network/IO, 4 config), which differs from
+the "2 on errors" in the brief. `--parallel 1` is still concurrent for folders with `parallel = true`.

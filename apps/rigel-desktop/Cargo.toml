@@ -64,6 +64,7 @@ futures-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rigel-testkit = { path = "../../crates/rigel-testkit" }
 gpui = { version = "=0.2.2", features = ["runtime_shaders", "test-support"] }
 
 [package.metadata.deb]

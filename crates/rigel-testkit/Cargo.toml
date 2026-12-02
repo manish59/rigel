@@ -1,0 +1,27 @@
+[package]
+name = "rigel-testkit"
+publish = false
+description = "Local fixture servers (HTTP, TLS, WebSocket, SSE, Socket.IO, RESP, proxy, gRPC) for Rigel end-to-end tests. Dev-only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-grpc.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync", "rt-multi-thread", "macros"] }
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+rustls.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+rcgen = "0.14"
+serde_json.workspace = true
+base64.workspace = true
+hex = "0.4"
+hmac = "0.13"
+sha2 = "0.11"
+md-5 = "0.11"
+tempfile.workspace = true
+url.workspace = true
+tonic-reflection = "0.14"
+protox = "0.10"

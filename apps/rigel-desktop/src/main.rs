@@ -13,6 +13,8 @@ mod bench;
 mod chrome;
 mod demo;
 mod demo_server;
+#[cfg(test)]
+mod e2e_tests;
 mod exec;
 mod json;
 #[cfg(test)]
