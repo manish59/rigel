@@ -331,6 +331,8 @@ impl Render for AppView {
             .children(confirm)
             .children(palette)
             .children(self.render_git_drawer(cx))
+            .children(self.render_cookie_drawer(cx))
+            .children(self.render_compare_drawer(cx))
             .children(self.render_github_sheets(cx))
             .children(env_overlays)
     }

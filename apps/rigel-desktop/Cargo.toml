@@ -35,6 +35,8 @@ toml.workspace = true
 tokio.workspace = true
 directories.workspace = true
 url.workspace = true
+# Cookie manager implements reqwest's `CookieStore` (already a workspace dep).
+reqwest.workspace = true
 memchr = "2"
 libc = "0.2"
 # `--bench` demo API server only.

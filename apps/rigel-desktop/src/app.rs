@@ -260,6 +260,10 @@ pub struct AppView {
     pub palette: Option<crate::palette::PaletteState>,
     /// Git drawer (palette: "Git: toggle panel").
     pub git_panel: Option<Entity<crate::panels::git::GitPanel>>,
+    /// Cookie manager drawer (palette: "Cookies: manage").
+    pub cookie_panel: Option<Entity<crate::panels::cookies::CookiePanel>>,
+    /// Compare drawer (palette: "Compare: responses and requests").
+    pub compare_panel: Option<Entity<crate::panels::compare::ComparePanel>>,
     /// GitHub sign-in sheet (palette: "GitHub: sign in").
     pub gh_signin: Option<Entity<crate::panels::github::view::SignInSheet>>,
     /// GitHub repo browser (palette: "GitHub: browse repositories").
@@ -400,6 +404,8 @@ impl AppView {
             pending_open: None,
             palette: None,
             git_panel: None,
+            cookie_panel: None,
+            compare_panel: None,
             gh_signin: None,
             gh_repos: None,
             drag: None,

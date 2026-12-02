@@ -7094,6 +7094,7 @@ dependencies = [
  "hyper-util",
  "libc",
  "memchr",
+ "reqwest 0.13.5",
  "rigel-app-core",
  "rigel-codegen",
  "rigel-engine",
