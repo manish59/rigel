@@ -144,9 +144,9 @@ impl AppView {
                             )
                             .child(
                                 icon_btn("sb-new-req", "+ Request", "New request (⌘N)", p)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                    .on_click(cx.listener(|this, _, _window, cx| {
                                         let f = this.default_folder();
-                                        this.new_request_in(&f, window, cx)
+                                        this.show_type_picker(f, cx)
                                     })),
                             )
                             .child(

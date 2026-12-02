@@ -307,13 +307,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_quit(cx)))
             .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
-            .on_action(cx.listener(|this, _: &NewRequest, w, cx| {
-                if this.ws.is_some() {
-                    let f = this.default_folder();
-                    this.new_request_in(&f, w, cx)
-                } else {
-                    this.new_scratch(w, cx)
-                }
+            .on_action(cx.listener(|this, _: &NewRequest, _w, cx| {
+                let f = this.default_folder();
+                this.show_type_picker(f, cx)
             }))
             .on_action(cx.listener(|this, _: &NewFolder, _, cx| {
                 let f = this.default_folder();
@@ -368,6 +364,14 @@ impl Render for AppView {
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
+            )
+            .on_action(
+                cx.listener(|t, _: &ToggleRealtime, w, cx| t.toggle_tool(Tool::Realtime, w, cx)),
+            )
+            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| t.toggle_tool(Tool::Grpc, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| t.toggle_tool(Tool::Kafka, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleMessaging, w, cx| t.toggle_tool(Tool::Messaging, w, cx)),
             )
             .on_action(
                 cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
@@ -485,6 +489,17 @@ impl AppView {
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
         }
+        if name == "picker" {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2500))
+                    .await;
+                this.update(cx, |this, cx| this.show_type_picker(String::new(), cx))
+                    .ok();
+            })
+            .detach();
+            return;
+        }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
             "history" => Tool::History,
@@ -495,6 +510,10 @@ impl AppView {
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
             "database" => Tool::Database,
+            "realtime" => Tool::Realtime,
+            "grpc" => Tool::Grpc,
+            "kafka" => Tool::Kafka,
+            "messaging" => Tool::Messaging,
             _ => Tool::Codegen,
         };
         cx.spawn_in(window, async move |this, cx| {

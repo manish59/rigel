@@ -20,6 +20,7 @@ use super::export::{ExportEvent, ExportView};
 use super::history::{HistoryEvent, HistoryView};
 use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
+use super::protocols::Protocols;
 use super::runner::RunnerView;
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
@@ -52,6 +53,14 @@ pub enum Tool {
     Settings,
     /// Database window: connections, schema, SQL, results (sheet).
     Database,
+    /// Realtime: WebSocket, Socket.IO, SSE, GraphQL subscriptions (sheet).
+    Realtime,
+    /// gRPC client (sheet).
+    Grpc,
+    /// Kafka: topics, consume, produce, lag (sheet).
+    Kafka,
+    /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
+    Messaging,
 }
 
 impl Tool {
@@ -67,6 +76,10 @@ impl Tool {
             Tool::Examples => "Saved examples",
             Tool::Settings => "Settings",
             Tool::Database => "Database",
+            Tool::Realtime => "Realtime",
+            Tool::Grpc => "gRPC",
+            Tool::Kafka => "Kafka",
+            Tool::Messaging => "Messaging",
         }
     }
 
@@ -88,6 +101,7 @@ impl Tool {
             Tool::Examples => (560.0, None),
             Tool::Settings => (820.0, Some(0.8)),
             Tool::Database => (1240.0, Some(0.9)),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
         }
     }
 }
@@ -109,6 +123,8 @@ pub struct Tools {
     pub inbox: Entity<InboxView>,
     /// Database window; lives for the whole session so connections stay open.
     pub database: Entity<DatabaseView>,
+    /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
+    pub protocols: Protocols,
     sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
@@ -129,6 +145,7 @@ impl Tools {
             coll_settings: None,
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
+            protocols: Protocols::default(),
             sub: None,
             loading: false,
         }
@@ -168,7 +185,7 @@ impl AppView {
 
     /// Close the open tool window. True if one was open (Escape handling).
     pub fn close_tool(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = self.tools.open.take().is_some();
+        let was = self.tools.open.take().is_some() | self.tools.protocols.picker.take().is_some();
         self.tools.runner = None;
         self.tools.history_view = None;
         self.tools.import = None;
@@ -216,6 +233,9 @@ impl AppView {
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
             Tool::Database => self.open_database(cx),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
+                self.open_protocol(tool, window, cx)
+            }
         }
         cx.notify();
     }
@@ -592,6 +612,9 @@ impl AppView {
 
     /// The open tool window (with a scrim for sheets).
     pub fn render_tool_window(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(picker) = self.render_type_picker(cx) {
+            return Some(picker);
+        }
         let tool = self.tools.open?;
         self.sync_codegen(cx);
         let p = pal(cx);
@@ -606,6 +629,9 @@ impl AppView {
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
             Tool::Database => self.tools.database.clone().into_any_element(),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
+                self.protocol_body(tool)?
+            }
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(

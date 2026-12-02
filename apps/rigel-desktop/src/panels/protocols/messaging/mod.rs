@@ -1,0 +1,697 @@
+//! Messaging window: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub and Service
+//! Bus. Per-source connection fields, a publish form, a live subscribe log
+//! and, for Redis, a command console that is read-only unless writes are
+//! allowed.
+
+pub mod demo;
+pub mod model;
+pub mod session;
+
+use gpui::prelude::*;
+use gpui::{Context, Entity, FontWeight, IntoElement, Subscription, Window, div};
+use gpui_component::input::{InputEvent, InputState};
+use rigel_messaging::PayloadFormat;
+use rigel_script::VariableScopes;
+use tokio::sync::mpsc::unbounded_channel;
+use tokio::task::AbortHandle;
+
+use self::model::{Form, Source};
+use super::form::{self, boxed, button, field, seg, state_pill, toggle};
+use super::logpane::LogPane;
+use super::model::{ConnState, Dir, Ev, Line};
+use super::pump::pump;
+use crate::exec::runtime;
+use crate::theme::{font, pal, radius, s};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Publish,
+    Subscribe,
+    Console,
+}
+
+fn tabs_for(src: Source) -> Vec<(&'static str, Tab)> {
+    let mut tabs = vec![("Publish", Tab::Publish)];
+    if src.can_subscribe() {
+        tabs.push(("Subscribe", Tab::Subscribe));
+    }
+    if src == Source::Redis {
+        tabs.push(("Console", Tab::Console));
+    }
+    tabs
+}
+
+const FORMATS: [(&str, PayloadFormat); 3] = [
+    ("Text", PayloadFormat::Text),
+    ("JSON", PayloadFormat::Json),
+    ("Base64", PayloadFormat::Base64),
+];
+
+/// The Messaging view entity.
+pub struct MessagingView {
+    source: Source,
+    tab: Tab,
+    addr: Entity<InputState>,
+    user: Entity<InputState>,
+    secret: Entity<InputState>,
+    extra: Entity<InputState>,
+    target: Entity<InputState>,
+    sub: Entity<InputState>,
+    payload: Entity<InputState>,
+    headers: Entity<InputState>,
+    console: Entity<InputState>,
+    tls: bool,
+    insecure: bool,
+    qos: usize,
+    format: usize,
+    allow_writes: bool,
+    state: ConnState,
+    status: Option<String>,
+    subscribing: bool,
+    abort: Option<AbortHandle>,
+    scopes: VariableScopes,
+    log: Entity<LogPane>,
+    sent: Entity<LogPane>,
+    out: Entity<LogPane>,
+    _enter: Subscription,
+}
+
+impl MessagingView {
+    /// Create an idle Messaging view.
+    pub fn new(tz_offset_min: i32, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let pane = |id, hint: (&str, &str), window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| LogPane::new(id, tz_offset_min, hint, window, cx))
+        };
+        let log = pane(
+            "msg-log",
+            (
+                "Not subscribed",
+                "Fill in the connection, enter what to listen on and press Start. Messages are read without being acknowledged or deleted.",
+            ),
+            window,
+            cx,
+        );
+        let sent = pane(
+            "msg-sent",
+            ("Nothing published yet", "Results of Publish appear here."),
+            window,
+            cx,
+        );
+        let out = pane(
+            "msg-out",
+            (
+                "Console is read-only",
+                "Commands that change data need Allow writes. Try: INFO server, KEYS *, GET key.",
+            ),
+            window,
+            cx,
+        );
+        let console = form::input(window, cx, "GET key", "");
+        let enter = cx.subscribe(&console, |this: &mut Self, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.run_console(cx);
+            }
+        });
+        let mut v = MessagingView {
+            source: Source::Redis,
+            tab: Tab::Publish,
+            addr: form::input(window, cx, "", ""),
+            user: form::input(window, cx, "", ""),
+            secret: form::secret(window, cx, ""),
+            extra: form::input(window, cx, "", ""),
+            target: form::input(window, cx, "", ""),
+            sub: form::input(window, cx, "", ""),
+            payload: form::area(window, cx, "Message payload", "", 5),
+            headers: form::area(window, cx, "name: value (headers, attributes)", "", 2),
+            console,
+            tls: false,
+            insecure: false,
+            qos: 0,
+            format: 0,
+            allow_writes: false,
+            state: ConnState::Idle,
+            status: None,
+            subscribing: false,
+            abort: None,
+            scopes: VariableScopes::default(),
+            log,
+            sent,
+            out,
+            _enter: enter,
+        };
+        v.relabel(window, cx);
+        v
+    }
+
+    /// Variables of the active environment, applied to every field.
+    pub fn set_context(&mut self, scopes: VariableScopes) {
+        self.scopes = scopes;
+    }
+
+    /// Connection state.
+    pub fn state(&self) -> &ConnState {
+        &self.state
+    }
+
+    /// The subscribe log.
+    pub fn log_pane(&self) -> &Entity<LogPane> {
+        &self.log
+    }
+
+    /// The console output pane.
+    pub fn console_pane(&self) -> &Entity<LogPane> {
+        &self.out
+    }
+
+    /// Set the console line.
+    pub fn set_console(&mut self, c: &str, window: &mut Window, cx: &mut Context<Self>) {
+        form::set_text(&self.console, c, window, cx);
+    }
+
+    /// Choose the source and relabel the fields.
+    pub fn set_source(&mut self, src: Source, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source != src {
+            self.stop(cx);
+        }
+        self.source = src;
+        if !src.can_subscribe() && self.tab == Tab::Subscribe {
+            self.tab = Tab::Publish;
+        }
+        if src != Source::Redis && self.tab == Tab::Console {
+            self.tab = Tab::Publish;
+        }
+        self.relabel(window, cx);
+        cx.notify();
+    }
+
+    fn relabel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let l = self.source.labels();
+        for (e, hint) in [
+            (&self.addr, l.addr),
+            (&self.user, l.user),
+            (&self.secret, l.secret),
+            (&self.extra, l.extra),
+            (&self.target, l.target),
+            (&self.sub, l.sub),
+        ] {
+            let hint = hint.to_owned();
+            e.update(cx, |st, cx| st.set_placeholder(hint, window, cx));
+        }
+    }
+
+    /// Set the address box.
+    pub fn set_addr(&mut self, a: &str, window: &mut Window, cx: &mut Context<Self>) {
+        form::set_text(&self.addr, a, window, cx);
+    }
+
+    /// Set the publish target and subscribe target.
+    pub fn set_targets(
+        &mut self,
+        publish: &str,
+        subscribe: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        form::set_text(&self.target, publish, window, cx);
+        form::set_text(&self.sub, subscribe, window, cx);
+    }
+
+    /// Set the payload text.
+    pub fn set_payload(&mut self, p: &str, window: &mut Window, cx: &mut Context<Self>) {
+        form::set_text(&self.payload, p, window, cx);
+    }
+
+    fn form(&self, cx: &Context<Self>) -> Form {
+        let mut f = Form::new(self.source);
+        f.addr = form::text(&self.addr, cx);
+        f.user = form::text(&self.user, cx);
+        f.secret = form::text(&self.secret, cx);
+        f.extra = form::text(&self.extra, cx);
+        f.tls = self.tls;
+        f.insecure = self.insecure;
+        f.target = form::text(&self.target, cx);
+        f.sub = form::text(&self.sub, cx);
+        f.payload = form::text(&self.payload, cx);
+        f.headers = form::text(&self.headers, cx);
+        f.format = FORMATS[self.format].1;
+        f.qos = u8::try_from(self.qos).unwrap_or(0);
+        let scopes = self.scopes.clone();
+        f.resolve(&|t| rigel_engine::interpolate(t, &scopes));
+        f
+    }
+
+    fn arm_secrets(&mut self, f: &Form, cx: &mut Context<Self>) {
+        let secrets = f.secrets();
+        for pane in [&self.log, &self.sent, &self.out] {
+            let s = secrets.clone();
+            pane.update(cx, |l, _| l.set_secrets(s));
+        }
+    }
+
+    /// Start a live subscription.
+    pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.subscribing {
+            return;
+        }
+        let f = self.form(cx);
+        self.arm_secrets(&f, cx);
+        if !f.source.can_subscribe() {
+            self.status = Some("SNS is publish only".into());
+            cx.notify();
+            return;
+        }
+        self.status = None;
+        let (tx, rx) = unbounded_channel();
+        self.abort = Some(session::start_subscribe(f, tx));
+        self.subscribing = true;
+        self.state = ConnState::Connecting;
+        pump(cx, rx, |t: &mut Self, evs, cx| t.apply(evs, cx));
+        cx.notify();
+    }
+
+    /// Stop the subscription.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(a) = self.abort.take() {
+            a.abort();
+        }
+        if self.subscribing {
+            self.subscribing = false;
+            self.state = ConnState::Closed("stopped".into());
+            cx.notify();
+        }
+    }
+
+    fn apply(&mut self, evs: Vec<Ev>, cx: &mut Context<Self>) -> bool {
+        let mut lines = Vec::new();
+        for ev in evs {
+            match ev {
+                Ev::Line(l) => lines.push(l),
+                Ev::State(ConnState::Failed(e)) => {
+                    self.subscribing = false;
+                    self.state = ConnState::Failed(e.clone());
+                    lines.push(Line::error(e));
+                }
+                Ev::State(st) => self.state = st,
+            }
+        }
+        if !lines.is_empty() {
+            self.log.update(cx, |l, cx| l.push_all(lines, cx));
+        }
+        cx.notify();
+        self.subscribing
+    }
+
+    /// Publish from the form.
+    pub fn publish(&mut self, cx: &mut Context<Self>) {
+        let f = self.form(cx);
+        self.arm_secrets(&f, cx);
+        self.status = None;
+        let sent = Line::new(Dir::Sent, f.target.clone(), f.payload.clone());
+        self.sent.update(cx, |l, cx| l.push(sent, cx));
+        let job = session::publish_job(f);
+        cx.spawn(async move |this, cx| {
+            let r = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            this.update(cx, |t, cx| {
+                let line = match r {
+                    Ok(m) => Line::info(m),
+                    Err(e) => Line::error(e),
+                };
+                t.sent.update(cx, |l, cx| l.push(line, cx));
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Run the console line (Redis). Blocked unless it only reads or writes are allowed.
+    pub fn run_console(&mut self, cx: &mut Context<Self>) {
+        let line = form::text(&self.console, cx);
+        let f = self.form(cx);
+        self.arm_secrets(&f, cx);
+        let args = match model::split_args(&line) {
+            Ok(a) => a,
+            Err(e) => {
+                self.out.update(cx, |l, cx| l.push(Line::error(e), cx));
+                return;
+            }
+        };
+        let echo = Line::new(Dir::Sent, "redis", line.trim().to_owned());
+        self.out.update(cx, |l, cx| l.push(echo, cx));
+        if let Err(e) = model::guard(&args, self.allow_writes) {
+            self.out.update(cx, |l, cx| l.push(Line::error(e), cx));
+            return;
+        }
+        let job = runtime().spawn(session::redis_command(f, args));
+        cx.spawn(async move |this, cx| {
+            let r = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            this.update(cx, |t, cx| {
+                let line = match r {
+                    Ok(v) => Line::new(Dir::Received, "reply", model::reply_text(&v)),
+                    Err(e) => Line::error(e),
+                };
+                t.out.update(cx, |l, cx| l.push(line, cx));
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Screenshot demo: start a local NATS server, subscribe and publish.
+    pub fn demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(addr) = runtime().block_on(demo::nats_server(700)) else {
+            return;
+        };
+        self.set_source(Source::Nats, window, cx);
+        self.set_addr(&addr.to_string(), window, cx);
+        self.set_targets("demo.orders", "demo.>", window, cx);
+        self.set_payload(r#"{"order":1042,"status":"paid"}"#, window, cx);
+        self.format = 1;
+        self.tab = Tab::Subscribe;
+        self.start(cx);
+        cx.spawn(async move |this, cx| {
+            for _ in 0..2 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                if this.update(cx, |t, cx| t.publish(cx)).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn source_chips(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(p.c(p.border))
+            .overflow_hidden();
+        for (ix, src) in Source::ALL.into_iter().enumerate() {
+            let on = src == self.source;
+            row = row.child(
+                div()
+                    .id(("msg-source", ix))
+                    .px(s(9.))
+                    .h(s(24.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_size(s(font::S))
+                    .text_color(if on { p.c(p.on_accent) } else { p.c(p.muted) })
+                    .when(on, |d| d.bg(p.c(p.accent)))
+                    .hover(move |st| if on { st } else { st.bg(p.c(p.raised)) })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.set_source(src, window, cx)),
+                    )
+                    .child(src.name()),
+            );
+        }
+        row
+    }
+
+    fn conn_fields(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let l = self.source.labels();
+        let col = |w: f32, caption: &str, e: &Entity<InputState>| {
+            div().w(s(w)).child(field(caption, boxed(e, p), p))
+        };
+        let mut row =
+            div()
+                .flex()
+                .items_end()
+                .flex_wrap()
+                .gap(s(8.))
+                .child(
+                    div()
+                        .w(s(260.))
+                        .child(field("Address", boxed(&self.addr, p), p)),
+                );
+        if !l.user.is_empty() {
+            row = row.child(col(150., "User", &self.user));
+        }
+        if !l.secret.is_empty() {
+            row = row.child(col(160., "Secret", &self.secret));
+        }
+        if !l.extra.is_empty() {
+            row = row.child(col(150., "Option", &self.extra));
+        }
+        if matches!(
+            self.source,
+            Source::Mqtt | Source::Amqp | Source::Nats | Source::Redis
+        ) {
+            row = row
+                .child(toggle(
+                    "msg-tls",
+                    "TLS",
+                    self.tls,
+                    p,
+                    cx,
+                    |t: &mut Self, cx| {
+                        t.tls = !t.tls;
+                        cx.notify();
+                    },
+                ))
+                .child(toggle(
+                    "msg-insecure",
+                    "Skip verify",
+                    self.insecure,
+                    p,
+                    cx,
+                    |t: &mut Self, cx| {
+                        t.insecure = !t.insecure;
+                        cx.notify();
+                    },
+                ));
+        }
+        row
+    }
+
+    fn publish_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let fmt = FORMATS.map(|(n, _)| n);
+        let mut top = div()
+            .flex()
+            .items_end()
+            .gap(s(8.))
+            .child(
+                div()
+                    .flex_1()
+                    .child(field("Publish to", boxed(&self.target, p), p)),
+            )
+            .child(field(
+                "Format",
+                seg(
+                    "msg-format",
+                    &fmt,
+                    self.format,
+                    p,
+                    cx,
+                    |t: &mut Self, ix, cx| {
+                        t.format = ix;
+                        cx.notify();
+                    },
+                ),
+                p,
+            ));
+        if self.source == Source::Mqtt {
+            top = top.child(field(
+                "QoS",
+                seg(
+                    "msg-qos",
+                    &["0", "1", "2"],
+                    self.qos,
+                    p,
+                    cx,
+                    |t: &mut Self, ix, cx| {
+                        t.qos = ix;
+                        cx.notify();
+                    },
+                ),
+                p,
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(8.))
+                    .p(s(12.))
+                    .border_b_1()
+                    .border_color(p.c(p.border))
+                    .child(top)
+                    .child(field("Payload", boxed(&self.payload, p), p))
+                    .child(field("Headers", boxed(&self.headers, p), p))
+                    .child(
+                        div().flex().child(
+                            button("msg-publish", "Publish", true, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.publish(cx))),
+                        ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(self.sent.clone()))
+    }
+
+    fn subscribe_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(s(8.))
+                    .p(s(12.))
+                    .border_b_1()
+                    .border_color(p.c(p.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(field("Listen on", boxed(&self.sub, p), p)),
+                    )
+                    .child(if self.subscribing {
+                        button("msg-stop", "Stop", false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                    } else {
+                        button("msg-start", "Start", true, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    }),
+            )
+            .child(div().flex_1().min_h_0().child(self.log.clone()))
+    }
+
+    fn console_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div()
+                    .flex()
+                    .items_end()
+                    .gap(s(8.))
+                    .p(s(12.))
+                    .border_b_1()
+                    .border_color(p.c(p.border))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(field("Command", boxed(&self.console, p), p)),
+                    )
+                    .child(toggle(
+                        "msg-writes",
+                        "Allow writes",
+                        self.allow_writes,
+                        p,
+                        cx,
+                        |t: &mut Self, cx| {
+                            t.allow_writes = !t.allow_writes;
+                            cx.notify();
+                        },
+                    ))
+                    .child(
+                        button("msg-run", "Run", true, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_console(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .px(s(12.))
+                    .py(s(4.))
+                    .text_size(s(font::XS))
+                    .text_color(if self.allow_writes {
+                        p.c(p.warn)
+                    } else {
+                        p.c(p.faint)
+                    })
+                    .child(if self.allow_writes {
+                        "Writes are allowed: this command line can change or delete data."
+                    } else {
+                        "Read-only: commands that may change data are refused."
+                    }),
+            )
+            .child(div().flex_1().min_h_0().child(self.out.clone()))
+    }
+}
+
+impl Render for MessagingView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let tabs = tabs_for(self.source);
+        let tab_ix = tabs.iter().position(|(_, t)| *t == self.tab).unwrap_or(0);
+        let tab_names: Vec<&str> = tabs.iter().map(|(n, _)| *n).collect();
+        let head = div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .px(s(12.))
+            .py(s(8.))
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(10.))
+                    .child(self.source_chips(cx))
+                    .child(div().flex_1())
+                    .child(state_pill(&self.state, p)),
+            )
+            .child(self.conn_fields(cx));
+        let body = match self.tab {
+            Tab::Publish => self.publish_tab(cx),
+            Tab::Subscribe => self.subscribe_tab(cx),
+            Tab::Console => self.console_tab(cx),
+        };
+        let tab_row = div()
+            .flex()
+            .items_center()
+            .gap(s(10.))
+            .px(s(12.))
+            .h(s(36.))
+            .flex_none()
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .child(seg(
+                "msg-tab",
+                &tab_names,
+                tab_ix,
+                p,
+                cx,
+                |t: &mut Self, ix, cx| {
+                    if let Some((_, tab)) = tabs_for(t.source).get(ix) {
+                        t.tab = *tab;
+                    }
+                    cx.notify();
+                },
+            ))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(s(font::S))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(p.c(p.warn))
+                    .child(self.status.clone().unwrap_or_default()),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(p.c(p.bg))
+            .child(head)
+            .child(tab_row)
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
