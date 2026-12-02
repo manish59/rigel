@@ -14,6 +14,7 @@ mod cmd_mock;
 mod cmd_plugin;
 mod cmd_policy;
 mod cmd_queues;
+mod cmd_remote;
 mod cmd_scan;
 mod cmd_secrets;
 mod cmd_send;
@@ -286,6 +287,8 @@ struct RunArgs {
     shard: Option<String>,
     #[command(flatten)]
     policy: cmd_policy::PolicyOpts,
+    #[command(flatten)]
+    remote: cmd_remote::RemoteOpts,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -396,6 +399,9 @@ fn report_path(base: &Path, dir: &Path, multi: bool) -> PathBuf {
 }
 
 async fn run(args: RunArgs, json: bool) -> Result<bool> {
+    if args.remote.remote.is_some() {
+        return cmd_remote::run(&args, json).await;
+    }
     let multi = args.collection.len() > 1;
     if multi && (args.capture || args.export_environment.is_some()) {
         bail!("--capture and --export-environment take a single collection");

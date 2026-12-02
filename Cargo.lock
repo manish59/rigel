@@ -8314,6 +8314,7 @@ dependencies = [
  "rigel-policy",
  "rigel-queues",
  "rigel-realtime",
+ "rigel-runner",
  "rigel-script",
  "rigel-secrets",
  "rigel-secretscan",
@@ -8665,6 +8666,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "rigel-runner"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "reqwest 0.13.5",
+ "rigel-engine",
+ "rigel-model",
+ "rigel-policy",
+ "rigel-script",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "rigel-script"
 version = "0.1.0"
 dependencies = [
@@ -8729,6 +8750,8 @@ dependencies = [
  "quick-xml",
  "rand 0.9.5",
  "rcgen",
+ "rigel-model",
+ "rigel-runner",
  "rigel-secretscan",
  "rustls",
  "rustls-native-certs",

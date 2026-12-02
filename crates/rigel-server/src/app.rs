@@ -22,7 +22,7 @@ use crate::config::Config;
 use crate::dns::{DnsResolver, UnconfiguredResolver};
 use crate::error::AppError;
 use crate::ratelimit::{FailureLimiter, Throttle};
-use crate::{auth, oidc, openapi, orgs, providers, rbac};
+use crate::{auth, jobs, oidc, openapi, orgs, providers, rbac};
 
 /// Shared server state.
 pub struct AppState {
@@ -459,7 +459,10 @@ pub fn router(st: Shared) -> Router {
             "/orgs/{org_id}/secret-scan",
             post(audit::endpoints::scan_content),
         )
-        .layer(from_fn_with_state(st.clone(), audit_mw));
+        .merge(jobs::routes())
+        .layer(from_fn_with_state(st.clone(), audit_mw))
+        // Runner credentials, outside the per-request audit layer (polling would flood it).
+        .merge(jobs::runner_routes());
     let scim = crate::identity::scim_routes().layer(from_fn_with_state(st.clone(), audit_mw));
 
     let mut app = Router::new()
@@ -566,6 +569,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let st = build_state(cfg).await?;
     providers::spawn_background(st.clone());
     audit::worker::spawn(st.clone());
+    jobs::maintenance::spawn(st.clone());
     let app = router(st).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %listener.local_addr()?, "rigel-server listening");

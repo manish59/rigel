@@ -53,3 +53,5 @@ jsonwebtoken = { version = ">=10.3", default-features = false, features = ["use_
 tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true
 rcgen = "0.14"
+rigel-runner = { path = "../rigel-runner" }
+rigel-model.workspace = true
