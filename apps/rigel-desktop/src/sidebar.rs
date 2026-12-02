@@ -1,0 +1,580 @@
+//! Sidebar: collection tree, filter, inline rename, drag to reorder, and the
+//! context-menu operations. All edits go through `ops` (`rigel_model::fs`).
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, MouseButton, MouseDownEvent, SharedString,
+    Window, div, px, uniform_list,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollableElement as _;
+use rigel_workspace::IndexItem;
+
+use crate::app::{AppView, Confirm, CtxMenu, MenuTarget, Rename, RowKind};
+use crate::model::short_method;
+use crate::ops;
+use crate::theme::{Palette, font, pal, radius, s};
+use crate::ui::{icon_btn, label};
+
+/// Drag payload for a sidebar row.
+#[derive(Clone)]
+pub struct DragRow {
+    path: String,
+    is_folder: bool,
+    label: SharedString,
+}
+
+struct DragGhost(SharedString);
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        div()
+            .px(s(10.))
+            .py(s(5.))
+            .rounded(s(radius::M))
+            .bg(p.c(p.raised))
+            .border_1()
+            .border_color(p.c(p.accent))
+            .text_size(s(font::M))
+            .text_color(p.c(p.text))
+            .child(self.0.clone())
+    }
+}
+
+impl AppView {
+    /// Render the sidebar column.
+    pub fn render_sidebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let active_src = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| t.src.clone())
+            .unwrap_or_default();
+        let name = self
+            .ws
+            .as_ref()
+            .map(|w| w.index.collection_name.clone())
+            .unwrap_or_default();
+        let count = self
+            .ws
+            .as_ref()
+            .map(|w| w.index.requests().len())
+            .unwrap_or(0);
+
+        let list = uniform_list(
+            "sidebar-rows",
+            self.rows.len(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
+                range
+                    .map(|ix| this.sidebar_row(ix, &active_src, cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(self.sidebar_scroll.clone())
+        .size_full();
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(self.settings.sidebar_w * crate::theme::ui_scale()))
+            .h_full()
+            .bg(p.c(p.chrome))
+            .border_r_1()
+            .border_color(p.c(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(s(14.))
+                    .pt(s(10.))
+                    .pb(s(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(label("Collection", p))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(s(font::M))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.c(p.text))
+                                    .child(name),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(s(2.))
+                            .child(
+                                icon_btn("sb-new-req", "+ Req", "New request (⌘N)", p).on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        let f = this.default_folder();
+                                        this.new_request_in(&f, window, cx)
+                                    }),
+                                ),
+                            )
+                            .child(
+                                icon_btn("sb-new-folder", "+ Dir", "New folder (⇧⌘N)", p).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        let f = this.default_folder();
+                                        this.new_folder_in(&f, cx)
+                                    }),
+                                ),
+                            ),
+                    ),
+            )
+            .child(
+                div().px(s(10.)).pb(s(6.)).child(
+                    div()
+                        .h(s(28.))
+                        .px(s(8.))
+                        .rounded(s(radius::M))
+                        .bg(p.c(p.panel))
+                        .border_1()
+                        .border_color(p.c(p.border))
+                        .text_size(s(font::S + 0.5))
+                        .child(
+                            Input::new(&self.filter)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false)
+                                .cleanable(true),
+                        ),
+                ),
+            )
+            .child(
+                div()
+                    .id("sidebar-body")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .px(s(6.))
+                    .pb(s(6.))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                            this.menu = Some(CtxMenu {
+                                pos: e.position,
+                                target: MenuTarget::Root,
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .child(list)
+                    .vertical_scrollbar(&self.sidebar_scroll),
+            )
+            .child(
+                div()
+                    .px(s(14.))
+                    .py(s(6.))
+                    .border_t_1()
+                    .border_color(p.c(p.border))
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(format!("{count} requests")),
+            )
+    }
+
+    fn sidebar_row(&self, ix: usize, active_src: &str, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let row = &self.rows[ix];
+        let pad = s(6. + row.depth as f32 * 14.);
+        let path = row.path.clone();
+        let is_folder = matches!(row.kind, RowKind::Folder { .. });
+        let renaming = self
+            .rename
+            .as_ref()
+            .filter(|r| r.path == row.path)
+            .map(|r| r.input.clone());
+        let selected = !is_folder && active_src == row.path;
+        let drag = DragRow {
+            path: row.path.clone(),
+            is_folder,
+            label: row.label.clone().into(),
+        };
+        let (p1, p2) = (path.clone(), path.clone());
+
+        let base = div()
+            .id(("row", ix))
+            .flex()
+            .items_center()
+            .h(s(28.))
+            .pl(pad)
+            .pr(s(8.))
+            .gap(s(7.))
+            .rounded(s(radius::M))
+            .cursor_pointer()
+            .text_size(s(font::M))
+            .border_1()
+            .border_color(gpui::Hsla::transparent_black())
+            .when(selected, |d| d.bg(p.c(p.raised)))
+            .hover(move |d| d.bg(p.c(p.raised)))
+            .focus(move |d| d.border_color(p.c(p.accent)))
+            .tab_index(0)
+            .drag_over::<DragRow>(move |d, _, _, _| d.border_color(p.c(p.accent)))
+            .on_drag(drag, |d, _, _, cx| cx.new(|_| DragGhost(d.label.clone())))
+            .on_drop(cx.listener(move |this, d: &DragRow, _, cx| {
+                this.drop_on(d, &p1, is_folder, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.menu = Some(CtxMenu {
+                        pos: e.position,
+                        target: MenuTarget::Row {
+                            path: p2.clone(),
+                            is_folder,
+                        },
+                    });
+                    cx.notify();
+                }),
+            );
+
+        let label_el: AnyElement = match renaming {
+            Some(input) => div()
+                .flex_1()
+                .h(s(22.))
+                .px(s(4.))
+                .rounded(s(4.))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.accent))
+                .child(
+                    Input::new(&input)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false),
+                )
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .truncate()
+                .when(is_folder, |d| d.font_weight(FontWeight::MEDIUM))
+                .text_color(if selected || is_folder {
+                    p.c(p.text)
+                } else {
+                    p.c(p.muted)
+                })
+                .child(row.label.clone())
+                .into_any_element(),
+        };
+
+        match &row.kind {
+            RowKind::Folder { open, count } => base
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.expanded.remove(&path) {
+                        this.expanded.insert(path.clone());
+                    }
+                    this.rebuild_rows(cx);
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .w(s(10.))
+                        .text_size(s(9.))
+                        .text_color(p.c(p.faint))
+                        .child(if *open { "▼" } else { "▶" }),
+                )
+                .child(label_el)
+                .child(
+                    div()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child(count.to_string()),
+                )
+                .into_any_element(),
+            RowKind::Req { method } => base
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_request(&path, window, cx);
+                }))
+                .child(method_badge(method, p, 36.))
+                .child(label_el)
+                .into_any_element(),
+        }
+    }
+
+    // ---- operations ------------------------------------------------------------
+
+    /// The folder new items go to by default: parent of the active request.
+    pub fn default_folder(&self) -> String {
+        self.tabs
+            .get(self.active)
+            .and_then(|t| t.src.as_deref())
+            .and_then(|s| s.rsplit_once('/').map(|(p, _)| p.to_owned()))
+            .unwrap_or_default()
+    }
+
+    fn next_seq(&self, folder: &str) -> u32 {
+        let Some(ws) = &self.ws else { return 1 };
+        fn find<'a>(
+            f: &'a rigel_workspace::IndexFolder,
+            path: &str,
+        ) -> Option<&'a rigel_workspace::IndexFolder> {
+            if f.path == path {
+                return Some(f);
+            }
+            f.items.iter().find_map(|i| match i {
+                IndexItem::Folder(s) => find(s, path),
+                _ => None,
+            })
+        }
+        find(&ws.index.root, folder)
+            .map(|f| f.items.len() as u32 + 1)
+            .unwrap_or(1)
+    }
+
+    /// Create a request in `folder`, open it, and start renaming it.
+    pub fn new_request_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        match ops::new_request(&root, folder, "New request", self.next_seq(folder)) {
+            Ok(path) => {
+                if !folder.is_empty() {
+                    self.expanded.insert(folder.to_owned());
+                }
+                self.pending_rename = Some(path.clone());
+                self.open_request(&path, window, cx);
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
+    }
+
+    /// Create a folder in `parent` and start renaming it.
+    pub fn new_folder_in(&mut self, parent: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        match ops::new_folder(&root, parent, "New folder", self.next_seq(parent)) {
+            Ok(path) => {
+                self.expanded.insert(path.clone());
+                if !parent.is_empty() {
+                    self.expanded.insert(parent.to_owned());
+                }
+                self.pending_rename = Some(path);
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
+    }
+
+    /// Begin inline rename of the row at `path` (needs the row to be visible).
+    pub fn start_rename(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.iter().find(|r| r.path == path) else {
+            return;
+        };
+        let is_folder = matches!(row.kind, RowKind::Folder { .. });
+        let text = row.label.clone();
+        let input = cx.new(|cx| InputState::new(window, cx));
+        input.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+        let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
+            _ => {}
+        });
+        self.rename = Some(Rename {
+            path: path.to_owned(),
+            is_folder,
+            input,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Apply the inline rename.
+    pub fn commit_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = self.rename.take() else { return };
+        let name = r.input.read(cx).value().trim().to_owned();
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        let res = if r.is_folder {
+            ops::rename_folder(&root, &r.path, &name)
+        } else {
+            ops::rename_request(&root, &r.path, &name)
+        };
+        match res {
+            Ok(()) => {
+                if !r.is_folder {
+                    for t in self
+                        .tabs
+                        .iter_mut()
+                        .filter(|t| t.src.as_deref() == Some(&r.path))
+                    {
+                        t.title = name.clone();
+                        if let Some(l) = &t.live {
+                            l.draft.update(cx, |d, _| d.request.name = name.clone());
+                        }
+                    }
+                }
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
+        cx.notify();
+    }
+
+    /// Duplicate a request and open the copy.
+    pub fn duplicate(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        match ops::duplicate_request(&root, path) {
+            Ok(new) => {
+                self.open_request(&new, window, cx);
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
+    }
+
+    /// Ask before deleting.
+    pub fn ask_delete(&mut self, path: &str, is_folder: bool, cx: &mut Context<Self>) {
+        let label = path.rsplit('/').next().unwrap_or(path).to_owned();
+        self.confirm = Some(Confirm::Delete {
+            path: path.to_owned(),
+            is_folder,
+            label,
+        });
+        cx.notify();
+    }
+
+    /// Delete after confirmation and close affected tabs.
+    pub fn do_delete(
+        &mut self,
+        path: &str,
+        is_folder: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        match ops::delete(&root, path) {
+            Ok(()) => {
+                let prefix = format!("{path}/");
+                let ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| {
+                        t.src
+                            .as_deref()
+                            .is_some_and(|s| s == path || (is_folder && s.starts_with(&prefix)))
+                    })
+                    .map(|t| t.id)
+                    .collect();
+                for id in ids {
+                    if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
+                        self.close_tab(ix, true, window, cx);
+                    }
+                }
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
+    }
+
+    /// A row was dropped onto `target`.
+    fn drop_on(
+        &mut self,
+        d: &DragRow,
+        target: &str,
+        target_is_folder: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        if d.path == target {
+            return;
+        }
+        let parent_of = |p: &str| {
+            p.rsplit_once('/')
+                .map(|(a, _)| a.to_owned())
+                .unwrap_or_default()
+        };
+        let res: Result<(), String> = (|| {
+            if target_is_folder {
+                // Dropping on a folder moves into it.
+                if parent_of(&d.path) != target {
+                    ops::move_into(&root, &d.path, target)?;
+                }
+                return Ok(());
+            }
+            // Dropping on a request: place before it, moving into its folder first.
+            let dest_parent = parent_of(target);
+            let moved = if parent_of(&d.path) != dest_parent {
+                ops::move_into(&root, &d.path, &dest_parent)?
+            } else {
+                d.path.clone()
+            };
+            let siblings = self.sibling_paths(&dest_parent);
+            let mut order: Vec<ops::Sibling> = siblings
+                .into_iter()
+                .filter(|(p, _)| *p != d.path && *p != moved)
+                .collect();
+            let at = order
+                .iter()
+                .position(|(p, _)| p == target)
+                .unwrap_or(order.len());
+            order.insert(at, (moved, d.is_folder));
+            ops::reorder(&root, &order)
+        })();
+        match res {
+            Ok(()) => self.revalidate(cx),
+            Err(e) => self.toast(e, cx),
+        }
+    }
+
+    fn sibling_paths(&self, parent: &str) -> Vec<ops::Sibling> {
+        let Some(ws) = &self.ws else { return vec![] };
+        fn find<'a>(
+            f: &'a rigel_workspace::IndexFolder,
+            path: &str,
+        ) -> Option<&'a rigel_workspace::IndexFolder> {
+            if f.path == path {
+                return Some(f);
+            }
+            f.items.iter().find_map(|i| match i {
+                IndexItem::Folder(s) => find(s, path),
+                _ => None,
+            })
+        }
+        find(&ws.index.root, parent)
+            .map(|f| {
+                f.items
+                    .iter()
+                    .map(|i| match i {
+                        IndexItem::Folder(s) => (s.path.clone(), true),
+                        IndexItem::Request(r) => (r.path.clone(), false),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// A fixed-width method badge.
+pub fn method_badge(method: &str, p: Palette, w: f32) -> impl IntoElement {
+    div()
+        .w(s(w))
+        .flex_none()
+        .text_size(s(10.))
+        .font_family(font::MONO)
+        .font_weight(FontWeight::BOLD)
+        .text_color(p.c(p.method(method)))
+        .child(short_method(method).to_owned())
+}

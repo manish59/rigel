@@ -1,0 +1,435 @@
+//! Command palette (⌘K / ⌘⇧P): fuzzy search over every shell command.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, KeyDownEvent, Subscription, Window, deferred, div,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+
+use crate::app::AppView;
+use crate::model::fuzzy;
+use crate::theme::{font, pal, radius, s};
+use crate::ui::kbd;
+
+type Run = fn(&mut AppView, &mut Window, &mut Context<AppView>);
+
+/// One palette command.
+pub struct Cmd {
+    /// Title shown (and searched).
+    pub title: &'static str,
+    /// Shortcut hint (`secondary` shown as ⌘/Ctrl).
+    pub keys: &'static str,
+    /// What it does.
+    pub run: Run,
+}
+
+/// Every shell command. Add new ones here to expose them in the palette.
+pub const COMMANDS: &[Cmd] = &[
+    Cmd {
+        title: "Open folder…",
+        keys: "secondary-O",
+        run: |a, w, cx| a.pick_folder(w, cx),
+    },
+    Cmd {
+        title: "New request",
+        keys: "secondary-N",
+        run: |a, w, cx| {
+            let f = a.default_folder();
+            a.new_request_in(&f, w, cx)
+        },
+    },
+    Cmd {
+        title: "New folder",
+        keys: "secondary-shift-N",
+        run: |a, _, cx| {
+            let f = a.default_folder();
+            a.new_folder_in(&f, cx)
+        },
+    },
+    Cmd {
+        title: "New scratch request tab",
+        keys: "secondary-T",
+        run: |a, w, cx| a.new_scratch(w, cx),
+    },
+    Cmd {
+        title: "Send request",
+        keys: "secondary-Enter",
+        run: |a, w, cx| a.send(w, cx),
+    },
+    Cmd {
+        title: "Cancel request",
+        keys: "secondary-.",
+        run: |a, _, cx| a.cancel(cx),
+    },
+    Cmd {
+        title: "Save request",
+        keys: "secondary-S",
+        run: |a, w, cx| a.save(w, cx),
+    },
+    Cmd {
+        title: "Close tab",
+        keys: "secondary-W",
+        run: |a, w, cx| {
+            let ix = a.active;
+            a.close_tab(ix, false, w, cx)
+        },
+    },
+    Cmd {
+        title: "Pin / unpin tab",
+        keys: "",
+        run: |a, _, cx| {
+            let ix = a.active;
+            a.toggle_pin(ix, cx)
+        },
+    },
+    Cmd {
+        title: "Next tab",
+        keys: "ctrl-Tab",
+        run: |a, w, cx| a.step_tab(1, w, cx),
+    },
+    Cmd {
+        title: "Previous tab",
+        keys: "ctrl-shift-Tab",
+        run: |a, w, cx| a.step_tab(-1, w, cx),
+    },
+    Cmd {
+        title: "Focus URL bar",
+        keys: "secondary-L",
+        run: |a, w, cx| a.url_input.update(cx, |s, cx| s.focus(w, cx)),
+    },
+    Cmd {
+        title: "Filter requests",
+        keys: "secondary-shift-F",
+        run: |a, w, cx| a.filter.update(cx, |s, cx| s.focus(w, cx)),
+    },
+    Cmd {
+        title: "Cycle theme (System / Light / Dark)",
+        keys: "",
+        run: |a, w, cx| a.cycle_theme(w, cx),
+    },
+    Cmd {
+        title: "Toggle sidebar",
+        keys: "secondary-B",
+        run: |a, _, cx| {
+            a.sidebar_open = !a.sidebar_open;
+            cx.notify()
+        },
+    },
+    Cmd {
+        title: "Toggle request/response layout",
+        keys: "secondary-\\",
+        run: |a, _, cx| a.toggle_split(cx),
+    },
+    Cmd {
+        title: "Find in response",
+        keys: "secondary-F",
+        run: |a, w, cx| a.find_in_response(w, cx),
+    },
+    Cmd {
+        title: "Copy response",
+        keys: "",
+        run: |a, _, cx| a.with_response(cx, |r, cx| r.copy(cx)),
+    },
+    Cmd {
+        title: "Save response to file…",
+        keys: "",
+        run: |a, _, cx| a.with_response(cx, |r, cx| r.save(cx)),
+    },
+    Cmd {
+        title: "Zoom in (editor and viewer)",
+        keys: "secondary-=",
+        run: |a, _, cx| a.zoom_editor(1, cx),
+    },
+    Cmd {
+        title: "Zoom out (editor and viewer)",
+        keys: "secondary--",
+        run: |a, _, cx| a.zoom_editor(-1, cx),
+    },
+    Cmd {
+        title: "Reset editor zoom",
+        keys: "secondary-0",
+        run: |a, _, cx| a.zoom_editor(0, cx),
+    },
+    Cmd {
+        title: "UI scale up",
+        keys: "secondary-shift-=",
+        run: |a, _, cx| a.zoom_ui(1, cx),
+    },
+    Cmd {
+        title: "UI scale down",
+        keys: "secondary-shift--",
+        run: |a, _, cx| a.zoom_ui(-1, cx),
+    },
+    Cmd {
+        title: "Reset UI scale",
+        keys: "",
+        run: |a, _, cx| a.zoom_ui(0, cx),
+    },
+    Cmd {
+        title: "Revalidate collection from disk",
+        keys: "",
+        run: |a, _, cx| a.revalidate(cx),
+    },
+    Cmd {
+        title: "Import cURL from clipboard",
+        keys: "",
+        run: |a, _, cx| a.import_curl_clipboard(cx),
+    },
+    Cmd {
+        title: "Show welcome screen",
+        keys: "",
+        run: |a, _, cx| a.close_workspace(cx),
+    },
+];
+
+/// Palette state.
+pub struct PaletteState {
+    /// Query input.
+    pub input: Entity<InputState>,
+    /// Highlighted result.
+    pub sel: usize,
+    _sub: Subscription,
+}
+
+use gpui::Entity;
+
+impl AppView {
+    /// Open the palette.
+    pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+        let sub = cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    if let Some(p) = &mut this.palette {
+                        p.sel = 0;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => this.run_selected(window, cx),
+                _ => {}
+            },
+        );
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.palette = Some(PaletteState {
+            input,
+            sel: 0,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Close the palette and return focus to the app.
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            window.focus(&self.focus);
+            cx.notify();
+        }
+    }
+
+    fn matches(&self, cx: &gpui::App) -> Vec<&'static Cmd> {
+        let q = self
+            .palette
+            .as_ref()
+            .map(|p| p.input.read(cx).value().to_string())
+            .unwrap_or_default();
+        let mut v: Vec<(u32, &'static Cmd)> = COMMANDS
+            .iter()
+            .filter_map(|c| fuzzy(&q, c.title).map(|s| (s, c)))
+            .collect();
+        v.sort_by_key(|(s, _)| *s);
+        v.into_iter().map(|(_, c)| c).collect()
+    }
+
+    fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let list = self.matches(cx);
+        let sel = self.palette.as_ref().map(|p| p.sel).unwrap_or(0);
+        let Some(cmd) = list.get(sel).copied() else {
+            return;
+        };
+        self.close_palette(window, cx);
+        (cmd.run)(self, window, cx);
+    }
+
+    /// Render the palette overlay.
+    pub fn render_palette(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let input = self.palette.as_ref()?.input.clone();
+        let sel = self.palette.as_ref()?.sel;
+        let list = self.matches(cx);
+        let n = list.len();
+        let rows = list.into_iter().enumerate().take(12).map(|(i, c)| {
+            let on = i == sel;
+            div()
+                .id(("cmd", i))
+                .flex()
+                .items_center()
+                .justify_between()
+                .h(s(32.))
+                .px(s(12.))
+                .rounded(s(radius::M))
+                .cursor_pointer()
+                .text_size(s(font::M))
+                .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                .when(!on, |d| d.text_color(p.c(p.muted)))
+                .hover(move |h| h.bg(p.c(p.raised)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(ps) = &mut this.palette {
+                        ps.sel = i;
+                    }
+                    this.run_selected(window, cx);
+                }))
+                .child(div().child(c.title))
+                .child(div().flex().gap(s(4.)).children(shortcut_chips(c.keys, p)))
+        });
+        Some(
+            deferred(
+                div()
+                    .absolute()
+                    .size_full()
+                    .top_0()
+                    .left_0()
+                    .occlude()
+                    .bg(gpui::black().opacity(0.35))
+                    .flex()
+                    .justify_center()
+                    .pt(s(90.))
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.close_palette(window, cx)),
+                    )
+                    .capture_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                        let key = e.keystroke.key.as_str();
+                        match key {
+                            "down" | "up" => {
+                                if let Some(ps) = &mut this.palette {
+                                    let last = n.min(12).saturating_sub(1);
+                                    ps.sel = if key == "down" {
+                                        (ps.sel + 1).min(last)
+                                    } else {
+                                        ps.sel.saturating_sub(1)
+                                    };
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "escape" => {
+                                cx.stop_propagation();
+                                this.close_palette(window, cx);
+                            }
+                            _ => {}
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(s(560.))
+                            .h_auto()
+                            .max_h(s(480.))
+                            .rounded(s(radius::L + 3.))
+                            .bg(p.c(p.panel))
+                            .border_1()
+                            .border_color(p.c(p.border))
+                            .shadow_lg()
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation()
+                            })
+                            .child(
+                                div()
+                                    .h(s(46.))
+                                    .px(s(16.))
+                                    .flex()
+                                    .items_center()
+                                    .border_b_1()
+                                    .border_color(p.c(p.border))
+                                    .text_size(s(font::L))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(
+                                        Input::new(&input)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .focus_bordered(false),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("palette-list")
+                                    .flex()
+                                    .flex_col()
+                                    .p(s(6.))
+                                    .overflow_y_scroll()
+                                    .children(rows)
+                                    .when(n == 0, |d| {
+                                        d.child(
+                                            div()
+                                                .p(s(14.))
+                                                .text_color(p.c(p.muted))
+                                                .child("No matching commands"),
+                                        )
+                                    }),
+                            ),
+                    ),
+            )
+            .with_priority(80)
+            .into_any_element(),
+        )
+    }
+
+    /// Switch to the next/previous tab.
+    pub fn step_tab(&mut self, dir: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.tabs.len() as i32;
+        if n > 0 {
+            let ix = (self.active as i32 + dir).rem_euclid(n) as usize;
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// Run `f` on the active tab's response view.
+    pub fn with_response(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(
+            &mut crate::panels::response::ResponseView,
+            &mut Context<crate::panels::response::ResponseView>,
+        ),
+    ) {
+        if let Some(l) = self.active_live() {
+            l.resp.clone().update(cx, |r, cx| f(r, cx));
+        }
+    }
+
+    /// Open find in the response viewer.
+    pub fn find_in_response(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(l) = self.active_live() {
+            l.resp.clone().update(cx, |r, cx| r.find(window, cx));
+        }
+    }
+}
+
+fn shortcut_chips(keys: &str, p: crate::theme::Palette) -> Vec<gpui::Div> {
+    if keys.is_empty() {
+        return vec![];
+    }
+    keys.replace("--", "-−")
+        .split('-')
+        .map(str::to_owned)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|k| {
+            let t = match k.as_str() {
+                "secondary" => crate::ui::mod_key().trim_end_matches('+').to_owned(),
+                "shift" => "⇧".into(),
+                "ctrl" => "⌃".into(),
+                "Enter" => "↵".into(),
+                o => o.to_owned(),
+            };
+            kbd(&t, p)
+        })
+        .collect()
+}

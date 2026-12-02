@@ -1,0 +1,184 @@
+//! Rigel desktop: a native, GPU-rendered API client built on gpui.
+//!
+//! ```text
+//! rigel-desktop [COLLECTION_DIR]   open a collection (welcome screen if none)
+//! rigel-desktop --demo             open an offline demo collection
+//! rigel-desktop --bench            run the automated benchmark, print one JSON line
+//! ```
+
+mod actions;
+mod app;
+mod bench;
+mod chrome;
+mod demo;
+mod demo_server;
+mod exec;
+mod json;
+mod model;
+mod ops;
+mod palette;
+mod panels;
+mod render;
+mod request_bar;
+mod scene;
+mod sidebar;
+mod sys;
+mod tabbar;
+mod theme;
+mod ui;
+mod welcome;
+mod widgets;
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use gpui::{
+    App, AppContext as _, Application, Bounds, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowOptions, point, px, size,
+};
+use gpui_component::Root;
+
+use crate::app::{AppView, T0};
+
+fn menus() -> Vec<Menu> {
+    use crate::actions::*;
+    vec![
+        Menu {
+            name: "Rigel".into(),
+            items: vec![MenuItem::action("Quit Rigel", Quit)],
+        },
+        Menu {
+            name: "File".into(),
+            items: vec![
+                MenuItem::action("Open Folder…", OpenFolder),
+                MenuItem::action("New Request", NewRequest),
+                MenuItem::action("New Folder", NewFolder),
+                MenuItem::separator(),
+                MenuItem::action("Save", Save),
+                MenuItem::action("Close Tab", CloseTab),
+            ],
+        },
+        Menu {
+            name: "Request".into(),
+            items: vec![
+                MenuItem::action("Send", Send),
+                MenuItem::action("Cancel", CancelRequest),
+                MenuItem::separator(),
+                MenuItem::action("Find in Response", FindInResponse),
+            ],
+        },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Command Palette", OpenPalette),
+                MenuItem::action("Toggle Sidebar", ToggleSidebar),
+                MenuItem::action("Toggle Layout", ToggleSplit),
+                MenuItem::separator(),
+                MenuItem::action("Zoom In", ZoomIn),
+                MenuItem::action("Zoom Out", ZoomOut),
+                MenuItem::action("Reset Zoom", ZoomReset),
+                MenuItem::action("UI Larger", UiZoomIn),
+                MenuItem::action("UI Smaller", UiZoomOut),
+            ],
+        },
+    ]
+}
+
+fn main() {
+    let _ = T0.set(Instant::now());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let bench = args.iter().any(|a| a == "--bench");
+    let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
+    let demo_mode = bench
+        || args.iter().any(|a| a == "--demo")
+        || (scene_arg && !args.iter().any(|a| a == "--scene=welcome"));
+    let path_arg: Option<PathBuf> = args
+        .iter()
+        .find(|a| !a.starts_with("--"))
+        .map(PathBuf::from);
+
+    let scene: Option<String> = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--scene=").map(str::to_owned));
+    // The demo/bench API server and collection (offline).
+    let mut port = 0u16;
+    let mut root = path_arg;
+    if demo_mode {
+        match demo_server::bind() {
+            Ok((listener, p)) => {
+                port = p;
+                exec::runtime().spawn(demo_server::serve(listener));
+            }
+            Err(e) => {
+                eprintln!("cannot bind demo server: {e}");
+                std::process::exit(1);
+            }
+        }
+        match demo::write(port) {
+            Ok(dir) => root = Some(dir),
+            Err(e) => {
+                eprintln!("cannot write demo collection: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    Application::new().run(move |cx: &mut App| {
+        gpui_component::init(cx);
+        actions::bind(cx);
+        cx.set_menus(menus());
+        theme::set_dark(cx, true);
+
+        let opts = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("Rigel".into()),
+                appears_transparent: cfg!(target_os = "macos"),
+                traffic_light_position: Some(point(px(16.), px(13.))),
+            }),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1360.), px(860.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(760.), px(520.))),
+            ..Default::default()
+        };
+        let opened = cx.open_window(opts, move |window, cx| {
+            // Follow the system appearance from the first frame.
+            theme::set_dark(
+                cx,
+                matches!(
+                    window.appearance(),
+                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                ),
+            );
+            let view = cx.new(|cx| AppView::new(window, cx, root.clone(), demo_mode));
+            if let Some(scene) = scene.clone() {
+                let weak = view.downgrade();
+                window
+                    .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
+                    .detach();
+            }
+            if bench {
+                let weak = view.downgrade();
+                window
+                    .spawn(cx, async move |cx| {
+                        bench::run(weak, port, cx).await;
+                    })
+                    .detach();
+            }
+            cx.new(|cx| Root::new(view, window, cx))
+        });
+        if let Err(e) = opened {
+            eprintln!("cannot open window: {e}");
+            std::process::exit(1);
+        }
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        cx.activate(true);
+    });
+}

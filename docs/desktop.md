@@ -1,0 +1,116 @@
+# Rigel desktop (gpui)
+
+`apps/rigel-desktop` is the native app. Run it:
+
+```sh
+cargo run -p rigel-desktop --release -- path/to/collection   # open a collection
+cargo run -p rigel-desktop --release                          # welcome screen
+cargo run -p rigel-desktop --release -- --demo                # offline demo API + collection
+cargo run -p rigel-desktop --release -- --bench               # prints one JSON line
+```
+
+## Stable Rust: how it builds
+
+The spike needed nightly (`gpui-kit` / `gpui-component 0.12` on the `gpui-pre 0.3.x`
+snapshot use newer std APIs). The app instead pins the older, stable-compatible pair:
+
+| Crate | Pin |
+|---|---|
+| `gpui` | `=0.2.2` (crates.io, Zed's gpui as of Oct 2025), feature `runtime_shaders` |
+| `gpui-component` | `=0.5.1` (targets `gpui 0.2.x`) |
+
+Builds on the repo's stable 1.93 toolchain; no `rust-toolchain.toml`.
+`runtime_shaders` compiles the Metal shaders on first launch (about 250 ms the very first
+time, cached by the OS after), so building does not require Xcode's separate Metal Toolchain
+component. Remove the feature if your machine has `xcrun metal`.
+
+Upgrade path: bump both pins together and re-run the gates. `gpui 0.2.2` has no
+`focus_visible` style (we use `.focus(...)`) and no frame-rate caps in `WindowOptions`.
+
+## Layout
+
+```
+src/
+  main.rs            args, window, menus
+  app.rs             AppView: state and logic (workspace, tabs, send, session)
+  render.rs          root layout + every action handler
+  actions.rs         actions and key bindings (one place)
+  theme.rs           design tokens, light/dark palettes, WCAG test
+  model.rs           view-model: Settings, URL<->params sync, Draft entity, fuzzy
+  exec.rs            request execution on tokio (off the UI thread)
+  ops.rs             sidebar file operations via rigel_model::fs (unit tested)
+  sidebar.rs tabbar.rs request_bar.rs chrome.rs palette.rs welcome.rs
+  ui.rs              shared widgets (icon_btn with tooltip + focus ring, pill, kbd)
+  widgets/file_pick.rs   native file picker + copy-into-collection helper
+  panels/
+    placeholder.rs   shared "coming soon" view
+    request/         one module per request tab: params (real), auth, headers,
+                     body (read-only summary), scripts, settings, docs
+    response/        viewer.rs (virtualized text viewer), headers, cookies, tests
+```
+
+## Adding a request panel
+
+1. Create `src/panels/request/<name>.rs` exporting `pub const DEF: PanelDef`
+   (id, title, badge fn, build fn). Copy `params.rs`.
+2. The panel is a gpui entity holding the tab's `Entity<Draft>` (`PanelCtx.draft`).
+   Read `draft.read(cx).request`; edit through `draft.update(cx, |d, cx| ...)` and emit
+   `DraftEvent::Edited` (marks the tab dirty). If you change params, use
+   `Draft::set_params`: the URL bar follows. Observe the draft to re-render on external
+   edits (the URL bar edits params; you receive `DraftEvent::ParamsChanged`).
+3. Add `pub mod <name>;` and the `DEF` to `PANELS` in `panels/request/mod.rs`.
+4. Use `theme::pal(cx)` for colors and `theme::s(px)` for scaled sizes; never hard-code
+   colors. Use `ui::icon_btn` for icon buttons (tooltip + focus ring included).
+5. Entities are created lazily for the active tab only; keep construction cheap.
+
+Response views follow the same idea in `panels/response/mod.rs` (`RView` + match arm).
+Panels that pick files should use `widgets::file_pick` (`pick_files`, `plan`, `resolve`):
+files inside the collection are stored relative; outside files offer
+copy-into-collection (recommended) or absolute reference (needs
+`Settings::allow_outside_files`, passed to the engine as `allow_outside_files`).
+
+## Real vs placeholder
+
+Real: window and title bar, resizable sidebar with tree, filter, context menu, inline
+rename, duplicate, delete with confirm, drag to reorder/move, reveal; tab strip (pin,
+reorder by drag, middle-click close, dirty dot, virtualized, Cmd+1..9); request bar
+(method picker with custom methods, `{{var}}` highlight and unresolved warning, Send,
+Cancel, Save); Params panel (reference); response status strip, Pretty/Raw (virtualized,
+selection, horizontal windowing, find, copy, save), Headers, Cookies; environment
+switcher with masked secrets; command palette; editor zoom and UI scale (persisted);
+System/Light/Dark theme (persisted); session restore (only the active tab is parsed,
+cached response mapped from the response cache); welcome screen (open, clone via
+`rigel-vcs`, Postman and cURL import, recents).
+
+Placeholder: Authorization, Headers, Body (read-only summary), Scripts, Settings, Docs
+panels; response Tests view. Scripts do not run on Send: `Runner::run` returns only a
+summary (no body), so the app runs the engine's prepare, auth and send steps directly.
+It needs a single-request API from the engine that returns the response and test results.
+
+## Benchmark
+
+Three release runs of `--bench` (macOS arm64, 60 Hz, other builds running). The spike
+reference is in `docs/spikes/gpui.md`.
+
+```
+{"framework":"gpui","startup_ms":263,"rss_mb_200_tabs":102.95,"load_50mb_ms":245.81,"rss_mb_50mb":216.17,"frame_p50_ms":16.67,"frame_p99_ms":17.48,"frame_max_ms":21.67,"frame_p99_ms_during_requests":16.8,"idle_cpu_pct":1.23,"binary_mb":18.7}
+{"framework":"gpui","startup_ms":162.24,"rss_mb_200_tabs":102.48,"load_50mb_ms":150.18,"rss_mb_50mb":215.53,"frame_p50_ms":16.66,"frame_p99_ms":17.23,"frame_max_ms":20.35,"frame_p99_ms_during_requests":19.21,"idle_cpu_pct":1.23,"binary_mb":18.7}
+{"framework":"gpui","startup_ms":162.21,"rss_mb_200_tabs":102.58,"load_50mb_ms":150.32,"rss_mb_50mb":215.8,"frame_p50_ms":16.65,"frame_p99_ms":17.38,"frame_max_ms":22.26,"frame_p99_ms_during_requests":17.32,"idle_cpu_pct":1.24,"binary_mb":18.7}
+```
+
+Median: startup 162.2 ms (spike 182.5), RSS with 200 tabs 102.6 MB (spike 84.4), load of a
+50 MB document 150.3 ms (spike 113.8), RSS after 50 MB 215.8 MB (spike 197.6), frame p50
+16.66 / p99 17.38 / max 21.67 ms (spike 16.67 / 16.78 / 23.1), p99 during 20 requests
+17.32 ms (spike 16.74), idle CPU 1.23 % (spike 0.01), binary 18.7 MB (spike 21.7).
+
+Within the spike's range: startup, frame times, binary size. Outside +/-15 %: RSS (+22 %,
+the real shell has more state and a second tokio pool), 50 MB load (+32 %, two extra
+vsync frames: the viewer entity is created on the first frame), and idle CPU (1.2 %: a
+~3 Hz re-render of the root view, probably caret blink in gpui-component's input; the
+spike had no inputs on screen). These are the first things to look at next.
+
+
+## Screenshots
+
+`docs/desktop-welcome.png`, `docs/desktop-light.png`, `docs/desktop-dark.png`
+(same request and JSON response), `docs/desktop-palette.png`.

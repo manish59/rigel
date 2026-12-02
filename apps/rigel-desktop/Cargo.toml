@@ -1,0 +1,44 @@
+[package]
+name = "rigel-desktop"
+description = "Rigel native desktop app (gpui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "rigel-desktop"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned exact: this pair builds on stable Rust (see docs/desktop.md).
+# `runtime_shaders` compiles the Metal shaders at first run, so building does
+# not need Xcode's separate Metal toolchain download.
+gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+gpui-component = "=0.5.1"
+
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-script.workspace = true
+rigel-import.workspace = true
+rigel-workspace.workspace = true
+rigel-vcs.workspace = true
+
+anyhow.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+toml.workspace = true
+tokio.workspace = true
+directories.workspace = true
+url.workspace = true
+memchr = "2"
+libc = "0.2"
+# `--bench` demo API server only.
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
