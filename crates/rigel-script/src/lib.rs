@@ -8,6 +8,8 @@
 pub mod codefirst;
 pub mod js;
 pub mod otp;
+#[cfg(feature = "python")]
+pub mod python;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -280,6 +282,16 @@ pub trait ScriptHost: Send + Sync {
     ) -> Result<serde_json::Value, String> {
         Err("rigel.send is only available in `rigel test` files".into())
     }
+    /// A secret by name for `pm.vault.get` (resolved by the run's secret resolver).
+    /// Scripts must not log the value; the runner masks it in reports.
+    fn vault(&self, _name: &str) -> Result<String, String> {
+        Err("pm.vault is not available here".into())
+    }
+    /// Source of the collection script library file `path` (`lib/x.js`), for
+    /// `require("./lib/x")`. Resolved inside the collection only.
+    fn library(&self, _path: &str) -> Result<String, String> {
+        Err("the script library is not available here".into())
+    }
     /// Capture-server call behind `pm.mail`, `pm.webhook` and `pm.sms`; may block
     /// up to `timeout` (the script's remaining time).
     fn capture(
@@ -357,7 +369,11 @@ pub struct Engines {
 impl Default for Engines {
     fn default() -> Self {
         Self {
-            engines: vec![Box::new(js::QuickJsEngine)],
+            engines: vec![
+                Box::new(js::QuickJsEngine),
+                #[cfg(feature = "python")]
+                Box::new(python::PythonEngine),
+            ],
         }
     }
 }

@@ -98,6 +98,9 @@ The design is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasons behind it a
 | TLS downgrade or weak crypto | Rigel's own HTTP stack uses only rustls (no OpenSSL) with the aws-lc-rs provider. TLS verification is on by default. | [ADR 0008](docs/decisions/0008-aws-lc-rs-tls-provider.md); `crates/rigel-engine/src/net/` |
 | A hostile gRPC, realtime or Kafka server abuses the client (huge reflection payloads, unbounded buffers) | Bounded reflection, examples and calls; bounded buffers, timeouts and ping values; schema registry hardening; secrets redacted in `Debug` | Commits `3d18cc8`, `7aa775e`, `c4a69e1`; `crates/rigel-grpc/tests/hardening.rs`; `crates/rigel-realtime/tests/hardening.rs` |
 | Vulnerable or incompatibly licensed dependencies | `cargo deny` (advisories, bans, licenses, sources); Dependabot; GitHub secret scanning with push protection | `deny.toml`; `.github/dependabot.yml` |
+| Python script escapes the sandbox (files, processes, sockets) | RustPython without its stdlib; native `posix`/`_io` modules unreachable (sys.modules scrubbed, guarded `__import__`, std streams replaced); deadline + heap cap + recursion limit; only host calls reach the outside, behind the same trust gate as JS | `crates/rigel-script/tests/python.rs`; ADR 0012 |
+| Script library path traversal (`require("../x")`, symlinks) | Library files resolve under `scripts/` only after canonicalisation; `.js`/`.py` only, 1 MiB cap | `crates/rigel-engine/src/script_lib.rs` tests |
+| `pm.vault.get` leaks a secret into logs | Value registered with the run's masker; Python console masks it too; refused in untrusted workspaces | `crates/rigel-script/tests/vault_and_library.rs` |
 
 ### Open gaps
 

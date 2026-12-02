@@ -67,7 +67,7 @@ features = [
   { id = "script.pm-vars", area = "Scripting & tests", name = "pm.environment/globals/collectionVariables/variables/iterationData", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.pm-request", area = "Scripting & tests", name = "pm.request (read/modify)", status = "done", verify = ["unit", "mock", "review"], task = "lead", defects = 1 },
   { id = "script.pm-response", area = "Scripting & tests", name = "pm.response + to.have/to.be assertions", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD subset)", status = "partial", verify = ["unit", "review"], task = "lead" },
+  { id = "script.expect", area = "Scripting & tests", name = "pm.expect (Chai BDD)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.legacy", area = "Scripting & tests", name = "Legacy postman.* / tests[] / responseBody", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "script.flow", area = "Scripting & tests", name = "setNextRequest / skipRequest", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
   { id = "script.async", area = "Scripting & tests", name = "Async tests / promises", status = "done", verify = ["unit", "review"], task = "lead" },
@@ -77,9 +77,9 @@ features = [
   { id = "script.require", area = "Scripting & tests", name = "require(): crypto-js, lodash, moment, uuid, ajv, xml2js…", status = "done", verify = ["unit", "mock"], task = "scripting-plus" },
   { id = "script.cookies", area = "Scripting & tests", name = "pm.cookies", status = "done", verify = ["unit", "mock", "review"], task = "scripting-plus" },
   { id = "script.visualizer", area = "Scripting & tests", name = "pm.visualizer", status = "partial", verify = ["unit"], task = "scripting-plus" },
-  { id = "script.vault", area = "Scripting & tests", name = "pm.vault", status = "todo" },
-  { id = "script.library", area = "Scripting & tests", name = "Shared script library (package library)", status = "todo" },
-  { id = "script.python", area = "Scripting & tests", name = "Python scripting engine", status = "todo" },
+  { id = "script.vault", area = "Scripting & tests", name = "pm.vault", status = "done", verify = ["unit", "review"], task = "lane-h" },
+  { id = "script.library", area = "Scripting & tests", name = "Shared script library (package library)", status = "done", verify = ["unit", "review"], task = "lane-h" },
+  { id = "script.python", area = "Scripting & tests", name = "Python scripting engine (RustPython, sandboxed) + *_test.py", status = "done", verify = ["unit", "mock", "review"], task = "lane-h" },
   { id = "script.fast-runtime", area = "Scripting & tests", name = "Reused runtime + precompiled prelude (perf)", status = "done", verify = ["unit"], task = "perf-script-runtime" },
 
   # ---- Runner & automation

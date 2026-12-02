@@ -11,6 +11,10 @@ rust-version.workspace = true
 name = "rigel"
 path = "src/main.rs"
 
+[features]
+# Sandboxed Python scripts and `*_test.py` files (adds ~15.7 MB to the release binary).
+python = ["rigel-script/python"]
+
 [dependencies]
 rigel-model.workspace = true
 rigel-engine.workspace = true

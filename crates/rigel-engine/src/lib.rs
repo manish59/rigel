@@ -11,6 +11,7 @@ pub mod hooks;
 pub mod http;
 pub mod net;
 pub mod runner;
+pub mod script_lib;
 pub mod secret_refs;
 pub mod single;
 pub mod soap;
