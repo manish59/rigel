@@ -28,6 +28,7 @@ rigel-capture = { path = "crates/rigel-capture" }
 rigel-messaging = { path = "crates/rigel-messaging" }
 rigel-queues = { path = "crates/rigel-queues" }
 rigel-db = { path = "crates/rigel-db" }
+rigel-plugin = { path = "crates/rigel-plugin" }
 
 anyhow = "1"
 thiserror = "2"
@@ -78,3 +79,11 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "r
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Compiling plugin components in debug builds is painfully slow without this.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.wasmtime]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2

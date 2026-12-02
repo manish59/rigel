@@ -27,6 +27,7 @@ rigel-stream.workspace = true
 rigel-messaging.workspace = true
 rigel-queues.workspace = true
 rigel-db.workspace = true
+rigel-plugin.workspace = true
 rigel-secrets.workspace = true
 anyhow.workspace = true
 clap.workspace = true
