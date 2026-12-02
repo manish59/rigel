@@ -43,7 +43,8 @@ pub(crate) fn create_private_dir_all(dir: &Path) -> io::Result<()> {
 /// Create a new file, `0600` on Unix.
 fn create_private_file(path: &Path) -> io::Result<File> {
     let mut o = fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    // Exclusive create: never reuse a pre-existing (possibly planted) file.
+    o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
     o.open(path)

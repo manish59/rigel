@@ -302,7 +302,7 @@ pub fn short_method(m: &str) -> &str {
         "OPTIONS" => "OPT",
         "PATCH" => "PATCH",
         "HEAD" => "HEAD",
-        o if o.len() > 6 => &o[..6],
+        o if o.len() > 6 => o.char_indices().nth(6).map_or(o, |(i, _)| &o[..i]),
         o => o,
     }
 }
@@ -484,5 +484,13 @@ mod tests {
         assert!(fuzzy("zzz", "New request").is_none());
         assert!(fuzzy("new", "New request") < fuzzy("nrq", "New request"));
         assert_eq!(fuzzy("", "x"), Some(0));
+    }
+
+    #[test]
+    fn short_method_handles_non_ascii() {
+        assert_eq!(short_method("ABCDE\u{d6}"), "ABCDE\u{d6}");
+        assert_eq!(short_method("ABCDEF\u{d6}\u{d6}"), "ABCDEF");
+        assert_eq!(short_method("ABCD\u{d6}\u{d6}\u{d6}"), "ABCD\u{d6}\u{d6}");
+        assert_eq!(short_method("DELETE"), "DEL");
     }
 }

@@ -372,11 +372,8 @@ impl AppView {
         };
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
         let text = row.label.clone();
-        let input = cx.new(|cx| InputState::new(window, cx));
-        input.update(cx, |s, cx| {
-            s.set_value(text, window, cx);
-            s.focus(window, cx);
-        });
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        input.update(cx, |s, cx| s.focus(window, cx));
         let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
             _ => {}
