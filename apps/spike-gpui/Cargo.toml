@@ -1,0 +1,26 @@
+[package]
+name = "spike-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+gpui-kit = "0.12"
+rigel-model = { path = "../../crates/rigel-model" }
+rigel-engine = { path = "../../crates/rigel-engine" }
+rigel-script = { path = "../../crates/rigel-script" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+libc = "0.2"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+memchr = "2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
