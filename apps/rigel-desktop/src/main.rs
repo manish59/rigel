@@ -80,6 +80,8 @@ fn menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Command Palette", OpenPalette),
+                MenuItem::action("Zoom Window", ZoomWindow),
+                MenuItem::action("Toggle Full Screen", ToggleFullScreen),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
                 MenuItem::action("Capture Inbox", ToggleInbox),

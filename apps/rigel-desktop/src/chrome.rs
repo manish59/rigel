@@ -139,6 +139,13 @@ impl AppView {
             .border_b_1()
             .border_color(p.c(p.border))
             .window_control_area(WindowControlArea::Drag)
+            // Double-clicking the title bar zooms (or minimizes) per the macOS setting.
+            .id("titlebar")
+            .on_click(|e: &gpui::ClickEvent, window, _| {
+                if e.click_count() >= 2 {
+                    window.titlebar_double_click();
+                }
+            })
             .child(
                 div()
                     .flex()
