@@ -14,6 +14,7 @@ rigel-engine = { path = "crates/rigel-engine" }
 rigel-script = { path = "crates/rigel-script" }
 rigel-import = { path = "crates/rigel-import" }
 rigel-app-core = { path = "crates/rigel-app-core" }
+rigel-workspace = { path = "crates/rigel-workspace" }
 
 anyhow = "1"
 thiserror = "2"
@@ -32,6 +33,11 @@ csv = "1"
 quick-junit = "0.8"
 wiremock = "0.6"
 tempfile = "3"
+rayon = "1"
+postcard = { version = "1", features = ["use-std"] }
+memmap2 = "0.9"
+blake3 = "1"
+directories = "6"
 
 [profile.release]
 lto = "thin"
