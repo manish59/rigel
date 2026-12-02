@@ -257,6 +257,15 @@ pub trait ScriptHost: Send + Sync {
     fn fixtures(&self) -> Result<Vec<String>, String> {
         Ok(vec![])
     }
+    /// Infrastructure probe behind `pm.dns`, `pm.tcp` and `pm.tls`
+    /// (`{op: "dns"|"tcp"|"tls", ...}`); may block up to `timeout`.
+    fn probe(
+        &self,
+        _arg: serde_json::Value,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("network probes are not available here".into())
+    }
     /// Capture-server call behind `pm.mail`, `pm.webhook` and `pm.sms`; may block
     /// up to `timeout` (the script's remaining time).
     fn capture(

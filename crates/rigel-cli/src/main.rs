@@ -1,6 +1,7 @@
 //! `rigel` — run API collections from the terminal and CI.
 
 mod cmd_capture;
+mod cmd_check;
 mod cmd_codegen;
 mod cmd_export;
 mod cmd_grpc;
@@ -115,6 +116,10 @@ enum Command {
     Pubsub(Box<cmd_queues::PubsubArgs>),
     /// Azure Service Bus: send, receive.
     Servicebus(Box<cmd_queues::ServicebusArgs>),
+    /// Infrastructure checks: DNS, TCP, TLS certificates, HTTP health.
+    Check(cmd_check::CheckArgs),
+    /// Generated tests, e.g. `rigel test auth` (negative authentication variants).
+    Test(cmd_check::TestArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -698,6 +703,8 @@ async fn main() -> ExitCode {
         Command::Sns(a) => cmd_queues::sns(*a, json).await,
         Command::Pubsub(a) => cmd_queues::pubsub(*a, json).await,
         Command::Servicebus(a) => cmd_queues::servicebus(*a, json).await,
+        Command::Check(a) => cmd_check::run(a, json).await,
+        Command::Test(a) => cmd_check::test(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -738,5 +745,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Sns(_) => "sns",
         Command::Pubsub(_) => "pubsub",
         Command::Servicebus(_) => "servicebus",
+        Command::Check(_) => "check",
+        Command::Test(_) => "test",
     }
 }

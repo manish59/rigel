@@ -748,6 +748,15 @@ impl ScriptHost for RunnerHost {
         })
     }
 
+    fn probe(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        self.handle
+            .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
+    }
+
     fn capture(
         &self,
         arg: serde_json::Value,

@@ -7706,6 +7706,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "hex",
+ "hickory-resolver",
  "hmac 0.13.0",
  "indexmap 2.14.2",
  "md-5 0.11.0",
@@ -7735,6 +7736,7 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+ "x509-parser",
 ]
 
 [[package]]
