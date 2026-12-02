@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+rust-version = "1.93"
+
+[workspace.dependencies]
+rigel-model = { path = "crates/rigel-model" }
+rigel-engine = { path = "crates/rigel-engine" }
+rigel-script = { path = "crates/rigel-script" }
+rigel-import = { path = "crates/rigel-import" }
+
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+indexmap = { version = "2", features = ["serde"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
+reqwest = { version = "0.13", features = ["gzip", "brotli", "deflate", "zstd", "multipart", "cookies", "socks"] }
+rquickjs = "0.15"
+clap = { version = "4", features = ["derive"] }
+url = "2"
+base64 = "0.22"
+uuid = { version = "1", features = ["v4"] }
+csv = "1"
+quick-junit = "0.8"
+wiremock = "0.6"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

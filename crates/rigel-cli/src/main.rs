@@ -1,0 +1,419 @@
+//! `rigel` — run API collections from the terminal and CI.
+
+mod report;
+
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use rigel_engine::{HttpClient, RunOptions, Runner};
+use rigel_model::fs::{
+    load_collection, load_environment, save_collection_meta, save_environment, save_request,
+};
+use rigel_model::{
+    Body, CollectionMeta, Environment, Request, Script, ScriptLang, Scripts, Variable,
+};
+use rigel_script::{Engines, Limits, VarMap};
+
+#[derive(Parser)]
+#[command(
+    name = "rigel",
+    version,
+    about = "Fast, git-friendly API client — command-line runner"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run a collection (or one folder/request of it).
+    Run(Box<RunArgs>),
+    /// Import a Postman collection, cURL command, … into a new collection directory.
+    Import {
+        /// File to import (`-` for stdin).
+        input: PathBuf,
+        /// Directory to write the collection to.
+        out: PathBuf,
+        /// Input format; auto-detected when omitted.
+        #[arg(long)]
+        format: Option<String>,
+    },
+    /// Create a new example collection.
+    New {
+        /// Directory to create.
+        path: PathBuf,
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Reporter {
+    Cli,
+    Json,
+    Junit,
+}
+
+#[derive(clap::Args)]
+struct RunArgs {
+    /// Collection directory (contains rigel.toml).
+    #[arg(default_value = ".")]
+    collection: PathBuf,
+    /// Environment name (from `environments/`) or path to an environment file.
+    #[arg(short, long)]
+    environment: Option<String>,
+    /// Set an environment variable: KEY=VALUE (repeatable).
+    #[arg(long = "env-var", value_name = "KEY=VALUE")]
+    env_vars: Vec<String>,
+    /// Set a global variable: KEY=VALUE (repeatable).
+    #[arg(long = "global-var", value_name = "KEY=VALUE")]
+    global_vars: Vec<String>,
+    /// Iteration data file (CSV with a header row, or a JSON array of objects).
+    #[arg(short = 'd', long = "iteration-data")]
+    data: Option<PathBuf>,
+    /// Number of iterations (default: one per data row, or 1).
+    #[arg(short = 'n', long = "iteration-count", default_value_t = 0)]
+    iterations: u32,
+    /// Run only this folder or request (path or name).
+    #[arg(long)]
+    folder: Option<String>,
+    /// Stop on the first failure.
+    #[arg(long)]
+    bail: bool,
+    /// Delay between requests, in milliseconds.
+    #[arg(long = "delay-request", value_name = "MS")]
+    delay: Option<u64>,
+    /// Default request timeout, in milliseconds.
+    #[arg(long = "timeout-request", value_name = "MS")]
+    timeout_request: Option<u64>,
+    /// Script timeout, in milliseconds.
+    #[arg(long = "timeout-script", value_name = "MS", default_value_t = 5000)]
+    timeout_script: u64,
+    /// Reporters to use (repeatable).
+    #[arg(short, long, value_enum, default_values_t = [Reporter::Cli])]
+    reporters: Vec<Reporter>,
+    /// Where to write the JSON report.
+    #[arg(long, value_name = "PATH", default_value = "rigel-report.json")]
+    report_json: PathBuf,
+    /// Where to write the JUnit XML report.
+    #[arg(long, value_name = "PATH", default_value = "rigel-report.xml")]
+    report_junit: PathBuf,
+    /// Write the final environment (secrets blanked) to this directory's environments/.
+    #[arg(long, value_name = "COLLECTION_DIR")]
+    export_environment: Option<PathBuf>,
+    /// Show console output from scripts.
+    #[arg(short, long)]
+    verbose: bool,
+}
+
+fn parse_kv(items: &[String]) -> Result<VarMap> {
+    items
+        .iter()
+        .map(|s| {
+            let (k, v) = s
+                .split_once('=')
+                .with_context(|| format!("expected KEY=VALUE, got {s:?}"))?;
+            Ok((k.to_owned(), v.to_owned()))
+        })
+        .collect()
+}
+
+fn load_data(path: &Path) -> Result<Vec<VarMap>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    {
+        let rows: Vec<serde_json::Map<String, serde_json::Value>> = serde_json::from_str(&text)
+            .context("iteration data must be a JSON array of objects")?;
+        Ok(rows
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|(k, v)| {
+                        (
+                            k,
+                            if let serde_json::Value::String(s) = v {
+                                s
+                            } else {
+                                v.to_string()
+                            },
+                        )
+                    })
+                    .collect()
+            })
+            .collect())
+    } else {
+        let mut rdr = csv::Reader::from_reader(text.as_bytes());
+        let headers = rdr.headers()?.clone();
+        rdr.records()
+            .map(|r| {
+                Ok(headers
+                    .iter()
+                    .zip(r?.iter())
+                    .map(|(h, v)| (h.to_owned(), v.to_owned()))
+                    .collect())
+            })
+            .collect()
+    }
+}
+
+fn secret_env_name(key: &str) -> String {
+    let k: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("RIGEL_SECRET_{k}")
+}
+
+async fn run(args: RunArgs) -> Result<bool> {
+    let collection = load_collection(&args.collection)?;
+
+    let environment = match &args.environment {
+        None => None,
+        Some(sel) => {
+            let as_path = Path::new(sel);
+            if as_path.is_file() {
+                Some(load_environment(as_path)?)
+            } else {
+                let found = collection.environment(sel).cloned();
+                if found.is_none() {
+                    let names: Vec<_> = collection
+                        .environments
+                        .iter()
+                        .map(|e| e.name.as_str())
+                        .collect();
+                    bail!(
+                        "no environment named {sel:?} (available: {})",
+                        names.join(", ")
+                    );
+                }
+                found
+            }
+        }
+    };
+
+    // Secrets are never stored in files: take them from RIGEL_SECRET_<KEY>.
+    let mut overrides = VarMap::new();
+    if let Some(env) = &environment {
+        for v in env
+            .variables
+            .iter()
+            .filter(|v| v.secret && v.value.is_empty())
+        {
+            if let Ok(val) = std::env::var(secret_env_name(&v.key)) {
+                overrides.insert(v.key.clone(), val);
+            }
+        }
+    }
+    overrides.extend(parse_kv(&args.env_vars)?);
+
+    let opts = RunOptions {
+        environment: environment.clone(),
+        environment_overrides: overrides,
+        globals: parse_kv(&args.global_vars)?,
+        iterations: args.iterations,
+        data: match &args.data {
+            Some(p) => load_data(p)?,
+            None => vec![],
+        },
+        only: args.folder.clone(),
+        bail: args.bail,
+        delay: args.delay.map(Duration::from_millis),
+        script_limits: Limits {
+            timeout: Duration::from_millis(args.timeout_script),
+            ..Default::default()
+        },
+        base_dir: args.collection.clone(),
+    };
+
+    let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    let printer = report::CliPrinter {
+        color,
+        verbose: args.verbose,
+    };
+    let show_cli = args.reporters.contains(&Reporter::Cli);
+    if show_cli {
+        printer.header(
+            &collection.meta.name,
+            environment.as_ref().map(|e| e.name.as_str()),
+        );
+    }
+
+    let runner = Runner::new(
+        HttpClient::new(args.timeout_request.map(Duration::from_millis)),
+        Engines::default(),
+    );
+    let summary = runner
+        .run(&collection, &opts, |r| {
+            if show_cli {
+                printer.result(r);
+            }
+        })
+        .await;
+
+    if show_cli {
+        printer.summary(&summary);
+    }
+    if args.reporters.contains(&Reporter::Json) {
+        std::fs::write(&args.report_json, serde_json::to_string_pretty(&summary)?)
+            .with_context(|| format!("writing {}", args.report_json.display()))?;
+    }
+    if args.reporters.contains(&Reporter::Junit) {
+        std::fs::write(&args.report_junit, report::junit(&summary)?)
+            .with_context(|| format!("writing {}", args.report_junit.display()))?;
+    }
+    if let Some(dir) = &args.export_environment {
+        let template = environment.unwrap_or(Environment {
+            name: "exported".into(),
+            variables: vec![],
+        });
+        let secret = |k: &str| template.variables.iter().any(|v| v.key == k && v.secret);
+        let exported = Environment {
+            name: template.name.clone(),
+            variables: summary
+                .variables
+                .environment
+                .iter()
+                .map(|(k, v)| Variable {
+                    key: k.clone(),
+                    value: v.clone(),
+                    secret: secret(k),
+                    enabled: true,
+                })
+                .collect(),
+        };
+        let path = save_environment(dir, &exported)?;
+        eprintln!("environment written to {}", path.display());
+    }
+    Ok(summary.success())
+}
+
+fn new_collection(path: &Path, name: Option<String>) -> Result<()> {
+    if path.join(rigel_model::fs::COLLECTION_FILE).exists() {
+        bail!("{} already contains a collection", path.display());
+    }
+    let name = name.unwrap_or_else(|| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "My API".into())
+    });
+    save_collection_meta(
+        path,
+        &CollectionMeta {
+            name,
+            format: rigel_model::FORMAT_VERSION,
+            description: Some(
+                "Created by `rigel new`. One file per request — commit it to git.".into(),
+            ),
+            variables: vec![Variable {
+                key: "base_url".into(),
+                value: "https://httpbin.org".into(),
+                secret: false,
+                enabled: true,
+            }],
+            auth: rigel_model::Auth::None,
+            scripts: Scripts::default(),
+        },
+    )?;
+    let js = |code: &str| {
+        Some(Script {
+            lang: ScriptLang::Js,
+            code: code.trim_start().into(),
+        })
+    };
+
+    let mut get = Request::new("Get with query", "GET", "{{base_url}}/get");
+    get.seq = 1;
+    get.params = vec![rigel_model::KeyValue::new("hello", "world")];
+    get.scripts.tests = js(r#"
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("echoes the query", () => {
+  pm.expect(pm.response.json().args).to.deep.equal({ hello: "world" });
+});
+"#);
+    save_request(&path.join("examples/get.req.toml"), &get)?;
+
+    let mut post = Request::new("Post JSON", "POST", "{{base_url}}/post");
+    post.seq = 2;
+    post.body = Body::Json {
+        text: "{\n  \"id\": \"{{$guid}}\",\n  \"user\": \"{{user}}\"\n}\n".into(),
+    };
+    post.scripts.pre_request = js(r#"pm.environment.set("user", "ada");"#);
+    post.scripts.tests = js(r#"
+pm.test("server received our JSON", () => {
+  pm.expect(pm.response.json().json.user).to.equal("ada");
+});
+"#);
+    save_request(&path.join("examples/post.req.toml"), &post)?;
+
+    save_environment(
+        path,
+        &Environment {
+            name: "local".into(),
+            variables: vec![Variable {
+                key: "api_token".into(),
+                value: String::new(),
+                secret: true,
+                enabled: true,
+            }],
+        },
+    )?;
+    println!(
+        "Created collection in {}\nRun it with: rigel run {}",
+        path.display(),
+        path.display()
+    );
+    Ok(())
+}
+
+fn import(input: &Path, out: &Path, format: Option<&str>) -> Result<()> {
+    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
+        bail!("{} already contains a collection", out.display());
+    }
+    let text = if input == Path::new("-") {
+        std::io::read_to_string(std::io::stdin())?
+    } else {
+        std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?
+    };
+    let imported = rigel_import::import(&text, format)?;
+    rigel_model::fs::save_collection(out, &imported.collection)?;
+    let count = imported.collection.flatten().len();
+    println!("Imported {count} request(s) into {}", out.display());
+    for w in &imported.warnings {
+        eprintln!("warning: {w}");
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.command {
+        Command::Run(args) => run(*args).await,
+        Command::New { path, name } => new_collection(&path, name).map(|()| true),
+        Command::Import { input, out, format } => {
+            import(&input, &out, format.as_deref()).map(|()| true)
+        }
+    };
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(2)
+        }
+    }
+}

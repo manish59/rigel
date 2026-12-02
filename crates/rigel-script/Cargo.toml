@@ -1,0 +1,15 @@
+[package]
+name = "rigel-script"
+description = "Sandboxed pre-request and test scripting for Rigel (JavaScript today, Python-ready)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+indexmap.workspace = true
+rquickjs.workspace = true

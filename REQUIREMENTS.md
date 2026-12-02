@@ -1,0 +1,91 @@
+# Rigel requirements
+
+Status: ✅ done · 🚧 in progress · ⬜ planned
+
+## Functional
+
+### Request engine
+- ✅ All HTTP methods, query params, headers, redirects, timeouts, cookie jar, TLS verify toggle
+- ✅ Bodies: raw, JSON, x-www-form-urlencoded, multipart (files), GraphQL, binary file
+- ✅ Auth: Basic, Bearer, API key (header/query), inheritance request → folder → collection
+- 🚧 Auth: Digest, OAuth 2.0 (client credentials, password), AWS SigV4, JWT
+- ⬜ Auth: OAuth 2.0 auth-code + PKCE, device flow; NTLM; Hawk; client certificates (mTLS)
+- ⬜ Proxy (HTTP/SOCKS/PAC), custom CA bundles, HTTP/3
+- ⬜ Timing breakdown (DNS, TCP, TLS, TTFB)
+
+### Protocols
+- ⬜ GraphQL introspection, WebSocket, Socket.IO, SSE, gRPC (reflection + .proto), MQTT, SOAP
+
+### Organization
+- ✅ Collections, folders, requests on disk; environments; globals; variable scopes and precedence
+- ✅ Secrets never written to disk (`secret = true`; supplied via `RIGEL_SECRET_<KEY>`)
+- ⬜ OS keychain vault; history; tabs (desktop)
+
+### Scripting & testing
+- ✅ Pre-request and test scripts (JS), `pm.*` API, Chai-style `pm.expect`, legacy `tests[]`
+- ✅ Flow control: `setNextRequest`, `skipRequest`; async tests
+- ✅ Sandbox: no host access, memory cap, timeout
+- ⬜ `pm.sendRequest`, `require('crypto-js'|'lodash'|'moment')` shims, Python engine
+
+### Automation
+- ✅ CLI runner: iterations, CSV/JSON data, folder filter, bail, delay, reporters (CLI/JSON/JUnit)
+- ⬜ Server-scheduled monitors, distributed runner agents, CI templates
+
+### Import / export / codegen
+- 🚧 Import: Postman v2.0/v2.1, cURL
+- ⬜ Import: OpenAPI 3/Swagger, HAR, Insomnia, Bruno; export to Postman
+- ⬜ Code generation: curl, Python, JS, Go, Rust, Java, C#
+
+### API lifecycle
+- ⬜ OpenAPI editor + linting, mock servers, documentation portal
+
+### Version control
+- ✅ Git-native file format
+- ⬜ Branch/commit/push/pull from the app; semantic request-level diff and merge
+- ⬜ GitHub / GitLab / Bitbucket / Azure DevOps integration, PR review view
+
+### Desktop & web
+- ⬜ Native desktop app (Windows, macOS, Linux)
+- ⬜ Web UI served by the server
+
+## Non-functional
+
+| Area | Requirement |
+|---|---|
+| Performance | Budgets in ARCHITECTURE.md, enforced in CI |
+| Security | Script sandbox; secrets encrypted at rest; rustls; SSRF guards on server runners |
+| Reliability | Offline-first, autosave, crash-safe writes |
+| Compatibility | Postman collection + `pm.*` fidelity |
+| Portability | Windows, macOS, Linux; x86_64 + arm64 |
+| Accessibility | Keyboard-first, screen-reader labels, themes |
+| Extensibility | Plugin system (WASM) |
+| Privacy | No login required; telemetry off by default |
+| Distribution | Signed installers (MSI, PKG, deb/rpm), controllable auto-update |
+
+## Enterprise (self-hosted server)
+
+### Tier 1 — pass a security review
+- ⬜ SSO via OIDC (Okta, Entra ID, Google, Keycloak); enforce SSO; JIT provisioning
+- ⬜ RBAC: org / team / workspace roles; groups
+- ⬜ Immutable audit log, searchable, exportable
+- ⬜ Encrypted secret vault; OS keychain on desktop; automatic redaction in logs/history
+- ⬜ Docker/compose deployment with Postgres
+- ⬜ Corporate networks: proxies, PAC, custom CAs, mTLS, Kerberos/NTLM proxy auth
+- ⬜ Managed desktop config (MDM / registry / plist): pin server URL, disable personal workspaces, control updates
+- ⬜ Domain capture and invite controls
+
+### Tier 2 — operate at scale
+- ⬜ SCIM 2.0 provisioning, SAML 2.0
+- ⬜ Git provider integration incl. self-hosted GitHub Enterprise / GitLab
+- ⬜ Fork → pull request → review → merge for collections; protected collections
+- ⬜ Runner agents in private networks; monitors; CI plugins
+- ⬜ Notifications: Slack, Microsoft Teams, email, PagerDuty, webhooks
+- ⬜ SIEM streaming (Splunk, Datadog, Elastic, syslog)
+- ⬜ External secret managers (Vault, AWS SM, Azure KV, GCP SM)
+- ⬜ Admin console: seats, user lifecycle, ownership transfer, usage reports
+
+### Tier 3 — governance
+- ⬜ Policies: block public sharing/export, runner egress allow-lists, script controls
+- ⬜ API governance linting (Spectral-compatible), secret scanning
+- ⬜ Internal API catalog; partner workspaces
+- ⬜ BYOK encryption, FIPS 140-3 mode, HA + Helm, air-gapped install, retention/GDPR tooling

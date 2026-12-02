@@ -1,0 +1,479 @@
+//! Git-friendly on-disk format.
+//!
+//! ```text
+//! my-api/
+//!   rigel.toml                 collection meta, variables, auth, scripts
+//!   environments/
+//!     dev.toml                 one file per environment
+//!   users/                     a folder
+//!     folder.toml              optional: name, seq, auth, scripts
+//!     get-user.req.toml        one file per request
+//! ```
+//!
+//! One small file per request keeps diffs readable and merge conflicts
+//! local to the request that changed.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::{
+    Collection, CollectionMeta, Environment, Folder, FolderMeta, Item, Request, RequestItem,
+};
+
+pub const COLLECTION_FILE: &str = "rigel.toml";
+pub const FOLDER_FILE: &str = "folder.toml";
+pub const ENV_DIR: &str = "environments";
+pub const REQUEST_EXT: &str = ".req.toml";
+
+#[derive(Debug, Error)]
+pub enum FsError {
+    #[error("{path}: {source}")]
+    Io {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{path}: invalid TOML: {source}")]
+    Parse {
+        path: PathBuf,
+        source: toml::de::Error,
+    },
+    #[error("failed to serialize {what}: {source}")]
+    Serialize {
+        what: String,
+        source: toml::ser::Error,
+    },
+    #[error("{0} is not a Rigel collection (missing {COLLECTION_FILE})")]
+    NotACollection(PathBuf),
+}
+
+fn read(path: &Path) -> Result<String, FsError> {
+    std::fs::read_to_string(path).map_err(|source| FsError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, FsError> {
+    toml::from_str(&read(path)?).map_err(|source| FsError::Parse {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), FsError> {
+    let text = toml::to_string_pretty(value).map_err(|source| FsError::Serialize {
+        what: path.display().to_string(),
+        source,
+    })?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|source| FsError::Io {
+            path: parent.to_owned(),
+            source,
+        })?;
+    }
+    std::fs::write(path, text).map_err(|source| FsError::Io {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// Environment file; `name` defaults to the file stem.
+#[derive(Deserialize)]
+struct EnvFile {
+    name: Option<String>,
+    #[serde(default)]
+    variables: Vec<crate::Variable>,
+}
+
+/// Load a collection directory.
+pub fn load_collection(root: &Path) -> Result<Collection, FsError> {
+    let manifest = root.join(COLLECTION_FILE);
+    if !manifest.is_file() {
+        return Err(FsError::NotACollection(root.to_owned()));
+    }
+    let meta: CollectionMeta = parse(&manifest)?;
+    let environments = load_environments(&root.join(ENV_DIR))?;
+
+    let mut root_folder = load_folder(root, root, true)?;
+    root_folder.name = meta.name.clone();
+    root_folder.auth = meta.auth.clone();
+    root_folder.scripts = meta.scripts.clone();
+
+    Ok(Collection {
+        meta,
+        root: root_folder,
+        environments,
+    })
+}
+
+pub fn load_environment(path: &Path) -> Result<Environment, FsError> {
+    let file: EnvFile = parse(path)?;
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.trim_end_matches(".toml").to_owned())
+        .unwrap_or_default();
+    Ok(Environment {
+        name: file.name.unwrap_or(stem),
+        variables: file.variables,
+    })
+}
+
+fn load_environments(dir: &Path) -> Result<Vec<Environment>, FsError> {
+    if !dir.is_dir() {
+        return Ok(vec![]);
+    }
+    let mut envs = Vec::new();
+    for path in sorted_entries(dir)? {
+        if path.extension().is_some_and(|e| e == "toml") && path.is_file() {
+            envs.push(load_environment(&path)?);
+        }
+    }
+    Ok(envs)
+}
+
+fn sorted_entries(dir: &Path) -> Result<Vec<PathBuf>, FsError> {
+    let rd = std::fs::read_dir(dir).map_err(|source| FsError::Io {
+        path: dir.to_owned(),
+        source,
+    })?;
+    let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    Ok(paths)
+}
+
+fn rel(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError> {
+    let meta_path = dir.join(FOLDER_FILE);
+    let meta: FolderMeta = if !is_root && meta_path.is_file() {
+        parse(&meta_path)?
+    } else {
+        FolderMeta::default()
+    };
+    let dir_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let mut items = Vec::new();
+    for path in sorted_entries(dir)? {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
+                continue;
+            }
+            items.push(Item::Folder(load_folder(root, &path, false)?));
+        } else if name.ends_with(REQUEST_EXT) {
+            let request: Request = parse(&path)?;
+            items.push(Item::Request(RequestItem {
+                path: rel(root, &path),
+                request,
+            }));
+        }
+    }
+    items.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+
+    Ok(Folder {
+        name: meta.name.unwrap_or(dir_name),
+        seq: meta.seq,
+        path: rel(root, dir),
+        auth: meta.auth,
+        scripts: meta.scripts,
+        items,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// Turn a display name into a safe file name: `Get User #1` → `get-user-1`.
+pub fn slugify(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut dash = false;
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let trimmed = out.trim_end_matches('-');
+    if trimmed.is_empty() {
+        "untitled".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+pub fn save_collection_meta(root: &Path, meta: &CollectionMeta) -> Result<(), FsError> {
+    write(&root.join(COLLECTION_FILE), meta)
+}
+
+pub fn save_folder_meta(folder_dir: &Path, meta: &FolderMeta) -> Result<(), FsError> {
+    write(&folder_dir.join(FOLDER_FILE), meta)
+}
+
+/// Write a request to `path` (a `.req.toml` file).
+pub fn save_request(path: &Path, request: &Request) -> Result<(), FsError> {
+    write(path, request)
+}
+
+/// Write an environment to `<root>/environments/<slug>.toml`. Secret values
+/// are blanked so they never land in version control.
+pub fn save_environment(root: &Path, env: &Environment) -> Result<PathBuf, FsError> {
+    let mut env = env.clone();
+    for v in &mut env.variables {
+        if v.secret {
+            v.value.clear();
+        }
+    }
+    let path = root
+        .join(ENV_DIR)
+        .join(format!("{}.toml", slugify(&env.name)));
+    write(&path, &env)?;
+    Ok(path)
+}
+
+/// Write a whole in-memory collection (e.g. from an importer) to `root`.
+///
+/// File and directory names are derived from display names with
+/// [`slugify`] (deduplicated with `-2`, `-3`…); `seq` is rewritten from
+/// item order, and the `path` fields of the input are ignored.
+pub fn save_collection(root: &Path, collection: &Collection) -> Result<(), FsError> {
+    save_collection_meta(root, &collection.meta)?;
+    for env in &collection.environments {
+        save_environment(root, env)?;
+    }
+    save_items(root, &collection.root.items)
+}
+
+fn unique(taken: &mut std::collections::HashSet<String>, base: String) -> String {
+    let mut name = base.clone();
+    let mut n = 2;
+    while !taken.insert(name.clone()) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    name
+}
+
+fn save_items(dir: &Path, items: &[Item]) -> Result<(), FsError> {
+    let mut taken = std::collections::HashSet::new();
+    taken.insert(ENV_DIR.to_owned());
+    for (i, item) in items.iter().enumerate() {
+        let seq = i as u32 + 1;
+        match item {
+            Item::Folder(f) => {
+                let sub = dir.join(unique(&mut taken, slugify(&f.name)));
+                save_folder_meta(
+                    &sub,
+                    &FolderMeta {
+                        name: Some(f.name.clone()),
+                        seq,
+                        auth: f.auth.clone(),
+                        scripts: f.scripts.clone(),
+                    },
+                )?;
+                save_items(&sub, &f.items)?;
+            }
+            Item::Request(r) => {
+                let file = format!(
+                    "{}{REQUEST_EXT}",
+                    unique(&mut taken, slugify(&r.request.name))
+                );
+                let mut req = r.request.clone();
+                req.seq = seq;
+                save_request(&dir.join(file), &req)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Auth, Body, Script, ScriptLang, Scripts, Variable};
+
+    #[test]
+    fn slugify_names() {
+        assert_eq!(slugify("Get User #1"), "get-user-1");
+        assert_eq!(slugify("  ??  "), "untitled");
+        assert_eq!(slugify("Créer un compte"), "cr-er-un-compte");
+    }
+
+    #[test]
+    fn round_trip_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        save_collection_meta(
+            root,
+            &CollectionMeta {
+                name: "Demo".into(),
+                format: 1,
+                description: None,
+                variables: vec![Variable {
+                    key: "base".into(),
+                    value: "http://x".into(),
+                    secret: false,
+                    enabled: true,
+                }],
+                auth: Auth::Bearer {
+                    token: "{{token}}".into(),
+                },
+                scripts: Scripts::default(),
+            },
+        )
+        .unwrap();
+
+        let mut b = Request::new("B second", "POST", "{{base}}/b");
+        b.seq = 2;
+        b.body = Body::Json {
+            text: "{\"a\": 1}\n".into(),
+        };
+        b.scripts.tests = Some(Script {
+            lang: ScriptLang::Js,
+            code: "pm.test('ok', () => {})\n".into(),
+        });
+        save_request(&root.join("users/b.req.toml"), &b).unwrap();
+
+        let mut a = Request::new("A first", "GET", "{{base}}/a");
+        a.seq = 1;
+        save_request(&root.join("users/a.req.toml"), &a).unwrap();
+        save_request(
+            &root.join("health.req.toml"),
+            &Request::new("Health", "GET", "{{base}}/health"),
+        )
+        .unwrap();
+        save_folder_meta(
+            &root.join("users"),
+            &FolderMeta {
+                name: Some("Users".into()),
+                seq: 5,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        save_environment(
+            root,
+            &Environment {
+                name: "Dev".into(),
+                variables: vec![Variable {
+                    key: "token".into(),
+                    value: "s3cret".into(),
+                    secret: true,
+                    enabled: true,
+                }],
+            },
+        )
+        .unwrap();
+
+        let c = load_collection(root).unwrap();
+        let flat = c.flatten();
+        let names: Vec<_> = flat.iter().map(|(_, r)| r.request.name.as_str()).collect();
+        assert_eq!(names, ["Health", "A first", "B second"]);
+        assert_eq!(flat[2].1.path, "users/b.req.toml");
+        assert_eq!(flat[2].1.request, b);
+        assert_eq!(flat[1].0.last().unwrap().name, "Users");
+
+        // auth inherits from the collection root
+        let (anc, item) = &flat[1];
+        assert_eq!(
+            Collection::effective_auth(anc, &item.request),
+            &Auth::Bearer {
+                token: "{{token}}".into()
+            }
+        );
+
+        // secrets are not persisted
+        let env = c.environment("dev").unwrap();
+        assert_eq!(env.variables[0].value, "");
+    }
+
+    #[test]
+    fn save_collection_round_trips_order_and_dedupes_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let req = |n: &str| {
+            Item::Request(RequestItem {
+                path: String::new(),
+                request: Request::new(n, "GET", "http://x"),
+            })
+        };
+        let collection = Collection {
+            meta: CollectionMeta {
+                name: "Imported".into(),
+                format: 1,
+                description: None,
+                variables: vec![],
+                auth: Auth::None,
+                scripts: Scripts::default(),
+            },
+            root: Folder {
+                name: "Imported".into(),
+                seq: 0,
+                path: String::new(),
+                auth: Auth::Inherit,
+                scripts: Scripts::default(),
+                items: vec![
+                    req("Zeta"),
+                    Item::Folder(Folder {
+                        name: "Users & Admins".into(),
+                        seq: 0,
+                        path: String::new(),
+                        auth: Auth::Inherit,
+                        scripts: Scripts::default(),
+                        items: vec![req("Get"), req("Get")],
+                    }),
+                    req("Alpha"),
+                ],
+            },
+            environments: vec![],
+        };
+        save_collection(dir.path(), &collection).unwrap();
+        let loaded = load_collection(dir.path()).unwrap();
+        let flat: Vec<_> = loaded
+            .flatten()
+            .into_iter()
+            .map(|(_, r)| r.path.clone())
+            .collect();
+        assert_eq!(
+            flat,
+            [
+                "zeta.req.toml",
+                "users-admins/get.req.toml",
+                "users-admins/get-2.req.toml",
+                "alpha.req.toml"
+            ]
+        );
+        assert_eq!(loaded.flatten()[1].0[1].name, "Users & Admins");
+    }
+
+    #[test]
+    fn rejects_non_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            load_collection(dir.path()),
+            Err(FsError::NotACollection(_))
+        ));
+    }
+}

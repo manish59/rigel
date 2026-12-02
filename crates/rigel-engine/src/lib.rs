@@ -1,0 +1,11 @@
+//! Rigel's execution engine: variable resolution, HTTP, and the
+//! collection runner. Shared by the CLI, desktop app and runner agents.
+
+pub mod auth;
+pub mod http;
+pub mod runner;
+pub mod vars;
+
+pub use http::{HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};
+pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner};
+pub use vars::interpolate;

@@ -1,0 +1,88 @@
+//! Importers: turn other tools' formats into a Rigel [`Collection`].
+//!
+//! Each format lives in its own module behind the [`Importer`] trait.
+//! Importers are pure (string in, collection out) — writing to disk is
+//! [`rigel_model::fs::save_collection`]'s job.
+
+pub mod curl;
+pub mod postman;
+
+use rigel_model::{Auth, Collection, CollectionMeta, Folder, Scripts};
+use thiserror::Error;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ImportError {
+    #[error("not a valid {format} input: {message}")]
+    Invalid {
+        format: &'static str,
+        message: String,
+    },
+    #[error("unrecognized input format (tried: {0})")]
+    UnknownFormat(String),
+    #[error("{0} import is not implemented yet")]
+    Unimplemented(&'static str),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Imported {
+    pub collection: Collection,
+    /// Things that could not be converted faithfully (shown to the user).
+    pub warnings: Vec<String>,
+}
+
+pub trait Importer: Send + Sync {
+    /// Short id used on the command line, e.g. `postman`.
+    fn id(&self) -> &'static str;
+    /// Cheap sniff test: does `input` look like this format?
+    fn detect(&self, input: &str) -> bool;
+    fn import(&self, input: &str) -> Result<Imported, ImportError>;
+}
+
+/// All built-in importers, in detection order.
+pub fn importers() -> Vec<Box<dyn Importer>> {
+    vec![
+        Box::new(postman::PostmanImporter),
+        Box::new(curl::CurlImporter),
+    ]
+}
+
+/// Import with an explicit format id, or auto-detect when `format` is `None`.
+pub fn import(input: &str, format: Option<&str>) -> Result<Imported, ImportError> {
+    let all = importers();
+    let ids = || all.iter().map(|i| i.id()).collect::<Vec<_>>().join(", ");
+    let chosen = match format {
+        Some(id) => all
+            .iter()
+            .find(|i| i.id() == id)
+            .ok_or_else(|| ImportError::UnknownFormat(ids()))?,
+        None => all
+            .iter()
+            .find(|i| i.detect(input))
+            .ok_or_else(|| ImportError::UnknownFormat(ids()))?,
+    };
+    chosen.import(input)
+}
+
+/// An empty collection skeleton for importers to fill.
+pub fn empty_collection(name: impl Into<String>) -> Collection {
+    let name = name.into();
+    Collection {
+        meta: CollectionMeta {
+            name: name.clone(),
+            format: rigel_model::FORMAT_VERSION,
+            description: None,
+            variables: vec![],
+            auth: Auth::None,
+            scripts: Scripts::default(),
+        },
+        root: Folder {
+            name,
+            seq: 0,
+            path: String::new(),
+            auth: Auth::None,
+            scripts: Scripts::default(),
+            items: vec![],
+        },
+        environments: vec![],
+    }
+}

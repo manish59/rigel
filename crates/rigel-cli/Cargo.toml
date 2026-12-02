@@ -1,0 +1,27 @@
+[package]
+name = "rigel-cli"
+description = "Rigel command-line collection runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rigel"
+path = "src/main.rs"
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-script.workspace = true
+rigel-import.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde_json.workspace = true
+csv.workspace = true
+quick-junit.workspace = true
+
+[dev-dependencies]
+wiremock.workspace = true
+tempfile.workspace = true

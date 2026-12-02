@@ -1,0 +1,17 @@
+[package]
+name = "rigel-import"
+description = "Import Postman collections, cURL commands and more into Rigel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+shell-words = "1"
+
+[dev-dependencies]
+tempfile.workspace = true

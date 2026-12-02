@@ -1,0 +1,38 @@
+# Rigel — agent instructions
+
+Rigel is a fast, native, open-source API client (Postman alternative) in Rust.
+Read `ARCHITECTURE.md` for the design and `REQUIREMENTS.md` for scope.
+
+## Quality gates (all must pass before you report done)
+
+```sh
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## Rules
+
+- **Stay in your lane.** A task spec in `docs/tasks/` lists the files you own.
+  Do not edit other files. If the contract (a type or signature you were
+  given) seems wrong, stop and report it — do not change it yourself.
+- **No new dependencies** unless the task spec allows them. Workspace deps are
+  declared in the root `Cargo.toml`.
+- **No network in tests.** Use `wiremock` (a local mock server) or pure
+  functions with fixed inputs. Prefer published test vectors (RFCs, AWS docs).
+- **No `unwrap()`/`expect()` on user input** in library code; return errors.
+  Tests may unwrap.
+- **Performance matters** (it is the product's reason to exist): no needless
+  clones of large bodies, no blocking I/O on async threads.
+- Keep public APIs documented with a one-line `///` doc comment.
+- Commit messages: imperative mood, `area: summary` (e.g. `auth: add digest`).
+
+## Layout
+
+| Crate | Purpose |
+|---|---|
+| `rigel-model` | Data model + on-disk TOML format. No I/O deps beyond `fs.rs`. |
+| `rigel-script` | Sandboxed scripting. JSON contract in/out; JS (`pm.*`) via QuickJS. |
+| `rigel-engine` | Variables, HTTP, auth schemes, collection runner. |
+| `rigel-import` | Importers (Postman, cURL, …) → `Collection`. |
+| `rigel-cli` | `rigel` binary: `run`, `import`, `new`. |
