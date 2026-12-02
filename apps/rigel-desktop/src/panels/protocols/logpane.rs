@@ -418,8 +418,9 @@ impl Render for LogPane {
                                     )
                                     .child(
                                         div()
-                                            .w(s(86.))
+                                            .w(s(104.))
                                             .flex_none()
+                                            .whitespace_nowrap()
                                             .text_color(p.c(p.faint))
                                             .child(clock_ms(l.ts_ms, tz)),
                                     )

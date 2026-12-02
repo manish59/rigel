@@ -26,6 +26,8 @@ use crate::panels::host::{Tool, tz_offset_min};
 /// Lazily created protocol views.
 #[derive(Default)]
 pub struct Protocols {
+    /// The screenshot demo already ran (`RIGEL_PROTOCOL_DEMO`).
+    pub demoed: bool,
     /// Folder the open type picker creates HTTP and GraphQL requests in.
     pub picker: Option<String>,
     realtime: Option<Entity<RealtimeView>>,
@@ -46,6 +48,10 @@ impl AppView {
                     .get_or_insert_with(|| cx.new(|cx| RealtimeView::new(tz_offset_min(), window, cx)))
                     .clone();
                 view.update(cx, |v, cx| v.set_context(scopes, root, cx));
+                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed {
+                    self.tools.protocols.demoed = true;
+                    view.update(cx, |v, cx| v.demo(window, cx));
+                }
             }
             _ => return,
         }

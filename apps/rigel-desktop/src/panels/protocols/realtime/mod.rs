@@ -161,6 +161,32 @@ impl RealtimeView {
         form::set_text(&self.extra, text, window, cx);
     }
 
+    /// Screenshot demo (`RIGEL_PROTOCOL_DEMO=1`): connect to a local echo
+    /// server and send a few messages.
+    pub fn demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(addr) = crate::exec::runtime().block_on(super::demo::ws_echo(700)) else {
+            return;
+        };
+        self.set_url(&format!("ws://{addr}/stream"), window, cx);
+        self.connect(cx);
+        cx.spawn(async move |this, cx| {
+            for (i, msg) in [r#"{"op":"subscribe","channel":"prices"}"#, "ping from rigel"]
+                .into_iter()
+                .enumerate()
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(900 + 300 * i as u64))
+                    .await;
+                this.update(cx, |t, cx| {
+                    t.set_body(msg, cx);
+                    t.send(cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
     fn snapshot(&self, cx: &Context<Self>) -> Form {
         Form {
             kind: self.kind,
