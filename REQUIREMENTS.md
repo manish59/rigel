@@ -27,8 +27,9 @@ Rules every feature is judged against:
   enterprise features too when they are built.
 - **Two ways to write tests, one engine.** Visual collections and flows in the app, and
   code-first test files in the repository, both run by the same Rust engine.
-- **Out of scope for now:** the team server and enterprise features (`srv.*`, `ent.*`) wait
-  for a separate discussion.
+- **Server and enterprise are in scope (decided 2026-12-02).** Every `srv.*` and `ent.*` feature is
+  planned in `docs/tasks/wave9-server.md`. All of it is open source and self-hostable,
+  including air-gapped installs.
 
 
 Status: ✅ done · 🚧 in progress · ⬜ planned

@@ -265,6 +265,13 @@ features = [
   { id = "srv.comments", area = "Server & web", name = "Comments + activity feed", status = "todo" },
   { id = "srv.agents", area = "Server & web", name = "Runner agents (private networks)", status = "todo" },
   { id = "srv.notify", area = "Server & web", name = "Slack / Microsoft Teams / email / webhooks", status = "todo" },
+  { id = "srv.signin", area = "Server & web", name = "Sign in with GitHub / Google / Microsoft (operator-configured) + GitHub org/team-mapped access", status = "todo" },
+  { id = "srv.invitations", area = "Server & web", name = "Invitations the invitee accepts; membership, ownership, leave", status = "todo" },
+  { id = "srv.history", area = "Server & web", name = "Version history, conflict detection and resolution for shared collections", status = "todo" },
+  { id = "srv.review", area = "Server & web", name = "Review and approval workflows for collection and environment changes", status = "todo" },
+  { id = "srv.service-accounts", area = "Server & web", name = "Service accounts, machine identities, session management, token revocation", status = "todo" },
+  { id = "srv.jobs", area = "Server & web", name = "Control plane: authorized execution jobs, scheduling, status, cancellation, sanitized results, job history", status = "todo" },
+  { id = "srv.runner-security", area = "Server & web", name = "Private runner registration and identity, mTLS to control plane, isolation, network policy, resource limits, health", status = "todo" },
 
   # ---- Enterprise
   { id = "ent.oidc", area = "Enterprise", name = "SSO: OIDC", status = "done", verify = ["unit", "mock", "live", "review"], defects = 3, task = "server-foundation" },
@@ -282,6 +289,15 @@ features = [
   { id = "ent.catalog", area = "Enterprise", name = "Private API catalog + partner workspaces", status = "todo" },
   { id = "ent.crypto", area = "Enterprise", name = "BYOK + FIPS 140-3 mode", status = "todo" },
   { id = "ent.ops", area = "Enterprise", name = "HA, Helm, air-gapped install, backup/restore", status = "todo" },
+  { id = "ent.groups", area = "Enterprise", name = "Group sync from the identity provider + MFA policy enforcement", status = "todo" },
+  { id = "ent.resource-perms", area = "Enterprise", name = "Predefined roles (owner, admin, team admin, developer, viewer, auditor, service account) + deny-by-default resource permissions", status = "todo" },
+  { id = "ent.tenancy", area = "Enterprise", name = "Multi-organization tenant isolation with cross-tenant access tests", status = "todo" },
+  { id = "ent.secret-rotation", area = "Enterprise", name = "Secret rotation workflows, environment-scoped secret access, secret access auditing", status = "todo" },
+  { id = "ent.retention", area = "Enterprise", name = "Audit search, retention configuration and administrative reporting", status = "todo" },
+  { id = "ent.governance", area = "Enterprise", name = "Policy engine enforced on server and runners (prod access, allowed domains, timeouts, approvals, OpenAPI validation, breaking-change gates, execution locations)", status = "todo" },
+  { id = "ent.deploy", area = "Enterprise", name = "Docker Compose, Kubernetes manifests and Helm chart", status = "todo" },
+  { id = "ent.airgap", area = "Enterprise", name = "Air-gapped installs: offline bundles, private registries, manual update packages, integrity verification, offline docs", status = "todo" },
+  { id = "ent.diagnostics", area = "Enterprise", name = "System health, usage metrics, version management, diagnostic bundles", status = "todo" },
 ]
 
 # ---------------------------------------------------------------- build tasks

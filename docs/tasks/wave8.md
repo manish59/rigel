@@ -1,9 +1,8 @@
 # Wave 8: every remaining non-server, non-enterprise feature
 
-Decided 2026-12-02: **Server & web** (`srv.*`) and **Enterprise** (`ent.*`) features are out of
-scope until further discussion. The server GitHub sign-in work is paused on branch
-`worktree-agent-ab2d4baa4c6e12f42` (WIP commit, unreviewed). Everything else in
-`docs/features.toml` that is not done after wave 7 is covered by a lane below.
+Decided 2026-12-02: nothing is deferred. Server and enterprise features are planned in
+`wave9-server.md` and run alongside this wave. Everything else in `docs/features.toml` that is
+not done after wave 7 is covered by a lane below.
 
 Same rules as `wave6.md` ("Rules for every lane") and `wave7.md` (gates scoped with `-p`; the
 lead runs full gates after merge; start with `git merge main`). Lanes are launched as wave-7
@@ -70,8 +69,8 @@ Plugin rules:
 - Plugins run sandboxed (WASM). They have no file or network access except through host calls
   the manifest declares and the user approves at install (e.g. `net: ["db.example.com:5432"]`).
 - Signed plugin packages (ed25519, same key handling as lane M's updater). Unsigned plugins
-  need an explicit "allow unsigned" setting. Enterprise can disable or allow-list plugins later
-  (out of scope now).
+  need an explicit "allow unsigned" setting. Enterprise can disable or allow-list plugins through
+  the governance policy (wave-9 lane S8).
 - A plugin database driver implements the same `DbDriver` contract as built-in drivers, so the
   UI, scripts and runner treat them the same.
 - Ship one example plugin in `examples/plugins/` (e.g. a ClickHouse HTTP driver or a custom
@@ -95,7 +94,7 @@ Rigel's product focus is now end-to-end testing (see `REQUIREMENTS.md`). Three m
 4. **R e2e assertions + report**, **N3 database UI + `pm.db`**.
 5. **O plugin system**.
 6. **I desktop polish**, **G engine partials**, **H scripting**, **M distribution**, **C SOAP/imports**, **F perf/monitors**, **K VCS**.
-7. Last: **D API design**, **E visual flows**, **J interceptor**, **L AI assistant**, Python scripting.
+7. Then: **D API design**, **E visual flows**, **J interceptor**, **L AI assistant**, Python scripting.
 
 ## Added 2026-12-02: gaps found in the master requirements
 

@@ -23,3 +23,6 @@ Workflow: spec (Opus) → implement in a git worktree (Sonnet) → gates
 | [batch5](batch5.md) (10 tasks) | codegen, import-openapi, import-export, mcp, kafka, realtime, grpc, net, scripting-plus, server-foundation | batch 5 |
 | [wave6](wave6.md) (13 lanes) | GUI panels, integration, GitHub A+B+C, secrets, templating | wave 6 |
 | [server-github-sso](server-github-sso.md) | `crates/rigel-server/**`, `deploy/**`, `docs/server.md` | wave 7 |
+| [wave7](wave7.md) (10 lanes) | desktop finish, engine hardening, Postman gaps | wave 7 |
+| [wave8](wave8.md) | every client-side feature: e2e testing, capture, databases, plugins, protocols | wave 8 |
+| [wave9-server](wave9-server.md) (11 lanes) | team server and enterprise, all open source | wave 9 |
