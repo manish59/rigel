@@ -8,8 +8,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use rigel_db::{
-    ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, Registry,
-    ResolveContext, SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
+    ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, ResolveContext,
+    SchemaInfo, WritePolicy, WriteRequest, list_connections, load_connection,
 };
 use rigel_model::fs::{load_collection, load_environment};
 use rigel_script::VariableScopes;
@@ -209,7 +209,8 @@ async fn open(
         env_is_production: c.production,
         confirm: hook,
     };
-    let mut registry = Registry::with_builtin();
+    let mut registry =
+        rigel_plugin::manager::registry_with_plugins(&rigel_plugin::PluginStore::default_store());
     rigel_db_nosql::register(&mut registry);
     let db = Database::open(&registry, &spec, policy).await?;
     Ok((db, config))

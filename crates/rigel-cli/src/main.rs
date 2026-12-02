@@ -10,6 +10,7 @@ mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_plugin;
 mod cmd_policy;
 mod cmd_queues;
 mod cmd_secrets;
@@ -141,6 +142,8 @@ enum Command {
     Test(cmd_check::TestArgs),
     /// Databases: list connections, run SQL, show the schema.
     Db(cmd_db::DbArgs),
+    /// WASM plugins: install, list, grant capabilities, remove.
+    Plugin(cmd_plugin::PluginArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -984,6 +987,7 @@ async fn main() -> ExitCode {
         Command::Test(a) => cmd_check::test(a, json).await,
         Command::Send(a) => cmd_send::run(*a, json).await,
         Command::Db(a) => cmd_db::run(a, json).await,
+        Command::Plugin(a) => cmd_plugin::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -1033,5 +1037,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Test(_) => "test",
         Command::Send(_) => "send",
         Command::Db(_) => "db",
+        Command::Plugin(_) => "plugin",
     }
 }
