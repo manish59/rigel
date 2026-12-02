@@ -1,0 +1,1285 @@
+//! `AppView`: the root view. State and logic live here; rendering is split
+//! across `render.rs`, `sidebar.rs`, `tabbar.rs`, `request_bar.rs`,
+//! `chrome.rs`, `palette.rs` and `welcome.rs` (all `impl AppView`).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use gpui::{
+    AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point,
+    Subscription, Window,
+};
+use gpui_component::input::{InputEvent, InputState};
+use rigel_engine::HttpClient;
+use rigel_engine::auth::TokenCache;
+use rigel_model::{Environment, Request, Variable};
+use rigel_script::VariableScopes;
+use rigel_workspace::{
+    ResponseCache, ResponseMeta, ResponseRef, SessionState, TabState, WorkspaceIndex,
+};
+
+use crate::exec::{self, Env, Resp, RespState, runtime};
+use crate::json::Doc;
+use crate::model::{Draft, DraftEvent, Settings, move_item, pin_boundary};
+use crate::panels::request::{PANELS, PanelCtx};
+use crate::panels::response::ResponseView;
+use crate::{ops, theme};
+
+/// Process start (startup measurement).
+pub static T0: OnceLock<Instant> = OnceLock::new();
+/// Milliseconds from process start to the first presented frame.
+pub static STARTUP_MS: OnceLock<f64> = OnceLock::new();
+/// Number of root renders (diagnostics for the idle benchmark).
+pub static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// An open collection.
+pub struct Workspace {
+    /// Collection root directory.
+    pub root: PathBuf,
+    /// Sidebar index.
+    pub index: WorkspaceIndex,
+    /// Environments from `environments/`.
+    pub envs: Vec<Environment>,
+    /// Selected environment.
+    pub active_env: Option<usize>,
+    /// Git branch, if the root is in a repository.
+    pub branch: Option<String>,
+    /// Collection variables from `rigel.toml`.
+    pub vars: Vec<Variable>,
+}
+
+/// Live (materialized) state of a tab; created when it first becomes active.
+pub struct Live {
+    /// The editable request.
+    pub draft: Entity<Draft>,
+    /// Request panel entities, created lazily.
+    pub panels: Vec<Option<AnyView>>,
+    /// Active request panel.
+    pub panel_ix: usize,
+    /// Response section.
+    pub resp: Entity<ResponseView>,
+    /// Abort handle of the in-flight request.
+    pub inflight: Option<exec::Cancel>,
+    _subs: Vec<Subscription>,
+}
+
+/// A tab is a small struct; only the active one renders.
+pub struct Tab {
+    /// Unique id.
+    pub id: u64,
+    /// Request path in the collection (`None` for scratch requests).
+    pub src: Option<String>,
+    /// Display title.
+    pub title: String,
+    /// Method for the badge.
+    pub method: String,
+    /// Pinned tabs sit left and have no close button.
+    pub pinned: bool,
+    /// Unsaved edits.
+    pub dirty: bool,
+    /// Request waiting to be materialized (restored draft or scratch).
+    pub pending: Option<Request>,
+    /// Materialized state.
+    pub live: Option<Live>,
+    /// Cached last response (for session restore).
+    pub resp_ref: Option<ResponseRef>,
+}
+
+/// Sidebar row.
+pub struct Row {
+    /// Nesting depth.
+    pub depth: usize,
+    /// Label.
+    pub label: String,
+    /// Collection-relative path.
+    pub path: String,
+    /// Folder or request.
+    pub kind: RowKind,
+}
+
+/// Folder or request row.
+pub enum RowKind {
+    /// A folder.
+    Folder {
+        /// Expanded.
+        open: bool,
+        /// Direct children.
+        count: usize,
+    },
+    /// A request.
+    Req {
+        /// HTTP method.
+        method: String,
+    },
+}
+
+/// What a context menu acts on.
+#[derive(Clone)]
+pub enum MenuTarget {
+    /// A sidebar row.
+    Row { path: String, is_folder: bool },
+    /// The sidebar background (root).
+    Root,
+    /// A tab by id.
+    Tab(u64),
+}
+
+/// An open context menu.
+pub struct CtxMenu {
+    /// Window position.
+    pub pos: Point<Pixels>,
+    /// Target.
+    pub target: MenuTarget,
+}
+
+/// A pending destructive confirmation.
+pub enum Confirm {
+    /// Delete a request or folder.
+    Delete {
+        /// Path.
+        path: String,
+        /// Folder or request.
+        is_folder: bool,
+        /// Name for the prompt.
+        label: String,
+    },
+    /// Close a tab with unsaved changes.
+    CloseDirty {
+        /// Tab id.
+        id: u64,
+        /// Title.
+        label: String,
+    },
+}
+
+/// Inline rename state.
+pub struct Rename {
+    /// Path being renamed.
+    pub path: String,
+    /// Folder or request.
+    pub is_folder: bool,
+    /// Text input.
+    pub input: Entity<InputState>,
+    pub(crate) _sub: Subscription,
+}
+
+/// What a splitter drag is resizing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DragKind {
+    /// Sidebar width.
+    Sidebar,
+    /// Request/response split.
+    Split,
+}
+
+/// Welcome-screen status line.
+#[derive(Default)]
+pub struct WelcomeState {
+    /// Message (progress or error).
+    pub message: Option<String>,
+    /// A long operation is running.
+    pub busy: bool,
+}
+
+/// The root view.
+pub struct AppView {
+    /// Open collection.
+    pub ws: Option<Workspace>,
+    /// Visible sidebar rows.
+    pub rows: Vec<Row>,
+    /// Expanded folder paths.
+    pub expanded: HashSet<String>,
+    /// Sidebar filter input.
+    pub filter: Entity<InputState>,
+    /// Open tabs.
+    pub tabs: Vec<Tab>,
+    /// Active tab index.
+    pub active: usize,
+    pub(crate) next_id: u64,
+    /// Shared URL input.
+    pub url_input: Entity<InputState>,
+    /// Custom-method input in the method dropdown.
+    pub method_input: Entity<InputState>,
+    /// Settings (persisted).
+    pub settings: Settings,
+    /// HTTP client shared by all requests.
+    pub client: HttpClient,
+    pub(crate) tokens: Arc<TokenCache>,
+    /// Root focus handle.
+    pub focus: FocusHandle,
+    /// Sidebar visible.
+    pub sidebar_open: bool,
+    /// Method dropdown open.
+    pub method_open: bool,
+    /// Environment popover open.
+    pub env_open: bool,
+    /// Environment previewed in the popover.
+    pub env_preview: Option<usize>,
+    /// Context menu.
+    pub menu: Option<CtxMenu>,
+    /// Confirmation dialog.
+    pub confirm: Option<Confirm>,
+    /// Inline rename.
+    pub rename: Option<Rename>,
+    pub(crate) pending_rename: Option<String>,
+    pub(crate) pending_open: Option<PathBuf>,
+    /// Command palette.
+    pub palette: Option<crate::palette::PaletteState>,
+    /// Splitter being dragged.
+    pub drag: Option<DragKind>,
+    pub(crate) center_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// Transient message.
+    pub toast: Option<String>,
+    /// Welcome screen state.
+    pub welcome: WelcomeState,
+    /// Clone-URL input on the welcome screen.
+    pub clone_input: Entity<InputState>,
+    pub(crate) cache: ResponseCache,
+    pub(crate) cache_dir: PathBuf,
+    pub(crate) tab_scroll: gpui::ScrollHandle,
+    pub(crate) sidebar_scroll: gpui::UniformListScrollHandle,
+    startup_hooked: bool,
+    /// Demo/bench run: never touch the user's settings, recents or session.
+    pub(crate) ephemeral: bool,
+    /// Scroll the active tab into view on the next render.
+    pub(crate) reveal_tab: bool,
+    _subs: Vec<Subscription>,
+}
+
+use std::rc::Rc;
+
+impl AppView {
+    /// Build the view. Does no disk I/O besides reading settings; the
+    /// workspace opens in the background after the first frame.
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        root: Option<PathBuf>,
+        ephemeral: bool,
+    ) -> Self {
+        let mut settings = if ephemeral {
+            Settings::default()
+        } else {
+            Settings::load(&crate::model::settings_path())
+        };
+        if ephemeral {
+            // Demo/bench/screenshot runs may force a theme.
+            match std::env::var("RIGEL_THEME").as_deref() {
+                Ok("light") => settings.theme = crate::model::ThemeMode::Light,
+                Ok("dark") => settings.theme = crate::model::ThemeMode::Dark,
+                _ => {}
+            }
+        }
+        theme::set_ui_scale(settings.ui_scale);
+        theme::set_editor_px(settings.editor_px);
+
+        let url_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Enter URL, e.g. {{base_url}}/users")
+        });
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter requests"));
+        let method_input = cx.new(|cx| InputState::new(window, cx).placeholder("Custom method"));
+        let clone_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("github.com/owner/repo or URL"));
+
+        let mut subs = Vec::new();
+        subs.push(cx.subscribe_in(
+            &url_input,
+            window,
+            |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    if let Some(live) = this.tabs.get(this.active).and_then(|t| t.live.as_ref()) {
+                        live.draft.update(cx, |d, cx| d.set_url_text(&text, cx));
+                    }
+                }
+                InputEvent::PressEnter { .. } => this.send(window, cx),
+                _ => {}
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &filter,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.rebuild_rows(cx);
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &method_input,
+            window,
+            |this: &mut Self, input, ev: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    let m = input.read(cx).value().trim().to_uppercase();
+                    if !m.is_empty()
+                        && m.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                        && let Some(live) = this.tabs.get(this.active).and_then(|t| t.live.as_ref())
+                    {
+                        live.draft.update(cx, |d, cx| d.set_method(m, cx));
+                        this.method_open = false;
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &clone_input,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.clone_from_input(window, cx);
+                }
+            },
+        ));
+        // Follow the system appearance when the mode is System.
+        subs.push(cx.observe_window_appearance(window, |this, window, cx| {
+            this.apply_theme(window, cx);
+        }));
+
+        let cache_dir = rigel_workspace::default_cache_dir()
+            .unwrap_or_else(|| std::env::temp_dir().join("rigel-cache"));
+        let cache = ResponseCache::new(cache_dir.join("responses"), 512 * 1024 * 1024);
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+
+        let mut this = Self {
+            ws: None,
+            rows: Vec::new(),
+            expanded: HashSet::new(),
+            filter,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            url_input,
+            method_input,
+            settings,
+            client: HttpClient::default(),
+            tokens: Arc::new(TokenCache::default()),
+            focus,
+            sidebar_open: true,
+            method_open: false,
+            env_open: false,
+            env_preview: None,
+            menu: None,
+            confirm: None,
+            rename: None,
+            pending_rename: None,
+            pending_open: None,
+            palette: None,
+            drag: None,
+            center_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
+            toast: None,
+            welcome: WelcomeState::default(),
+            clone_input,
+            cache,
+            cache_dir,
+            tab_scroll: gpui::ScrollHandle::new(),
+            sidebar_scroll: gpui::UniformListScrollHandle::new(),
+            startup_hooked: false,
+            ephemeral,
+            reveal_tab: false,
+            _subs: subs,
+        };
+        this.apply_theme(window, cx);
+        if let Some(root) = root {
+            this.open_workspace(root, window, cx);
+        }
+        this
+    }
+
+    /// Apply the chosen theme mode (System follows the OS) instantly.
+    pub fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sys = matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        );
+        theme::set_dark(cx, self.settings.theme.is_dark(sys));
+        cx.notify();
+    }
+
+    /// Cycle System, Light, Dark.
+    pub fn cycle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.theme = self.settings.theme.next();
+        self.save_settings();
+        self.apply_theme(window, cx);
+        let name = match self.settings.theme {
+            crate::model::ThemeMode::System => "System",
+            crate::model::ThemeMode::Light => "Light",
+            crate::model::ThemeMode::Dark => "Dark",
+        };
+        self.toast(format!("Theme: {name}"), cx);
+    }
+
+    /// Set the engine's outside-files opt-in (persisted). Used by panels.
+    #[allow(dead_code)]
+    pub fn set_allow_outside_files(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.settings.allow_outside_files = on;
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Called once per render: records time to first frame.
+    pub(crate) fn hook_startup(&mut self, window: &mut Window) {
+        if !self.startup_hooked {
+            self.startup_hooked = true;
+            window.on_next_frame(|_, _| {
+                if let Some(t0) = T0.get() {
+                    let _ = STARTUP_MS.set(t0.elapsed().as_secs_f64() * 1000.0);
+                }
+            });
+        }
+    }
+
+    // ---- toasts ------------------------------------------------------------
+
+    /// Show a transient message in the status bar.
+    pub fn toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        let msg = msg.into();
+        self.toast = Some(msg.clone());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let _ = runtime()
+                .spawn(async { tokio::time::sleep(std::time::Duration::from_secs(4)).await })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.toast.as_deref() == Some(msg.as_str()) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- workspace ---------------------------------------------------------
+
+    /// Open a collection folder: index from cache, session restore,
+    /// background revalidation. The window has already painted.
+    pub fn open_workspace(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        let cache_dir = self.cache_dir.clone();
+        let session_path = cache_dir.join("session.bin");
+        let r2 = root.clone();
+        let job = runtime().spawn_blocking(move || {
+            let idx = WorkspaceIndex::open(&r2, &cache_dir);
+            let session = rigel_workspace::load_session(&session_path);
+            let envs = load_envs(&r2);
+            let ctx = exec::read_context(&r2, None);
+            let branch = rigel_vcs::Repo::open(&r2)
+                .ok()
+                .and_then(|r| r.current_branch());
+            (idx, session, envs, ctx.variables, branch)
+        });
+        self.welcome.message = Some(format!("Opening {}…", root.display()));
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok((idx, session, envs, vars, branch)) = job.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| match idx {
+                Err(e) => {
+                    this.welcome.message = Some(format!("Cannot open {}: {e}", root.display()));
+                    cx.notify();
+                }
+                Ok((index, _fresh)) => {
+                    this.welcome.message = None;
+                    if !this.ephemeral {
+                        this.settings.push_recent(&root);
+                        this.save_settings();
+                    }
+                    window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
+                    this.ws = Some(Workspace {
+                        root: root.clone(),
+                        index,
+                        envs,
+                        active_env: None,
+                        branch,
+                        vars,
+                    });
+                    this.tabs.clear();
+                    this.active = 0;
+                    this.expanded.clear();
+                    if let Some(ws) = &this.ws {
+                        for r in &ws.index.root.items {
+                            if let rigel_workspace::IndexItem::Folder(f) = r {
+                                this.expanded.insert(f.path.clone());
+                            }
+                        }
+                    }
+                    this.rebuild_rows(cx);
+                    this.restore_session(session, window, cx);
+                    this.revalidate(cx);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Re-stat the collection in the background and apply what changed.
+    pub fn revalidate(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = &self.ws else { return };
+        let (root, index) = (ws.root.clone(), ws.index.clone());
+        let cache_dir = self.cache_dir.clone();
+        let job = runtime().spawn_blocking(move || {
+            let res = index.revalidate(&root);
+            if let Ok((new, delta)) = &res
+                && !delta.is_empty()
+            {
+                let _ = new.save(&cache_dir);
+            }
+            (root, res)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((root, res)) = job.await else { return };
+            this.update(cx, |this, cx| {
+                if let (Some(ws), Ok((new, delta))) = (&mut this.ws, res)
+                    && ws.root == root
+                    && !delta.is_empty()
+                {
+                    ws.index = new;
+                    let removed: Vec<String> = delta.removed;
+                    this.rebuild_rows(cx);
+                    // Refresh titles/methods of open tabs from the new index.
+                    this.sync_tab_titles();
+                    for path in removed {
+                        // Keep the tab (it may hold edits); it becomes a scratch.
+                        for t in this
+                            .tabs
+                            .iter_mut()
+                            .filter(|t| t.src.as_ref() == Some(&path))
+                        {
+                            t.src = None;
+                            t.dirty = true;
+                        }
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn sync_tab_titles(&mut self) {
+        let Some(ws) = &self.ws else { return };
+        let reqs = ws.index.requests();
+        for t in &mut self.tabs {
+            if let Some(src) = &t.src
+                && let Some(r) = reqs.iter().find(|r| &r.path == src)
+                && !t.dirty
+            {
+                t.title = r.name.clone();
+                t.method = r.method.to_uppercase();
+            }
+        }
+    }
+
+    /// Shared OAuth token cache.
+    pub fn tokens_handle(&self) -> Arc<TokenCache> {
+        self.tokens.clone()
+    }
+
+    /// Persist settings (zoom, split, recents).
+    pub fn save_settings(&self) {
+        if self.ephemeral {
+            return;
+        }
+        self.settings.save(&crate::model::settings_path());
+    }
+
+    // ---- environments & variables ---------------------------------------------
+
+    /// Variable scopes for the active environment.
+    pub fn scopes(&self) -> VariableScopes {
+        let mut v = VariableScopes::default();
+        if let Some(ws) = &self.ws {
+            for var in ws.vars.iter().filter(|x| x.enabled) {
+                v.collection.insert(var.key.clone(), var.value.clone());
+            }
+            if let Some(env) = ws.active_env.and_then(|i| ws.envs.get(i)) {
+                for var in env.variables.iter().filter(|x| x.enabled) {
+                    v.environment.insert(var.key.clone(), var.value.clone());
+                }
+            }
+        }
+        v
+    }
+
+    /// Select an environment (or none).
+    pub fn set_env(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        if let Some(ws) = &mut self.ws {
+            ws.active_env = ix;
+        }
+        self.env_open = false;
+        cx.notify();
+    }
+
+    // ---- rows ------------------------------------------------------------------
+
+    /// Rebuild visible sidebar rows from the index, expansion and filter.
+    pub fn rebuild_rows(&mut self, cx: &App) {
+        use rigel_workspace::{IndexFolder, IndexItem};
+        let Some(ws) = &self.ws else {
+            self.rows.clear();
+            return;
+        };
+        let q = self.filter.read(cx).value().trim().to_lowercase();
+        fn matches(q: &str, r: &rigel_workspace::IndexRequest) -> bool {
+            crate::model::fuzzy(q, &r.name).is_some()
+                || r.method.to_lowercase().contains(q)
+                || r.url.to_lowercase().contains(q)
+        }
+        fn has_match(q: &str, f: &IndexFolder) -> bool {
+            f.items.iter().any(|i| match i {
+                IndexItem::Request(r) => matches(q, r),
+                IndexItem::Folder(sub) => has_match(q, sub),
+            })
+        }
+        fn walk(
+            f: &IndexFolder,
+            depth: usize,
+            open: &HashSet<String>,
+            q: &str,
+            out: &mut Vec<Row>,
+        ) {
+            for it in &f.items {
+                match it {
+                    IndexItem::Folder(sub) => {
+                        if !q.is_empty() && !has_match(q, sub) {
+                            continue;
+                        }
+                        let is_open = !q.is_empty() || open.contains(&sub.path);
+                        out.push(Row {
+                            depth,
+                            label: sub.name.clone(),
+                            path: sub.path.clone(),
+                            kind: RowKind::Folder {
+                                open: is_open,
+                                count: sub.items.len(),
+                            },
+                        });
+                        if is_open {
+                            walk(sub, depth + 1, open, q, out);
+                        }
+                    }
+                    IndexItem::Request(r) => {
+                        if q.is_empty() || matches(q, r) {
+                            out.push(Row {
+                                depth,
+                                label: r.name.clone(),
+                                path: r.path.clone(),
+                                kind: RowKind::Req {
+                                    method: r.method.to_uppercase(),
+                                },
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        walk(&ws.index.root, 0, &self.expanded, &q, &mut rows);
+        self.rows = rows;
+    }
+
+    // ---- tabs ----------------------------------------------------------------
+
+    fn push_tab(&mut self, src: Option<String>, req: Request, dirty: bool) -> usize {
+        let t = Tab {
+            id: self.next_id,
+            src,
+            title: if req.name.is_empty() {
+                "Untitled".into()
+            } else {
+                req.name.clone()
+            },
+            method: req.method.to_uppercase(),
+            pinned: false,
+            dirty,
+            pending: Some(req),
+            live: None,
+            resp_ref: None,
+        };
+        self.next_id += 1;
+        self.tabs.push(t);
+        self.tabs.len() - 1
+    }
+
+    /// Open (or focus) the tab for a collection request.
+    pub fn open_request(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self
+            .tabs
+            .iter()
+            .position(|t| t.src.as_deref() == Some(path))
+        {
+            self.activate(ix, window, cx);
+            return;
+        }
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        match rigel_workspace::load_request(&root.join(path)) {
+            Ok(req) => {
+                let ix = self.push_tab(Some(path.to_owned()), req, false);
+                self.activate(ix, window, cx);
+            }
+            Err(e) => self.toast(format!("Cannot open {path}: {e}"), cx),
+        }
+    }
+
+    /// Open a new scratch request tab.
+    pub fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let req = Request::new("Untitled", "GET", "{{base_url}}/");
+        let ix = self.push_tab(None, req, true);
+        self.activate(ix, window, cx);
+        self.url_input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// Always append a fresh tab (used by the benchmark).
+    pub fn open_new_tab(&mut self, req: Request) {
+        self.push_tab(None, req, false);
+    }
+
+    /// Make tab `ix` active, materializing it if needed.
+    pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        self.active = ix;
+        self.method_open = false;
+        self.menu = None;
+        self.ensure_live(ix, window, cx);
+        if let Some(live) = &self.tabs[ix].live {
+            let text = live.draft.read(cx).url_text();
+            self.url_input
+                .update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        self.reveal_tab = true;
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Materialize tab `ix`: parse (already parsed here), create the draft and
+    /// response entities, restore the cached response.
+    fn ensure_live(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs[ix].live.is_some() {
+            return;
+        }
+        let root = self.ws.as_ref().map(|w| w.root.clone());
+        let t = &mut self.tabs[ix];
+        let req = match t.pending.take() {
+            Some(r) => r,
+            None => match (&t.src, &root) {
+                (Some(src), Some(root)) => rigel_workspace::load_request(&root.join(src))
+                    .unwrap_or_else(|_| Request::new(t.title.clone(), t.method.clone(), "")),
+                _ => Request::new("Untitled", "GET", ""),
+            },
+        };
+        let id = t.id;
+        let dirty = t.dirty;
+        let draft = cx.new(|_| Draft::new(req, dirty));
+        let resp = cx.new(|_| ResponseView::new());
+        let sub = cx.subscribe_in(
+            &draft,
+            window,
+            move |this: &mut Self, draft, ev: &DraftEvent, window, cx| {
+                let Some(pos) = this.tabs.iter().position(|t| t.id == id) else {
+                    return;
+                };
+                match ev {
+                    DraftEvent::Edited => {
+                        let d = draft.read(cx);
+                        let t = &mut this.tabs[pos];
+                        t.dirty = d.dirty;
+                        t.method = d.request.method.to_uppercase();
+                        cx.notify();
+                    }
+                    DraftEvent::UrlChanged if pos == this.active => {
+                        let text = draft.read(cx).url_text();
+                        this.url_input
+                            .update(cx, |s, cx| s.set_value(text, window, cx));
+                    }
+                    _ => {}
+                }
+            },
+        );
+        let resp_ref = t.resp_ref.clone();
+        t.live = Some(Live {
+            draft,
+            panels: PANELS.iter().map(|_| None).collect(),
+            panel_ix: 0,
+            resp: resp.clone(),
+            inflight: None,
+            _subs: vec![sub],
+        });
+        if let Some(r) = resp_ref {
+            self.restore_response(r, resp, cx);
+        }
+    }
+
+    /// Map the cached response for a restored tab (body is memory-mapped; the
+    /// highlighted document is built off the UI thread).
+    fn restore_response(
+        &mut self,
+        r: ResponseRef,
+        view: Entity<ResponseView>,
+        cx: &mut Context<Self>,
+    ) {
+        let cache = self.cache.clone();
+        let job = runtime().spawn_blocking(move || {
+            let c = cache.get(&r)?;
+            let meta = c.meta().clone();
+            let looks_json = meta
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("json"));
+            let doc = Doc::build(c.body().to_vec(), looks_json);
+            Some((meta, doc))
+        });
+        cx.spawn(async move |_, cx| {
+            if let Ok(Some((meta, doc))) = job.await {
+                view.update(cx, |v, cx| {
+                    if matches!(v.state(), RespState::Idle) {
+                        v.set_state(
+                            RespState::Done(Arc::new(Resp {
+                                status: meta.status,
+                                status_text: status_text(meta.status),
+                                size: meta.size,
+                                time_ms: meta.elapsed_us / 1000,
+                                doc,
+                                headers: meta.headers,
+                                body: bytes::Bytes::new(),
+                            })),
+                            cx,
+                        );
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Close a tab (asks first when it has unsaved edits).
+    pub fn close_tab(
+        &mut self,
+        ix: usize,
+        force: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(t) = self.tabs.get(ix) else { return };
+        if t.dirty && !force {
+            self.confirm = Some(Confirm::CloseDirty {
+                id: t.id,
+                label: t.title.clone(),
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(live) = self.tabs[ix].live.as_mut()
+            && let Some(c) = live.inflight.take()
+        {
+            c.cancel();
+        }
+        self.tabs.remove(ix);
+        if self.tabs.is_empty() {
+            self.active = 0;
+            self.url_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+            self.save_session(cx);
+            cx.notify();
+        } else {
+            let next = if self.active > ix || self.active >= self.tabs.len() {
+                self.active.saturating_sub(1).min(self.tabs.len() - 1)
+            } else {
+                self.active
+            };
+            self.activate(next, window, cx);
+        }
+    }
+
+    /// Pin or unpin a tab; pinned tabs gather at the left.
+    pub fn toggle_pin(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        let id_active = self.tabs[self.active.min(self.tabs.len() - 1)].id;
+        let pinned: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
+        let boundary = pin_boundary(&pinned);
+        if self.tabs[ix].pinned {
+            self.tabs[ix].pinned = false;
+            let to = boundary - 1;
+            move_item(&mut self.tabs, ix, to);
+        } else {
+            self.tabs[ix].pinned = true;
+            move_item(&mut self.tabs, ix, boundary);
+        }
+        if let Some(p) = self.tabs.iter().position(|t| t.id == id_active) {
+            self.active = p;
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Drag-reorder: move tab `id` to the slot of tab `onto` (same pin group).
+    pub fn reorder_tab(&mut self, id: u64, onto: u64, cx: &mut Context<Self>) {
+        let (Some(from), Some(to)) = (
+            self.tabs.iter().position(|t| t.id == id),
+            self.tabs.iter().position(|t| t.id == onto),
+        ) else {
+            return;
+        };
+        if self.tabs[from].pinned != self.tabs[to].pinned {
+            return;
+        }
+        let active_id = self.tabs.get(self.active).map(|t| t.id);
+        move_item(&mut self.tabs, from, to);
+        if let Some(a) = active_id
+            && let Some(p) = self.tabs.iter().position(|t| t.id == a)
+        {
+            self.active = p;
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// The live state of the active tab.
+    pub fn active_live(&self) -> Option<&Live> {
+        self.tabs.get(self.active).and_then(|t| t.live.as_ref())
+    }
+
+    /// Switch the request-section panel of the active tab.
+    pub fn set_panel(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut()) else {
+            return;
+        };
+        if ix >= PANELS.len() {
+            return;
+        }
+        live.panel_ix = ix;
+        self.ensure_panel(window, cx);
+        cx.notify();
+    }
+
+    /// Build the active panel entity of the active tab if it does not exist.
+    pub fn ensure_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.ws.as_ref().map(|w| w.root.clone());
+        let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut()) else {
+            return;
+        };
+        let ix = live.panel_ix;
+        if live.panels[ix].is_none() {
+            let ctx = PanelCtx {
+                draft: live.draft.clone(),
+                root,
+            };
+            live.panels[ix] = Some((PANELS[ix].build)(&ctx, window, cx));
+        }
+    }
+
+    // ---- send / save -----------------------------------------------------------
+
+    /// Send the active tab's request.
+    pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active;
+        if self.tabs.get(ix).is_none() {
+            return;
+        }
+        self.ensure_live(ix, window, cx);
+        let scopes = self.scopes();
+        let root = self
+            .ws
+            .as_ref()
+            .map(|w| w.root.clone())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let client = self.client.clone();
+        let allow_outside_files = self.settings.allow_outside_files;
+        let tokens = self.tokens.clone();
+        let tab = &mut self.tabs[ix];
+        let id = tab.id;
+        let src = tab.src.clone();
+        let Some(live) = tab.live.as_mut() else {
+            return;
+        };
+        if live.inflight.is_some() {
+            return;
+        }
+        let req = live.draft.read(cx).request.clone();
+        let view = live.resp.clone();
+        view.update(cx, |v, cx| v.set_state(RespState::Loading, cx));
+        let (handle, cancel) = exec::spawn(
+            move || {
+                let ctxinfo = exec::read_context(&root, src.as_deref());
+                let mut vars = scopes;
+                for v in ctxinfo.variables.iter().filter(|v| v.enabled) {
+                    vars.collection
+                        .entry(v.key.clone())
+                        .or_insert_with(|| v.value.clone());
+                }
+                Env {
+                    client,
+                    tokens,
+                    vars,
+                    base_dir: root,
+                    inherited_auth: ctxinfo.auth,
+                    allow_outside_files,
+                }
+            },
+            req,
+            true,
+        );
+        live.inflight = Some(cancel);
+        cx.spawn(async move |this, cx| {
+            let res = match handle.await {
+                Ok(r) => r,
+                Err(e) => Err(e.to_string()),
+            };
+            this.update(cx, |this, cx| {
+                let state = match res {
+                    Ok(r) => RespState::Done(Arc::new(r)),
+                    Err(e) => RespState::Error(e),
+                };
+                if let RespState::Done(r) = &state {
+                    this.cache_response(id, r.clone(), cx);
+                }
+                if let Some(t) = this.tabs.iter_mut().find(|t| t.id == id)
+                    && let Some(live) = t.live.as_mut()
+                {
+                    live.inflight = None;
+                    live.resp.update(cx, |v, cx| v.set_state(state, cx));
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Cancel the active tab's in-flight request.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut())
+            && let Some(c) = live.inflight.take()
+        {
+            c.cancel();
+        }
+        cx.notify();
+    }
+
+    /// Whether the active tab is sending.
+    pub fn is_sending(&self) -> bool {
+        self.active_live().is_some_and(|l| l.inflight.is_some())
+    }
+
+    fn cache_response(&mut self, id: u64, r: Arc<Resp>, cx: &mut Context<Self>) {
+        let cache = self.cache.clone();
+        let job = runtime().spawn_blocking(move || {
+            let meta = ResponseMeta {
+                status: r.status,
+                headers: r.headers.clone(),
+                elapsed_us: r.time_ms * 1000,
+                size: r.size,
+            };
+            let body: &[u8] = if r.body.is_empty() {
+                r.doc.text.as_bytes()
+            } else {
+                &r.body
+            };
+            cache.put(&meta, body).ok()
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Some(rr)) = job.await {
+                this.update(cx, |this, cx| {
+                    if let Some(t) = this.tabs.iter_mut().find(|t| t.id == id) {
+                        t.resp_ref = Some(rr);
+                    }
+                    this.save_session(cx);
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Save the active request to its file.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = self.active;
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a collection first", cx);
+            return;
+        };
+        let Some(tab) = self.tabs.get_mut(ix) else {
+            return;
+        };
+        let Some(live) = &tab.live else { return };
+        let req = live.draft.read(cx).request.clone();
+        let path = match &tab.src {
+            Some(p) => p.clone(),
+            None => match ops::new_request(&root, "", &req.name, 1) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.toast(format!("Save failed: {e}"), cx);
+                    return;
+                }
+            },
+        };
+        match rigel_model::fs::save_request(&root.join(&path), &req) {
+            Ok(()) => {
+                let tab = &mut self.tabs[ix];
+                tab.src = Some(path);
+                tab.dirty = false;
+                tab.title = req.name.clone();
+                if let Some(live) = &tab.live {
+                    live.draft.update(cx, |d, cx| {
+                        d.dirty = false;
+                        cx.notify();
+                    });
+                }
+                self.toast("Saved", cx);
+                self.revalidate(cx);
+                self.save_session(cx);
+                let _ = window;
+            }
+            Err(e) => self.toast(format!("Save failed: {e}"), cx),
+        }
+    }
+
+    // ---- session -------------------------------------------------------------
+
+    /// Persist tabs (small, synchronous: serialization is well under a ms).
+    pub fn save_session(&self, cx: &App) {
+        if self.ephemeral {
+            return;
+        }
+        let Some(ws) = &self.ws else { return };
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let draft = match &t.live {
+                    Some(l) => {
+                        let d = l.draft.read(cx);
+                        (d.dirty || t.src.is_none()).then(|| d.request.clone())
+                    }
+                    None => t.pending.clone().filter(|_| t.dirty || t.src.is_none()),
+                };
+                TabState {
+                    request_path: t.src.clone(),
+                    collection: 0,
+                    draft,
+                    scroll: (0.0, 0.0),
+                    response: t.resp_ref.clone(),
+                }
+            })
+            .collect();
+        let state = SessionState {
+            version: 1,
+            collections: vec![ws.root.clone()],
+            tabs,
+            active: (!self.tabs.is_empty()).then_some(self.active),
+        };
+        let _ = rigel_workspace::save_session(&self.cache_dir.join("session.bin"), &state);
+    }
+
+    fn restore_session(&mut self, s: SessionState, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ws) = &self.ws else { return };
+        if s.collections.first() != Some(&ws.root) {
+            return;
+        }
+        let reqs = ws.index.requests();
+        for ts in s.tabs {
+            let (title, method) = match &ts.request_path {
+                Some(p) => reqs
+                    .iter()
+                    .find(|r| &r.path == p)
+                    .map(|r| (r.name.clone(), r.method.to_uppercase()))
+                    .unwrap_or_else(|| (p.clone(), "GET".into())),
+                None => ("Untitled".into(), "GET".into()),
+            };
+            let (title, method) = match &ts.draft {
+                Some(d) => (d.name.clone(), d.method.to_uppercase()),
+                None => (title, method),
+            };
+            let dirty = ts.draft.is_some();
+            let id = self.next_id;
+            self.next_id += 1;
+            self.tabs.push(Tab {
+                id,
+                src: ts.request_path,
+                title,
+                method,
+                pinned: false,
+                dirty,
+                pending: ts.draft,
+                live: None,
+                resp_ref: ts.response,
+            });
+        }
+        if !self.tabs.is_empty() {
+            let ix = s.active.unwrap_or(0).min(self.tabs.len() - 1);
+            // Only the active tab is parsed.
+            self.activate(ix, window, cx);
+        }
+    }
+
+    /// Reveal a path in Finder/Explorer.
+    pub fn reveal(&self, rel: &str, cx: &mut Context<Self>) {
+        if let Some(ws) = &self.ws {
+            let mut p = ws.root.clone();
+            for seg in rel.split('/').filter(|s| !s.is_empty()) {
+                p.push(seg);
+            }
+            cx.reveal_path(&p);
+        }
+    }
+
+    /// The collection root, if open.
+    pub fn root(&self) -> Option<&Path> {
+        self.ws.as_ref().map(|w| w.root.as_path())
+    }
+}
+
+/// Environments from `<root>/environments/*.toml`, sorted by name.
+fn load_envs(root: &Path) -> Vec<Environment> {
+    let mut out: Vec<Environment> = std::fs::read_dir(root.join(rigel_model::fs::ENV_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+fn status_text(code: u16) -> String {
+    match code {
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "",
+    }
+    .to_owned()
+}

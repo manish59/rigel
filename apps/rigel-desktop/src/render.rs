@@ -1,0 +1,329 @@
+//! Root layout and action wiring.
+
+use gpui::prelude::*;
+use gpui::{
+    Context, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Window, canvas, div, relative,
+};
+
+use gpui_component::PixelsExt as _;
+
+use crate::actions::*;
+use crate::app::{AppView, DragKind, RENDERS};
+use crate::theme::{font, pal, s};
+use crate::ui::{empty_state, kbd, mod_key};
+
+impl AppView {
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+        } else if self.confirm.is_some() {
+            self.confirm = None;
+            cx.notify();
+        } else if self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+        } else if self.rename.is_some() {
+            self.rename = None;
+            window.focus(&self.focus);
+            cx.notify();
+        } else if self.method_open || self.env_open {
+            self.method_open = false;
+            self.env_open = false;
+            cx.notify();
+        } else if let Some(l) = self.active_live() {
+            let resp = l.resp.clone();
+            let closed = resp.update(cx, |r, cx| r.close_find(window, cx));
+            if !closed {
+                window.focus(&self.focus);
+            }
+        }
+    }
+
+    fn goto_tab(&mut self, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if n < self.tabs.len() {
+            self.activate(n, window, cx);
+        }
+    }
+
+    fn render_center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let p = pal(cx);
+        let tabs = self.render_tabs(cx).into_any_element();
+        let body = if self.tabs.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(s(10.))
+                .child(empty_state(
+                    "No request open",
+                    "Pick a request in the sidebar, or start a scratch request.",
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.faint))
+                        .child(kbd(&format!("{}N", mod_key()), p))
+                        .child("new request")
+                        .child(kbd(&format!("{}K", mod_key()), p))
+                        .child("command palette"),
+                )
+                .into_any_element()
+        } else {
+            let vertical = self.settings.split_vertical;
+            let ratio = self.settings.split_ratio;
+            let req = self.render_request_section(window, cx);
+            let resp = self
+                .active_live()
+                .map(|l| l.resp.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element());
+            let bounds = self.center_bounds.clone();
+            let splitter = div()
+                .id("split-handle")
+                .flex_none()
+                .when(vertical, |d| d.h(s(7.)).w_full().cursor_row_resize())
+                .when(!vertical, |d| d.w(s(7.)).h_full().cursor_col_resize())
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.drag = Some(DragKind::Split);
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .bg(p.c(p.border))
+                        .when(vertical, |d| d.h(gpui::px(1.)).w_full())
+                        .when(!vertical, |d| d.w(gpui::px(1.)).h_full()),
+                );
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .when(vertical, |d| d.flex_col())
+                .child(
+                    canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                        .absolute()
+                        .size_full(),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .min_h_0()
+                        .min_w_0()
+                        .when(vertical, |d| d.h(relative(ratio)).w_full())
+                        .when(!vertical, |d| d.w(relative(ratio)).h_full())
+                        .child(req),
+                )
+                .child(splitter)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .p(s(12.))
+                        .pt(s(2.))
+                        .child(resp),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(tabs)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.hook_startup(window);
+        if let Some(root) = self.pending_open.take() {
+            self.open_workspace(root, window, cx);
+        }
+        if let Some(path) = self.pending_rename.clone()
+            && self.rows.iter().any(|r| r.path == path)
+        {
+            self.pending_rename = None;
+            self.start_rename(&path, window, cx);
+        }
+        let p = pal(cx);
+        let titlebar = self.render_titlebar(cx).into_any_element();
+        let status = self.render_statusbar(cx).into_any_element();
+
+        let main = if self.ws.is_none() {
+            self.render_welcome(cx)
+        } else {
+            let center = self.render_center(window, cx);
+            let sidebar = self
+                .sidebar_open
+                .then(|| self.render_sidebar(cx).into_any_element());
+            let sidebar_handle = self.sidebar_open.then(|| {
+                div()
+                    .id("sidebar-handle")
+                    .flex_none()
+                    .w(s(5.))
+                    .h_full()
+                    .ml(s(-3.))
+                    .cursor_col_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.drag = Some(DragKind::Sidebar);
+                            cx.notify();
+                        }),
+                    )
+            });
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .children(sidebar)
+                .children(sidebar_handle)
+                .child(center)
+                .into_any_element()
+        };
+
+        let menu = self.render_menu(cx);
+        let confirm = self.render_confirm(cx);
+        let palette = self.render_palette(cx);
+
+        div()
+            .id("app-root")
+            .key_context(APP_CTX)
+            .track_focus(&self.focus)
+            .flex()
+            .flex_col()
+            .size_full()
+            .relative()
+            .bg(p.c(p.bg))
+            .text_color(p.c(p.text))
+            .font_family(".SystemUIFont")
+            .text_size(s(font::M))
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
+            .on_action(cx.listener(|this, _: &NewRequest, w, cx| {
+                if this.ws.is_some() {
+                    let f = this.default_folder();
+                    this.new_request_in(&f, w, cx)
+                } else {
+                    this.new_scratch(w, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewFolder, _, cx| {
+                let f = this.default_folder();
+                this.new_folder_in(&f, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
+                let ix = this.active;
+                this.close_tab(ix, false, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Send, w, cx| this.send(w, cx)))
+            .on_action(cx.listener(|this, _: &CancelRequest, _, cx| this.cancel(cx)))
+            .on_action(cx.listener(|this, _: &Save, w, cx| this.save(w, cx)))
+            .on_action(cx.listener(|this, _: &FocusUrl, w, cx| {
+                this.url_input.update(cx, |s, cx| s.focus(w, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FocusFilter, w, cx| {
+                this.sidebar_open = true;
+                this.filter.update(cx, |s, cx| s.focus(w, cx));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar_open = !this.sidebar_open;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
+            .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step_tab(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &PinTab, _, cx| {
+                let ix = this.active;
+                this.toggle_pin(ix, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.zoom_editor(1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.zoom_editor(-1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.zoom_editor(0, cx)))
+            .on_action(cx.listener(|this, _: &UiZoomIn, _, cx| this.zoom_ui(1, cx)))
+            .on_action(cx.listener(|this, _: &UiZoomOut, _, cx| this.zoom_ui(-1, cx)))
+            .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.open_palette(w, cx)))
+            .on_action(cx.listener(|this, _: &FindInResponse, w, cx| this.find_in_response(w, cx)))
+            .on_action(cx.listener(|this, _: &Escape, w, cx| this.escape(w, cx)))
+            .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
+            .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
+                this.import_curl_clipboard(cx)
+            }))
+            .on_action(cx.listener(|this, _: &Tab1, w, cx| this.goto_tab(0, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab2, w, cx| this.goto_tab(1, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab3, w, cx| this.goto_tab(2, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab4, w, cx| this.goto_tab(3, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab5, w, cx| this.goto_tab(4, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab6, w, cx| this.goto_tab(5, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab7, w, cx| this.goto_tab(6, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab8, w, cx| this.goto_tab(7, w, cx)))
+            .on_action(cx.listener(|this, _: &Tab9, w, cx| {
+                // ⌘9 jumps to the last tab, as in browsers.
+                let last = this.tabs.len().saturating_sub(1);
+                this.goto_tab(last, w, cx)
+            }))
+            .on_mouse_move(
+                cx.listener(|this, e: &MouseMoveEvent, _, cx| match this.drag {
+                    Some(DragKind::Sidebar) => {
+                        this.settings.sidebar_w =
+                            (e.position.x.as_f32() / crate::theme::ui_scale()).clamp(180.0, 560.0);
+                        cx.notify();
+                    }
+                    Some(DragKind::Split) => {
+                        let b = this.center_bounds.get();
+                        let (pos, origin, len) = if this.settings.split_vertical {
+                            (
+                                e.position.y.as_f32(),
+                                b.origin.y.as_f32(),
+                                b.size.height.as_f32(),
+                            )
+                        } else {
+                            (
+                                e.position.x.as_f32(),
+                                b.origin.x.as_f32(),
+                                b.size.width.as_f32(),
+                            )
+                        };
+                        if len > 50.0 {
+                            this.settings.split_ratio = ((pos - origin) / len).clamp(0.2, 0.8);
+                            cx.notify();
+                        }
+                    }
+                    None => {}
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    if this.drag.take().is_some() {
+                        this.settings.sanitize();
+                        this.save_settings();
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(titlebar)
+            .child(main)
+            .child(status)
+            .children(menu)
+            .children(confirm)
+            .children(palette)
+    }
+}

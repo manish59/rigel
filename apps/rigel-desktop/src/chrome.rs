@@ -1,0 +1,719 @@
+//! Window chrome: title bar, status bar, environment switcher, context menus
+//! and the confirmation dialog.
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, MouseButton, Window, WindowControlArea, deferred,
+    div, px,
+};
+
+use crate::app::{AppView, Confirm, CtxMenu, MenuTarget};
+use crate::theme::{font, pal, radius, s};
+use crate::ui::{icon_btn, kbd, label, mod_key};
+
+/// An action in a context menu.
+#[derive(Clone)]
+enum Act {
+    NewRequest(String),
+    NewFolder(String),
+    Rename(String),
+    Duplicate(String),
+    Delete(String, bool),
+    Reveal(String),
+    Open(String),
+    TogglePin(u64),
+    CloseTab(u64),
+    CloseOthers(u64),
+}
+
+fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
+    let parent = |p: &str| {
+        p.rsplit_once('/')
+            .map(|(a, _)| a.to_owned())
+            .unwrap_or_default()
+    };
+    match target {
+        MenuTarget::Root => vec![
+            ("New request".into(), Act::NewRequest(String::new()), false),
+            ("New folder".into(), Act::NewFolder(String::new()), false),
+        ],
+        MenuTarget::Row {
+            path,
+            is_folder: true,
+        } => vec![
+            ("New request".into(), Act::NewRequest(path.clone()), false),
+            ("New folder".into(), Act::NewFolder(path.clone()), false),
+            ("Rename".into(), Act::Rename(path.clone()), false),
+            (
+                "Reveal in file manager".into(),
+                Act::Reveal(path.clone()),
+                false,
+            ),
+            ("Delete…".into(), Act::Delete(path.clone(), true), true),
+        ],
+        MenuTarget::Row {
+            path,
+            is_folder: false,
+        } => vec![
+            ("Open".into(), Act::Open(path.clone()), false),
+            ("Duplicate".into(), Act::Duplicate(path.clone()), false),
+            ("Rename".into(), Act::Rename(path.clone()), false),
+            (
+                "New request here".into(),
+                Act::NewRequest(parent(path)),
+                false,
+            ),
+            (
+                "Reveal in file manager".into(),
+                Act::Reveal(path.clone()),
+                false,
+            ),
+            ("Delete…".into(), Act::Delete(path.clone(), false), true),
+        ],
+        MenuTarget::Tab(id) => {
+            let pinned = view
+                .tabs
+                .iter()
+                .find(|t| t.id == *id)
+                .is_some_and(|t| t.pinned);
+            vec![
+                (
+                    if pinned { "Unpin tab" } else { "Pin tab" }.into(),
+                    Act::TogglePin(*id),
+                    false,
+                ),
+                ("Close tab".into(), Act::CloseTab(*id), false),
+                ("Close other tabs".into(), Act::CloseOthers(*id), false),
+            ]
+        }
+    }
+}
+
+impl AppView {
+    /// Render the custom title bar (macOS: traffic lights inset).
+    pub fn render_titlebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let inset = if cfg!(target_os = "macos") {
+            84.0
+        } else {
+            14.0
+        };
+        let ws_name = self.ws.as_ref().map(|w| w.index.collection_name.clone());
+        let env_name = self.ws.as_ref().and_then(|w| {
+            w.active_env
+                .and_then(|i| w.envs.get(i))
+                .map(|e| e.name.clone())
+        });
+        let has_ws = self.ws.is_some();
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(s(40.))
+            .pl(s(inset))
+            .pr(s(12.))
+            .gap(s(10.))
+            .bg(p.c(p.chrome))
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .window_control_area(WindowControlArea::Drag)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(7.))
+                    .child(
+                        div()
+                            .size(s(20.))
+                            .rounded_full()
+                            .bg(p.c(p.accent))
+                            .text_color(p.c(p.on_accent))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(s(12.))
+                            .child("✦"),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::M + 0.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.c(p.text))
+                            .child("Rigel"),
+                    ),
+            )
+            .children(ws_name.map(|n| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(10.))
+                    .child(div().text_color(p.c(p.faint)).child("/"))
+                    .child(
+                        div()
+                            .text_size(s(font::M))
+                            .text_color(p.c(p.muted))
+                            .child(n),
+                    )
+            }))
+            .child(div().flex_1().h_full())
+            .when(has_ws, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .child(
+                            div()
+                                .id("env-switch")
+                                .flex()
+                                .items_center()
+                                .gap(s(6.))
+                                .h(s(26.))
+                                .px(s(10.))
+                                .rounded(s(radius::M))
+                                .border_1()
+                                .border_color(p.c(p.border))
+                                .cursor_pointer()
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.text))
+                                .hover(move |h| h.bg(p.c(p.raised)))
+                                .focus(move |h| h.border_color(p.c(p.accent)))
+                                .tab_index(0)
+                                .tooltip(crate::ui::tip("Switch environment"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.env_open = !this.env_open;
+                                    cx.notify();
+                                }))
+                                .child(div().size(s(7.)).rounded_full().bg(if env_name.is_some() {
+                                    p.c(p.ok)
+                                } else {
+                                    p.c(p.faint)
+                                }))
+                                .child(env_name.unwrap_or_else(|| "No environment".into()))
+                                .child(div().text_size(s(8.)).text_color(p.c(p.faint)).child("▼")),
+                        )
+                        .children(self.env_open.then(|| self.env_popover(cx))),
+                )
+            })
+            .child(
+                icon_btn(
+                    "theme-toggle",
+                    match self.settings.theme {
+                        crate::model::ThemeMode::System => "◐",
+                        crate::model::ThemeMode::Light => "☀",
+                        crate::model::ThemeMode::Dark => "☾",
+                    },
+                    match self.settings.theme {
+                        crate::model::ThemeMode::System => "Theme: System (click for Light)",
+                        crate::model::ThemeMode::Light => "Theme: Light (click for Dark)",
+                        crate::model::ThemeMode::Dark => "Theme: Dark (click for System)",
+                    },
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.cycle_theme(window, cx))),
+            )
+            .child(
+                icon_btn(
+                    "layout-toggle",
+                    if self.settings.split_vertical {
+                        "⬒"
+                    } else {
+                        "◫"
+                    },
+                    "Toggle request/response layout (⌘\\)",
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
+            )
+            .child(
+                icon_btn(
+                    "open-palette",
+                    format!("{}K", mod_key()),
+                    "Command palette",
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+            )
+    }
+
+    fn env_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let Some(ws) = &self.ws else {
+            return div().into_any_element();
+        };
+        let preview_ix = self.env_preview.or(ws.active_env);
+        let preview = preview_ix.and_then(|i| ws.envs.get(i));
+        let rows = std::iter::once((None, "No environment".to_owned()))
+            .chain(
+                ws.envs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| (Some(i), e.name.clone())),
+            )
+            .map(|(ix, name)| {
+                let on = ws.active_env == ix;
+                div()
+                    .id(("env", ix.map(|i| i + 1).unwrap_or(0)))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .h(s(28.))
+                    .px(s(10.))
+                    .rounded(s(6.))
+                    .cursor_pointer()
+                    .text_size(s(font::M))
+                    .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
+                    .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                    .on_hover(cx.listener(move |this, hov: &bool, _, cx| {
+                        if *hov {
+                            this.env_preview = ix;
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_env(ix, cx)))
+                    .child(div().w(s(10.)).text_color(p.c(p.accent)).child(if on {
+                        "✓"
+                    } else {
+                        ""
+                    }))
+                    .child(name)
+            });
+        let vars = preview.map(|e| {
+            e.variables
+                .iter()
+                .filter(|v| v.enabled)
+                .map(|v| {
+                    div()
+                        .flex()
+                        .gap(s(10.))
+                        .font_family(font::MONO)
+                        .text_size(s(font::S))
+                        .child(
+                            div()
+                                .w(s(110.))
+                                .truncate()
+                                .text_color(p.c(p.tok_key))
+                                .child(v.key.clone()),
+                        )
+                        .child(div().flex_1().truncate().text_color(p.c(p.text)).child(
+                            if v.secret {
+                                "••••••••".to_owned()
+                            } else {
+                                v.value.clone()
+                            },
+                        ))
+                })
+                .collect::<Vec<_>>()
+        });
+        deferred(
+            div()
+                .absolute()
+                .top(s(32.))
+                .right(px(0.))
+                .flex()
+                .w(s(520.))
+                .rounded(s(radius::L))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.env_open = false;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .w(s(190.))
+                        .p(s(6.))
+                        .border_r_1()
+                        .border_color(p.c(p.border))
+                        .children(rows),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .gap(s(4.))
+                        .p(s(12.))
+                        .child(label("Values", p))
+                        .children(vars.unwrap_or_default())
+                        .when(vars_empty(preview), |d| {
+                            d.child(
+                                div()
+                                    .text_size(s(font::S))
+                                    .text_color(p.c(p.muted))
+                                    .child("No variables. Secrets are masked."),
+                            )
+                        }),
+                ),
+        )
+        .with_priority(20)
+        .into_any_element()
+    }
+
+    /// Render the status bar.
+    pub fn render_statusbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let (env, branch, count) = match &self.ws {
+            Some(w) => (
+                w.active_env
+                    .and_then(|i| w.envs.get(i))
+                    .map(|e| e.name.clone()),
+                w.branch.clone(),
+                w.index.requests().len(),
+            ),
+            None => (None, None, 0),
+        };
+        let zoom = |id: &'static str, glyph: &'static str, tip: &'static str| {
+            icon_btn(id, glyph, tip, p).h(s(18.)).min_w(s(18.))
+        };
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(s(26.))
+            .px(s(12.))
+            .gap(s(14.))
+            .bg(p.c(p.chrome))
+            .border_t_1()
+            .border_color(p.c(p.border))
+            .text_size(s(font::XS + 0.5))
+            .text_color(p.c(p.muted))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
+                    .child(div().size(s(6.)).rounded_full().bg(if env.is_some() {
+                        p.c(p.ok)
+                    } else {
+                        p.c(p.faint)
+                    }))
+                    .child(env.unwrap_or_else(|| "No environment".into())),
+            )
+            .children(branch.map(|b| div().child(format!("⎇ {b}"))))
+            .child(format!("{count} requests"))
+            .child(format!("{} tabs", self.tabs.len()))
+            .children(
+                self.toast
+                    .clone()
+                    .map(|t| div().text_color(p.c(p.accent)).child(t)),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(2.))
+                    .child("Editor")
+                    .child(
+                        zoom("z-out", "−", "Zoom out (⌘−)")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_editor(-1, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("z-reset")
+                            .min_w(s(38.))
+                            .text_center()
+                            .cursor_pointer()
+                            .tooltip(crate::ui::tip("Reset zoom (⌘0)"))
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_editor(0, cx)))
+                            .child(format!("{}%", self.settings.editor_percent())),
+                    )
+                    .child(
+                        zoom("z-in", "+", "Zoom in (⌘+)")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_editor(1, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(2.))
+                    .child("UI")
+                    .child(
+                        zoom("ui-out", "−", "UI smaller (⇧⌘−)")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_ui(-1, cx))),
+                    )
+                    .child(
+                        div()
+                            .id("ui-reset")
+                            .min_w(s(38.))
+                            .text_center()
+                            .cursor_pointer()
+                            .tooltip(crate::ui::tip("Reset UI scale"))
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_ui(0, cx)))
+                            .child(format!("{}%", (self.settings.ui_scale * 100.0).round())),
+                    )
+                    .child(
+                        zoom("ui-in", "+", "UI larger (⇧⌘+)")
+                            .on_click(cx.listener(|this, _, _, cx| this.zoom_ui(1, cx))),
+                    ),
+            )
+    }
+
+    /// Editor/viewer font zoom (`0` resets).
+    pub fn zoom_editor(&mut self, steps: i32, cx: &mut Context<Self>) {
+        self.settings.zoom_editor(steps);
+        crate::theme::set_editor_px(self.settings.editor_px);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// UI scale (`0` resets).
+    pub fn zoom_ui(&mut self, steps: i32, cx: &mut Context<Self>) {
+        self.settings.zoom_ui(steps);
+        crate::theme::set_ui_scale(self.settings.ui_scale);
+        self.save_settings();
+        cx.notify();
+    }
+
+    /// Flip between stacked and side-by-side request/response.
+    pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
+        self.settings.split_vertical = !self.settings.split_vertical;
+        self.save_settings();
+        cx.notify();
+    }
+
+    // ---- context menu & dialogs ---------------------------------------------
+
+    /// Render the open context menu, if any.
+    pub fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let CtxMenu { pos, target } = self.menu.as_ref().map(|m| CtxMenu {
+            pos: m.pos,
+            target: m.target.clone(),
+        })?;
+        let items = menu_items(&target, self);
+        let rows = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, (name, act, danger))| {
+                div()
+                    .id(("ctx", i))
+                    .flex()
+                    .items_center()
+                    .h(s(28.))
+                    .px(s(10.))
+                    .rounded(s(6.))
+                    .cursor_pointer()
+                    .text_size(s(font::M))
+                    .text_color(if danger { p.c(p.err) } else { p.c(p.text) })
+                    .hover(move |h| h.bg(p.c(p.raised)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        this.run_act(act.clone(), window, cx);
+                    }))
+                    .child(name)
+            });
+        Some(
+            deferred(
+                div()
+                    .absolute()
+                    .size_full()
+                    .top_0()
+                    .left_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(pos.x)
+                            .top(pos.y)
+                            .w(s(210.))
+                            .p(s(4.))
+                            .rounded(s(radius::L))
+                            .bg(p.c(p.panel))
+                            .border_1()
+                            .border_color(p.c(p.border))
+                            .shadow_lg()
+                            .children(rows),
+                    ),
+            )
+            .with_priority(50)
+            .into_any_element(),
+        )
+    }
+
+    fn run_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+        match act {
+            Act::NewRequest(f) => self.new_request_in(&f, window, cx),
+            Act::NewFolder(f) => self.new_folder_in(&f, cx),
+            Act::Rename(path) => self.start_rename(&path, window, cx),
+            Act::Duplicate(path) => self.duplicate(&path, window, cx),
+            Act::Delete(path, is_folder) => self.ask_delete(&path, is_folder, cx),
+            Act::Reveal(path) => self.reveal(&path, cx),
+            Act::Open(path) => self.open_request(&path, window, cx),
+            Act::TogglePin(id) => {
+                if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
+                    self.toggle_pin(ix, cx);
+                }
+            }
+            Act::CloseTab(id) => {
+                if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
+                    self.close_tab(ix, false, window, cx);
+                }
+            }
+            Act::CloseOthers(id) => {
+                let ids: Vec<u64> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.id != id && !t.pinned && !t.dirty)
+                    .map(|t| t.id)
+                    .collect();
+                for i in ids {
+                    if let Some(ix) = self.tabs.iter().position(|t| t.id == i) {
+                        self.close_tab(ix, true, window, cx);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Render the confirmation dialog, if any.
+    pub fn render_confirm(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let (title, body, ok) = match self.confirm.as_ref()? {
+            Confirm::Delete {
+                is_folder, label, ..
+            } => (
+                format!("Delete {}?", if *is_folder { "folder" } else { "request" }),
+                format!(
+                    "“{label}” will be removed from disk{}. This cannot be undone.",
+                    if *is_folder {
+                        " with everything inside"
+                    } else {
+                        ""
+                    }
+                ),
+                "Delete",
+            ),
+            Confirm::CloseDirty { label, .. } => (
+                "Discard changes?".to_owned(),
+                format!("“{label}” has unsaved changes."),
+                "Discard",
+            ),
+        };
+        let btn = |id: &'static str, text: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .h(s(30.))
+                .px(s(14.))
+                .rounded(s(radius::M))
+                .cursor_pointer()
+                .text_size(s(font::M))
+                .border_1()
+                .border_color(if primary { p.c(p.err) } else { p.c(p.border) })
+                .when(primary, |d| {
+                    d.bg(p.c(p.err).opacity(0.16)).text_color(p.c(p.err))
+                })
+                .when(!primary, |d| d.text_color(p.c(p.text)))
+                .focus(move |d| d.border_color(p.c(p.accent)))
+                .tab_index(0)
+                .child(text)
+        };
+        Some(
+            deferred(
+                div()
+                    .absolute()
+                    .size_full()
+                    .top_0()
+                    .left_0()
+                    .occlude()
+                    .bg(gpui::black().opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s(8.))
+                            .w(s(400.))
+                            .p(s(18.))
+                            .rounded(s(radius::L))
+                            .bg(p.c(p.panel))
+                            .border_1()
+                            .border_color(p.c(p.border))
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .text_size(s(font::L))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.c(p.text))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(s(font::M))
+                                    .text_color(p.c(p.muted))
+                                    .child(body),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap(s(8.))
+                                    .pt(s(8.))
+                                    .child(btn("confirm-cancel", "Cancel", false).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.confirm = None;
+                                            cx.notify();
+                                        }),
+                                    ))
+                                    .child(btn("confirm-ok", ok, true).on_click(cx.listener(
+                                        |this, _, window, cx| this.confirm_accept(window, cx),
+                                    ))),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(s(6.))
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.faint))
+                                    .child(kbd("Esc", p))
+                                    .child("cancels"),
+                            ),
+                    ),
+            )
+            .with_priority(60)
+            .into_any_element(),
+        )
+    }
+
+    fn confirm_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.confirm.take() {
+            Some(Confirm::Delete {
+                path, is_folder, ..
+            }) => self.do_delete(&path, is_folder, window, cx),
+            Some(Confirm::CloseDirty { id, .. }) => {
+                if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
+                    self.close_tab(ix, true, window, cx);
+                }
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+}
+
+fn vars_empty(e: Option<&rigel_model::Environment>) -> bool {
+    e.is_none_or(|e| e.variables.iter().all(|v| !v.enabled))
+}

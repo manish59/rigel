@@ -1,0 +1,261 @@
+//! Sidebar edits, all written through `rigel_model::fs` (and plain renames).
+//!
+//! Paths are collection-relative, `/`-separated, as in the workspace index.
+
+use std::path::{Path, PathBuf};
+
+use rigel_model::fs::{self, REQUEST_EXT};
+use rigel_model::{FolderMeta, Request};
+
+/// Result alias; errors are user-presentable strings.
+pub type Res<T> = Result<T, String>;
+
+fn join(root: &Path, rel: &str) -> PathBuf {
+    rel.split('/')
+        .filter(|s| !s.is_empty())
+        .fold(root.to_owned(), |p, s| p.join(s))
+}
+
+fn guard(rel: &str) -> Res<()> {
+    if rel.split('/').any(|s| s == ".." || s.contains('\\')) {
+        return Err(format!("invalid path: {rel}"));
+    }
+    Ok(())
+}
+
+fn parent_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("")
+}
+
+fn child(parent: &str, name: &str) -> String {
+    if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}/{name}")
+    }
+}
+
+/// A free file name `<slug>.req.toml` (or `<slug>-2...`) inside `dir`.
+fn free_file(dir: &Path, slug: &str) -> String {
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            format!("{slug}{REQUEST_EXT}")
+        } else {
+            format!("{slug}-{n}{REQUEST_EXT}")
+        };
+        if !dir.join(&name).exists() {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+fn free_dir(dir: &Path, slug: &str) -> String {
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            slug.to_owned()
+        } else {
+            format!("{slug}-{n}")
+        };
+        if !dir.join(&name).exists() {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+/// Create a request in `folder` (collection-relative, `""` for the root).
+/// Returns the new request's relative path.
+pub fn new_request(root: &Path, folder: &str, name: &str, seq: u32) -> Res<String> {
+    guard(folder)?;
+    let dir = join(root, folder);
+    let file = free_file(&dir, &fs::slugify(name));
+    let mut req = Request::new(name, "GET", "{{base_url}}/");
+    req.seq = seq;
+    fs::save_request(&dir.join(&file), &req).map_err(|e| e.to_string())?;
+    Ok(child(folder, &file))
+}
+
+/// Create a folder (with a `folder.toml`). Returns its relative path.
+pub fn new_folder(root: &Path, parent: &str, name: &str, seq: u32) -> Res<String> {
+    guard(parent)?;
+    let dir = join(root, parent);
+    let slug = free_dir(&dir, &fs::slugify(name));
+    let path = dir.join(&slug);
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let meta = FolderMeta {
+        name: Some(name.to_owned()),
+        seq,
+        ..FolderMeta::default()
+    };
+    fs::save_folder_meta(&path, &meta).map_err(|e| e.to_string())?;
+    Ok(child(parent, &slug))
+}
+
+/// Rename a request (its display name; the file keeps its name).
+pub fn rename_request(root: &Path, rel: &str, name: &str) -> Res<()> {
+    guard(rel)?;
+    let p = join(root, rel);
+    let mut req = rigel_workspace::load_request(&p).map_err(|e| e.to_string())?;
+    req.name = name.to_owned();
+    fs::save_request(&p, &req).map_err(|e| e.to_string())
+}
+
+/// Rename a folder (its display name in `folder.toml`).
+pub fn rename_folder(root: &Path, rel: &str, name: &str) -> Res<()> {
+    guard(rel)?;
+    let dir = join(root, rel);
+    let mut meta: FolderMeta = std::fs::read_to_string(dir.join(fs::FOLDER_FILE))
+        .ok()
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or_default();
+    meta.name = Some(name.to_owned());
+    fs::save_folder_meta(&dir, &meta).map_err(|e| e.to_string())
+}
+
+/// Duplicate a request next to the original. Returns the new path.
+pub fn duplicate_request(root: &Path, rel: &str) -> Res<String> {
+    guard(rel)?;
+    let src = join(root, rel);
+    let mut req = rigel_workspace::load_request(&src).map_err(|e| e.to_string())?;
+    req.name = format!("{} copy", req.name);
+    req.seq = req.seq.saturating_add(1);
+    let parent = parent_of(rel);
+    let dir = join(root, parent);
+    let file = free_file(&dir, &fs::slugify(&req.name));
+    fs::save_request(&dir.join(&file), &req).map_err(|e| e.to_string())?;
+    Ok(child(parent, &file))
+}
+
+/// Delete a request file or a whole folder.
+pub fn delete(root: &Path, rel: &str) -> Res<()> {
+    guard(rel)?;
+    if rel.is_empty() {
+        return Err("refusing to delete the collection root".into());
+    }
+    let p = join(root, rel);
+    if p.is_dir() {
+        std::fs::remove_dir_all(&p).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(&p).map_err(|e| e.to_string())
+    }
+}
+
+/// One sibling in a folder: its relative path and whether it is a folder.
+pub type Sibling = (String, bool);
+
+/// Rewrite `seq` of every sibling so they sort in the given order.
+pub fn reorder(root: &Path, ordered: &[Sibling]) -> Res<()> {
+    for (i, (rel, is_folder)) in ordered.iter().enumerate() {
+        guard(rel)?;
+        let seq = i as u32 + 1;
+        let p = join(root, rel);
+        if *is_folder {
+            let mut meta: FolderMeta = std::fs::read_to_string(p.join(fs::FOLDER_FILE))
+                .ok()
+                .and_then(|t| toml::from_str(&t).ok())
+                .unwrap_or_default();
+            if meta.seq != seq || !p.join(fs::FOLDER_FILE).exists() {
+                meta.seq = seq;
+                fs::save_folder_meta(&p, &meta).map_err(|e| e.to_string())?;
+            }
+        } else {
+            let mut req = rigel_workspace::load_request(&p).map_err(|e| e.to_string())?;
+            if req.seq != seq {
+                req.seq = seq;
+                fs::save_request(&p, &req).map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Move a request or folder into another folder. Returns the new path.
+pub fn move_into(root: &Path, rel: &str, folder: &str) -> Res<String> {
+    guard(rel)?;
+    guard(folder)?;
+    if folder == rel || folder.starts_with(&format!("{rel}/")) {
+        return Err("cannot move a folder into itself".into());
+    }
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    let dest_dir = join(root, folder);
+    let dest = dest_dir.join(name);
+    if dest.exists() {
+        return Err(format!("{name} already exists in the target folder"));
+    }
+    std::fs::rename(join(root, rel), &dest).map_err(|e| e.to_string())?;
+    Ok(child(folder, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collection() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        let c = rigel_import::empty_collection("T");
+        fs::save_collection(d.path(), &c).unwrap();
+        d
+    }
+
+    #[test]
+    fn create_rename_duplicate_delete() {
+        let d = collection();
+        let root = d.path();
+        let f = new_folder(root, "", "Users", 1).unwrap();
+        assert_eq!(f, "users");
+        let r = new_request(root, &f, "Get user", 1).unwrap();
+        assert_eq!(r, "users/get-user.req.toml");
+        let r2 = new_request(root, &f, "Get user", 2).unwrap();
+        assert_eq!(r2, "users/get-user-2.req.toml");
+
+        rename_request(root, &r, "Fetch user").unwrap();
+        let loaded = rigel_workspace::load_request(&root.join(&r)).unwrap();
+        assert_eq!(loaded.name, "Fetch user");
+
+        rename_folder(root, &f, "People").unwrap();
+        let col = fs::load_collection(root).unwrap();
+        assert!(
+            col.flatten()
+                .iter()
+                .any(|(a, _)| a.iter().any(|x| x.name == "People"))
+        );
+
+        let dup = duplicate_request(root, &r).unwrap();
+        assert!(root.join(&dup).exists());
+        delete(root, &dup).unwrap();
+        assert!(!root.join(&dup).exists());
+        delete(root, &f).unwrap();
+        assert!(!root.join("users").exists());
+        assert!(delete(root, "").is_err());
+        assert!(delete(root, "../x").is_err());
+    }
+
+    #[test]
+    fn reorder_and_move() {
+        let d = collection();
+        let root = d.path();
+        let a = new_request(root, "", "A", 1).unwrap();
+        let b = new_request(root, "", "B", 2).unwrap();
+        let c = new_request(root, "", "C", 3).unwrap();
+        reorder(
+            root,
+            &[(c.clone(), false), (a.clone(), false), (b.clone(), false)],
+        )
+        .unwrap();
+        let col = fs::load_collection(root).unwrap();
+        let names: Vec<_> = col
+            .flatten()
+            .iter()
+            .map(|(_, r)| r.request.name.clone())
+            .collect();
+        assert_eq!(names, ["C", "A", "B"]);
+
+        let f = new_folder(root, "", "F", 9).unwrap();
+        let moved = move_into(root, &a, &f).unwrap();
+        assert_eq!(moved, "f/a.req.toml");
+        assert!(move_into(root, &f, &f).is_err());
+    }
+}

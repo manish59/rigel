@@ -1,0 +1,379 @@
+//! The request section: method picker, URL bar with `{{var}}` highlighting,
+//! Send/Cancel, the panel tab row and the active panel.
+
+use gpui::Focusable as _;
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText,
+    UnderlineStyle, Window, deferred, div, px,
+};
+use gpui_component::input::Input;
+
+use crate::app::AppView;
+use crate::model::{Segment, var_segments};
+use crate::panels::request::PANELS;
+use crate::theme::{font, pal, radius, s};
+use crate::ui::kbd;
+
+/// Methods offered by the picker (custom ones are typed).
+pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
+
+impl AppView {
+    /// Names of `{{variables}}` used in `text` that no scope defines.
+    pub fn unresolved(&self, text: &str) -> Vec<String> {
+        let sc = self.scopes();
+        let mut out: Vec<String> = Vec::new();
+        for seg in var_segments(text) {
+            if let Segment::Var(_, name) = seg
+                && !sc.collection.contains_key(&name)
+                && !sc.environment.contains_key(&name)
+                && !sc.globals.contains_key(&name)
+                && !out.contains(&name)
+            {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// Render the request bar and the request panels.
+    pub fn render_request_section(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = pal(cx);
+        let Some(live) = self.active_live() else {
+            return div().into_any_element();
+        };
+        let draft = live.draft.clone();
+        let panel_ix = live.panel_ix;
+        let (method, url_text, request) = {
+            let d = draft.read(cx);
+            (
+                d.request.method.to_uppercase(),
+                d.url_text(),
+                d.request.clone(),
+            )
+        };
+        let loading = self.is_sending();
+
+        // Lazily build the active panel entity (only for the active tab).
+        self.ensure_panel(window, cx);
+        let panel = self
+            .active_live()
+            .and_then(|l| l.panels[panel_ix].clone())
+            .map(IntoElement::into_any_element)
+            .unwrap_or_else(|| div().into_any_element());
+
+        let url_focus = self.url_input.read(cx).focus_handle(cx);
+        let url_focused = url_focus.is_focused(window);
+        let sc = self.scopes();
+        let unresolved = self.unresolved(&url_text);
+
+        // ---- URL field: highlighted preview when not focused
+        let url_el: AnyElement = if url_focused || url_text.is_empty() {
+            Input::new(&self.url_input)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false)
+                .into_any_element()
+        } else {
+            let mut hl = Vec::new();
+            for seg in var_segments(&url_text) {
+                if let Segment::Var(r, name) = seg {
+                    let ok = sc.collection.contains_key(&name)
+                        || sc.environment.contains_key(&name)
+                        || sc.globals.contains_key(&name);
+                    hl.push((
+                        r,
+                        HighlightStyle {
+                            color: Some(p.c(if ok { p.accent } else { p.err })),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            underline: (!ok).then(|| UnderlineStyle {
+                                thickness: px(1.),
+                                color: Some(p.c(p.err)),
+                                wavy: true,
+                            }),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+            let text = StyledText::new(SharedString::from(url_text.clone())).with_highlights(hl);
+            let handle = url_focus.clone();
+            div()
+                .id("url-preview")
+                .h_full()
+                .flex()
+                .items_center()
+                .cursor_text()
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    window.focus(&handle);
+                    cx.notify();
+                }))
+                .child(div().truncate().text_color(p.c(p.text)).child(text))
+                .into_any_element()
+        };
+
+        let menu = self.method_open.then(|| {
+            let items = METHODS.into_iter().map(|m| {
+                div()
+                    .id(m)
+                    .flex()
+                    .items_center()
+                    .h(s(30.))
+                    .px(s(12.))
+                    .rounded(s(6.))
+                    .cursor_pointer()
+                    .font_family(font::MONO)
+                    .text_size(s(font::S))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(p.c(p.method(m)))
+                    .hover(move |h| h.bg(p.c(p.raised)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(l) = this.active_live() {
+                            l.draft.update(cx, |d, cx| d.set_method(m.to_owned(), cx));
+                        }
+                        this.method_open = false;
+                        cx.notify();
+                    }))
+                    .child(m)
+            });
+            deferred(
+                div()
+                    .absolute()
+                    .top(s(40.))
+                    .left(px(0.))
+                    .w(s(170.))
+                    .p(s(4.))
+                    .rounded(s(radius::L))
+                    .bg(p.c(p.raised))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .shadow_lg()
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.method_open = false;
+                        cx.notify();
+                    }))
+                    .children(items)
+                    .child(div().h(px(1.)).my(s(4.)).bg(p.c(p.border)))
+                    .child(
+                        div()
+                            .h(s(28.))
+                            .px(s(8.))
+                            .rounded(s(6.))
+                            .bg(p.c(p.panel))
+                            .font_family(font::MONO)
+                            .text_size(s(font::S))
+                            .child(
+                                Input::new(&self.method_input)
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false),
+                            ),
+                    ),
+            )
+            .with_priority(10)
+        });
+
+        let bar = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(s(10.))
+            .px(s(16.))
+            .pt(s(12.))
+            .pb(s(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .h(s(38.))
+                    .rounded(s(radius::L))
+                    .bg(p.c(p.panel))
+                    .border_1()
+                    .border_color(if url_focused {
+                        p.c(p.accent)
+                    } else {
+                        p.c(p.border)
+                    })
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                div()
+                                    .id("method")
+                                    .flex()
+                                    .items_center()
+                                    .gap(s(7.))
+                                    .h(s(36.))
+                                    .min_w(s(104.))
+                                    .px(s(14.))
+                                    .rounded_l(s(radius::L))
+                                    .cursor_pointer()
+                                    .hover(move |h| h.bg(p.c(p.raised)))
+                                    .focus(move |h| h.bg(p.c(p.raised)))
+                                    .tab_index(0)
+                                    .tooltip(crate::ui::tip("HTTP method"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.method_open = !this.method_open;
+                                        if this.method_open {
+                                            this.method_input
+                                                .update(cx, |s, cx| s.focus(window, cx));
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .font_family(font::MONO)
+                                            .text_size(s(font::S + 0.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.c(p.method(&method)))
+                                            .child(method.clone()),
+                                    )
+                                    .child(
+                                        div().text_size(s(8.)).text_color(p.c(p.faint)).child("▼"),
+                                    ),
+                            )
+                            .children(menu),
+                    )
+                    .child(div().w(px(1.)).h(s(20.)).bg(p.c(p.border)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .px(s(10.))
+                            .font_family(font::MONO)
+                            .text_size(s(font::M))
+                            .child(url_el),
+                    ),
+            )
+            .child(
+                div()
+                    .id("send")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(s(8.))
+                    .h(s(38.))
+                    .min_w(s(112.))
+                    .px(s(14.))
+                    .rounded(s(radius::L))
+                    .cursor_pointer()
+                    .bg(if loading {
+                        p.c(p.err).opacity(0.18)
+                    } else {
+                        p.c(p.accent)
+                    })
+                    .text_color(if loading {
+                        p.c(p.err)
+                    } else {
+                        p.c(p.on_accent)
+                    })
+                    .border_1()
+                    .border_color(if loading { p.c(p.err) } else { p.c(p.accent) })
+                    .text_size(s(font::M))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(!loading, |d| d.hover(move |h| h.bg(p.c(p.accent_hi))))
+                    .focus(move |h| h.border_color(p.c(p.text)))
+                    .tab_index(0)
+                    .tooltip(crate::ui::tip(if loading {
+                        "Cancel request (⌘.)"
+                    } else {
+                        "Send request (⌘↵)"
+                    }))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if this.is_sending() {
+                            this.cancel(cx)
+                        } else {
+                            this.send(window, cx)
+                        }
+                    }))
+                    .child(if loading { "Cancel" } else { "Send" })
+                    .when(!loading, |d| {
+                        d.child(
+                            kbd(&format!("{}↵", crate::ui::mod_key()), p)
+                                .bg(p.c(p.on_accent).opacity(0.14))
+                                .text_color(p.c(p.on_accent)),
+                        )
+                    }),
+            );
+
+        let warn = (!unresolved.is_empty()).then(|| {
+            div()
+                .px(s(16.))
+                .pb(s(4.))
+                .text_size(s(font::S))
+                .text_color(p.c(p.err))
+                .child(format!(
+                    "Unresolved variable{}: {}",
+                    if unresolved.len() > 1 { "s" } else { "" },
+                    unresolved
+                        .iter()
+                        .map(|v| format!("{{{{{v}}}}}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+        });
+
+        let tabs = PANELS.iter().enumerate().map(|(i, def)| {
+            let on = i == panel_ix;
+            let badge = (def.badge)(&request);
+            div()
+                .id(def.id)
+                .flex()
+                .items_center()
+                .gap(s(6.))
+                .h(s(30.))
+                .px(s(10.))
+                .cursor_pointer()
+                .text_size(s(font::M))
+                .border_b_2()
+                .border_color(if on {
+                    p.c(p.accent)
+                } else {
+                    gpui::Hsla::transparent_black()
+                })
+                .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
+                .when(!on, |d| d.hover(move |h| h.text_color(p.c(p.text))))
+                .focus(move |h| h.bg(p.c(p.raised)))
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_panel(i, window, cx)))
+                .child(def.title)
+                .children(badge.map(|b| {
+                    div()
+                        .px(s(5.))
+                        .rounded(s(8.))
+                        .bg(p.c(p.raised))
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.accent))
+                        .child(b)
+                }))
+        });
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .child(bar)
+            .children(warn)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .px(s(10.))
+                    .border_b_1()
+                    .border_color(p.c(p.border))
+                    .children(tabs),
+            )
+            .child(div().flex_1().min_h_0().child(panel))
+            .into_any_element()
+    }
+}

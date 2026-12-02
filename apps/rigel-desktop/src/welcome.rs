@@ -1,0 +1,428 @@
+//! Welcome screen and the ways to get a collection open: folder picker,
+//! clone from GitHub (`rigel-vcs`), Postman/cURL import (`rigel-import`),
+//! recent workspaces.
+
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, div, px};
+use gpui_component::input::Input;
+use rigel_vcs::{CloneOpts, CollectionKind};
+
+use crate::app::AppView;
+use crate::exec::runtime;
+use crate::theme::{font, pal, radius, s};
+use crate::ui::{kbd, label, mod_key};
+
+fn data_dir() -> PathBuf {
+    directories::ProjectDirs::from("dev", "rigel", "Rigel")
+        .map(|d| d.data_dir().to_owned())
+        .unwrap_or_else(|| std::env::temp_dir().join("rigel-data"))
+}
+
+/// Last path segment of a repo URL, without `.git`.
+pub fn repo_name(url: &str) -> String {
+    let t = url.trim().trim_end_matches('/').trim_end_matches(".git");
+    let n = t.rsplit(['/', ':']).next().unwrap_or("repo");
+    let slug = rigel_model::fs::slugify(n);
+    if n.trim().is_empty() {
+        "repo".into()
+    } else {
+        slug
+    }
+}
+
+impl AppView {
+    /// File → Open: choose a collection folder.
+    pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Open collection".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| this.open_workspace(p, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Back to the welcome screen.
+    pub fn close_workspace(&mut self, cx: &mut Context<Self>) {
+        self.save_session(cx);
+        self.ws = None;
+        self.tabs.clear();
+        self.rows.clear();
+        cx.notify();
+    }
+
+    /// Clone the repo typed into the welcome input and open its collection.
+    pub fn clone_from_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.clone_input.read(cx).value().trim().to_owned();
+        if raw.is_empty() || self.welcome.busy {
+            return;
+        }
+        let url = rigel_vcs::expand_repo_url(&raw);
+        let dest = data_dir().join("workspaces").join(repo_name(&url));
+        self.welcome.busy = true;
+        self.welcome.message = Some(format!("Cloning {url}…"));
+        cx.notify();
+        let d2 = dest.clone();
+        let job = runtime().spawn_blocking(move || -> Result<PathBuf, String> {
+            if !d2.join(".git").exists() {
+                std::fs::create_dir_all(d2.parent().unwrap_or(Path::new(".")))
+                    .map_err(|e| e.to_string())?;
+                rigel_vcs::clone(
+                    &url,
+                    &d2,
+                    &CloneOpts {
+                        branch: None,
+                        depth: Some(1),
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            let found = rigel_vcs::discover(&d2).map_err(|e| e.to_string())?;
+            if let Some(c) = found.iter().find(|c| c.kind == CollectionKind::Rigel) {
+                return Ok(d2.join(&c.path));
+            }
+            if let Some(c) = found.iter().find(|c| c.kind == CollectionKind::Postman) {
+                let text = std::fs::read_to_string(d2.join(&c.path)).map_err(|e| e.to_string())?;
+                return import_into_workspace(&text, Some("postman"));
+            }
+            Err("No Rigel or Postman collection found in that repository".into())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| {
+                this.welcome.busy = false;
+                match res {
+                    Ok(root) => this.open_workspace(root, window, cx),
+                    Err(e) => {
+                        this.welcome.message = Some(e);
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Import a Postman collection JSON file.
+    pub fn import_postman_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import Postman collection".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let job = runtime().spawn_blocking(move || {
+                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                import_into_workspace(&text, Some("postman"))
+            });
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(root) => this.open_workspace(root, window, cx),
+                Err(e) => {
+                    this.welcome.message = Some(format!("Import failed: {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Import a cURL command from the clipboard.
+    pub fn import_curl_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx
+            .read_from_clipboard()
+            .and_then(|c| c.text())
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            self.welcome.message = Some("Clipboard has no text to import".into());
+            self.toast("Clipboard is empty", cx);
+            return;
+        }
+        let job = runtime().spawn_blocking(move || import_into_workspace(&text, Some("curl")));
+        cx.spawn(async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| match res {
+                Ok(root) => {
+                    this.toast("Imported cURL as a collection", cx);
+                    // `open_workspace` needs a window; defer through the focus path.
+                    this.pending_open = Some(root);
+                    cx.notify();
+                }
+                Err(e) => {
+                    this.welcome.message = Some(format!("Import failed: {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Render the welcome screen.
+    pub fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let action = |id: &'static str, title: &'static str, sub: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_col()
+                .gap(s(2.))
+                .w(s(250.))
+                .px(s(14.))
+                .py(s(12.))
+                .rounded(s(radius::L))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .cursor_pointer()
+                .hover(move |h| h.border_color(p.c(p.accent)).bg(p.c(p.raised)))
+                .focus(move |h| h.border_color(p.c(p.accent)))
+                .tab_index(0)
+                .child(
+                    div()
+                        .text_size(s(font::M))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.c(p.text))
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(sub),
+                )
+        };
+        let recent = self.settings.recent.clone();
+        let recent_rows = recent.into_iter().enumerate().map(|(i, path)| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let full = path.display().to_string();
+            let pp = path.clone();
+            div()
+                .id(("recent", i))
+                .flex()
+                .items_center()
+                .gap(s(10.))
+                .h(s(32.))
+                .px(s(10.))
+                .rounded(s(radius::M))
+                .cursor_pointer()
+                .hover(move |h| h.bg(p.c(p.raised)))
+                .focus(move |h| h.bg(p.c(p.raised)))
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_workspace(pp.clone(), window, cx)
+                }))
+                .child(
+                    div()
+                        .text_size(s(font::M))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.c(p.text))
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.faint))
+                        .child(full),
+                )
+        });
+        let has_recent = !self.settings.recent.is_empty();
+        div()
+            .flex()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .bg(p.c(p.bg))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(22.))
+                    .w(s(540.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(14.))
+                            .child(
+                                div()
+                                    .size(s(46.))
+                                    .rounded_full()
+                                    .bg(p.c(p.accent))
+                                    .text_color(p.c(p.on_accent))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(s(26.))
+                                    .child("✦"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_size(s(26.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.c(p.text))
+                                            .child("Rigel"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(s(font::M))
+                                            .text_color(p.c(p.muted))
+                                            .child("A fast, local-first API client. Navigate by the stars."),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(s(10.))
+                            .child(
+                                action("w-open", "Open folder…", "Open a Rigel collection directory")
+                                    .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+                            )
+                            .child(
+                                action("w-postman", "Import Postman…", "Convert a Postman collection file")
+                                    .on_click(cx.listener(|this, _, window, cx| this.import_postman_file(window, cx))),
+                            )
+                            .child(
+                                action("w-curl", "Import cURL", "From the clipboard, as a new collection")
+                                    .on_click(cx.listener(|this, _, _, cx| this.import_curl_clipboard(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s(6.))
+                            .child(label("Clone from GitHub", p))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(s(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .h(s(34.))
+                                            .px(s(10.))
+                                            .rounded(s(radius::M))
+                                            .bg(p.c(p.panel))
+                                            .border_1()
+                                            .border_color(p.c(p.border))
+                                            .child(
+                                                Input::new(&self.clone_input)
+                                                    .appearance(false)
+                                                    .bordered(false)
+                                                    .focus_bordered(false),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("w-clone")
+                                            .flex()
+                                            .items_center()
+                                            .h(s(34.))
+                                            .px(s(16.))
+                                            .rounded(s(radius::M))
+                                            .bg(p.c(p.accent))
+                                            .text_color(p.c(p.on_accent))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .hover(move |h| h.bg(p.c(p.accent_hi)))
+                                            .focus(move |h| h.bg(p.c(p.accent_hi)))
+                                            .tab_index(0)
+                                            .on_click(cx.listener(|this, _, window, cx| this.clone_from_input(window, cx)))
+                                            .child("Clone"),
+                                    ),
+                            ),
+                    )
+                    .children(self.welcome.message.clone().map(|m| {
+                        div().text_size(s(font::S)).text_color(p.c(p.accent)).child(m)
+                    }))
+                    .when(has_recent, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(s(4.))
+                                .child(label("Recent workspaces", p))
+                                .child(div().flex().flex_col().children(recent_rows)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(6.))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("Press")
+                            .child(kbd(&format!("{}K", mod_key()), p))
+                            .child("for the command palette, or")
+                            .child(kbd(&format!("{}O", mod_key()), p))
+                            .child("to open a folder."),
+                    ),
+            )
+            .child(div().w(px(0.)))
+            .into_any_element()
+    }
+}
+
+/// Import `text` and write it to a fresh workspace folder. Returns its root.
+fn import_into_workspace(text: &str, format: Option<&str>) -> Result<PathBuf, String> {
+    let imported = rigel_import::import(text, format).map_err(|e| e.to_string())?;
+    let name = imported.collection.meta.name.clone();
+    let base = data_dir().join("imports");
+    let slug = rigel_model::fs::slugify(&name);
+    let mut dest = base.join(&slug);
+    let mut n = 2;
+    while dest.exists() {
+        dest = base.join(format!("{slug}-{n}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    rigel_model::fs::save_collection(&dest, &imported.collection).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_names() {
+        assert_eq!(
+            repo_name("https://github.com/acme/api-tests.git"),
+            "api-tests"
+        );
+        assert_eq!(repo_name("git@github.com:acme/My Repo/"), "my-repo");
+        assert_eq!(repo_name(""), "repo");
+    }
+}

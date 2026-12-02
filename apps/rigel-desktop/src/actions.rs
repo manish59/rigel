@@ -1,0 +1,101 @@
+//! Every shell command is a gpui action, so keyboard shortcuts, the menu bar
+//! and the command palette all dispatch the same thing.
+
+use gpui::{App, KeyBinding, actions};
+
+actions!(
+    rigel,
+    [
+        Quit,
+        OpenFolder,
+        NewRequest,
+        NewFolder,
+        CloseTab,
+        Send,
+        CancelRequest,
+        Save,
+        FocusUrl,
+        FocusFilter,
+        ToggleSidebar,
+        ToggleSplit,
+        NextTab,
+        PrevTab,
+        PinTab,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        UiZoomIn,
+        UiZoomOut,
+        OpenPalette,
+        FindInResponse,
+        CopyResponse,
+        SaveResponse,
+        Escape,
+        ShowWelcome,
+        NextPanel,
+        ImportCurlFromClipboard,
+        // Viewer-local
+        ViewerCopy,
+        ViewerSelectAll,
+        FindNext,
+        FindPrev,
+    ]
+);
+
+actions!(
+    rigel_tabs,
+    [Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9]
+);
+
+/// Key context of the whole window.
+pub const APP_CTX: &str = "RigelApp";
+/// Key context of the response viewer.
+pub const VIEWER_CTX: &str = "RigelViewer";
+
+/// Register all key bindings. `secondary` is Cmd on macOS, Ctrl elsewhere.
+pub fn bind(cx: &mut App) {
+    let app = Some(APP_CTX);
+    cx.bind_keys([
+        KeyBinding::new("secondary-q", Quit, None),
+        KeyBinding::new("secondary-o", OpenFolder, app),
+        KeyBinding::new("secondary-n", NewRequest, app),
+        KeyBinding::new("secondary-shift-n", NewFolder, app),
+        KeyBinding::new("secondary-w", CloseTab, app),
+        KeyBinding::new("secondary-enter", Send, app),
+        KeyBinding::new("secondary-.", CancelRequest, app),
+        KeyBinding::new("secondary-s", Save, app),
+        KeyBinding::new("secondary-l", FocusUrl, app),
+        KeyBinding::new("secondary-shift-f", FocusFilter, app),
+        KeyBinding::new("secondary-b", ToggleSidebar, app),
+        KeyBinding::new("secondary-\\", ToggleSplit, app),
+        KeyBinding::new("ctrl-tab", NextTab, app),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, app),
+        KeyBinding::new("secondary-alt-right", NextTab, app),
+        KeyBinding::new("secondary-alt-left", PrevTab, app),
+        KeyBinding::new("secondary-shift-p", OpenPalette, app),
+        KeyBinding::new("secondary-k", OpenPalette, app),
+        KeyBinding::new("secondary-=", ZoomIn, app),
+        KeyBinding::new("secondary-+", ZoomIn, app),
+        KeyBinding::new("secondary--", ZoomOut, app),
+        KeyBinding::new("secondary-0", ZoomReset, app),
+        KeyBinding::new("secondary-shift-=", UiZoomIn, app),
+        KeyBinding::new("secondary-shift-+", UiZoomIn, app),
+        KeyBinding::new("secondary-shift--", UiZoomOut, app),
+        KeyBinding::new("secondary-shift-_", UiZoomOut, app),
+        KeyBinding::new("secondary-f", FindInResponse, app),
+        KeyBinding::new("escape", Escape, app),
+        KeyBinding::new("secondary-1", Tab1, app),
+        KeyBinding::new("secondary-2", Tab2, app),
+        KeyBinding::new("secondary-3", Tab3, app),
+        KeyBinding::new("secondary-4", Tab4, app),
+        KeyBinding::new("secondary-5", Tab5, app),
+        KeyBinding::new("secondary-6", Tab6, app),
+        KeyBinding::new("secondary-7", Tab7, app),
+        KeyBinding::new("secondary-8", Tab8, app),
+        KeyBinding::new("secondary-9", Tab9, app),
+        KeyBinding::new("secondary-c", ViewerCopy, Some(VIEWER_CTX)),
+        KeyBinding::new("secondary-a", ViewerSelectAll, Some(VIEWER_CTX)),
+        KeyBinding::new("secondary-g", FindNext, Some(VIEWER_CTX)),
+        KeyBinding::new("secondary-shift-g", FindPrev, Some(VIEWER_CTX)),
+    ]);
+}
