@@ -34,3 +34,6 @@ Same rules as `wave6.md` and `wave7.md`. In addition:
 Order: S1 first; it closes the account-takeover finding. Then S3 (authorization is the base for
 everything else), S2, S5, S6, S7, S8, S4, S10, S11, S9. S9 needs a user decision on the web
 stack before it starts.
+
+Follow-up for the next server lane: OpenAPI (`#[utoipa::path]`) entries for the S2 identity routes
+(SAML, SCIM, groups, service accounts, OIDC presets), and tests for OIDC/GitHub group-sync wiring.

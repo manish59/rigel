@@ -282,7 +282,7 @@ features = [
   { id = "gui.team-client", area = "Server & web", name = "Desktop app as an optional client of a self-hosted server: sign in, shared workspaces, run on private runners; nothing required for local use", status = "todo" },
 
   # ---- Enterprise
-  { id = "ent.oidc", area = "Enterprise", name = "SSO: OIDC", status = "done", verify = ["unit", "mock", "live", "review"], defects = 1, task = "server-foundation" },
+  { id = "ent.oidc", area = "Enterprise", name = "SSO: OIDC", status = "done", verify = ["unit", "mock", "live", "review"], task = "server-foundation" },
   { id = "ent.saml", area = "Enterprise", name = "SSO: SAML 2.0", status = "done", verify = ["unit", "live"], task = "wave9-s2" },
   { id = "ent.scim", area = "Enterprise", name = "SCIM 2.0 provisioning", status = "done", verify = ["unit", "live"], task = "wave9-s2" },
   { id = "ent.rbac", area = "Enterprise", name = "RBAC + groups", status = "done", verify = ["unit", "mock", "live", "review"], defects = 4, task = "server-foundation" },
