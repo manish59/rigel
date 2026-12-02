@@ -34,6 +34,10 @@ fn cache_key(cfg: &OAuth2Auth) -> String {
     .join("\n")
 }
 
+fn last_key(key: &str) -> String {
+    format!("{key}#last")
+}
+
 fn urlencode(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -168,6 +172,9 @@ async fn fetch_token(
         .filter(|s| s.is_finite())
         .map(|secs| Instant::now() + Duration::from_secs_f64((secs - 30.0).clamp(0.0, 1e9)));
     ctx.tokens.put(key, token, expires);
+    // Remember what we handed out even if it is already expired, so
+    // `challenge` can still recognise the header as ours.
+    ctx.tokens.put(last_key(key), token, None);
     Ok(token.to_owned())
 }
 
@@ -208,7 +215,7 @@ pub async fn challenge(
     ctx: &AuthContext<'_>,
 ) -> Result<Option<PreparedRequest>, AuthError> {
     let key = cache_key(cfg);
-    let Some(cached) = ctx.tokens.get(&key) else {
+    let Some(cached) = ctx.tokens.get(&last_key(&key)) else {
         return Ok(None);
     };
     let ours = format!("Bearer {cached}");

@@ -332,6 +332,7 @@ async fn challenge_refreshes_token() {
     ]
     .join("\n");
     tokens.put(key.clone(), "tok-old", None);
+    tokens.put(format!("{key}#last"), "tok-old", None);
     let mut req = blank();
     req.headers.push(Header {
         key: "Authorization".into(),
@@ -417,6 +418,72 @@ async fn runner_end_to_end() {
     assert_eq!(summary.stats.requests_failed, 0, "{:#?}", summary.results);
     assert!(
         summary.results.iter().all(|r| r.status == Some(200)),
+        "{:#?}",
+        summary.results
+    );
+}
+
+#[tokio::test]
+async fn runner_retries_401_when_token_already_expired() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(json_resp(
+            serde_json::json!({"access_token": "tok-1", "expires_in": 0}),
+        ))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(json_resp(
+            serde_json::json!({"access_token": "tok-2", "expires_in": 0}),
+        ))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header("authorization", "Bearer tok-2"))
+        .respond_with(ResponseTemplate::new(200))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(401))
+        .with_priority(10)
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().unwrap();
+    save_collection_meta(
+        dir.path(),
+        &CollectionMeta {
+            name: "OAuth".into(),
+            format: 1,
+            description: None,
+            variables: vec![],
+            auth: Auth::OAuth2(OAuth2Auth {
+                token_url: format!("{}/token", server.uri()),
+                client_id: "id".into(),
+                client_secret: "secret".into(),
+                ..Default::default()
+            }),
+            scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    let r = Request::new("a", "GET", format!("{}/a", server.uri()));
+    save_request(&dir.path().join("a.req.toml"), &r).unwrap();
+    let collection = rigel_model::fs::load_collection(dir.path()).unwrap();
+    let opts = RunOptions {
+        base_dir: dir.path().to_owned(),
+        ..Default::default()
+    };
+    let summary = Runner::default().run(&collection, &opts, |_| {}).await;
+    assert_eq!(
+        summary.results[0].status,
+        Some(200),
         "{:#?}",
         summary.results
     );
