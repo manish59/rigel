@@ -1,0 +1,905 @@
+//! The code editor widget (contract C2): an editable, virtualized, syntax
+//! highlighted view over `rigel_app_core::editor::Document`.
+//!
+//! ```ignore
+//! let ed = cx.new(|cx| CodeEditor::new("{}", Language::Json, cx));
+//! cx.subscribe(&ed, |this, ed, _: &Edited, cx| { let t = ed.read(cx).text(); ... });
+//! ed.update(cx, |e, cx| e.set_text("{\"a\": 1}", cx));
+//! ```
+//!
+//! Only visible lines are laid out and highlighted, and long lines are
+//! windowed horizontally, so a 10 MB body stays smooth. All behaviour lives in
+//! [`super::editor_model`]; this file draws it and forwards input.
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    Bounds, ClipboardItem, Context, Div, EventEmitter, FocusHandle, Font, FontStyle, FontWeight,
+    HighlightStyle, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollStrategy, ScrollWheelEvent, SharedString,
+    StyledText, Subscription, UniformListScrollHandle, Window, actions, canvas, div, px,
+    uniform_list,
+};
+use gpui_component::PixelsExt as _;
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::scroll::ScrollbarHandle as _;
+use rigel_app_core::editor::{FormatError, Indent, Language, TokenClass};
+
+use super::editor_model::{Cmd, EditorModel, FindOptionsState, LineSpan, Mods, key_command};
+use crate::theme::{Palette, editor_px, font, pal, s};
+use crate::ui::icon_btn;
+
+actions!(
+    rigel_editor,
+    [
+        EditorFind,
+        EditorReplace,
+        EditorFindNext,
+        EditorFindPrev,
+        EditorEscape,
+        EditorTab,
+        EditorBackTab,
+        EditorBeautify,
+    ]
+);
+
+/// Key context of the editor.
+pub const EDITOR_CTX: &str = "RigelEditor";
+
+/// Register the editor's key bindings (called from `actions::bind`).
+pub fn bind(cx: &mut gpui::App) {
+    let c = Some(EDITOR_CTX);
+    cx.bind_keys([
+        KeyBinding::new("secondary-f", EditorFind, c),
+        KeyBinding::new("secondary-alt-f", EditorReplace, c),
+        KeyBinding::new("secondary-g", EditorFindNext, c),
+        KeyBinding::new("secondary-shift-g", EditorFindPrev, c),
+        KeyBinding::new("escape", EditorEscape, c),
+        KeyBinding::new("tab", EditorTab, c),
+        KeyBinding::new("shift-tab", EditorBackTab, c),
+        KeyBinding::new("alt-shift-f", EditorBeautify, c),
+    ]);
+}
+
+/// Emitted whenever the text changes through user input, undo/redo,
+/// replace or beautify (not for [`CodeEditor::set_text`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Edited;
+
+struct FindBar {
+    input: gpui::Entity<InputState>,
+    replace: gpui::Entity<InputState>,
+    show_replace: bool,
+    _subs: [Subscription; 2],
+}
+
+/// An editable code view. See the module docs for the API.
+pub struct CodeEditor {
+    model: EditorModel,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    h_off: f32,
+    area: Rc<Cell<Bounds<Pixels>>>,
+    cw: f32,
+    line_h: f32,
+    gutter: f32,
+    metrics_for: f32,
+    zoom_offset: f32,
+    selecting: bool,
+    find: Option<FindBar>,
+    find_opts: FindOptionsState,
+    error: Option<String>,
+}
+
+impl EventEmitter<Edited> for CodeEditor {}
+
+impl CodeEditor {
+    /// Create an editor holding `text`.
+    pub fn new(text: &str, lang: Language, cx: &mut Context<Self>) -> Self {
+        Self {
+            model: EditorModel::new(text, lang),
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            h_off: 0.0,
+            area: Rc::new(Cell::new(Bounds::default())),
+            cw: 7.8,
+            line_h: 19.0,
+            gutter: 48.0,
+            metrics_for: 0.0,
+            zoom_offset: 0.0,
+            selecting: false,
+            find: None,
+            find_opts: FindOptionsState::default(),
+            error: None,
+        }
+    }
+
+    /// The whole text (copies; call on commit, not per frame).
+    pub fn text(&self) -> String {
+        self.model.text()
+    }
+
+    /// Replace the text from outside (forgets undo history, no `Edited`).
+    pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.model.reset_text(text);
+        self.error = None;
+        self.h_off = 0.0;
+        cx.notify();
+    }
+
+    /// Switch the language (re-highlights).
+    pub fn set_language(&mut self, lang: Language, cx: &mut Context<Self>) {
+        if self.model.language() != lang {
+            self.model.set_language(lang);
+            cx.notify();
+        }
+    }
+
+    /// The current language.
+    pub fn language(&self) -> Language {
+        self.model.language()
+    }
+
+    /// Use tabs or N spaces for Tab and beautify.
+    pub fn set_indent(&mut self, indent: Indent) {
+        self.model.set_indent(indent);
+    }
+
+    /// Move keyboard focus into the editor.
+    pub fn focus(&self, window: &mut Window) {
+        window.focus(&self.focus);
+    }
+
+    /// Beautify the whole text (one undo step). On failure the text is
+    /// untouched and the error is shown in the editor.
+    pub fn beautify(&mut self, cx: &mut Context<Self>) -> Result<(), FormatError> {
+        let r = self.model.beautify();
+        self.after_format(r, cx)
+    }
+
+    /// Minify the whole text (one undo step).
+    pub fn minify(&mut self, cx: &mut Context<Self>) -> Result<(), FormatError> {
+        let r = self.model.minify();
+        self.after_format(r, cx)
+    }
+
+    fn after_format(
+        &mut self,
+        r: Result<bool, FormatError>,
+        cx: &mut Context<Self>,
+    ) -> Result<(), FormatError> {
+        match r {
+            Ok(changed) => {
+                self.error = None;
+                if changed {
+                    cx.emit(Edited);
+                }
+                self.reveal_caret();
+                cx.notify();
+                Ok(())
+            }
+            Err(e) => {
+                self.error = Some(format!(
+                    "Cannot format: line {}, column {}: {}",
+                    e.line, e.column, e.message
+                ));
+                cx.notify();
+                Err(e)
+            }
+        }
+    }
+
+    /// Larger text (this editor only; the app-wide size is `theme::editor_px`).
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.zoom_offset = (self.zoom_offset + 1.0).min(24.0);
+        cx.notify();
+    }
+
+    /// Smaller text.
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.zoom_offset = (self.zoom_offset - 1.0).max(-6.0);
+        cx.notify();
+    }
+
+    /// Back to the app-wide size.
+    pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        self.zoom_offset = 0.0;
+        cx.notify();
+    }
+
+    fn font_px(&self) -> f32 {
+        (editor_px() + self.zoom_offset).max(7.0)
+    }
+
+    // ---- find bar --------------------------------------------------------
+
+    /// Open the find bar (or refocus it), seeding it with the selection.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_bar(false, window, cx);
+    }
+
+    /// Open the find bar with the replace row.
+    pub fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_bar(true, window, cx);
+    }
+
+    fn open_bar(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let seed = self
+            .model
+            .selected_text()
+            .filter(|t| !t.contains('\n') && t.len() < 200);
+        if self.find.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
+            let rep = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+            let s1 = cx.subscribe_in(
+                &input,
+                window,
+                |this: &mut Self, input, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => {
+                        let q = input.read(cx).value().to_string();
+                        this.set_find(&q, cx);
+                    }
+                    InputEvent::PressEnter { secondary } => this.step_find(!*secondary, window, cx),
+                    _ => {}
+                },
+            );
+            let s2 = cx.subscribe(&rep, |this: &mut Self, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.replace_one(cx);
+                }
+            });
+            self.find = Some(FindBar {
+                input,
+                replace: rep,
+                show_replace: replace,
+                _subs: [s1, s2],
+            });
+        }
+        if let Some(f) = &mut self.find {
+            f.show_replace |= replace;
+            if let Some(t) = seed {
+                f.input.update(cx, |s, cx| s.set_value(t, window, cx));
+            }
+            f.input.update(cx, |s, cx| s.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Close the find bar and return focus to the text.
+    pub fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.take().is_some() {
+            self.model.clear_find();
+            window.focus(&self.focus);
+            cx.notify();
+        }
+    }
+
+    fn set_find(&mut self, pattern: &str, cx: &mut Context<Self>) {
+        self.model.set_find(pattern, self.find_opts);
+        // Jump to the first match at or after where the selection starts.
+        let p = self.model.selections().primary();
+        self.model.set_selection(p.start(), p.start());
+        if self.model.find_next().is_some() {
+            self.reveal_caret();
+        }
+        cx.notify();
+    }
+
+    fn toggle_opt(&mut self, f: impl FnOnce(&mut FindOptionsState), cx: &mut Context<Self>) {
+        f(&mut self.find_opts);
+        let pat = self.model.find.pattern.clone();
+        self.model.set_find(&pat, self.find_opts);
+        cx.notify();
+    }
+
+    fn step_find(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = window;
+        let hit = if forward {
+            self.model.find_next()
+        } else {
+            self.model.find_prev()
+        };
+        if hit.is_some() {
+            self.reveal_caret();
+        }
+        cx.notify();
+    }
+
+    fn replace_one(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &self.find else { return };
+        let rep = f.replace.read(cx).value().to_string();
+        if self.model.replace_next(&rep) {
+            cx.emit(Edited);
+        }
+        self.reveal_caret();
+        cx.notify();
+    }
+
+    fn replace_all(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &self.find else { return };
+        let rep = f.replace.read(cx).value().to_string();
+        if self.model.replace_all(&rep) > 0 {
+            cx.emit(Edited);
+        }
+        cx.notify();
+    }
+
+    // ---- input -----------------------------------------------------------
+
+    fn run(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
+        let clip = match cmd {
+            Cmd::Paste => cx.read_from_clipboard().and_then(|c| c.text()),
+            _ => None,
+        };
+        if matches!(cmd, Cmd::Copy | Cmd::Cut)
+            && let Some(t) = self.model.selected_text()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(t));
+        }
+        let changed = self.model.apply(cmd, clip.as_deref());
+        self.after_input(changed, cx);
+    }
+
+    fn after_input(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed {
+            self.error = None;
+            cx.emit(Edited);
+        }
+        self.reveal_caret();
+        cx.notify();
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        let m = e.keystroke.modifiers;
+        let primary = m.secondary();
+        let mods = Mods {
+            shift: m.shift,
+            alt: m.alt,
+            primary,
+            ctrl: m.control && !primary,
+        };
+        if let Some(cmd) = key_command(&e.keystroke.key, e.keystroke.key_char.as_deref(), mods) {
+            cx.stop_propagation();
+            self.run(cmd, cx);
+        }
+    }
+
+    fn reveal_caret(&mut self) {
+        let (line, col) = self.model.caret();
+        let area = self.area.get();
+        let view_h = area.size.height.as_f32();
+        let top = line as f32 * self.line_h;
+        let off = -self.scroll.offset().y.as_f32();
+        if view_h > 0.0 {
+            if top < off {
+                self.scroll.scroll_to_item_strict(line, ScrollStrategy::Top);
+            } else if top + self.line_h > off + view_h {
+                self.scroll
+                    .scroll_to_item_strict(line, ScrollStrategy::Bottom);
+            }
+        } else {
+            self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        }
+        let view_w = (area.size.width.as_f32() - self.gutter).max(80.0);
+        let x = col as f32 * self.cw;
+        if x < self.h_off {
+            self.h_off = (x - 24.0).max(0.0);
+        } else if x + self.cw > self.h_off + view_w - 16.0 {
+            self.h_off = x + self.cw - view_w + 48.0;
+        }
+    }
+
+    // ---- geometry --------------------------------------------------------
+
+    /// Char offset under a window point.
+    fn offset_at_point(&self, pt: gpui::Point<Pixels>) -> usize {
+        let b = self.area.get();
+        let n = self.model.line_count();
+        let y = (pt.y - b.origin.y).as_f32() - self.scroll.offset().y.as_f32();
+        let line = ((y / self.line_h).floor().max(0.0) as usize).min(n - 1);
+        let x = (pt.x - b.origin.x).as_f32() - self.gutter + self.h_off;
+        let col = (x / self.cw).round().max(0.0) as usize;
+        self.model.offset_at(line, col)
+    }
+
+    fn max_h_off(&self) -> f32 {
+        let view_w = self.area.get().size.width.as_f32() - self.gutter;
+        (self.model.max_line_chars() as f32 * self.cw - view_w + 24.0).max(0.0)
+    }
+
+    fn measure(&mut self, window: &mut Window) {
+        let size = self.font_px();
+        if self.metrics_for == size {
+            return;
+        }
+        let ts = window.text_system();
+        let f = Font {
+            family: font::MONO.into(),
+            features: Default::default(),
+            fallbacks: None,
+            weight: FontWeight::NORMAL,
+            style: FontStyle::Normal,
+        };
+        let id = ts.resolve_font(&f);
+        self.cw = ts
+            .advance(id, px(size), 'm')
+            .map(|a| a.width.as_f32())
+            .unwrap_or(size * 0.6);
+        self.line_h = (size * 1.5).round();
+        self.metrics_for = size;
+    }
+
+    // ---- drawing ---------------------------------------------------------
+
+    fn line_el(&mut self, ix: usize, v: &View, focused: bool) -> Div {
+        let p = v.p;
+        let rl = self.model.render_line(ix, v.col0, v.col0 + v.view_cols);
+        let rect = |span: LineSpan, extra_eol: bool| {
+            let from = span.from as f32 - v.col0 as f32;
+            let w = (span.to - span.from) as f32
+                + if extra_eol && span.through_eol {
+                    1.0
+                } else {
+                    0.0
+                };
+            div()
+                .absolute()
+                .top_0()
+                .h(px(v.line_h))
+                .left(px(from * v.cw - v.shift))
+                .w(px(w * v.cw))
+        };
+        let mut content = div()
+            .relative()
+            .flex_1()
+            .h_full()
+            .overflow_hidden()
+            .font_family(font::MONO)
+            .text_size(px(v.size));
+
+        for (span, current) in self.model.match_spans(ix) {
+            content = content.child(
+                rect(span, false)
+                    .rounded(px(2.))
+                    .bg(p.c(p.warn).opacity(if current { 0.6 } else { 0.28 })),
+            );
+        }
+        for span in self.model.selection_spans(ix) {
+            content = content.child(rect(span, true).bg(p.c(p.selection).opacity(0.45)));
+        }
+        let highlights: Vec<(Range<usize>, HighlightStyle)> = rl
+            .runs
+            .iter()
+            .map(|(r, c)| {
+                (
+                    r.clone(),
+                    HighlightStyle {
+                        color: Some(p.c(class_color(&p, *c))),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect();
+        content = content.child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(-v.shift))
+                .whitespace_nowrap()
+                .text_color(p.c(p.text))
+                .child(StyledText::new(SharedString::from(rl.text)).with_highlights(highlights)),
+        );
+        for col in self.model.carets_on(ix) {
+            if col >= v.col0 && col <= v.col0 + v.view_cols {
+                content = content.child(
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .h(px(v.line_h - 2.))
+                        .left(px((col - v.col0) as f32 * v.cw - v.shift))
+                        .w(px(if focused { 2. } else { 1. }))
+                        .bg(p.c(p.accent).opacity(if focused { 1.0 } else { 0.5 })),
+                );
+            }
+        }
+        let current_line = v.caret_line == ix;
+        div()
+            .flex()
+            .h(px(v.line_h))
+            .w_full()
+            .child(
+                div()
+                    .w(px(v.gutter))
+                    .flex_none()
+                    .pr(px(14.))
+                    .text_right()
+                    .font_family(font::MONO)
+                    .text_size(px(v.size))
+                    .text_color(if current_line {
+                        p.c(p.muted)
+                    } else {
+                        p.c(p.faint)
+                    })
+                    .child((ix + 1).to_string()),
+            )
+            .child(content)
+    }
+}
+
+/// Per-frame drawing parameters shared by all visible lines.
+struct View {
+    p: Palette,
+    gutter: f32,
+    cw: f32,
+    line_h: f32,
+    size: f32,
+    col0: usize,
+    shift: f32,
+    view_cols: usize,
+    caret_line: usize,
+}
+
+fn class_color(p: &Palette, c: TokenClass) -> u32 {
+    match c {
+        TokenClass::Key => p.tok_key,
+        TokenClass::String => p.tok_str,
+        TokenClass::Number => p.tok_num,
+        TokenClass::Literal => p.tok_lit,
+        TokenClass::Keyword => p.violet,
+        TokenClass::Comment => p.faint,
+        TokenClass::Punct => p.tok_punct,
+        TokenClass::Variable => p.accent,
+        TokenClass::Error => p.err,
+        TokenClass::Tag => p.info,
+        TokenClass::Attr => p.tok_num,
+    }
+}
+
+/// A passive scroll thumb (see `panels::response::viewer`).
+fn thumb_v(scroll: &UniformListScrollHandle, view: f32, p: Palette) -> Option<Div> {
+    let content = scroll.content_size().height.as_f32();
+    if view <= 0.0 || content <= view {
+        return None;
+    }
+    let h = (view / content * view).clamp(28.0, view);
+    let y = (-scroll.offset().y.as_f32() / (content - view)).clamp(0.0, 1.0) * (view - h);
+    Some(
+        div()
+            .absolute()
+            .right(px(3.))
+            .top(px(y))
+            .w(px(6.))
+            .h(px(h))
+            .rounded_full()
+            .bg(p.c(p.text).opacity(0.18)),
+    )
+}
+
+fn toggle_btn(
+    id: &'static str,
+    glyph: &'static str,
+    tip: &'static str,
+    on: bool,
+    p: Palette,
+) -> gpui::Stateful<Div> {
+    icon_btn(id, glyph, tip, p).when(on, move |d| {
+        d.bg(p.c(p.raised))
+            .text_color(p.c(p.text))
+            .border_color(p.c(p.accent))
+    })
+}
+
+impl Render for CodeEditor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        self.measure(window);
+        let size = self.font_px();
+        let n = self.model.line_count();
+        let digits = n.to_string().len().max(2);
+        self.gutter = digits as f32 * self.cw + 30.0;
+        let area_w = self.area.get().size.width.as_f32();
+        let area_w = if area_w > 0.0 { area_w } else { 1600.0 };
+        let view_cols = ((area_w - self.gutter) / self.cw).ceil() as usize + 2;
+        self.h_off = self.h_off.min(self.max_h_off()).max(0.0);
+        let col0 = (self.h_off / self.cw).floor() as usize;
+        let view = Rc::new(View {
+            p,
+            gutter: self.gutter,
+            cw: self.cw,
+            line_h: self.line_h,
+            size,
+            col0,
+            shift: self.h_off - col0 as f32 * self.cw,
+            view_cols,
+            caret_line: self.model.caret().0,
+        });
+        let focused = self.focus.is_focused(window);
+
+        let list = uniform_list(
+            "editor-lines",
+            n,
+            cx.processor(move |this: &mut Self, range: Range<usize>, _w, _cx| {
+                range
+                    .map(|ix| this.line_el(ix, &view, focused))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(self.scroll.clone())
+        .size_full();
+
+        let area = self.area.clone();
+        let h_thumb = {
+            let view_w = area_w - self.gutter;
+            let content_w = self.model.max_line_chars() as f32 * self.cw;
+            (content_w > view_w && view_w > 0.0).then(|| {
+                let w = (view_w / content_w * view_w).clamp(28.0, view_w);
+                let x = self.gutter
+                    + (self.h_off / (content_w - view_w + 24.0).max(1.0)).clamp(0.0, 1.0)
+                        * (view_w - w);
+                div()
+                    .absolute()
+                    .bottom(px(3.))
+                    .left(px(x))
+                    .h(px(6.))
+                    .w(px(w))
+                    .rounded_full()
+                    .bg(p.c(p.text).opacity(0.18))
+            })
+        };
+
+        let find_bar = self.find.as_ref().map(|f| {
+            let status = self.model.find_status();
+            let opts = self.find_opts;
+            let field = |input: &gpui::Entity<InputState>| {
+                div()
+                    .flex_1()
+                    .max_w(s(320.))
+                    .h(s(26.))
+                    .px(s(8.))
+                    .rounded(s(6.))
+                    .bg(p.c(p.bg))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .child(
+                        Input::new(input)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false),
+                    )
+            };
+            let row = || {
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap(s(6.))
+                    .h(s(34.))
+                    .px(s(10.))
+            };
+            let mut bar =
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .border_b_1()
+                    .border_color(p.c(p.border))
+                    .child(
+                        row()
+                            .child(field(&f.input))
+                            .child(
+                                toggle_btn("ed-case", "Aa", "Match case", opts.match_case, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_opt(|o| o.match_case = !o.match_case, cx)
+                                    })),
+                            )
+                            .child(
+                                toggle_btn("ed-word", "W", "Whole word", opts.whole_word, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_opt(|o| o.whole_word = !o.whole_word, cx)
+                                    })),
+                            )
+                            .child(
+                                toggle_btn("ed-regex", ".*", "Regular expression", opts.regex, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_opt(|o| o.regex = !o.regex, cx)
+                                    })),
+                            )
+                            .child(
+                                toggle_btn("ed-sel", "Sel", "In selection", opts.in_selection, p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_opt(|o| o.in_selection = !o.in_selection, cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .min_w(s(80.))
+                                    .text_size(s(font::S))
+                                    .text_color(if self.model.find.error.is_some() {
+                                        p.c(p.err)
+                                    } else {
+                                        p.c(p.muted)
+                                    })
+                                    .child(status),
+                            )
+                            .child(
+                                icon_btn("ed-prev", "↑", "Previous match (⇧⌘G)", p).on_click(
+                                    cx.listener(|this, _, w, cx| this.step_find(false, w, cx)),
+                                ),
+                            )
+                            .child(icon_btn("ed-next", "↓", "Next match (⌘G)", p).on_click(
+                                cx.listener(|this, _, w, cx| this.step_find(true, w, cx)),
+                            ))
+                            .child(
+                                icon_btn("ed-repl", "⇄", "Toggle replace (⌥⌘F)", p).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(f) = &mut this.find {
+                                            f.show_replace = !f.show_replace;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                            .child(
+                                icon_btn("ed-close", "✕", "Close (Esc)", p)
+                                    .on_click(cx.listener(|this, _, w, cx| this.close_find(w, cx))),
+                            ),
+                    );
+            if f.show_replace {
+                bar = bar.child(
+                    row()
+                        .child(field(&f.replace))
+                        .child(
+                            icon_btn("ed-rep1", "Replace", "Replace this match", p)
+                                .on_click(cx.listener(|this, _, _, cx| this.replace_one(cx))),
+                        )
+                        .child(
+                            icon_btn("ed-repall", "Replace all", "Replace every match", p)
+                                .on_click(cx.listener(|this, _, _, cx| this.replace_all(cx))),
+                        ),
+                );
+            }
+            bar
+        });
+
+        let (cl, cc) = self.model.caret();
+        let status = format!(
+            "Ln {}, Col {}  ·  {} lines  ·  {}",
+            cl + 1,
+            cc + 1,
+            n,
+            crate::model::human_size(self.model.len_bytes() as u64)
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .key_context(EDITOR_CTX)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| this.on_key(e, w, cx)))
+            .on_action(cx.listener(|this, _: &EditorFind, w, cx| this.open_find(w, cx)))
+            .on_action(cx.listener(|this, _: &EditorReplace, w, cx| this.open_replace(w, cx)))
+            .on_action(cx.listener(|this, _: &EditorFindNext, w, cx| this.step_find(true, w, cx)))
+            .on_action(cx.listener(|this, _: &EditorFindPrev, w, cx| this.step_find(false, w, cx)))
+            .on_action(cx.listener(|this, _: &EditorEscape, w, cx| {
+                if this.find.is_some() {
+                    this.close_find(w, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditorTab, w, cx| {
+                if this.focus.is_focused(w) {
+                    let c = this.model.tab();
+                    this.after_input(c, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditorBackTab, w, cx| {
+                if this.focus.is_focused(w) {
+                    let c = this.model.back_tab();
+                    this.after_input(c, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &EditorBeautify, _, cx| {
+                let _ = this.beautify(cx);
+            }))
+            .children(find_bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus);
+                            let at = this.offset_at_point(e.position);
+                            match e.click_count {
+                                2 => this.model.select_word(at),
+                                n if n >= 3 => this.model.select_line(at),
+                                _ if e.modifiers.alt => this.model.add_caret(at),
+                                _ if e.modifiers.shift => this.model.drag_to(at),
+                                _ => this.model.set_selection(at, at),
+                            }
+                            this.selecting = true;
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                        if this.selecting && e.dragging() {
+                            let at = this.offset_at_point(e.position);
+                            this.model.drag_to(at);
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|this, _: &MouseUpEvent, _, _| this.selecting = false),
+                    )
+                    .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                        let d = e.delta.pixel_delta(px(this.line_h));
+                        if e.modifiers.secondary() {
+                            if d.y.as_f32() > 0.5 {
+                                this.zoom_in(cx);
+                            } else if d.y.as_f32() < -0.5 {
+                                this.zoom_out(cx);
+                            }
+                            cx.stop_propagation();
+                            return;
+                        }
+                        let dx = d.x.as_f32();
+                        if dx.abs() > 0.5 && dx.abs() >= d.y.as_f32().abs() {
+                            this.h_off = (this.h_off - dx).clamp(0.0, this.max_h_off());
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        canvas(move |b, _, _| area.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(list)
+                    .children(thumb_v(
+                        &self.scroll,
+                        self.area.get().size.height.as_f32(),
+                        p,
+                    ))
+                    .children(h_thumb),
+            )
+            .children(self.error.as_ref().map(|e| {
+                div()
+                    .flex_none()
+                    .px(s(10.))
+                    .py(s(4.))
+                    .border_t_1()
+                    .border_color(p.c(p.border))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.err))
+                    .child(e.clone())
+            }))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(s(22.))
+                    .px(s(10.))
+                    .border_t_1()
+                    .border_color(p.c(p.border))
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(status),
+            )
+    }
+}
