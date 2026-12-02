@@ -1,0 +1,24 @@
+[package]
+name = "spike-iced"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+iced = { version = "0.14", features = ["tokio", "advanced"] }
+rigel-engine = { path = "../../crates/rigel-engine" }
+rigel-model = { path = "../../crates/rigel-model" }
+rigel-script = { path = "../../crates/rigel-script" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+axum = "0.8"
+serde_json = "1"
+serde = "1"
+sysinfo = { version = "0.37", default-features = false, features = ["system"] }
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
