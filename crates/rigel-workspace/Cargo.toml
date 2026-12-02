@@ -1,0 +1,21 @@
+[package]
+name = "rigel-workspace"
+description = "Fast app open for Rigel: parallel loader, index cache, session restore, mmap response cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+serde.workspace = true
+toml.workspace = true
+thiserror.workspace = true
+rayon.workspace = true
+postcard.workspace = true
+memmap2.workspace = true
+blake3.workspace = true
+directories.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
