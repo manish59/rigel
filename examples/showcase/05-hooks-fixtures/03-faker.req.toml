@@ -9,7 +9,7 @@ Every report prints its seed, so a failing run can be replayed.
 
 [body]
 type = "json"
-text = "{{person}}"
+text = "{}"
 
 [scripts.pre_request]
 code = '''
@@ -22,7 +22,7 @@ const person = {
   age: pm.faker.int(18, 90),
   signup_mail: pm.run.email("alice"),     // run-<id>+alice@test.local
 };
-pm.variables.set("person", JSON.stringify(person));   // becomes the JSON body
+pm.request.body.update(JSON.stringify(person));   // replaces the JSON body that is sent
 '''
 
 [scripts.tests]

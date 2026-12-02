@@ -143,3 +143,94 @@ async fn send_limit_and_deadline_apply() {
     assert_eq!(slow.error, None, "{slow:#?}");
     assert_eq!(slow.tests[0].status, TestStatus::Passed, "{slow:#?}");
 }
+
+async fn run_one(req: Request) -> rigel_engine::RunSummary {
+    let dir = tempfile::tempdir().unwrap();
+    let col = collection(dir.path(), vec![req]);
+    Runner::default()
+        .run(&col, &RunOptions::default(), |_| {})
+        .await
+}
+
+#[tokio::test]
+async fn pre_request_body_update_changes_the_sent_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/b"))
+        .and(wiremock::matchers::body_string(r#"{"name":"Ada"}"#))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut req = Request::new("B", "POST", format!("{}/b", server.uri()));
+    req.body = rigel_model::Body::Json {
+        text: r#"{"name":"orig"}"#.into(),
+    };
+    req.scripts.pre_request = js(r#"pm.request.body.update(JSON.stringify({ name: "Ada" }));"#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}
+
+#[tokio::test]
+async fn pre_request_body_raw_assignment_changes_the_sent_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_string("hello"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut req = Request::new("B", "POST", format!("{}/b", server.uri()));
+    req.body = rigel_model::Body::Raw {
+        text: "orig".into(),
+        content_type: None,
+    };
+    req.scripts.pre_request = js(r#"pm.request.body.raw = "hello";"#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}
+
+#[tokio::test]
+async fn pre_request_body_update_works_when_the_request_has_no_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_string("made-up"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let req_url = format!("{}/b", server.uri());
+    let mut req = Request::new("B", "POST", req_url);
+    req.scripts.pre_request = js(r#"pm.request.body.update("made-up");"#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}
+
+#[tokio::test]
+async fn pre_request_headers_and_url_changes_are_sent() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/new"))
+        .and(header("x-added", "1"))
+        .and(header("x-upserted", "2"))
+        .and(wiremock::matchers::query_param("q", "9"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut req = Request::new("H", "GET", format!("{}/old", server.uri()));
+    req.headers.push(rigel_model::KeyValue {
+        key: "X-Gone".into(),
+        value: "1".into(),
+        enabled: true,
+        description: None,
+    });
+    req.scripts.pre_request = js(r#"
+        pm.request.headers.add({ key: "X-Added", value: "1" });
+        pm.request.headers.upsert({ key: "X-Upserted", value: "2" });
+        pm.request.headers.remove("X-Gone");
+        pm.request.url = pm.request.url.toString().replace("/old", "/new") + "?q=9";
+    "#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}

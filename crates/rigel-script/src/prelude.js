@@ -544,8 +544,12 @@ const finish = (function () {
     get url() { return extras().urlObject(); },
     set url(u) { req.url = String(u); },
     headers: headerList(req.headers, false),
-    get body() {
-      return { mode: "raw", raw: req.body, toString: () => req.body || "", update: (b) => { req.body = toStr(b); } };
+    body: {
+      mode: "raw",
+      get raw() { return req.body; },
+      set raw(b) { req.body = toStr(b); },
+      toString: () => req.body || "",
+      update: (b) => { req.body = typeof b === "object" && b !== null && b.raw !== undefined ? toStr(b.raw) : toStr(b); },
     },
     addHeader: (h) => { req.headers.push({ key: String(h.key), value: toStr(h.value) }); },
     removeHeader: (k) => { request.headers.remove(k); },

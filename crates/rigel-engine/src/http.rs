@@ -335,7 +335,19 @@ pub async fn prepare(
 
     let script_body = view.body.as_deref();
     let body = match &req.body {
-        Body::None => PreparedBody::None,
+        // A pre-request script may add a body to a request that has none.
+        Body::None => match script_body {
+            Some(text) => {
+                set_default_header(
+                    &mut headers,
+                    &req.settings.disabled_auto_headers,
+                    "Content-Type",
+                    "text/plain",
+                );
+                PreparedBody::Bytes(i(text).into_bytes().into())
+            }
+            None => PreparedBody::None,
+        },
         Body::Raw { text, content_type } => {
             if let Some(ct) = content_type {
                 set_default_header(
