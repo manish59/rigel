@@ -39,3 +39,40 @@ Notes:
   configurable.
 - **Interceptor** never installs its CA into the system trust store by itself; it shows the
   user the steps and the CA file.
+
+## Added 2026-12-02: databases and the plugin system
+
+Goal: one tool for end-to-end testing of full-stack apps. Call the API, then check the database,
+in the same collection, run and CI report. Decided: build the WASM plugin system from
+`REQUIREMENTS.md`. Built-in drivers cover Postgres, MySQL, SQLite, SQL Server, MongoDB, Redis
+and DynamoDB. Everything else comes as a plugin.
+
+| # | Lane | Features | Owns | Allowed deps |
+|---|---|---|---|---|
+| N1 | Database core + SQL drivers | db.core, db.postgres, db.mysql, db.sqlite, db.mssql | new `crates/rigel-db` (`DbDriver` trait, designed so plugins can implement it; connection model; streaming results; schema introspection), CLI `rigel db query/schema` | `sqlx` (already in the tree: postgres, mysql, sqlite, tls-rustls), `tiberius` (rustls) |
+| N2 | Non-SQL drivers | db.mongodb, db.redis, db.dynamodb | `crates/rigel-db/src/{mongo,redis,dynamo}.rs` | `mongodb` (rustls), `redis` (shared with lane B); DynamoDB over HTTP with the engine's SigV4 (no AWS SDK) |
+| N3 | Database UI + scripting, **after L5/L6 and wave-7 L3** | db.gui, db.scripts | `panels/db/**` (connection tree, schema browser, query editor with completion, virtualized results grid, export CSV/JSON); `pm.db.query(name, sql, params)` / `pm.db.find(...)` in scripts via a host callback; runner support so collection runs can assert on DB state | none |
+| O | Plugin system | ext.plugins | new `crates/rigel-plugin` (WASM host, manifest, permissions, install/update/remove, registry index file), extension points: database driver, protocol, auth scheme, importer/exporter, codegen target, script library; `rigel plugin` CLI; desktop plugin manager panel (after L5/L6) | `wasmtime` (component model) **or** `wasmi`: pick by release-binary-size delta and report |
+
+Database rules:
+- Connections live in the collection (`databases/*.toml`) with `{{var}}` support. Passwords and
+  connection strings only ever go in the OS keychain or environment secrets, never in files.
+- Read-only by default per connection. Writes need an explicit `allow_writes = true`, and a
+  confirm prompt when the active environment is marked production (wave-6 env color).
+- Every query has a timeout, a row cap, and cancellation. Results stream to a virtualized grid;
+  no full materialization of large result sets in the UI.
+- SSH tunnel and TLS (custom CA, mTLS) for every network driver.
+- Tests: SQLite runs in-process. Others use in-process fakes or protocol-level tests where a
+  pure-Rust fake is practical. No network, no Docker requirement in the default test run. An
+  opt-in `--features live-db` suite may use local containers.
+
+Plugin rules:
+- Plugins run sandboxed (WASM). They have no file or network access except through host calls
+  the manifest declares and the user approves at install (e.g. `net: ["db.example.com:5432"]`).
+- Signed plugin packages (ed25519, same key handling as lane M's updater). Unsigned plugins
+  need an explicit "allow unsigned" setting. Enterprise can disable or allow-list plugins later
+  (out of scope now).
+- A plugin database driver implements the same `DbDriver` contract as built-in drivers, so the
+  UI, scripts and runner treat them the same.
+- Ship one example plugin in `examples/plugins/` (e.g. a ClickHouse HTTP driver or a custom
+  auth scheme) plus `docs/plugins.md` (author guide).
