@@ -4,6 +4,7 @@ mod cmd_grpc;
 mod cmd_ws;
 mod cmd_export;
 mod cmd_codegen;
+mod cmd_mcp;
 mod report;
 mod vcs;
 
@@ -76,6 +77,8 @@ enum Command {
     Sse(cmd_ws::SseArgs),
     /// Generate a code snippet (curl, Python, Go, …) for a request.
     Codegen(cmd_codegen::CodegenArgs),
+    /// Serve collections to AI agents over MCP (stdio, or --http).
+    Mcp(cmd_mcp::McpArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -478,6 +481,7 @@ async fn main() -> ExitCode {
         Command::Ws(a) => cmd_ws::ws(a).await,
         Command::Sse(a) => cmd_ws::sse(a).await,
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
+        Command::Mcp(a) => cmd_mcp::run(a).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
