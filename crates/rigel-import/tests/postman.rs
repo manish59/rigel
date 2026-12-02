@@ -547,6 +547,12 @@ fn every_auth_type_maps() {
             auth_url: Some("https://a.test/auth".into()),
             redirect_uri: Some("http://127.0.0.1:8080/cb".into()),
             refresh_token: Some("rt".into()),
+            extra_params: vec![KeyValue {
+                key: "prompt".into(),
+                value: "consent".into(),
+                enabled: true,
+                description: None,
+            }],
             disable_pkce: true,
             ..Default::default()
         })
@@ -575,6 +581,12 @@ fn auth_import_warnings_are_not_silent() {
     assert!(has("request \"NTLM\"", "disableRetryRequest"));
     assert!(has("request \"Edgegrid\"", "baseURL"));
     assert!(has("request \"OAuth2 code\"", "refreshTokenUrl"));
+    assert!(has("request \"OAuth2 code\"", "\"login_hint\""));
+    assert!(has("request \"OAuth2 code\"", "\"resource\""));
+    assert!(has("request \"OAuth2 code\"", "headerPrefix \"Token\""));
+    assert!(has("request \"OAuth2 code\"", "addTokenTo=queryParams"));
+    assert!(has("request \"OAuth2 code\"", "\"weirdKey\""));
+    assert!(!has("request \"OAuth2 code\"", "tokenName"));
     // fully mappable types stay quiet
     for quiet in ["\"Hawk\"", "\"ASAP\"", "\"JWT PS384\"", "\"OAuth2 pkce\""] {
         assert!(

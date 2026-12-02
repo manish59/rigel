@@ -50,7 +50,13 @@
       { "key": "grant_type", "value": "authorization_code" }, { "key": "authUrl", "value": "https://a.test/auth" },
       { "key": "accessTokenUrl", "value": "https://a.test/token" }, { "key": "clientId", "value": "cid" },
       { "key": "redirect_uri", "value": "http://127.0.0.1:8080/cb" }, { "key": "refreshToken", "value": "rt" },
-      { "key": "refreshTokenUrl", "value": "https://a.test/refresh" }
+      { "key": "refreshTokenUrl", "value": "https://a.test/refresh" },
+      { "key": "authRequestParams", "value": [
+        { "key": "prompt", "value": "consent", "enabled": true },
+        { "key": "login_hint", "value": "x", "enabled": false } ] },
+      { "key": "tokenRequestParams", "value": [ { "key": "resource", "value": "r", "enabled": true } ] },
+      { "key": "headerPrefix", "value": "Token" }, { "key": "addTokenTo", "value": "queryParams" },
+      { "key": "tokenName", "value": "t" }, { "key": "weirdKey", "value": "w" }
     ] } } },
     { "name": "OAuth2 pkce", "request": { "method": "GET", "url": "http://x.test/o2", "auth": { "type": "oauth2", "oauth2": [
       { "key": "grant_type", "value": "authorization_code_with_pkce" }, { "key": "authUrl", "value": "https://a.test/auth" },
