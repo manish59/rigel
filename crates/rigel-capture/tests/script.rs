@@ -25,6 +25,7 @@ fn collection(tests: &str, url: String) -> Collection {
     });
     Collection {
         meta: CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "C".into(),
             format: 1,

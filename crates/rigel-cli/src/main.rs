@@ -641,5 +641,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
+        Command::Capture(_) => "capture",
     }
 }
