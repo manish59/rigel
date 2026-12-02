@@ -405,6 +405,7 @@ fn host_call(
                 .remove_cookie(&text("url"), &text("name"))
                 .map(|()| Value::Null),
             "probe" => host.probe(arg, remaining.max(Duration::from_millis(1))),
+            "rigel" => host.rigel(arg, remaining.max(Duration::from_millis(1))),
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
             "db" => host.db(arg, remaining.max(Duration::from_millis(1))),
             "messages" => host.messages(arg, remaining.max(Duration::from_millis(1))),
@@ -519,12 +520,28 @@ mod tests {
             }],
             body: r#"{"id": 7, "name": "Ada", "tags": ["a", "b"], "nested": {"ok": true}}"#.into(),
             response_time_ms: 42,
+            timings: Default::default(),
             size: 64,
         }
     }
 
     fn run(code: &str, input: &ScriptInput) -> ScriptOutput {
         QuickJsEngine.run(code, input, &Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn response_timings_are_exposed() {
+        let mut r = response();
+        r.timings = serde_json::json!({"dns": 1.5, "tls": 2.0, "reused": false});
+        let out = run(
+            r#"pm.test("t", () => {
+                pm.expect(pm.response.timings.dns).to.equal(1.5);
+                pm.expect(pm.response.timings.reused).to.equal(false);
+            });"#,
+            &input(Phase::Test, Some(r)),
+        );
+        assert_eq!(out.error, None);
+        assert_eq!(out.tests[0].status, TestStatus::Passed, "{:?}", out.tests);
     }
 
     #[test]

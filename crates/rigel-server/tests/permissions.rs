@@ -562,6 +562,7 @@ fn session() -> Via {
     Via::Session {
         auth_method: "password".into(),
         oidc_issuer: None,
+        oidc_org: None,
         csrf: String::new(),
     }
 }
@@ -573,6 +574,7 @@ fn token(scope: Scope) -> Via {
         prefix: "rgl_test".into(),
         auth_method: "password".into(),
         oidc_issuer: None,
+        oidc_org: None,
     }
 }
 

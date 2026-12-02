@@ -1,0 +1,19 @@
+name = "02 pm.tcp.check"
+seq = 2
+method = "GET"
+url = "{{base}}/health"
+
+[scripts.tests]
+code = '''
+pm.test("the app port is open and fast to connect", async () => {
+  const r = await pm.tcp.check("127.0.0.1", Number(pm.environment.get("app_port")), { timeout: 2000 });
+  pm.expect(r.open).to.be.true;
+  pm.expect(r.status).to.equal("open");
+  pm.expect(r.connect_ms).to.be.below(1000);
+});
+pm.test("a closed port is reported as closed (not an error)", async () => {
+  const r = await pm.tcp.check("127.0.0.1", Number(pm.environment.get("closed_port")), { timeout: 2000 });
+  pm.expect(r.open).to.be.false;
+  pm.expect(r.status).to.equal("closed");
+});
+'''

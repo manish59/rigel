@@ -371,9 +371,12 @@ pub async fn run(args: CheckArgs, json: bool) -> Result<bool> {
 
 /// Arguments of `rigel test`.
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct TestArgs {
     #[command(subcommand)]
-    pub what: TestKind,
+    pub what: Option<TestKind>,
+    #[command(flatten)]
+    pub files: crate::cmd_test::FilesArgs,
 }
 
 /// Kinds of generated tests.
@@ -435,7 +438,7 @@ pub struct AuthArgs {
     report_html: PathBuf,
 }
 
-fn secret_env_name(prefix: Option<&str>, key: &str) -> String {
+pub(crate) fn secret_env_name(prefix: Option<&str>, key: &str) -> String {
     let clean = |s: &str| -> String {
         s.chars()
             .map(|c| {
@@ -455,7 +458,7 @@ fn secret_env_name(prefix: Option<&str>, key: &str) -> String {
 
 /// Fill blank secret values from `RIGEL_SECRET_<ENV>_<KEY>` (and, for the
 /// first user, `RIGEL_SECRET_<KEY>`).
-fn fill_secrets(env: &mut Environment, allow_plain: bool) {
+pub(crate) fn fill_secrets(env: &mut Environment, allow_plain: bool) {
     let name = env.name.clone();
     for v in env
         .variables
@@ -475,7 +478,7 @@ fn fill_secrets(env: &mut Environment, allow_plain: bool) {
     }
 }
 
-fn pick_env(c: &rigel_model::Collection, sel: &str) -> Result<Environment> {
+pub(crate) fn pick_env(c: &rigel_model::Collection, sel: &str) -> Result<Environment> {
     if Path::new(sel).is_file() {
         return Ok(load_environment(Path::new(sel))?);
     }
@@ -494,7 +497,9 @@ fn pick_env(c: &rigel_model::Collection, sel: &str) -> Result<Environment> {
 
 /// Run `rigel test auth`; false when a variant was accepted.
 pub async fn test(args: TestArgs, json: bool) -> Result<bool> {
-    let TestKind::Auth(args) = args.what;
+    let Some(TestKind::Auth(args)) = args.what else {
+        return crate::cmd_test::run(args.files, json).await;
+    };
     let collection = load_collection(&args.collection)?;
     let mut env_a = match &args.as_user {
         Some(s) => Some(pick_env(&collection, s)?),

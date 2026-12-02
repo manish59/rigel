@@ -1,0 +1,39 @@
+name = "local"
+
+# The test (and the README) override these with --env-var; the defaults let you
+# point the collection at your own copy of the app.
+[[variables]]
+key = "base"
+value = "http://127.0.0.1:3000"
+
+[[variables]]
+key = "app_port"
+value = "3000"
+
+[[variables]]
+key = "closed_port"
+value = "1"
+description = "A port nothing listens on (pm.tcp.check negative case)."
+
+[[variables]]
+key = "dns_resolver"
+value = "127.0.0.1:5353"
+description = "A local fake resolver; use your own resolver or leave empty for the system one."
+
+[[variables]]
+key = "db_file"
+value = "showcase.db"
+description = "SQLite file used by databases/local.toml."
+
+[[variables]]
+key = "username"
+value = "ada"
+
+[[variables]]
+key = "password"
+value = "lovelace-pw"
+
+[[variables]]
+key = "token"
+value = "showcase-static-token"
+description = "A long-lived token for `rigel test auth`; the login requests replace it at run time."

@@ -1,0 +1,56 @@
+name = "01 Sign up: the app sends mail, a webhook and an SMS"
+seq = 1
+method = "POST"
+url = "{{base}}/signup"
+docs = '''
+The request itself only returns 202. What the app *sends out* (welcome mail with a code,
+a webhook to a billing service, an SMS code) is captured by Rigel's local servers, and the
+test waits for each one. Run with `--capture`.
+'''
+
+[body]
+type = "json"
+text = '''
+{
+  "email": "run-{{rigel_run_id}}+alice@example.test",
+  "phone": "+15550001111",
+  "run_id": "{{rigel_run_id}}",
+  "smtp_host": "{{rigel_smtp_host}}",
+  "smtp_port": {{rigel_smtp_port}},
+  "http_base": "{{rigel_http_base}}"
+}
+'''
+
+[scripts.tests]
+code = '''
+const runId = pm.variables.get("rigel_run_id");
+
+pm.test("signup accepted", () => pm.response.to.have.status(202));
+
+pm.test("welcome mail arrives with a 6-digit code", async () => {
+  const mail = await pm.mail.waitFor(
+    { to: `run-${runId}+alice@example.test`, subject: "^Welcome", runOnly: true },
+    { timeout: 4000 });
+  pm.expect(mail.subject).to.equal("Welcome to Showcase");
+  pm.expect(mail.from).to.include("noreply@showcase.test");
+  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  const code = mail.code("code is (\\d{6})");        // first capture group
+  pm.expect(code).to.match(/^\d{6}$/);
+  pm.collectionVariables.set("mail_code", code);     // used by the next request
+});
+
+pm.test("billing webhook is delivered", async () => {
+  const hook = await pm.webhook.waitFor(
+    { path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
+  pm.expect(hook.json.event).to.equal("user.signed_up");
+  pm.expect(hook.json.email).to.equal(`run-${runId}+alice@example.test`);
+});
+
+pm.test("SMS code is sent", async () => {
+  const sms = await pm.sms.waitFor({ to: "+15550001111" }, { timeout: 4000 });
+  pm.expect(sms.provider).to.equal("twilio");
+  pm.expect(sms.body).to.include("verification code");
+  pm.expect(sms.code()).to.match(/^\d{6}$/);         // first 4-8 digit number
+  pm.collectionVariables.set("sms_code", sms.code());
+});
+'''

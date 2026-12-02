@@ -218,7 +218,10 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
         seq: meta.seq,
         path: rel(root, dir),
         auth: meta.auth,
-        scripts: meta.scripts,
+        scripts: crate::Scripts {
+            parallel: meta.parallel || meta.scripts.parallel,
+            ..meta.scripts
+        },
         items,
     })
 }
@@ -253,7 +256,7 @@ pub fn slugify(name: &str) -> String {
 pub fn save_collection_meta(root: &Path, meta: &CollectionMeta) -> Result<(), FsError> {
     let mut meta = meta.clone();
     for v in &mut meta.variables {
-        if v.secret {
+        if v.secret && !crate::is_reference(&v.value) {
             v.value.clear();
         }
     }
@@ -278,7 +281,7 @@ pub fn save_environment(root: &Path, env: &Environment) -> Result<PathBuf, FsErr
 fn save_environment_as(root: &Path, env: &Environment, stem: &str) -> Result<PathBuf, FsError> {
     let mut env = env.clone();
     for v in &mut env.variables {
-        if v.secret {
+        if v.secret && !crate::is_reference(&v.value) {
             v.value.clear();
         }
     }
@@ -332,7 +335,11 @@ fn save_items(dir: &Path, items: &[Item], is_root: bool) -> Result<(), FsError> 
                         name: Some(f.name.clone()),
                         seq,
                         auth: f.auth.clone(),
-                        scripts: f.scripts.clone(),
+                        scripts: crate::Scripts {
+                            parallel: false,
+                            ..f.scripts.clone()
+                        },
+                        parallel: f.scripts.parallel,
                     },
                 )?;
                 save_items(&sub, &f.items, false)?;
@@ -515,6 +522,34 @@ mod tests {
             ]
         );
         assert_eq!(loaded.flatten()[1].0[1].name, "Users & Admins");
+    }
+
+    #[test]
+    fn secret_references_survive_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let var = |k: &str, v: &str| Variable {
+            description: Default::default(),
+            key: k.into(),
+            value: v.into(),
+            secret: true,
+            enabled: true,
+        };
+        let meta = CollectionMeta {
+            network: Default::default(),
+            git: Default::default(),
+            name: "R".into(),
+            format: 1,
+            description: None,
+            variables: vec![var("ref", "vault://kv/x#k"), var("raw", "hunter2")],
+            auth: Auth::None,
+            scripts: Scripts::default(),
+        };
+        save_collection_meta(dir.path(), &meta).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(COLLECTION_FILE)).unwrap();
+        assert!(
+            text.contains("vault://kv/x#k") && !text.contains("hunter2"),
+            "{text}"
+        );
     }
 
     #[test]

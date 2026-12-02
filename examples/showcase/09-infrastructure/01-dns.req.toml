@@ -1,0 +1,31 @@
+name = "01 pm.dns.resolve"
+seq = 1
+method = "GET"
+url = "{{base}}/health"
+docs = "Checks DNS records and TTLs. The showcase queries a tiny local resolver; point `dns_resolver` at yours."
+
+[scripts.tests]
+code = '''
+const resolver = pm.environment.get("dns_resolver");
+
+pm.test("A record resolves with the expected addresses", async () => {
+  const r = await pm.dns.resolve("api.example.test", "A", { resolver });
+  pm.expect(r.status).to.equal("ok");
+  pm.expect(r.found).to.be.true;
+  pm.expect(r.records.map((x) => x.data)).to.have.members(["192.0.2.7", "192.0.2.8"]);
+});
+pm.test("TTL is not too short", async () => {
+  const r = await pm.dns.resolve("api.example.test", "A", { resolver });
+  pm.expect(r.min_ttl).to.be.at.least(60);
+});
+pm.test("MX record points at the mail host", async () => {
+  const r = await pm.dns.resolve("example.test", "MX", { resolver });
+  pm.expect(r.records[0].data).to.include("mail.example.test");
+  pm.expect(r.records[0].priority).to.equal(10);
+});
+pm.test("a name that does not exist is NXDOMAIN", async () => {
+  const r = await pm.dns.resolve("nope.example.test", "A", { resolver });
+  pm.expect(r.status).to.equal("nxdomain");
+  pm.expect(r.found).to.be.false;
+});
+'''

@@ -161,6 +161,7 @@ pub fn classify(err: &anyhow::Error) -> ErrorKind {
         ErrorKind::Io
     } else if [
         "no environment named",
+        "workspace not trusted",
         "not a collection",
         "already contains",
     ]

@@ -8068,6 +8068,7 @@ dependencies = [
  "rigel-model",
  "rigel-policy",
  "rigel-script",
+ "rigel-secrets",
  "rigel-workspace",
  "rmcp",
  "schemars 1.2.3",
@@ -8215,10 +8216,20 @@ dependencies = [
 name = "rigel-secrets"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "bytes",
  "indexmap 2.14.2",
  "keyring",
+ "reqwest 0.13.5",
+ "rigel-engine",
  "rigel-model",
+ "rigel-script",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "wiremock",
 ]
 
 [[package]]
@@ -8228,6 +8239,7 @@ dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
  "argon2",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "chrono",
@@ -8235,7 +8247,9 @@ dependencies = [
  "http-body-util",
  "jsonwebtoken",
  "openidconnect",
+ "quick-xml",
  "rand 0.9.5",
+ "rcgen",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -8252,6 +8266,7 @@ dependencies = [
  "utoipa",
  "uuid",
  "wiremock",
+ "x509-parser",
 ]
 
 [[package]]

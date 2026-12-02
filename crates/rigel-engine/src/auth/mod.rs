@@ -21,6 +21,7 @@
 
 pub mod akamai;
 pub mod asap;
+pub mod cloud;
 pub mod digest;
 pub mod hawk;
 pub mod jwt;

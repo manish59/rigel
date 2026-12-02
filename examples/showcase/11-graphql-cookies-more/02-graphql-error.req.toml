@@ -1,0 +1,20 @@
+name = "02 GraphQL error is reported in the body"
+seq = 2
+method = "POST"
+url = "{{base}}/graphql"
+
+[body]
+type = "graphql"
+query = '''
+query { nonsense }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("GraphQL errors come back as 200 with an errors array", () => {
+  pm.response.to.have.status(200);
+  const body = pm.response.json();
+  pm.expect(body.errors).to.be.an("array").that.is.not.empty;
+  pm.expect(body.errors[0].message).to.include("nonsense");
+});
+'''

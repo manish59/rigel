@@ -1,0 +1,11 @@
+name = "01 Start an asynchronous job"
+seq = 1
+method = "POST"
+url = "{{base}}/jobs"
+
+[scripts.tests]
+code = '''
+pm.test("accepted (202)", () => pm.response.to.have.status(202));
+pm.test("job starts QUEUED", () => pm.expect(pm.response.json().status).to.equal("QUEUED"));
+pm.collectionVariables.set("job_id", pm.response.json().id);
+'''

@@ -125,7 +125,7 @@ fn clip(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-async fn audit_mw(State(st): State<Shared>, mut req: Request, next: Next) -> Response {
+pub(crate) async fn audit_mw(State(st): State<Shared>, mut req: Request, next: Next) -> Response {
     let slot = AuditSlot::default();
     req.extensions_mut().insert(slot.clone());
     let ip = client_ip(st.cfg.trust_proxy, req.headers(), req.extensions());
@@ -185,9 +185,10 @@ async fn write_audit(
     let status = i32::from(status);
     // Records caused by anonymous or failed requests are attacker-driven: bound them.
     if status >= 400 && (platform || info.actor_id.is_none()) {
-        let key = info
-            .actor_id
-            .map_or_else(|| format!("ip:{ip}"), |u| format!("user:{u}"));
+        let key = info.actor_id.map_or_else(
+            || format!("ip:{}", auth::throttle_key(ip)),
+            |u| format!("user:{u}"),
+        );
         if !st.audit_throttle.allow(&key) || !st.audit_global.allow("global") {
             tracing::warn!(%key, status, "audit record dropped: failure throttle");
             return Ok(());
@@ -356,12 +357,15 @@ pub fn router(st: Shared) -> Router {
         .route("/orgs/{org_id}/audit", get(orgs::list_audit))
         .route("/orgs/{org_id}/audit/verify", get(orgs::verify_audit))
         .route("/orgs/{org_id}/audit/export", get(orgs::export_audit))
+        .merge(crate::identity::api_routes())
         .layer(from_fn_with_state(st.clone(), audit_mw));
+    let scim = crate::identity::scim_routes().layer(from_fn_with_state(st.clone(), audit_mw));
 
     let mut app = Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .nest("/api/v1", api)
+        .nest("/scim/v2", scim)
         .with_state(st.clone())
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(CompressionLayer::new())
@@ -436,10 +440,7 @@ pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow:
     if cfg.migrate_database_url.is_none() {
         sqlx::migrate!("./migrations").run(&db).await?;
     }
-    let http = openidconnect::reqwest::ClientBuilder::new()
-        .redirect(openidconnect::reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(10))
-        .build()?;
+    let http = oidc::build_http(&cfg)?;
     let limiter = FailureLimiter::new(cfg.login_max_attempts, cfg.login_window);
     let minute = std::time::Duration::from_secs(60);
     Ok(Arc::new(AppState {
@@ -459,6 +460,7 @@ pub async fn build_state_with(cfg: Config, dns: Arc<dyn DnsResolver>) -> anyhow:
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let bind = cfg.bind;
     let st = build_state(cfg).await?;
+    providers::spawn_background(st.clone());
     let app = router(st).into_make_service_with_connect_info::<SocketAddr>();
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(addr = %listener.local_addr()?, "rigel-server listening");

@@ -41,9 +41,13 @@ struct Marks {
     tls_start: Option<Instant>,
 }
 
-/// Collects phase marks for one request.
+/// Collects phase marks for one request, and carries the address filters
+/// the resolver must apply for it.
 #[derive(Default)]
-pub(crate) struct Recorder(Mutex<Marks>);
+pub(crate) struct Recorder {
+    marks: Mutex<Marks>,
+    filters: Vec<Arc<dyn super::AddressFilter>>,
+}
 
 /// Connect phases of one request; all zero when the connection was reused.
 #[derive(Debug, Clone, Copy, Default)]
@@ -55,13 +59,26 @@ pub(crate) struct Phases {
 }
 
 impl Recorder {
+    /// A recorder whose resolver refuses addresses any of `filters` rejects.
+    pub(crate) fn with_filters(filters: Vec<Arc<dyn super::AddressFilter>>) -> Self {
+        Recorder {
+            marks: Mutex::default(),
+            filters,
+        }
+    }
+
+    /// Run every filter on one resolved (or literal) address.
+    pub(crate) fn check_addr(&self, host: &str, ip: std::net::IpAddr) -> Result<(), String> {
+        self.filters.iter().try_for_each(|f| f.check(host, ip))
+    }
+
     fn with(&self, f: impl FnOnce(&mut Marks)) {
-        f(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        f(&mut self.marks.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
     /// Turn the marks into durations.
     pub(crate) fn phases(&self) -> Phases {
-        let m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let m = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         let (Some(cs), Some(ce)) = (m.connect_start, m.connect_end) else {
             return Phases {
                 reused: m.connect_start.is_none(),
@@ -95,22 +112,54 @@ fn current() -> Option<Arc<Recorder>> {
     CURRENT.try_with(Arc::clone).ok()
 }
 
-/// DNS resolver (system `getaddrinfo`) that records lookup time.
-pub(crate) struct TimingResolver;
+/// DNS resolver that records lookup time, optionally answers some hosts from
+/// a static table, and applies the request's [`super::AddressFilter`]s to the
+/// resolved addresses. The connector connects to exactly the addresses
+/// returned here (no second lookup), so a checked address is the one used.
+#[derive(Default)]
+pub(crate) struct TimingResolver {
+    pub(crate) overrides: Option<super::HostOverride>,
+}
 
 impl Resolve for TimingResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let rec = current();
         let host = name.as_str().to_owned();
+        let overrides = self.overrides.clone();
         Box::pin(async move {
             if let Some(r) = &rec {
                 r.with(|m| m.dns_start = Some(Instant::now()));
             }
-            let res = tokio::net::lookup_host((host.as_str(), 0)).await;
+            let fixed = overrides.as_ref().and_then(|o| o(&host));
+            let res: std::io::Result<Vec<SocketAddr>> = match fixed {
+                Some(ips) => Ok(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect()),
+                None => tokio::net::lookup_host((host.as_str(), 0))
+                    .await
+                    .map(Iterator::collect),
+            };
             if let Some(r) = &rec {
                 r.with(|m| m.dns_end = Some(Instant::now()));
             }
-            let addrs: Vec<SocketAddr> = res?.collect();
+            let mut addrs = res?;
+            if let Some(r) = &rec {
+                let mut refused = None;
+                addrs.retain(|a| match r.check_addr(&host, a.ip()) {
+                    Ok(()) => true,
+                    Err(why) => {
+                        refused.get_or_insert(why);
+                        false
+                    }
+                });
+                if addrs.is_empty()
+                    && let Some(why) = refused
+                {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("refused by address policy: {why}"),
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
             Ok(Box::new(addrs.into_iter()) as Addrs)
         })
     }

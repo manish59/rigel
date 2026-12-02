@@ -72,6 +72,8 @@ pub struct SendOptions {
     pub guard: Option<Arc<dyn SendGuard>>,
     /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    /// Resolves external secret references in secret variables (see [`crate::secret_refs`]).
+    pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
     /// Databases behind `pm.db`.
@@ -99,6 +101,7 @@ impl Default for SendOptions {
             capture: None,
             db: None,
             messages: None,
+            secret_resolver: None,
         }
     }
 }
@@ -166,6 +169,12 @@ pub struct SendOutcome {
 pub trait SendGuard: Send + Sync + std::fmt::Debug {
     /// Allow (`Ok`) or refuse (`Err(reason)`) one send of `method` to `url`.
     fn check(&self, method: &str, url: &str) -> Result<(), String>;
+
+    /// Resolve-time filter for `method` sends: it sees the addresses a host
+    /// really resolves to (see [`crate::net::AddressFilter`]). Default: none.
+    fn address_filter(&self, _method: &str) -> Option<Arc<dyn crate::net::AddressFilter>> {
+        None
+    }
 }
 
 /// What a send or run learned at run time that callers may need to mask.
@@ -226,6 +235,14 @@ impl RuntimeLog {
             out = out.replace(v.as_str(), "***");
         }
         out
+    }
+
+    /// Register a resolved secret value for masking.
+    pub(crate) fn add_secret(&self, value: &str) {
+        if !value.is_empty() {
+            let mut out = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+            out.insert(value.to_owned());
+        }
     }
 
     /// Remember the values of secret-flagged variables currently in scope.
@@ -316,13 +333,19 @@ pub(crate) async fn guarded_send(
     guard: Option<&Arc<dyn SendGuard>>,
     log: &RuntimeLog,
 ) -> Result<HttpResponse, HttpError> {
-    http.send_hooked(req, settings, &|method, url, headers| {
-        if let Some(g) = guard {
-            g.check(method, url)?;
-        }
-        log.record_wire(method, url, headers);
-        Ok(())
-    })
+    let filter = guard.and_then(|g| g.address_filter(&req.method));
+    http.send_filtered(
+        req,
+        settings,
+        &|method, url, headers| {
+            if let Some(g) = guard {
+                g.check(method, url)?;
+            }
+            log.record_wire(method, url, headers);
+            Ok(())
+        },
+        filter,
+    )
     .await
 }
 
@@ -470,6 +493,18 @@ pub async fn send_one(
         }
     };
     let log = Arc::new(RuntimeLog::default());
+    if let Some(resolver) = &opts.secret_resolver {
+        let keys = secret_keys(collection, opts.environment.as_ref());
+        crate::secret_refs::resolve_in_scopes(
+            &mut vars,
+            &keys,
+            resolver.as_ref(),
+            &log,
+            opts.trust,
+        )
+        .await
+        .map_err(anyhow::Error::msg)?;
+    }
     let params = ExecParams {
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,
@@ -733,6 +768,7 @@ async fn execute_request_inner(
             body: String::from_utf8_lossy(&response.body).into_owned(),
             response_time_ms: response.timing.total_ms,
             size: response.body.len() as u64,
+            timings: response.timing.to_json(),
         };
         // Built once; only `variables` changes between scripts.
         let mut input = Arc::new(ScriptInput {
@@ -816,6 +852,7 @@ pub(crate) async fn run_script(
         log: p.log.clone(),
         fixtures: p.run.fixtures.clone(),
         cancel: p.run.cancel.clone(),
+        rigel: None,
     });
     // Scripts are CPU-bound; keep them off the async worker threads.
     tokio::task::spawn_blocking(move || {
@@ -828,21 +865,27 @@ pub(crate) async fn run_script(
 /// The script sandbox's window to the outside: requests and cookies, served
 /// by the runner's own [`HttpClient`]. It is called from a blocking thread,
 /// so `block_on` never stalls an async worker.
-struct RunnerHost {
-    http: HttpClient,
-    settings: RequestSettings,
-    handle: tokio::runtime::Handle,
-    guard: Option<Arc<dyn SendGuard>>,
-    capture: Option<Arc<dyn rigel_script::CaptureService>>,
-    db: Option<Arc<dyn rigel_script::DbService>>,
-    messages: Option<Arc<dyn rigel_script::MessageService>>,
-    steps: Arc<crate::steps::StepSink>,
+pub(crate) struct RunnerHost {
+    pub(crate) http: HttpClient,
+    pub(crate) settings: RequestSettings,
+    pub(crate) handle: tokio::runtime::Handle,
+    pub(crate) guard: Option<Arc<dyn SendGuard>>,
+    pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    pub(crate) db: Option<Arc<dyn rigel_script::DbService>>,
+    pub(crate) messages: Option<Arc<dyn rigel_script::MessageService>>,
+    pub(crate) steps: Arc<crate::steps::StepSink>,
     /// False for a restricted (untrusted) collection: db and messages are refused.
-    trusted: bool,
-    log: Arc<RuntimeLog>,
-    fixtures: Option<Arc<crate::fixtures::Fixtures>>,
-    cancel: Option<Arc<AtomicBool>>,
+    pub(crate) trusted: bool,
+    pub(crate) log: Arc<RuntimeLog>,
+    pub(crate) fixtures: Option<Arc<crate::fixtures::Fixtures>>,
+    pub(crate) cancel: Option<Arc<AtomicBool>>,
+    /// Handler of the code-first test API (`rigel test` only).
+    pub(crate) rigel: Option<RigelCall>,
 }
+
+/// Handler behind `rigel.send` / `rigel.request`.
+pub(crate) type RigelCall =
+    Arc<dyn Fn(serde_json::Value, Duration) -> Result<serde_json::Value, String> + Send + Sync>;
 
 impl RunnerHost {
     fn parse(url: &str) -> Result<reqwest::Url, String> {
@@ -882,6 +925,7 @@ impl ScriptHost for RunnerHost {
             body: String::from_utf8_lossy(&res.body).into_owned(),
             response_time_ms: res.timing.total_ms,
             size: res.body.len() as u64,
+            timings: res.timing.to_json(),
         })
     }
 
@@ -910,6 +954,17 @@ impl ScriptHost for RunnerHost {
             },
             |_| "ok".into(),
         )
+    }
+
+    fn rigel(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        match &self.rigel {
+            Some(f) => f(arg, timeout),
+            None => Err("rigel.send is only available in `rigel test` files".into()),
+        }
     }
 
     fn capture(

@@ -1,0 +1,4 @@
+# A SQLite connection. Read-only by default: writes need allow_writes = true or
+# --allow-writes on the command line. {{db_file}} comes from the environment.
+kind = "sqlite"
+database = "{{db_file}}"

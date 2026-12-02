@@ -1,0 +1,43 @@
+name = "03 Arrays and types"
+seq = 3
+method = "GET"
+url = "{{base}}/users"
+
+[scripts.tests]
+code = '''
+const body = pm.response.json();
+
+pm.test("users is an array of 3", () => {
+  pm.expect(body.users).to.be.an("array");
+  pm.expect(body.users).to.have.lengthOf(3);
+  pm.expect(body.total).to.equal(3);
+});
+pm.test("field types", () => {
+  const u = body.users[0];
+  pm.expect(u.id).to.be.a("number");
+  pm.expect(u.name).to.be.a("string");
+  pm.expect(u.active).to.be.a("boolean");
+  pm.expect(u.tags).to.be.an("array");
+  pm.expect(u.manager).to.be.null;
+});
+pm.test("every user has the required keys", () => {
+  body.users.forEach((u) => pm.expect(u).to.include.keys("id", "name", "role", "email"));
+});
+pm.test("ids are unique and ascending", () => {
+  const ids = body.users.map((u) => u.id);
+  pm.expect(ids).to.eql([1, 2, 3]);
+  pm.expect(new Set(ids).size).to.equal(ids.length);
+});
+pm.test("names include Ada and Grace", () => {
+  pm.expect(body.users.map((u) => u.name)).to.include.members(["Ada", "Grace"]);
+});
+pm.test("exactly one admin", () => {
+  pm.expect(body.users.filter((u) => u.role === "admin")).to.have.lengthOf(1);
+});
+pm.test("role is one of the known roles", () => {
+  body.users.forEach((u) => pm.expect(u.role).to.be.oneOf(["admin", "user"]));
+});
+pm.test("emails look like emails", () => {
+  body.users.forEach((u) => pm.expect(u.email).to.match(/^[^@\s]+@[^@\s]+\.[a-z]+$/));
+});
+'''

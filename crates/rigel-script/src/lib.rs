@@ -5,6 +5,7 @@
 //! engine ([`js::QuickJsEngine`]) layers a Postman-compatible `pm` API on
 //! top of that contract. A Python engine only needs to do the same.
 
+pub mod codefirst;
 pub mod js;
 pub mod otp;
 
@@ -70,6 +71,10 @@ pub struct ScriptResponse {
     pub body: String,
     pub response_time_ms: u64,
     pub size: u64,
+    /// Per-phase timings in milliseconds (`dns`, `connect`, `tls`, `ttfb`,
+    /// `download`, `total`, `reused`) as `pm.response.timings`; `null` when unknown.
+    #[serde(default)]
+    pub timings: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -265,6 +270,15 @@ pub trait ScriptHost: Send + Sync {
         _timeout: Duration,
     ) -> Result<serde_json::Value, String> {
         Err("network probes are not available here".into())
+    }
+    /// Code-first test API behind `rigel.send` / `rigel.request` (only
+    /// `rigel test` grants it); `arg` is `{op, ...}`.
+    fn rigel(
+        &self,
+        _arg: serde_json::Value,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("rigel.send is only available in `rigel test` files".into())
     }
     /// Capture-server call behind `pm.mail`, `pm.webhook` and `pm.sms`; may block
     /// up to `timeout` (the script's remaining time).

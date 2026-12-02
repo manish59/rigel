@@ -35,6 +35,9 @@ subtle = "2"
 rand = "0.9"
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 hex = "0.4"
+quick-xml.workspace = true
+aws-lc-rs = "1"
+x509-parser = { version = "0.18", default-features = false }
 aes-gcm = "0.10"
 url.workspace = true
 tracing = "0.1"
@@ -46,3 +49,4 @@ http-body-util = "0.1"
 jsonwebtoken = { version = ">=10.3", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true
+rcgen = "0.14"

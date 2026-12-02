@@ -1,0 +1,21 @@
+name = "02 Use the code from the captured mail"
+seq = 2
+method = "POST"
+url = "{{base}}/verify"
+
+[body]
+type = "json"
+text = '''
+{ "email": "run-{{rigel_run_id}}+alice@example.test", "code": "{{mail_code}}" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("the emailed code verifies the account", () => {
+  pm.response.to.have.status(200);
+  pm.expect(pm.response.json().verified).to.be.true;
+});
+pm.test("the SMS code is the same one-time code", () => {
+  pm.expect(pm.collectionVariables.get("sms_code")).to.not.equal(undefined);
+});
+'''

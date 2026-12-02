@@ -1,0 +1,9 @@
+name = "04 Error thrown inside a test"
+seq = 4
+method = "GET"
+url = "{{base}}/health"
+
+[scripts.tests]
+code = '''
+pm.test("throws inside the test", () => { undefinedFunction(); });
+'''

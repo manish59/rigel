@@ -1,0 +1,28 @@
+name = "05 POST with a JSON body"
+seq = 5
+method = "POST"
+url = "{{base}}/users"
+docs = "A POST request with a JSON body and assertions on the 201 response."
+
+[body]
+type = "json"
+text = '''
+{
+  "name": "Margaret",
+  "role": "user",
+  "email": "margaret@example.test"
+}
+'''
+
+[scripts.tests]
+code = '''
+pm.test("created (201)", () => pm.response.to.have.status(201));
+pm.test("Location header points at the new user", () => {
+  pm.expect(pm.response.headers.get("Location")).to.match(/\/users\/\d+$/);
+});
+pm.test("response echoes the input and adds an id", () => {
+  const u = pm.response.json();
+  pm.expect(u).to.include({ name: "Margaret", role: "user" });
+  pm.expect(u.id).to.be.a("number").and.to.be.above(3);
+});
+'''

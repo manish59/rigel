@@ -1,0 +1,17 @@
+name = "04 Use the extracted id"
+seq = 4
+method = "GET"
+url = "{{base}}/orders/{{order_id}}"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[scripts.tests]
+code = '''
+pm.test("the previous request extracted an order id", () => pm.expect(pm.variables.get("order_id")).to.match(/^ord-\d+$/));
+pm.test("order found by its id", () => {
+  pm.response.to.have.status(200);
+  pm.expect(pm.response.json().id).to.equal(pm.variables.get("order_id"));
+});
+'''

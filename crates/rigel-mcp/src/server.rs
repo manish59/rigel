@@ -657,6 +657,81 @@ fn build_scopes(
     })
 }
 
+/// Resolve external secret references (`vault://...`) held by secret variables, putting
+/// the values into the scopes, the run overrides and the redactor. Refused outright for
+/// an untrusted collection. Returns the resolver when there was something to resolve.
+async fn resolve_refs(
+    scopes: &mut Scopes,
+    c: &Collection,
+    trust: Trust,
+) -> Result<Option<Arc<rigel_secrets::SecretsResolver>>, String> {
+    let secret_keys = |vars: &[rigel_model::Variable]| -> Vec<String> {
+        vars.iter()
+            .filter(|v| v.secret && v.enabled)
+            .map(|v| v.key.clone())
+            .collect()
+    };
+    let col_keys = secret_keys(&c.meta.variables);
+    let env_keys = scopes
+        .env
+        .as_ref()
+        .map(|e| secret_keys(&e.variables))
+        .unwrap_or_default();
+    // Only the saved value counts: an agent-supplied variable is never a reference.
+    let pending = |keys: &[String], saved: &VarMap, now: &VarMap| -> Vec<(String, String)> {
+        keys.iter()
+            .filter_map(|k| {
+                let v = saved.get(k)?;
+                (rigel_model::is_reference(v) && now.get(k) == Some(v))
+                    .then(|| (k.clone(), v.trim().to_owned()))
+            })
+            .collect()
+    };
+    let col = pending(
+        &col_keys,
+        &scopes.saved_vars.collection,
+        &scopes.vars.collection,
+    );
+    let env = pending(
+        &env_keys,
+        &scopes.saved_vars.environment,
+        &scopes.vars.environment,
+    );
+    if col.is_empty() && env.is_empty() {
+        return Ok(None);
+    }
+    if trust == Trust::Restricted {
+        return Err(
+            "external secret references are not resolved: collection root is not trusted".into(),
+        );
+    }
+    let resolver = Arc::new(
+        rigel_secrets::SecretsResolver::new(rigel_secrets::Config::from_env())
+            .map_err(|e| e.to_string())?,
+    );
+    for (key, reference) in &col {
+        let v = resolver
+            .get(reference)
+            .await
+            .map_err(|e| format!("secret variable `{key}`: cannot resolve `{reference}`: {e}"))?;
+        scopes.redactor.add(&v);
+        scopes.vars.collection.insert(key.clone(), v.clone());
+        scopes.saved_vars.collection.insert(key.clone(), v.clone());
+        scopes.collection_overrides.insert(key.clone(), v);
+    }
+    for (key, reference) in &env {
+        let v = resolver
+            .get(reference)
+            .await
+            .map_err(|e| format!("secret variable `{key}`: cannot resolve `{reference}`: {e}"))?;
+        scopes.redactor.add(&v);
+        scopes.vars.environment.insert(key.clone(), v.clone());
+        scopes.saved_vars.environment.insert(key.clone(), v.clone());
+        scopes.env_overrides.insert(key.clone(), v);
+    }
+    Ok(Some(resolver))
+}
+
 /// Run a (possibly non-`Send`) future on a blocking-pool thread.
 async fn off_thread<T, F, Fut>(make: F) -> Result<T, String>
 where
@@ -1350,7 +1425,8 @@ impl RigelMcp {
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let mut scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let _resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
         call.request = Some(item.path.clone());
@@ -1573,7 +1649,8 @@ impl RigelMcp {
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let mut scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
         let iterations = a.iterations.unwrap_or(1).clamp(1, 1000);
@@ -1663,6 +1740,7 @@ impl RigelMcp {
             base_dir: root.clone(),
             interactive: false,
             trust: self.inner.cfg.trust_for(&root),
+            secret_resolver: resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
             ..Default::default()
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());

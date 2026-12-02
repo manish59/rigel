@@ -1,0 +1,37 @@
+name = "05 Hooks and fixtures"
+
+# Folder hooks: setup runs when the run enters the folder, teardown when it
+# leaves it (or the iteration ends), even after failures.
+[scripts.setup]
+code = '''
+const base = pm.environment.get("base");
+const tenant = pm.run.name("tenant");          // "tenant-<run id>": unique per run
+pm.collectionVariables.set("tenant", tenant);
+pm.sendRequest({
+  method: "POST",
+  url: base + "/tenants",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ name: tenant }) },
+}, (err, res) => {
+  if (err) throw err;
+  pm.collectionVariables.set("tenant_id", res.json().id);   // for requests and teardown
+});
+pm.sendRequest({
+  method: "POST",
+  url: base + "/events",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ event: "folder-setup", run: pm.run.id }) },
+});
+'''
+
+[scripts.teardown]
+code = '''
+const base = pm.environment.get("base");
+pm.sendRequest({ method: "DELETE", url: base + "/tenants/" + pm.collectionVariables.get("tenant_id") });
+pm.sendRequest({
+  method: "POST",
+  url: base + "/events",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ event: "folder-teardown", run: pm.run.id }) },
+});
+'''

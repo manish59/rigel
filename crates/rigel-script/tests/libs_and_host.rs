@@ -25,6 +25,7 @@ fn input() -> ScriptInput {
             headers: vec![],
             body: r#"{"id": 7, "name": "Ada"}"#.into(),
             response_time_ms: 5,
+            timings: Default::default(),
             size: 24,
         }),
         info: ScriptInfo::default(),
@@ -52,6 +53,7 @@ impl ScriptHost for MockHost {
             }],
             body: serde_json::json!({"url": req.url, "body": req.body}).to_string(),
             response_time_ms: 3,
+            timings: Default::default(),
             size: 10,
         })
     }

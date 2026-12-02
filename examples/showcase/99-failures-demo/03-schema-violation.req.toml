@@ -1,0 +1,11 @@
+name = "03 Schema violation"
+seq = 3
+method = "GET"
+url = "{{base}}/users/1"
+
+[scripts.tests]
+code = '''
+pm.test("id must be a string (it is a number)", () => {
+  pm.response.to.have.jsonSchema({ type: "object", properties: { id: { type: "string" } }, required: ["id"] });
+});
+'''

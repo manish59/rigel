@@ -1,0 +1,22 @@
+name = "05 pm.sendRequest: extra calls from a script"
+seq = 5
+method = "GET"
+url = "{{base}}/health"
+
+[scripts.tests]
+code = '''
+pm.test("sendRequest with await", async () => {
+  const r = await pm.sendRequest(pm.environment.get("base") + "/users/2");
+  pm.expect(r.code).to.equal(200);
+  pm.expect(r.json().name).to.equal("Grace");
+});
+pm.test("sendRequest with a request object (POST + JSON body)", async () => {
+  const res = await pm.sendRequest({
+    method: "POST",
+    url: pm.environment.get("base") + "/echo",
+    header: { "Content-Type": "application/json" },
+    body: { mode: "raw", raw: JSON.stringify({ ping: "pong" }) },
+  });
+  pm.expect(res.json()).to.eql({ ping: "pong" });
+});
+'''

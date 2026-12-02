@@ -1,0 +1,13 @@
+name = "07 Negative: a garbage token is refused"
+seq = 7
+method = "GET"
+url = "{{base}}/me"
+
+[auth]
+type = "bearer"
+token = "not-a-real-token"
+
+[scripts.tests]
+code = '''
+pm.test("401 for a malformed token", () => pm.response.to.have.status(401));
+'''

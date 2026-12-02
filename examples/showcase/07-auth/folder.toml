@@ -1,0 +1,15 @@
+name = "07 Auth"
+
+[scripts.setup]
+code = '''
+// Log in once for this folder and keep the token.
+pm.sendRequest({
+  method: "POST",
+  url: pm.environment.get("base") + "/login",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ username: pm.environment.get("username"), password: pm.environment.get("password") }) },
+}, (err, res) => {
+  if (err) throw err;
+  pm.environment.set("token", res.json().token);
+});
+'''

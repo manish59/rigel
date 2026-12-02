@@ -7,6 +7,49 @@
 
 pub mod fs;
 
+/// URL schemes that mark a variable value as an external secret reference.
+pub const SECRET_REF_SCHEMES: &[&str] =
+    &["vault", "aws-sm", "azure-kv", "gcp-sm", "keychain", "env"];
+
+/// True when `value` is exactly one external secret reference (`scheme://...`).
+///
+/// References are not secret values: they are kept when a secret variable is saved.
+pub fn is_reference(value: &str) -> bool {
+    let v = value.trim();
+    v.split_once("://").is_some_and(|(scheme, rest)| {
+        !rest.is_empty() && !v.contains(char::is_whitespace) && SECRET_REF_SCHEMES.contains(&scheme)
+    })
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::is_reference;
+
+    #[test]
+    fn recognises_references() {
+        for ok in [
+            "vault://secret/data/app#k",
+            "aws-sm://prod/db?region=us-east-1#password",
+            "azure-kv://v/n",
+            "gcp-sm://projects/p/secrets/s/versions/latest",
+            "keychain://svc/acct",
+            "env://HOME",
+        ] {
+            assert!(is_reference(ok), "{ok}");
+        }
+        for no in [
+            "https://example.com",
+            "env://",
+            "plain",
+            "vault://a b",
+            "",
+            "xvault://a",
+        ] {
+            assert!(!is_reference(no), "{no}");
+        }
+    }
+}
+
 use serde::{Deserialize, Serialize};
 
 /// Version of the on-disk format. Bump on breaking changes.
@@ -110,6 +153,10 @@ pub struct Scripts {
     /// or everything under the folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Folder opt-in: its requests may run concurrently (`rigel run --parallel`).
+    /// Set from `parallel = true` in `folder.toml`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
 }
 
 /// Tag whose failures are reported but do not fail the run.
@@ -134,6 +181,7 @@ impl Scripts {
             && self.teardown.is_none()
             && self.retry.is_none()
             && self.tags.is_empty()
+            && !self.parallel
     }
 
     /// Whether the quarantine tag is set.
@@ -836,6 +884,9 @@ pub struct FolderMeta {
     pub auth: Auth,
     #[serde(default, skip_serializing_if = "Scripts::is_empty")]
     pub scripts: Scripts,
+    /// Requests of this folder may run concurrently when the runner has workers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,0 +1,30 @@
+name = "02 Fixtures: shared test data from fixtures/"
+seq = 2
+method = "POST"
+url = "{{base}}/echo"
+docs = "pm.fixtures.get(name) reads fixtures/<name>.json or .csv. The body is filled from a variable set in a pre-request script."
+
+[body]
+type = "json"
+text = "{{fixture_user}}"
+
+[scripts.pre_request]
+code = '''
+const users = pm.fixtures.get("users");          // fixtures/users.json (parsed)
+pm.variables.set("fixture_user", JSON.stringify(users[0]));
+'''
+
+[scripts.tests]
+code = '''
+pm.test("fixtures are listed", () => pm.expect(pm.fixtures.list()).to.include.members(["users", "plans"]));
+pm.test("JSON fixture round-trips through the app", () => {
+  const sent = pm.fixtures.get("users")[0];
+  pm.expect(pm.response.json()).to.eql(sent);
+});
+pm.test("CSV fixture is an array of string-valued rows", () => {
+  const plans = pm.fixtures.get("plans");
+  pm.expect(plans).to.have.lengthOf(3);
+  pm.expect(plans[0]).to.eql({ plan: "free", price: "0", seats: "1" });
+  pm.expect(plans.map((p) => p.plan)).to.eql(["free", "team", "enterprise"]);
+});
+'''

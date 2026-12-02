@@ -433,5 +433,9 @@ module.exports = function (env) {
     },
   };
 
-  return { urlObject, sendRequest, cookies, mail, webhook, sms, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  // ---------------------------------------- code-first tests (`rigel test`)
+  // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
+  const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
+
+  return { rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };
