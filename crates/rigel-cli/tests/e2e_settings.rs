@@ -180,8 +180,9 @@ fn minimum_tls_version_is_enforced() {
     let pki = Pki::new();
     let old = Fixture::start_tls(pki.acceptor_tls12_only());
     let c = Coll::new();
-    let net =
-        format!("[settings]\nverify_tls = false\n[settings.network.tls]\nmin_version = \"1.3\"\n");
+    let net = String::from(
+        "[settings]\nverify_tls = false\n[settings.network.tls]\nmin_version = \"1.3\"\n",
+    );
     c.req(
         "require 1.3",
         &request(

@@ -3,6 +3,8 @@
 //! `#[test]` functions, `#[tokio::test]` or gpui tests) and is stopped when its
 //! handle is dropped. Nothing here touches the network.
 
+#![allow(clippy::type_complexity, clippy::explicit_counter_loop)]
+
 pub mod fixture;
 pub mod grpc;
 pub mod http;

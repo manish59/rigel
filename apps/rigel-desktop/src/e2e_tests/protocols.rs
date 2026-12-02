@@ -19,11 +19,11 @@ fn has(c: &mut VisualTestContext, pane: &Entity<LogPane>, dir: Dir, needle: &str
     })
 }
 
-fn realtime<'a>(
-    cx: &'a mut TestAppContext,
+fn realtime(
+    cx: &mut TestAppContext,
     kind: Kind,
     url: String,
-) -> (Entity<RealtimeView>, &'a mut VisualTestContext) {
+) -> (Entity<RealtimeView>, &mut VisualTestContext) {
     let (view, vcx) = open_view(cx, |w, cx| RealtimeView::new(0, w, cx));
     view.update_in(vcx, |v, w, cx| {
         v.set_kind(kind, cx);
