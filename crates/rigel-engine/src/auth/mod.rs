@@ -27,6 +27,7 @@ pub mod jwt;
 pub mod ntlm;
 pub mod oauth1;
 pub mod oauth2;
+pub mod pem;
 pub mod sigv4;
 
 use std::collections::HashMap;
