@@ -22,3 +22,4 @@ Workflow: spec (Opus) → implement in a git worktree (Sonnet) → gates
 | [desktop-foundation](desktop-foundation.md) | `apps/rigel-desktop/`, `docs/desktop.md` | batch 4 |
 | [batch5](batch5.md) (10 tasks) | codegen, import-openapi, import-export, mcp, kafka, realtime, grpc, net, scripting-plus, server-foundation | batch 5 |
 | [wave6](wave6.md) (13 lanes) | GUI panels, integration, GitHub A+B+C, secrets, templating | wave 6 |
+| [server-github-sso](server-github-sso.md) | `crates/rigel-server/**`, `deploy/**`, `docs/server.md` | wave 7 |
