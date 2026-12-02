@@ -699,6 +699,21 @@ impl AppView {
                 .gap(s(8.))
                 .border_b_1()
                 .border_color(p.c(p.border))
+                .child(crate::ui::icon(
+                    match tool {
+                        Tool::Database => "database",
+                        Tool::Realtime => "plug",
+                        Tool::Messaging => "radio",
+                        Tool::Kafka => "layers",
+                        Tool::Grpc => "server",
+                        Tool::History => "history",
+                        Tool::Console => "terminal",
+                        Tool::Runner => "play",
+                        _ => "panel-top",
+                    },
+                    16.0,
+                    p.c(p.muted),
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -708,7 +723,7 @@ impl AppView {
                 )
                 .child(kbd("Esc", p))
                 .child(
-                    icon_btn("tool-close", "Close", "Close (Esc)", p).on_click(cx.listener(
+                    icon_btn("tool-close", "@x", "Close (Esc)", p).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.close_tool(cx);
                         },

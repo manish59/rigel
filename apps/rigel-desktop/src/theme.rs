@@ -1,8 +1,8 @@
 //! Design tokens: colors, spacing, radii and type scale, in light and dark.
 //!
-//! Identity: a calm deep-navy night sky with one accent, "starlight" (a cool
-//! aqua), echoing a navigation star. Method and status colors are functional
-//! and desaturated so the accent stays the only decorative hue.
+//! Identity: calm neutral graphite (dark) and cool paper (light) with one
+//! blue accent. Method and status colors are functional so the accent stays
+//! the only decorative hue. See `docs/design/system.md`.
 //!
 //! All text colors meet WCAG AA (4.5:1) against the surfaces they sit on;
 //! `tests::contrast_aa` enforces it.
@@ -22,8 +22,10 @@ pub struct Palette {
     pub panel: u32,
     /// Hover and selected rows.
     pub raised: u32,
-    /// Hairlines.
+    /// Control and card borders.
     pub border: u32,
+    /// Quiet dividers between rows and sections.
+    pub hairline: u32,
     /// Primary text.
     pub text: u32,
     /// Secondary text.
@@ -64,28 +66,29 @@ impl Palette {
     /// Deep-navy dark palette.
     pub const fn dark() -> Self {
         Self {
-            bg: 0x0a0f1e,
-            chrome: 0x0d1428,
-            panel: 0x111a32,
-            raised: 0x1a2646,
-            border: 0x3a4a78,
-            text: 0xe8edf8,
-            muted: 0xa3b0cf,
-            faint: 0x8593b8,
-            accent: 0x5fd3e6,
-            accent_hi: 0x8ae4f2,
-            on_accent: 0x06121f,
+            bg: 0x14161a,
+            chrome: 0x1a1d22,
+            panel: 0x1e2228,
+            raised: 0x2a2f37,
+            border: 0x3d434d,
+            hairline: 0x2b3038,
+            text: 0xe9ecf1,
+            muted: 0xa9b0bd,
+            faint: 0x9199a7,
+            accent: 0x7c9cff,
+            accent_hi: 0xa0b8ff,
+            on_accent: 0x0a1020,
             ok: 0x4fd69c,
             warn: 0xf2bb54,
             err: 0xff7b7e,
-            info: 0x7aaeff,
+            info: 0x6fb4ff,
             violet: 0xc4a0ff,
             selection: 0x3a62d0,
             tok_key: 0x86b6ff,
             tok_str: 0xa9dc86,
             tok_num: 0xf4a972,
             tok_lit: 0xc9a0f5,
-            tok_punct: 0x8e9bbd,
+            tok_punct: 0x949dae,
         }
     }
 
@@ -93,20 +96,21 @@ impl Palette {
     pub const fn light() -> Self {
         Self {
             bg: 0xffffff,
-            chrome: 0xf4f6fa,
+            chrome: 0xf5f6f8,
             panel: 0xffffff,
-            raised: 0xe9edf4,
-            border: 0xc8d0de,
-            text: 0x111827,
-            muted: 0x465169,
-            faint: 0x566178,
-            accent: 0x0a6f87,
-            accent_hi: 0x0c8aa8,
+            raised: 0xeceef2,
+            border: 0xc9cfd9,
+            hairline: 0xe3e6ec,
+            text: 0x14181f,
+            muted: 0x464e5c,
+            faint: 0x565e6d,
+            accent: 0x2457d6,
+            accent_hi: 0x3a6cea,
             on_accent: 0xffffff,
             ok: 0x0b7a4f,
             warn: 0x8a5a00,
             err: 0xb3262d,
-            info: 0x1b5bd1,
+            info: 0x0c64b8,
             violet: 0x6a36c8,
             selection: 0x9db8f5,
             tok_key: 0x1b4fb8,
@@ -198,11 +202,11 @@ fn sync_component_theme(cx: &mut App, dark: bool) {
 /// Corner radii (px, before UI scale).
 pub mod radius {
     /// Chips and badges.
-    pub const S: f32 = 5.0;
+    pub const S: f32 = 4.0;
     /// Buttons and rows.
-    pub const M: f32 = 7.0;
+    pub const M: f32 = 6.0;
     /// Cards and popovers.
-    pub const L: f32 = 11.0;
+    pub const L: f32 = 10.0;
 }
 
 /// Type scale (px, before UI scale).
@@ -224,6 +228,47 @@ pub mod font {
     /// Monospace family.
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     pub const MONO: &str = "DejaVu Sans Mono";
+}
+
+/// Row density: compact (default, information-rich) or comfortable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Density {
+    /// Tight rows, 24 px controls.
+    Compact,
+    /// Roomier rows, 28 px controls.
+    Comfortable,
+}
+
+static DENSITY: AtomicU32 = AtomicU32::new(0);
+
+/// Current density.
+pub fn density() -> Density {
+    if DENSITY.load(Ordering::Relaxed) == 0 {
+        Density::Compact
+    } else {
+        Density::Comfortable
+    }
+}
+
+/// Set the density.
+pub fn set_density(d: Density) {
+    DENSITY.store(u32::from(d == Density::Comfortable), Ordering::Relaxed);
+}
+
+/// Control height (buttons, inputs, toolbar items) in px before UI scale.
+pub fn control_h() -> f32 {
+    match density() {
+        Density::Compact => 24.0,
+        Density::Comfortable => 28.0,
+    }
+}
+
+/// List row height in px before UI scale.
+pub fn row_h() -> f32 {
+    match density() {
+        Density::Compact => 26.0,
+        Density::Comfortable => 32.0,
+    }
 }
 
 static UI_SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
@@ -298,6 +343,22 @@ mod tests {
                 }
             }
             assert!(contrast(p.on_accent, p.accent) >= 4.5);
+            // Accent is also text/icon on raised (hover/selected) surfaces.
+            assert!(contrast(p.accent, p.raised) >= 3.0, "accent on raised");
+            assert!(contrast(p.accent, p.chrome) >= 4.5, "accent on chrome");
+            // Method colors on every row surface they sit on.
+            for m in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+                for surface in [p.bg, p.chrome, p.raised] {
+                    let r = contrast(p.method(m), surface);
+                    assert!(r >= 4.5, "{m} on {surface:06x} = {r:.2}");
+                }
+            }
+            // Semantic colors on chrome (status bar, toasts).
+            for fg in [p.ok, p.warn, p.err, p.info] {
+                assert!(contrast(fg, p.chrome) >= 4.5, "{fg:06x} on chrome");
+            }
+            // Quiet dividers are decorative: just visible.
+            assert!(contrast(p.hairline, p.bg) >= 1.1, "hairline on bg");
             assert!(contrast(p.accent, p.bg) >= 4.5);
             assert!(contrast(p.tok_punct, p.panel) >= 4.5);
             // Card borders must stay visible against the panel and background.

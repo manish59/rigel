@@ -8,6 +8,7 @@
 
 mod actions;
 mod app;
+mod assets;
 mod bench;
 mod chrome;
 mod demo;
@@ -142,69 +143,71 @@ fn main() {
         }
     }
 
-    Application::new().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        actions::bind(cx);
-        cx.set_menus(menus());
-        theme::set_dark(cx, true);
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            actions::bind(cx);
+            cx.set_menus(menus());
+            theme::set_dark(cx, true);
 
-        let opts = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Rigel".into()),
-                appears_transparent: cfg!(target_os = "macos"),
-                traffic_light_position: Some(point(px(16.), px(13.))),
-            }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1360.), px(860.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(760.), px(520.))),
-            ..Default::default()
-        };
-        let opened = cx.open_window(opts, move |window, cx| {
-            // Follow the system appearance from the first frame.
-            theme::set_dark(
-                cx,
-                matches!(
-                    window.appearance(),
-                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
-                ),
-            );
-            let view = cx.new(|cx| AppView::new(window, cx, root.clone(), demo_mode));
-            if let Some(scene) = scene.clone() {
-                let weak = view.downgrade();
-                window
-                    .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
-                    .detach();
+            let opts = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Rigel".into()),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: Some(point(px(16.), px(13.))),
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1360.), px(860.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(760.), px(520.))),
+                ..Default::default()
+            };
+            let opened = cx.open_window(opts, move |window, cx| {
+                // Follow the system appearance from the first frame.
+                theme::set_dark(
+                    cx,
+                    matches!(
+                        window.appearance(),
+                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                    ),
+                );
+                let view = cx.new(|cx| AppView::new(window, cx, root.clone(), demo_mode));
+                if let Some(scene) = scene.clone() {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
+                        .detach();
+                }
+                if bench {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| {
+                            bench::run(weak, port, cx).await;
+                        })
+                        .detach();
+                }
+                {
+                    // Closing the window must not silently drop unsaved tabs.
+                    let v = view.clone();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        v.update(cx, |this, cx| this.should_close(cx))
+                    });
+                }
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            if let Err(e) = opened {
+                eprintln!("cannot open window: {e}");
+                std::process::exit(1);
             }
-            if bench {
-                let weak = view.downgrade();
-                window
-                    .spawn(cx, async move |cx| {
-                        bench::run(weak, port, cx).await;
-                    })
-                    .detach();
-            }
-            {
-                // Closing the window must not silently drop unsaved tabs.
-                let v = view.clone();
-                window.on_window_should_close(cx, move |_, cx| {
-                    v.update(cx, |this, cx| this.should_close(cx))
-                });
-            }
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
         });
-        if let Err(e) = opened {
-            eprintln!("cannot open window: {e}");
-            std::process::exit(1);
-        }
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
 }

@@ -229,13 +229,19 @@ impl AppView {
     pub fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let action = |id: &'static str, title: &'static str, sub: &'static str| {
+            let ic = match id {
+                "w-open" => "folder-open",
+                "w-postman" => "download",
+                "w-curl" => "terminal",
+                _ => "import",
+            };
             div()
                 .id(id)
                 .flex()
                 .flex_col()
                 .gap(s(2.))
                 .w(s(265.))
-                .h(s(68.))
+                .h(s(84.))
                 .px(s(14.))
                 .py(s(12.))
                 .rounded(s(radius::L))
@@ -248,9 +254,13 @@ impl AppView {
                 .tab_index(0)
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
                         .text_size(s(font::M))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.c(p.text))
+                        .child(crate::ui::icon(ic, 16.0, p.c(p.accent)))
                         .child(title),
                 )
                 .child(
@@ -321,14 +331,12 @@ impl AppView {
                             .child(
                                 div()
                                     .size(s(46.))
-                                    .rounded_full()
+                                    .rounded(s(12.))
                                     .bg(p.c(p.accent))
-                                    .text_color(p.c(p.on_accent))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(s(26.))
-                                    .child("✦"),
+                                    .child(crate::ui::icon("star", 26.0, p.c(p.on_accent))),
                             )
                             .child(
                                 div()
@@ -400,22 +408,16 @@ impl AppView {
                                             ),
                                     )
                                     .child(
-                                        div()
-                                            .id("w-clone")
-                                            .flex()
-                                            .items_center()
-                                            .h(s(34.))
-                                            .px(s(16.))
-                                            .rounded(s(radius::M))
-                                            .bg(p.c(p.accent))
-                                            .text_color(p.c(p.on_accent))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .cursor_pointer()
-                                            .hover(move |h| h.bg(p.c(p.accent_hi)))
-                                            .focus(move |h| h.bg(p.c(p.accent_hi)))
-                                            .tab_index(0)
-                                            .on_click(cx.listener(|this, _, window, cx| this.clone_from_input(window, cx)))
-                                            .child("Clone"),
+                                        crate::ui::button(
+                                            "w-clone",
+                                            "Clone",
+                                            Some("git-branch"),
+                                            crate::ui::BtnKind::Primary,
+                                            crate::ui::BtnSize::Lg,
+                                            false,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| this.clone_from_input(window, cx))),
                                     ),
                             ),
                     )

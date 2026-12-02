@@ -28,6 +28,19 @@ pub struct Cmd {
 /// Every shell command. Add new ones here to expose them in the palette.
 pub const COMMANDS: &[Cmd] = &[
     Cmd {
+        title: "Toggle compact / comfortable density",
+        keys: "",
+        run: |_, _, cx| {
+            use crate::theme::{Density, density, set_density};
+            set_density(if density() == Density::Compact {
+                Density::Comfortable
+            } else {
+                Density::Compact
+            });
+            cx.notify();
+        },
+    },
+    Cmd {
         title: "Open folder…",
         keys: "secondary-O",
         run: |a, w, cx| a.pick_folder(w, cx),
@@ -431,7 +444,18 @@ impl AppView {
                     }
                     this.run_selected(window, cx);
                 }))
-                .child(div().child(c.title))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(10.))
+                        .child(crate::ui::icon(
+                            cmd_icon(c.title),
+                            15.0,
+                            if on { p.c(p.accent) } else { p.c(p.faint) },
+                        ))
+                        .child(div().child(c.title)),
+                )
                 .child(div().flex().gap(s(4.)).children(shortcut_chips(c.keys, p)))
         });
         Some(
@@ -493,10 +517,12 @@ impl AppView {
                                     .px(s(16.))
                                     .flex()
                                     .items_center()
+                                    .gap(s(10.))
                                     .border_b_1()
-                                    .border_color(p.c(p.border))
+                                    .border_color(p.c(p.hairline))
                                     .text_size(s(font::L))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .child(crate::ui::icon("search", 17.0, p.c(p.faint)))
                                     .child(
                                         Input::new(&input)
                                             .appearance(false)
@@ -568,6 +594,61 @@ impl AppView {
         if let Some(l) = self.active_live() {
             l.resp.clone().update(cx, |r, cx| r.find(window, cx));
         }
+    }
+}
+
+/// Icon for a palette command, from keywords in its title.
+fn cmd_icon(title: &str) -> &'static str {
+    let t = title.to_lowercase();
+    let has = |k: &str| t.contains(k);
+    if has("send") {
+        "send"
+    } else if has("import") {
+        "import"
+    } else if has("export") {
+        "upload"
+    } else if has("setting") || has("preferences") {
+        "settings"
+    } else if has("theme") || has("dark") || has("light") {
+        "sun"
+    } else if has("folder") {
+        "folder-plus"
+    } else if has("tab") {
+        "panel-top"
+    } else if has("request") {
+        "file-plus"
+    } else if has("history") {
+        "history"
+    } else if has("database") || has("sql") {
+        "database"
+    } else if has("kafka") || has("queue") {
+        "layers"
+    } else if has("runner") || has("run") {
+        "play"
+    } else if has("console") || has("terminal") {
+        "terminal"
+    } else if has("cookie") {
+        "cookie"
+    } else if has("environment") || has("env") {
+        "globe"
+    } else if has("find") || has("search") {
+        "search"
+    } else if has("copy") {
+        "copy"
+    } else if has("save") {
+        "save"
+    } else if has("zoom") {
+        "maximize"
+    } else if has("websocket") || has("realtime") || has("sse") {
+        "plug"
+    } else if has("grpc") {
+        "server"
+    } else if has("trust") {
+        "shield-check"
+    } else if has("branch") || has("git") {
+        "git-branch"
+    } else {
+        "command"
     }
 }
 
