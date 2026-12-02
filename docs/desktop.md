@@ -101,6 +101,14 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 | Import (`panels/import`) | Import collection | Cmd-Shift-I | sheet; `Done(root)` opens the workspace |
 | Export (`panels/export`) | Export collection | Cmd-Shift-E | sheet |
 | Codegen (`panels/codegen`) | Generate code for this request | Cmd-Shift-C | sheet; follows the active draft live |
+| Capture inbox (`panels/inbox`) | Capture: open inbox | Cmd-Alt-M | sheet; starts or stops a loopback SMTP + HTTP catcher (`rigel-capture`) on the ports in its header and lists mail, webhooks and SMS with search. HTML mail is shown as plain text (never rendered), links are listed and copied on click, never opened. The entity lives for the whole session so the servers keep running when the sheet is closed |
+| Saved examples (`panels/examples`) | Examples: show saved examples | none | right drawer for the active request; rename and delete write to the draft. "Save response as example" is on the response toolbar and in the palette |
+| Collection and folder settings (`panels/coll_settings`) | Collection: settings | gear in the sidebar header, "Settings..." in the context menu of the root and of folders | sheet with Overview, Auth, Variables, Scripts, Setup / teardown and Network tabs. The request Auth, Scripts and Settings panels are reused on throwaway drafts and folded back into `rigel.toml` / `folder.toml`; only edited fields are rewritten |
+
+Workspace trust (`trust.rs`): opening a collection looks it up in the trust store. Until it is
+trusted a banner shows "Trust this collection"; sends and runner runs pass
+`Trust::Restricted` (no scripts, no request-level proxy/TLS, no file reads). `--demo` runs are
+trusted for the session without writing the store; imported collections stay restricted.
 
 The environment editor opens from the palette or "Edit environments..." in the
 environment popover. Secret values load from the OS keychain (`rigel_secrets::KeychainStore`)

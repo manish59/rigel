@@ -5,8 +5,6 @@
 //! to the engine through `exec.rs`. Collections the app creates are trusted
 //! with [`WorkspaceTrust::trust_created`].
 
-#![allow(dead_code)] // wired into app.rs / render.rs / exec.rs by another lane
-
 use std::path::{Path, PathBuf};
 
 use rigel_engine::Trust;
@@ -43,6 +41,16 @@ impl WorkspaceTrust {
         }
     }
 
+    /// A collection the app itself generated (demo runs): trusted for this
+    /// session only, nothing is written to the trust store.
+    pub fn session_trusted(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            store: None,
+            trusted: true,
+        }
+    }
+
     /// Level to hand to `SendOptions::trust` / `RunOptions::trust`.
     pub fn level(&self) -> Trust {
         if self.trusted {
@@ -68,7 +76,9 @@ impl WorkspaceTrust {
         Ok(())
     }
 
-    /// Trust a collection the app just created (the user made it).
+    /// Trust a collection the app just created (the user made it). Imports are
+    /// not "created": their content comes from someone else and stays restricted.
+    #[allow(dead_code)] // the app has no "new collection" flow yet
     pub fn trust_created(root: &Path) {
         if let Some(s) = TrustStore::default_store() {
             let _ = s.trust(root);
@@ -88,6 +98,36 @@ mod tests {
         assert!(t.show_banner());
         assert_eq!(t.level(), Trust::Restricted);
         t.trust_now().unwrap();
+        assert!(!t.show_banner());
+        assert_eq!(t.level(), Trust::Full);
+    }
+
+    #[test]
+    fn trust_persists_in_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.toml");
+        let root = dir.path().join("col");
+        std::fs::create_dir(&root).unwrap();
+        let mut t = WorkspaceTrust::with_store(&root, Some(TrustStore::at(path.clone())));
+        t.trust_now().unwrap();
+        let again = WorkspaceTrust::with_store(&root, Some(TrustStore::at(path)));
+        assert!(!again.show_banner());
+        assert_eq!(again.level(), Trust::Full);
+    }
+
+    #[test]
+    fn no_store_stays_restricted_and_cannot_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = WorkspaceTrust::with_store(dir.path(), None);
+        assert!(t.trust_now().is_err());
+        assert!(t.show_banner());
+        assert_eq!(t.level(), Trust::Restricted);
+    }
+
+    #[test]
+    fn session_trust_hides_banner_without_a_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = WorkspaceTrust::session_trusted(dir.path());
         assert!(!t.show_banner());
         assert_eq!(t.level(), Trust::Full);
     }

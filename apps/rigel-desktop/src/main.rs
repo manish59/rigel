@@ -14,6 +14,8 @@ mod demo;
 mod demo_server;
 mod exec;
 mod json;
+#[cfg(test)]
+mod menu_tests;
 mod model;
 mod ops;
 mod palette;
@@ -25,6 +27,7 @@ mod sidebar;
 mod sys;
 mod tabbar;
 mod theme;
+mod trust;
 mod ui;
 mod welcome;
 mod widgets;
@@ -56,6 +59,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
                 MenuItem::action("Save As…", SaveAs),
+                MenuItem::separator(),
+                MenuItem::action("Import…", ToggleImport),
+                MenuItem::action("Export Collection…", ToggleExport),
+                MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
             ],
         },
@@ -74,6 +81,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Command Palette", OpenPalette),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
+                MenuItem::action("Capture Inbox", ToggleInbox),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),

@@ -40,6 +40,23 @@ fn build(ctx: &PanelCtx, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| ScriptsPanel::new(draft, window, cx)).into()
 }
 
+/// A scripts panel whose two editors are titled `labels` (collection and
+/// folder settings edit setup/teardown through the same two slots).
+pub fn build_labeled(
+    ctx: &PanelCtx,
+    labels: (&'static str, &'static str),
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    let draft = ctx.draft.clone();
+    cx.new(|cx| {
+        let mut p = ScriptsPanel::new(draft, window, cx);
+        p.labels = labels;
+        p
+    })
+    .into()
+}
+
 const MAX_SUGGESTIONS: usize = 8;
 
 /// Which script is being edited.
@@ -72,6 +89,7 @@ struct Popup {
 pub struct ScriptsPanel {
     draft: Entity<Draft>,
     which: Which,
+    labels: (&'static str, &'static str),
     pre: Entity<CodeEditor>,
     post: Entity<CodeEditor>,
     popup: Option<Popup>,
@@ -108,6 +126,7 @@ impl ScriptsPanel {
         Self {
             draft,
             which: Which::Pre,
+            labels: ("Pre-request", "Post-response"),
             pre,
             post,
             popup: None,
@@ -295,8 +314,8 @@ impl Render for ScriptsPanel {
             .items_center()
             .flex_none()
             .gap(s(4.))
-            .child(tab("script-pre", "Pre-request", Which::Pre))
-            .child(tab("script-post", "Post-response", Which::Post))
+            .child(tab("script-pre", self.labels.0, Which::Pre))
+            .child(tab("script-post", self.labels.1, Which::Post))
             .child(div().flex_1())
             .child(toggle);
 

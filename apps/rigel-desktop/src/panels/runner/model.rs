@@ -54,6 +54,7 @@ impl RunConfig {
         data: Vec<VarMap>,
         base_dir: &Path,
         allow_outside_files: bool,
+        trust: rigel_engine::Trust,
     ) -> RunOptions {
         let environment = self
             .environment
@@ -69,6 +70,7 @@ impl RunConfig {
             delay: (self.delay_ms > 0).then(|| Duration::from_millis(self.delay_ms)),
             base_dir: base_dir.to_path_buf(),
             allow_outside_files,
+            trust,
             ..RunOptions::default()
         }
     }

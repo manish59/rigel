@@ -1,4 +1,4 @@
-//! Tool windows: Runner, History, Console, Import, Export and Codegen.
+//! Tool windows: Runner, History, Console, Import, Export, Codegen, Inbox and Examples.
 //!
 //! Each opens from a palette command (and a key binding) as a modal sheet or a
 //! right-side drawer over the main layout, one at a time. The state lives in
@@ -12,10 +12,13 @@ use rigel_app_core::state::history::{History, ResponseMeta, Source};
 use rigel_model::{Collection, Request};
 
 use super::codegen::{CodegenEvent, CodegenView};
+use super::coll_settings::{CollSettingsEvent, CollSettingsView, model::Target};
 use super::console::ConsoleView;
+use super::examples::{ExamplesEvent, ExamplesView};
 use super::export::{ExportEvent, ExportView};
 use super::history::{HistoryEvent, HistoryView};
 use super::import::{ImportEvent, ImportView};
+use super::inbox::InboxView;
 use super::runner::RunnerView;
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
@@ -40,6 +43,12 @@ pub enum Tool {
     Export,
     /// Code generation (sheet).
     Codegen,
+    /// Capture inbox: mail, webhooks and SMS from the app under test (sheet).
+    Inbox,
+    /// Saved examples of the active request (drawer).
+    Examples,
+    /// Collection or folder settings (sheet).
+    Settings,
 }
 
 impl Tool {
@@ -51,12 +60,15 @@ impl Tool {
             Tool::Import => "Import",
             Tool::Export => "Export",
             Tool::Codegen => "Generate code",
+            Tool::Inbox => "Capture inbox",
+            Tool::Examples => "Saved examples",
+            Tool::Settings => "Settings",
         }
     }
 
     /// Sheets are centered and modal; drawers hug the right edge.
     fn is_sheet(self) -> bool {
-        !matches!(self, Tool::History | Tool::Console)
+        !matches!(self, Tool::History | Tool::Console | Tool::Examples)
     }
 
     /// Width in px and optional height as a fraction of the window.
@@ -68,6 +80,9 @@ impl Tool {
             Tool::Codegen => (760.0, Some(0.8)),
             Tool::History => (400.0, None),
             Tool::Console => (480.0, None),
+            Tool::Inbox => (980.0, Some(0.8)),
+            Tool::Examples => (560.0, None),
+            Tool::Settings => (820.0, Some(0.8)),
         }
     }
 }
@@ -83,6 +98,10 @@ pub struct Tools {
     import: Option<Entity<ImportView>>,
     export: Option<Entity<ExportView>>,
     codegen: Option<Entity<CodegenView>>,
+    examples: Option<Entity<ExamplesView>>,
+    coll_settings: Option<Entity<CollSettingsView>>,
+    /// Capture inbox; lives for the whole session so the servers keep running.
+    pub inbox: Entity<InboxView>,
     sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
@@ -99,6 +118,9 @@ impl Tools {
             import: None,
             export: None,
             codegen: None,
+            examples: None,
+            coll_settings: None,
+            inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             sub: None,
             loading: false,
         }
@@ -111,7 +133,7 @@ pub fn new_history() -> History {
 }
 
 /// Local UTC offset in minutes (0 where unknown).
-fn tz_offset_min() -> i32 {
+pub(crate) fn tz_offset_min() -> i32 {
     #[cfg(unix)]
     {
         // SAFETY: `localtime_r` writes only into the zeroed `tm` we pass.
@@ -144,6 +166,8 @@ impl AppView {
         self.tools.import = None;
         self.tools.export = None;
         self.tools.codegen = None;
+        self.tools.examples = None;
+        self.tools.coll_settings = None;
         self.tools.sub = None;
         if was {
             cx.notify();
@@ -157,12 +181,15 @@ impl AppView {
             self.close_tool(cx);
             return;
         }
-        let needs_ws = matches!(tool, Tool::Runner | Tool::Export | Tool::Codegen);
+        let needs_ws = matches!(
+            tool,
+            Tool::Runner | Tool::Export | Tool::Codegen | Tool::Settings
+        );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
             return;
         }
-        if tool == Tool::Codegen && self.active_live().is_none() {
+        if matches!(tool, Tool::Codegen | Tool::Examples) && self.active_live().is_none() {
             self.toast("Open a request first", cx);
             return;
         }
@@ -177,6 +204,9 @@ impl AppView {
             Tool::Import => self.open_import(window, cx),
             Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
+            Tool::Inbox => self.tools.open = Some(Tool::Inbox),
+            Tool::Examples => self.open_examples(window, cx),
+            Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
         }
         cx.notify();
     }
@@ -206,6 +236,115 @@ impl AppView {
         ));
         self.tools.history_view = Some(view);
         self.tools.open = Some(Tool::History);
+    }
+
+    /// Open the settings sheet for the collection or one of its folders.
+    pub fn open_coll_settings(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a collection first", cx);
+            return;
+        };
+        if self.tools.loading {
+            return;
+        }
+        self.tools.loading = true;
+        let (r2, t2) = (root.clone(), target.clone());
+        let job = runtime().spawn_blocking(move || super::coll_settings::model::load(&r2, &t2));
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| {
+                this.tools.loading = false;
+                let settings = match res {
+                    Ok(s) => s,
+                    Err(e) => {
+                        this.toast(format!("Cannot read the settings: {e}"), cx);
+                        return;
+                    }
+                };
+                this.close_tool(cx);
+                let view = cx.new(|cx| CollSettingsView::new(root, target, settings, window, cx));
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, ev: &CollSettingsEvent, window, cx| match ev {
+                        CollSettingsEvent::Close => {
+                            this.close_tool(cx);
+                        }
+                        CollSettingsEvent::EditVariables => {
+                            this.close_tool(cx);
+                            this.open_env_editor(window, cx);
+                        }
+                        CollSettingsEvent::Saved(target, name) => {
+                            this.after_settings_saved(target, name, window, cx)
+                        }
+                    },
+                ));
+                this.tools.coll_settings = Some(view);
+                this.tools.open = Some(Tool::Settings);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Settings were written: refresh the name and rebuild request panels so
+    /// the auth "inherit" preview reads the new chain. Sends and runs read
+    /// the files afresh, so they already see the new auth and scripts.
+    fn after_settings_saved(
+        &mut self,
+        target: &Target,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *target == Target::Collection && !name.trim().is_empty() {
+            if let Some(ws) = self.ws.as_mut() {
+                ws.index.collection_name = name.trim().to_owned();
+            }
+            window.set_window_title(&format!("{} — Rigel", name.trim()));
+        }
+        for t in &mut self.tabs {
+            if let Some(live) = t.live.as_mut() {
+                for p in &mut live.panels {
+                    *p = None;
+                }
+            }
+        }
+        self.toast("Settings saved", cx);
+        cx.notify();
+    }
+
+    fn open_examples(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live) = self.active_live() else {
+            return;
+        };
+        let draft = live.draft.clone();
+        let list = draft.read(cx).request.examples.clone();
+        let view = cx.new(|cx| ExamplesView::new(window, cx));
+        view.update(cx, |v, cx| v.set_examples(list, window, cx));
+        self.tools.sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            move |_: &mut Self, _, ev: &ExamplesEvent, _, cx| match ev {
+                ExamplesEvent::Changed(list) => {
+                    let list = list.clone();
+                    draft.update(cx, |d, cx| {
+                        d.request.examples = list;
+                        d.dirty = true;
+                        cx.emit(crate::model::DraftEvent::Edited);
+                        cx.notify();
+                    });
+                }
+            },
+        ));
+        self.tools.examples = Some(view);
+        self.tools.open = Some(Tool::Examples);
     }
 
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -245,6 +384,11 @@ impl AppView {
             .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
             .map(|e| e.name.clone());
         let allow = self.settings.allow_outside_files;
+        let trust = self
+            .ws
+            .as_ref()
+            .map(|w| w.trust.level())
+            .unwrap_or_default();
         self.tools.loading = true;
         let r2 = root.clone();
         let job = runtime().spawn_blocking(move || rigel_model::fs::load_collection(&r2));
@@ -265,7 +409,8 @@ impl AppView {
                 this.close_tool(cx);
                 if tool == Tool::Runner {
                     let c = Arc::new(c);
-                    this.tools.runner = Some(cx.new(|_| RunnerView::new(c, root, allow, env_name)));
+                    this.tools.runner =
+                        Some(cx.new(|_| RunnerView::new(c, root, allow, trust, env_name)));
                 } else {
                     let view = cx.new(|_| ExportView::new(c));
                     this.tools.sub = Some(cx.subscribe_in(
@@ -387,9 +532,15 @@ impl AppView {
             Tool::Import => self.tools.import.clone()?.into_any_element(),
             Tool::Export => self.tools.export.clone()?.into_any_element(),
             Tool::Codegen => self.tools.codegen.clone()?.into_any_element(),
+            Tool::Inbox => self.tools.inbox.clone().into_any_element(),
+            Tool::Examples => self.tools.examples.clone()?.into_any_element(),
+            Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
-        let own_close = matches!(tool, Tool::Import | Tool::Export | Tool::Codegen);
+        let own_close = matches!(
+            tool,
+            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings
+        );
         let bar = (!own_close).then(|| {
             div()
                 .flex()

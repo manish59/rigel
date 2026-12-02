@@ -376,6 +376,12 @@ impl Render for ResponseView {
                             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     )
                     .child(
+                        icon_btn("resp-example", "Example", "Save response as an example", p)
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::SaveExample), cx)
+                            }),
+                    )
+                    .child(
                         icon_btn("resp-save", "Save", "Save body to a file", p)
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     );

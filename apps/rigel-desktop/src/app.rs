@@ -53,6 +53,8 @@ pub struct Workspace {
     pub branch: Option<String>,
     /// Collection variables from `rigel.toml`.
     pub vars: Vec<Variable>,
+    /// Workspace trust (restricted until the user trusts the collection).
+    pub trust: crate::trust::WorkspaceTrust,
 }
 
 /// Live (materialized) state of a tab; created when it first becomes active.
@@ -543,6 +545,7 @@ impl AppView {
         let r2 = root.clone();
         self.open_gen += 1;
         let gen_ = self.open_gen;
+        let ephemeral = self.ephemeral;
         let job = runtime().spawn_blocking(move || {
             let idx = WorkspaceIndex::open(&r2, &cache_dir);
             let mut session = rigel_workspace::load_session(&session_path);
@@ -560,12 +563,17 @@ impl AppView {
             let branch = rigel_vcs::Repo::open(&r2)
                 .ok()
                 .and_then(|r| r.current_branch());
-            (idx, session, envs, vars, branch)
+            let trust = if ephemeral {
+                crate::trust::WorkspaceTrust::session_trusted(&r2)
+            } else {
+                crate::trust::WorkspaceTrust::open(&r2)
+            };
+            (idx, session, envs, vars, branch, trust)
         });
         self.welcome.message = Some(format!("Opening {}…", root.display()));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok((idx, session, envs, vars, branch)) = job.await else {
+            let Ok((idx, session, envs, vars, branch, trust)) = job.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| match idx {
@@ -589,6 +597,7 @@ impl AppView {
                         active_env: None,
                         branch,
                         vars,
+                        trust,
                     });
                     this.tabs.clear();
                     this.active = 0;
@@ -1181,6 +1190,10 @@ impl AppView {
         let client = self.client.clone();
         let allow_outside_files = self.settings.allow_outside_files;
         let tokens = self.tokens.clone();
+        let trust = self
+            .ws
+            .as_ref()
+            .map_or(rigel_engine::Trust::Full, |w| w.trust.level());
         let tab = &mut self.tabs[ix];
         let id = tab.id;
         let src = tab.src.clone();
@@ -1218,6 +1231,7 @@ impl AppView {
                     collection: Some(ctxinfo.collection),
                     path: src.unwrap_or_default(),
                     run_scripts: true,
+                    trust,
                 }
             },
             req,
@@ -1664,13 +1678,61 @@ impl AppView {
             for seg in rel.split('/').filter(|s| !s.is_empty()) {
                 p.push(seg);
             }
-            cx.reveal_path(&p);
+            self.reveal_in_file_manager(p, cx);
         }
+    }
+
+    /// Show `p` in the platform file manager, off the UI thread; failures toast.
+    fn reveal_in_file_manager(&self, p: PathBuf, cx: &mut Context<Self>) {
+        let job = runtime().spawn_blocking(move || reveal_command(&p).status());
+        cx.spawn(async move |this, cx| {
+            let err = match job.await {
+                Ok(Ok(s)) if s.success() => return,
+                // `explorer` reports success as exit code 1.
+                Ok(Ok(_)) if cfg!(windows) => return,
+                Ok(Ok(s)) => format!("file manager exited with {s}"),
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => e.to_string(),
+            };
+            this.update(cx, |this, cx| {
+                this.toast(format!("Cannot reveal in file manager: {err}"), cx)
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The collection root, if open.
     pub fn root(&self) -> Option<&Path> {
         self.ws.as_ref().map(|w| w.root.as_path())
+    }
+}
+
+/// The command that shows `p` in the platform file manager (selected where
+/// the platform supports it, else its containing folder).
+fn reveal_command(p: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(p);
+        c
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(format!("/select,{}", p.display()));
+        c
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let dir = if p.is_dir() {
+            p
+        } else {
+            p.parent().unwrap_or(p)
+        };
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
     }
 }
 

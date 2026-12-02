@@ -104,18 +104,26 @@ The design is in [ARCHITECTURE.md](ARCHITECTURE.md), and the reasons behind it a
 Known weaknesses, roughly by priority. Several match open review defects in
 `docs/features.toml`.
 
-1. **No trust prompt for untrusted collections.** `rigel run` and a Send in the desktop app
-   run a collection's scripts without asking. The sandbox limits the damage, but a script can
-   still reach any host the machine can reach (internal services, cloud metadata endpoints)
-   through `pm.sendRequest`, from the user's network position. There is no local SSRF guard.
-   That is normal for an API client, but it should be explicit for repositories the user did
-   not write.
-2. **Collection files control network settings.** A request's `settings.network` (proxy and
-   TLS options) and `settings.verify_tls = false` come from the request file
-   (`RequestSettings` in `crates/rigel-model/src/lib.rs`, applied in
-   `crates/rigel-engine/src/http.rs`). A hostile collection can route traffic, including
-   injected credentials, through an attacker's proxy, or turn certificate checks off. These
-   settings should be shown, or need confirmation, for untrusted collections.
+1. **Restricted mode has gaps (closed: no trust prompt).** A collection is untrusted until the
+   user trusts it (`rigel trust <dir>`, or "Trust this collection" in the desktop app; the
+   decision is stored per collection path in the user's config directory, and collections
+   the app creates itself are trusted). In restricted mode no script runs, request-level
+   proxy and TLS overrides are ignored with a warning, and file reads from the collection
+   (file body parts, binary bodies) are refused. The desktop app shows a banner until the
+   collection is trusted and passes the level to every send and runner run. Remaining gaps:
+   - trusted scripts can still reach any host the machine can reach (internal services,
+     cloud metadata endpoints) through `pm.sendRequest`; there is no local SSRF guard;
+   - auth file paths (client certificates, key files, OAuth assertions) are not covered by
+     the restricted-mode file refusal;
+   - trust is per path, not per content: a later `git pull` into a trusted collection is
+     trusted too.
+2. **Collection files control network settings (closed for untrusted collections).** A
+   request's `settings.network` (proxy and TLS options) and `settings.verify_tls = false`
+   come from the request file (`RequestSettings` in `crates/rigel-model/src/lib.rs`, applied
+   in `crates/rigel-engine/src/http.rs`). Restricted mode ignores them and records a
+   warning, so a hostile collection cannot route traffic through an attacker's proxy or turn
+   certificate checks off until the user trusts it. Once trusted, the settings apply as
+   written. Collection and folder settings are visible in the desktop settings sheet.
 3. **The team server on `main` is not safe to deploy.** The cross-org account takeover and
    other review findings are fixed only on the parked branch
    `worktree-agent-ab2d4baa4c6e12f42`. Open defects: `srv.core` 5, `ent.oidc` 3, `ent.rbac` 4,

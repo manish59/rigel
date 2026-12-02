@@ -3,6 +3,7 @@
 //! See `docs/desktop.md` for the step-by-step "add a panel" guide.
 
 pub mod codegen;
+pub mod coll_settings;
 pub mod compare;
 pub mod console;
 pub mod cookies;
@@ -14,6 +15,7 @@ pub mod github;
 pub mod history;
 pub mod host;
 pub mod import;
+pub mod inbox;
 pub mod request;
 pub mod response;
 pub mod runner;
