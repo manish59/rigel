@@ -350,6 +350,7 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &FindInResponse, w, cx| this.find_in_response(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.escape(w, cx)))
             .on_action(cx.listener(|t, _: &ToggleRunner, w, cx| t.toggle_tool(Tool::Runner, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleRuns, w, cx| t.toggle_tool(Tool::Runs, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleHistory, w, cx| t.toggle_tool(Tool::History, w, cx)),
             )
@@ -502,6 +503,7 @@ impl AppView {
         }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
+            "runs" => Tool::Runs,
             "history" => Tool::History,
             "console" => Tool::Console,
             "import" => Tool::Import,

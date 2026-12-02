@@ -368,6 +368,12 @@ impl RunWriter {
         }
     }
 
+    /// Abandon the record (a cancelled run): remove its directory.
+    pub fn discard(mut self) {
+        drop(self.stream.take());
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+
     /// Finish the record: write the summary, reports, snapshot and meta.
     pub fn finish(mut self, summary: &RunSummary, info: &RunInfo) -> std::io::Result<RunMeta> {
         drop(self.stream.take());
