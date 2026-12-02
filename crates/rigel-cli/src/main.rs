@@ -1,6 +1,7 @@
 //! `rigel` — run API collections from the terminal and CI.
 
 mod cmd_grpc;
+mod cmd_ws;
 mod report;
 mod vcs;
 
@@ -65,6 +66,10 @@ enum Command {
     Grpc(cmd_grpc::GrpcArgs),
     /// List your GitHub repositories.
     Repos(vcs::ReposArgs),
+    /// Connect to a WebSocket (also Socket.IO and GraphQL subscriptions).
+    Ws(cmd_ws::WsArgs),
+    /// Stream Server-Sent Events.
+    Sse(cmd_ws::SseArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -463,6 +468,8 @@ async fn main() -> ExitCode {
         Command::Push(a) => vcs::push(a).await.map(|()| true),
         Command::Repos(a) => vcs::repos(a).await.map(|()| true),
         Command::Grpc(a) => cmd_grpc::run(a).await,
+        Command::Ws(a) => cmd_ws::ws(a).await,
+        Command::Sse(a) => cmd_ws::sse(a).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
