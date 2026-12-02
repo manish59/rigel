@@ -634,6 +634,22 @@ fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Impor
     if is_openapi && input != Path::new("-") {
         return Ok(OpenApiImporter.import_file(input)?);
     }
+    if input != Path::new("-") {
+        // WSDL and RAML follow local schema/`!include` files next to the input.
+        let id = match format {
+            Some(f) => Some(f),
+            None => ["wsdl", "raml"].into_iter().find(|id| {
+                rigel_import::importers()
+                    .iter()
+                    .any(|i| i.id() == *id && i.detect(&text))
+            }),
+        };
+        match id {
+            Some("wsdl") => return Ok(rigel_import::wsdl::WsdlImporter.import_file(input)?),
+            Some("raml") => return Ok(rigel_import::raml::RamlImporter.import_file(input)?),
+            _ => {}
+        }
+    }
     Ok(rigel_import::import(&text, format)?)
 }
 

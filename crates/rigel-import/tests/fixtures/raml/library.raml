@@ -1,0 +1,107 @@
+#%RAML 1.0
+title: Library API
+version: v1
+baseUri: https://api.example.com/{version}
+mediaType: application/json
+securitySchemes:
+  basic:
+    type: Basic Authentication
+  oauth_2_0:
+    type: OAuth 2.0
+    settings:
+      authorizationUri: https://auth.example.com/authorize
+      accessTokenUri: https://auth.example.com/token
+      authorizationGrants: [ client_credentials ]
+      scopes: [ read, write ]
+  apikey:
+    type: Pass Through
+    describedBy:
+      headers:
+        X-Api-Key:
+          type: string
+  digestly:
+    type: x-custom
+securedBy: [ basic ]
+types:
+  Author:
+    type: object
+    properties:
+      name: string
+      born?: integer
+  Book:
+    type: object
+    properties:
+      title: string
+      pages: integer
+      author: Author
+      tags: string[]
+      published: boolean
+traits:
+  paged:
+    queryParameters:
+      page:
+        type: integer
+        example: 1
+      per_page:
+        required: false
+        example: 20
+  searchable:
+    queryParameters:
+      <<queryParamName>>:
+        description: Search text
+        example: <<example>>
+resourceTypes:
+  collection:
+    get:
+      description: List <<resourcePathName>>
+      is: [ paged ]
+    post?:
+      body:
+        application/json:
+          type: Book
+/books:
+  type: collection
+  displayName: Books
+  get:
+    is: [ { searchable: { queryParamName: q, example: dune } } ]
+  post:
+    securedBy: [ oauth_2_0 ]
+  /{bookId}:
+    uriParameters:
+      bookId:
+        type: integer
+        example: 42
+    get:
+      headers:
+        X-Trace:
+          required: false
+          example: abc
+    put:
+      body:
+        application/json:
+          example: |
+            {"title": "Dune", "pages": 412}
+    delete:
+      securedBy: [ null ]
+    /reviews:
+      get:
+        securedBy: [ apikey ]
+/upload:
+  post:
+    body:
+      multipart/form-data:
+        properties:
+          file: string
+          caption: string
+  put:
+    securedBy: [ digestly ]
+    body:
+      application/xml:
+        example: <book><title>Dune</title></book>
+/login:
+  post:
+    body:
+      application/x-www-form-urlencoded:
+        properties:
+          user: string
+          pass: string

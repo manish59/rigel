@@ -11,6 +11,7 @@ pub mod http;
 pub mod net;
 pub mod runner;
 pub mod single;
+pub mod soap;
 pub mod template;
 pub mod vars;
 

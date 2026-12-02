@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+    xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+    xmlns:tns="urn:weather" targetNamespace="urn:weather" name="Weather">
+  <types>
+    <xsd:schema targetNamespace="urn:weather">
+      <xsd:complexType name="Location">
+        <xsd:sequence>
+          <xsd:element name="city" type="xsd:string"/>
+          <xsd:element name="country" type="xsd:string"/>
+        </xsd:sequence>
+      </xsd:complexType>
+    </xsd:schema>
+  </types>
+  <message name="GetTempRequest"><part name="where" type="tns:Location"/><part name="unit" type="xsd:string"/></message>
+  <message name="GetTempResponse"><part name="temp" type="xsd:float"/></message>
+  <portType name="WeatherPort"><operation name="GetTemp"><input message="tns:GetTempRequest"/><output message="tns:GetTempResponse"/></operation></portType>
+  <binding name="WeatherBinding" type="tns:WeatherPort">
+    <soap:binding style="rpc" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="GetTemp">
+      <soap:operation soapAction="urn:weather#GetTemp"/>
+      <input><soap:body use="encoded" namespace="urn:weather" encodingStyle="http://schemas.xmlsoap.org/soap/encoding/"/></input>
+      <output><soap:body use="encoded" namespace="urn:weather"/></output>
+    </operation>
+  </binding>
+  <service name="WeatherService"><port name="WeatherPort" binding="tns:WeatherBinding"><soap:address location="http://localhost:8080/weather"/></port></service>
+</definitions>

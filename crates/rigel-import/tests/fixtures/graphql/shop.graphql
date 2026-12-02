@@ -1,0 +1,68 @@
+schema {
+  query: Query
+  mutation: Mutation
+  subscription: Subscription
+}
+
+"Something you can buy"
+type Product {
+  id: ID!
+  name: String!
+  price: Float!
+  category: Category
+  reviews(first: Int = 5): [Review!]!
+}
+
+type Review {
+  id: ID!
+  stars: Int!
+  author: User!
+}
+
+type User {
+  id: ID!
+  email: String!
+  orders: [Order!]!
+}
+
+type Order {
+  id: ID!
+  total: Float!
+  user: User!
+}
+
+enum Category {
+  BOOKS
+  TOYS
+}
+
+input ProductInput {
+  name: String!
+  price: Float!
+  category: Category
+  dimensions: DimensionsInput
+}
+
+input DimensionsInput {
+  width: Int!
+  height: Int!
+}
+
+union SearchResult = Product | User
+
+type Query {
+  "Fetch one product"
+  product(id: ID!): Product
+  products(category: Category, limit: Int = 10): [Product!]!
+  search(text: String!): [SearchResult!]!
+  me: User
+}
+
+type Mutation {
+  createProduct(input: ProductInput!): Product!
+  deleteProduct(id: ID!): Boolean!
+}
+
+type Subscription {
+  productAdded: Product!
+}

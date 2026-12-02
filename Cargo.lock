@@ -7716,6 +7716,7 @@ dependencies = [
  "p12-keystore 0.4.1",
  "p256",
  "p384",
+ "quick-xml",
  "rcgen",
  "reqwest 0.13.5",
  "rigel-model",
@@ -7767,6 +7768,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "quick-xml",
  "rigel-engine",
  "rigel-model",
  "rigel-script",

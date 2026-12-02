@@ -1,0 +1,16 @@
+<?xml version="1.0"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/" xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+    xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:tns="urn:e" targetNamespace="urn:e">
+  <types>
+    <xsd:schema targetNamespace="urn:e">
+      <xsd:import namespace="urn:secret" schemaLocation="../secret.xsd"/>
+      <xsd:import namespace="urn:remote" schemaLocation="http://example.com/remote.xsd"/>
+      <xsd:element name="Ping"><xsd:complexType><xsd:sequence><xsd:element name="x" type="xsd:string"/></xsd:sequence></xsd:complexType></xsd:element>
+    </xsd:schema>
+  </types>
+  <message name="PingIn"><part name="p" element="tns:Ping"/></message>
+  <portType name="P"><operation name="Ping"><input message="tns:PingIn"/></operation></portType>
+  <binding name="B" type="tns:P"><soap:binding transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="Ping"><soap:operation soapAction="ping"/><input><soap:body use="literal"/></input></operation></binding>
+  <service name="S"><port name="Pt" binding="tns:B"><soap:address location="http://localhost/ping"/></port></service>
+</definitions>

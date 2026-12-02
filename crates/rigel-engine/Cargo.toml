@@ -40,6 +40,7 @@ minijinja.workspace = true
 hickory-resolver = { version = "0.26", default-features = false, features = ["tokio", "system-config"] }
 x509-parser = { version = "0.18", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs"] }
+quick-xml.workspace = true
 
 [dev-dependencies]
 rcgen = "0.14"
