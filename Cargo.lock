@@ -8798,6 +8798,7 @@ dependencies = [
  "p12-keystore 0.4.1",
  "p256",
  "p384",
+ "quick-junit",
  "quick-xml",
  "rcgen",
  "reqwest 0.13.5",

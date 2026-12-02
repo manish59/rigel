@@ -20,13 +20,13 @@ use rigel_script::{
     ConsoleLine, Engines, Phase, ScriptInfo, ScriptInput, ScriptRequest, TestResult, TestStatus,
     VariableScopes,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::http::HttpClient;
 use crate::single::{ExecParams, run_script};
 
 /// Which hook ran.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookKind {
     /// Run-level, before everything.
@@ -40,7 +40,7 @@ pub enum HookKind {
 }
 
 /// Outcome of one hook execution.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HookResult {
     /// Which hook.
     pub kind: HookKind,
@@ -53,8 +53,10 @@ pub struct HookResult {
     /// Script error, if any.
     pub error: Option<String>,
     /// `pm.test` results recorded by the hook.
+    #[serde(default)]
     pub tests: Vec<TestResult>,
     /// Console output.
+    #[serde(default)]
     pub console: Vec<ConsoleLine>,
     /// Database, message and mail steps the hook performed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
