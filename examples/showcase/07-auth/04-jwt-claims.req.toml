@@ -1,0 +1,26 @@
+name = "04 pm.jwt: inspect the token the server issued"
+seq = 4
+method = "GET"
+url = "{{base}}/health"
+docs = "pm.jwt decodes tokens (no signature check) so you can assert on claims and expiry."
+
+[scripts.tests]
+code = '''
+const token = pm.environment.get("token");
+pm.test("token is a three-part JWT", () => pm.expect(token.split(".")).to.have.lengthOf(3));
+pm.test("header names the algorithm", () => pm.expect(pm.jwt.decode(token).header.alg).to.equal("HS256"));
+pm.test("claims identify the user and role", () => {
+  const c = pm.jwt.claims(token);
+  pm.expect(c.sub).to.equal("1");
+  pm.expect(c.role).to.equal("admin");
+  pm.expect(c.iss).to.equal("showcase-app");
+});
+pm.test("token is not expired and lives about an hour", () => {
+  pm.expect(pm.jwt.isExpired(token)).to.be.false;
+  pm.expect(pm.jwt.expiresIn(token)).to.be.within(3000, 3600);
+});
+pm.test("a token with exp in the past is expired", () => {
+  const expired = "e30.eyJleHAiOjF9.sig";   // {"exp":1}
+  pm.expect(pm.jwt.isExpired(expired)).to.be.true;
+});
+'''

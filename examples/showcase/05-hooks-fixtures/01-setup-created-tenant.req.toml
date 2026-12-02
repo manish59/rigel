@@ -1,0 +1,16 @@
+name = "01 Setup hook created the tenant"
+seq = 1
+method = "GET"
+url = "{{base}}/tenants/{{tenant_id}}"
+
+[scripts.tests]
+code = '''
+pm.test("the folder setup created a tenant", () => {
+  pm.response.to.have.status(200);
+  pm.expect(pm.response.json().name).to.equal(pm.collectionVariables.get("tenant"));
+});
+pm.test("tenant name carries the run id (parallel runs never collide)", () => {
+  pm.expect(pm.response.json().name).to.equal("tenant-" + pm.run.id);
+  pm.expect(pm.run.id).to.match(/^[0-9a-f]{8}$/);
+});
+'''

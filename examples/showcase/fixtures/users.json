@@ -1,0 +1,4 @@
+[
+  { "name": "Fixture Ada", "email": "ada@fixtures.test", "role": "admin" },
+  { "name": "Fixture Bob", "email": "bob@fixtures.test", "role": "user" }
+]

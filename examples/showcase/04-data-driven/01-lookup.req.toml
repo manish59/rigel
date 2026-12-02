@@ -1,0 +1,35 @@
+name = "01 Look up a user per data row"
+seq = 1
+method = "GET"
+url = "{{base}}/users/{{id}}"
+docs = '''
+Data-driven: run with a data file and every request runs once per row.
+
+    rigel run examples/showcase --folder 04-data-driven -d examples/showcase/data/users.csv
+    rigel run examples/showcase --folder 04-data-driven -d examples/showcase/data/users.json
+
+Without -d the script falls back to defaults, so a plain run still passes.
+'''
+
+[scripts.pre_request]
+code = '''
+// Without a data file there is no {{id}}; fall back to user 1 so a plain run works.
+if (pm.iterationData.get("id") === undefined) {
+  pm.variables.set("id", "1");
+}
+'''
+
+[scripts.tests]
+code = '''
+const expectedName = pm.iterationData.get("name") || "Ada";
+const expectedRole = pm.iterationData.get("role") || "admin";
+const row = pm.info.iteration + 1;
+
+pm.test(`row ${row}: user is ${expectedName}`, () => {
+  pm.response.to.have.status(200);
+  pm.expect(pm.response.json().name).to.equal(expectedName);
+});
+pm.test(`row ${row}: role is ${expectedRole}`, () => {
+  pm.expect(pm.response.json().role).to.equal(expectedRole);
+});
+'''

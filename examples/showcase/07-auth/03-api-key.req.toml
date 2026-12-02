@@ -1,0 +1,15 @@
+name = "03 API key in a header"
+seq = 3
+method = "GET"
+url = "{{base}}/apikey"
+
+[auth]
+type = "api_key"
+key = "X-API-Key"
+value = "showcase-key-123"
+location = "header"
+
+[scripts.tests]
+code = '''
+pm.test("API key accepted", () => pm.response.to.have.status(200));
+'''

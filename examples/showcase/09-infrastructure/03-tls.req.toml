@@ -1,0 +1,26 @@
+name = "03 pm.tls.inspect"
+seq = 3
+method = "GET"
+url = "{{base}}/health"
+docs = '''
+Against a real HTTPS host you would assert on the certificate:
+
+    const cert = await pm.tls.inspect("example.com", 443);
+    pm.expect(cert.days_left).to.be.above(14);
+    pm.expect(cert.trusted).to.be.true;
+
+The showcase has no TLS server (it must run offline), so it checks the failure mode.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("a plain-HTTP port is not a TLS endpoint", async () => {
+  let failed = false;
+  try {
+    await pm.tls.inspect("127.0.0.1", Number(pm.environment.get("app_port")), { timeout: 2000 });
+  } catch (e) {
+    failed = true;
+  }
+  pm.expect(failed).to.be.true;
+});
+'''

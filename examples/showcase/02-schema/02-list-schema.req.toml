@@ -1,0 +1,22 @@
+name = "02 A list endpoint against a schema"
+seq = 2
+method = "GET"
+url = "{{base}}/users"
+
+[scripts.tests]
+code = '''
+pm.test("list matches schema", () => {
+  pm.response.to.have.jsonSchema({
+    type: "object",
+    required: ["users", "total"],
+    properties: {
+      total: { type: "integer", minimum: 0 },
+      users: {
+        type: "array",
+        minItems: 1,
+        items: { type: "object", required: ["id", "name"], properties: { id: { type: "integer" }, name: { type: "string" } } },
+      },
+    },
+  });
+});
+'''

@@ -1,0 +1,21 @@
+name = "01 Login and save the token"
+seq = 1
+method = "POST"
+url = "{{base}}/login"
+docs = "Step 1 of a chain: log in, then save the token for the next request."
+
+[body]
+type = "json"
+text = '''
+{ "username": "{{username}}", "password": "{{password}}" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("login succeeds", () => pm.response.to.have.status(200));
+const body = pm.response.json();
+pm.test("response has a token", () => pm.expect(body.token).to.be.a("string").and.not.empty);
+// Save it for later requests. {{token}} is now usable in every following request.
+pm.environment.set("token", body.token);
+pm.environment.set("user_id", String(body.user.id));
+'''

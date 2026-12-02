@@ -1,0 +1,26 @@
+name = "01 Saved example served by `rigel mock`"
+seq = 1
+method = "GET"
+url = "{{base}}/widgets/7"
+docs = '''
+Saved examples double as a mock server:
+
+    rigel mock examples/showcase --port 4010
+    rigel run examples/showcase --folder 12-mock --env-var base=http://127.0.0.1:4010
+
+The same request also passes against the real (fake) app.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("widget 7", () => {
+  pm.response.to.have.status(200);
+  pm.expect(pm.response.json()).to.eql({ id: 7, name: "sprocket" });
+});
+'''
+
+[[examples]]
+name = "found"
+status = 200
+content_type = "application/json"
+body = '{"id": 7, "name": "sprocket"}'

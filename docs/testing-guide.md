@@ -1,0 +1,708 @@
+# Testing guide: every kind of test Rigel runs
+
+This guide walks through [`examples/showcase`](../examples/showcase), a collection with one
+folder per kind of test. Everything runs offline: the integration test
+`crates/rigel-cli/tests/showcase.rs` starts a small fake app (and a fake DNS resolver) and runs
+the whole collection against it.
+
+```sh
+cargo test -p rigel-cli --test showcase          # run it all, offline
+```
+
+The sample output below is real: it comes from that run (ports and run ids differ each time).
+`SHOWCASE_KEEP=<dir> cargo test -p rigel-cli --test showcase` keeps every report it writes.
+
+The full run (all folders, with capture, hooks and a seed):
+
+```text
+                executed  failed
+  iterations           1       0
+  requests            47       0
+  tests              108       0
+  flaky (passed after retry): 1, quarantined failures: 5
+
+  total run duration: 4313 ms
+  seed: 42 · run id: cfcdb622
+  ✓ all passed
+```
+
+47 requests and 108 tests across 13 folders; the 5 quarantined failures are on purpose
+(see [Resilience](#06-resilience-eventually-retries-quarantine) and
+[Reading failures](#99-failures-demo-what-a-failure-looks-like)).
+
+## Which tool for which test
+
+| You want to check | Use | Where it lives |
+|---|---|---|
+| Status, headers, timing, body, JSON fields | `pm.test` + `pm.expect` / `pm.response.to.*` | `01-basics` |
+| The shape of a response | `pm.response.to.have.jsonSchema(...)` | `02-schema` |
+| A multi-step flow (login, create, fetch, delete) | Saved variables + request order | `03-chaining` |
+| The same request over many inputs | `-d data.csv` / `-d data.json`, `pm.iterationData` | `04-data-driven` |
+| Setup and cleanup of test data | `[scripts.setup]` / `[scripts.teardown]`, `--before-all` / `--after-all` | `05-hooks-fixtures` |
+| Shared or generated test data | `pm.fixtures`, `pm.faker`, `--seed`, `pm.run.id` | `05-hooks-fixtures` |
+| Something that becomes true later | `pm.eventually` | `06-resilience` |
+| An unreliable test you cannot fix today | `[scripts.retry]`, tag `quarantine` | `06-resilience` |
+| Authentication works, and refuses what it should | Request auth, `pm.jwt`, `rigel test auth` | `07-auth` |
+| What the app *sends out* (mail, webhook, SMS) | `--capture`, `pm.mail`, `pm.webhook`, `pm.sms` | `08-end-to-end` |
+| Two-factor codes | `pm.otp.totp` / `pm.otp.hotp` | `08-end-to-end` |
+| DNS records, open ports, TLS certificates | `pm.dns`, `pm.tcp`, `pm.tls` (or `rigel check ...`) | `09-infrastructure` |
+| Database contents | `rigel db query` (scripts get `pm.db` later) | `10-database` |
+| GraphQL, cookies, extra calls, visual output | GraphQL body, `pm.cookies`, `pm.sendRequest`, `pm.visualizer` | `11-graphql-cookies-more` |
+| A stand-in server from saved examples | `rigel mock` | `12-mock` |
+| What a failing run looks like | `--no-quarantine` on the failures folder | `99-failures-demo` |
+
+## Running the collection
+
+```sh
+rigel run examples/showcase --environment local --capture --seed 42 \
+  --before-all examples/showcase/scripts/before-all.js \
+  --after-all  examples/showcase/scripts/after-all.js \
+  -r cli -r html -r junit -r json -r markdown \
+  --report-html rigel-report.html --report-junit rigel-report.xml \
+  --report-json rigel-report.json --report-markdown rigel-report.md
+```
+
+* `--environment local` loads `environments/local.toml` (`base`, credentials, ports). Override a value
+  with `--env-var base=http://127.0.0.1:8080`.
+* `--capture` starts the SMTP, webhook and SMS capture servers for folder 08.
+* `--seed 42` makes fake data reproducible. Every report prints its seed.
+* `--trust` (or `RIGEL_TRUST=1`) lets scripts run in a collection you did not create.
+  Without it the run is restricted and no script (so no test) executes.
+* `--folder 06-resilience` runs one folder or request.
+
+Reports written by that command, and what they are for:
+
+| Flag | Default path | For |
+|---|---|---|
+| `-r cli` | stdout | people |
+| `-r html` / `--report-html` | `rigel-report.html` | one self-contained page: summary, failures, slowest requests, every request |
+| `-r junit` / `--report-junit` | `rigel-report.xml` | CI test tabs (JUnit XML) |
+| `-r json` / `--report-json` | `rigel-report.json` | scripts and dashboards (`stats`, `results`, `hooks`, `seed`, `run_id`) |
+| `-r markdown` / `--report-markdown` | `rigel-report.md` | PR comments and the GitHub step summary |
+
+Exit codes: 0 all passed, 1 requests or tests failed, 2 usage error, 3 network or I/O failure,
+4 configuration error (see [cli.md](cli.md)).
+
+---
+
+## 01 Basics: status, headers, time, body, JSON, arrays, types, negatives
+
+**For:** the everyday checks on one response. Files: `01-basics/*.req.toml`.
+
+```js
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("content-type is JSON", () =>
+  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json"));
+pm.test("request id looks right", () =>
+  pm.expect(pm.response.headers.get("X-Request-Id")).to.match(/^req-[0-9a-f]{8}$/));
+pm.test("responds within 2 seconds", () => pm.expect(pm.response.responseTime).to.be.below(2000));
+
+const body = pm.response.json();
+pm.test("status field is ok", () => pm.expect(body.status).to.eql("ok"));
+pm.test("nested field", () => pm.expect(body).to.have.nested.property("checks.database", "up"));
+```
+
+Arrays and types (`03-users`):
+
+```js
+pm.expect(body.users).to.be.an("array").and.have.lengthOf(3);
+pm.expect(u.id).to.be.a("number");   pm.expect(u.manager).to.be.null;
+pm.expect(body.users.map((u) => u.name)).to.include.members(["Ada", "Grace"]);
+pm.expect(u.role).to.be.oneOf(["admin", "user"]);
+```
+
+Negative assertions (`04-not-found`) check what must *not* happen:
+
+```js
+pm.response.to.have.status(404);
+pm.response.to.not.be.success;
+pm.expect(body).to.not.have.property("id");
+pm.expect(body.error).to.not.include("exception");       // no stack traces leaked
+pm.response.to.not.have.header("Set-Cookie");
+```
+
+Run: `rigel run examples/showcase -e local --folder 01-basics`
+
+```text
+→ 01-basics / 01 Health: status, headers, timing, JSON fields
+  GET http://127.0.0.1:49756/health [200 OK, 73 B, 16 ms]
+  ✓ status is 200
+  ✓ is a success (2xx)
+  ✓ content-type is JSON
+  ✓ has an X-Request-Id header
+  ✓ request id looks right
+  ✓ responds within 2 seconds
+  ✓ status field is ok
+  ✓ version is semver
+  ✓ nested field: checks.database is up
+```
+
+## 02 Schema: JSON Schema validation
+
+**For:** the whole shape of a response in one assertion (required keys, types, enums, formats,
+no extra fields). Ajv, draft-07. File: `02-schema/01-user-schema.req.toml`.
+
+```js
+const userSchema = {
+  type: "object",
+  required: ["id", "name", "role", "email", "active", "tags"],
+  additionalProperties: false,
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    role: { enum: ["admin", "user"] },
+    tags: { type: "array", items: { type: "string" }, uniqueItems: true },
+    manager: { type: ["integer", "null"] },
+    // ...
+  },
+};
+pm.test("body matches the user schema", () => pm.response.to.have.jsonSchema(userSchema));
+pm.test("chai style", () => pm.expect(pm.response.json()).to.have.jsonSchema(userSchema));
+```
+
+A violation reads like this (from the failures demo):
+
+```text
+✗ id must be a string (it is a number)
+  expected response body to satisfy the JSON schema: data.id should be string
+```
+
+To check a schema you already have in an OpenAPI file, see `rigel lint` and `rigel docs` in
+[cli.md](cli.md).
+
+## 03 Chaining: login, save, reuse
+
+**For:** flows where one response feeds the next request. Requests run in file order (`seq`).
+
+```js
+// 01-login: save what later requests need
+pm.environment.set("token", pm.response.json().token);
+// 03-create-order:
+pm.collectionVariables.set("order_id", pm.response.json().id);
+```
+
+Later requests use `{{token}}` and `{{order_id}}` anywhere (URL, headers, body, auth):
+
+```toml
+url = "{{base}}/orders/{{order_id}}"
+[auth]
+type = "bearer"
+token = "{{token}}"
+```
+
+```text
+→ 03-chaining / 01 Login and save the token
+  POST http://127.0.0.1:49756/login [200 OK, 214 B, 8 ms]
+→ 03-chaining / 03 Create an order, extract its id
+  POST http://127.0.0.1:49756/orders [201 Created, 74 B, 4 ms]
+→ 03-chaining / 04 Use the extracted id
+  GET http://127.0.0.1:49756/orders/ord-1 [200 OK, 43 B, 6 ms]
+→ 03-chaining / 05 Clean up (DELETE)
+  DELETE http://127.0.0.1:49756/orders/ord-1 [204 No Content, 0 B, 0 ms]
+```
+
+Use `pm.execution.setNextRequest("name")` to branch or loop when order alone is not enough.
+
+## 04 Data-driven: CSV and JSON files
+
+**For:** the same checks over many inputs. Every request in the run executes once per row.
+Files: `data/users.csv`, `data/users.json`, `04-data-driven/*.req.toml`.
+
+```csv
+id,name,role,missing_id
+1,Ada,admin,100
+2,Grace,user,200
+3,Linus,user,300
+```
+
+```js
+const row = pm.info.iteration + 1;
+pm.test(`row ${row}: user is ${pm.iterationData.get("name")}`, () =>
+  pm.expect(pm.response.json().name).to.equal(pm.iterationData.get("name")));
+```
+
+Columns are also variables, so the URL is just `{{base}}/users/{{id}}`. The showcase scripts fall
+back to defaults when there is no data file, so the plain full run still passes.
+
+```sh
+rigel run examples/showcase -e local --folder 04-data-driven -d examples/showcase/data/users.csv
+rigel run examples/showcase -e local --folder 04-data-driven -d examples/showcase/data/users.json
+# or force a count: -n 10 cycles through the rows
+```
+
+```text
+→ 04-data-driven / 01 Look up a user per data row (iteration 2)
+  GET http://127.0.0.1:49756/users/2 [200 OK, 109 B, 1 ms]
+  ✓ row 2: user is Grace
+  ✓ row 2: role is user
+...
+                executed  failed
+  iterations           3       0
+  requests             6       0
+  tests                9       0
+```
+
+## 05 Hooks and fixtures: setup, teardown, shared and generated data
+
+**Hooks.** Scripts that run around the requests, for creating and deleting test data:
+
+```
+before_all → collection setup
+  folder setup → its requests → folder teardown      (per folder, per iteration)
+collection teardown → after_all
+```
+
+Collection hooks live in `rigel.toml`, folder hooks in `folder.toml` (`[scripts.setup]`,
+`[scripts.teardown]`). Run-level hooks are JS files: `--before-all FILE`, `--after-all FILE`.
+Teardown and `after_all` always run, even after failures or `--bail`. Variables a setup sets are
+visible to its requests and to teardown:
+
+```js
+// 05-hooks-fixtures/folder.toml, setup
+const tenant = pm.run.name("tenant");                    // "tenant-<run id>"
+pm.collectionVariables.set("tenant", tenant);
+pm.sendRequest({ method: "POST", url: base + "/tenants", /* ... */ }, (err, res) => {
+  pm.collectionVariables.set("tenant_id", res.json().id);
+});
+// teardown
+pm.sendRequest({ method: "DELETE", url: base + "/tenants/" + pm.collectionVariables.get("tenant_id") });
+```
+
+The JSON report records every hook (`hooks[]`, with `kind`, `scope`, `ok`), and a failed hook fails
+the run. From the real run:
+
+```text
+before_all  run                ok
+setup       collection         ok
+setup       05-hooks-fixtures  ok
+teardown    05-hooks-fixtures  ok
+setup       07-auth            ok
+teardown    collection         ok
+after_all   run                ok
+```
+
+The Rust test also checks from the app's side that they fired in this order and that the tenant the
+setup created was deleted by the teardown.
+
+**Fixtures.** `fixtures/users.json` and `fixtures/plans.csv` are shared test data:
+
+```js
+const users = pm.fixtures.get("users");      // parsed JSON
+const plans = pm.fixtures.get("plans");      // CSV -> [{plan: "free", price: "0", seats: "1"}, ...] (strings)
+pm.fixtures.list();                          // ["plans", "users"]
+```
+
+**Seeded fake data and run ids.**
+
+```js
+pm.faker.name();  pm.faker.email("example.test");  pm.faker.uuid();  pm.faker.int(18, 90);
+pm.run.id;                    // 8 hex chars, unique per run
+pm.run.email("alice");        // run-<id>+alice@test.local
+pm.run.name("tenant");        // tenant-<id>
+```
+
+`--seed 42` reproduces the same names and emails; run the same folder twice with the same seed and
+the data is identical, a different seed gives different data (the Rust test asserts both). Put the run id
+in everything you create, so parallel CI runs never collide and a crashed run's leftovers are easy to find.
+
+## 06 Resilience: eventually, retries, quarantine
+
+**`pm.eventually`: wait for something that becomes true later** (queues, search indexes, async jobs).
+No `sleep` guessing:
+
+```js
+pm.test("job reaches DONE", async () => {
+  const url = pm.variables.replaceIn("{{base}}/jobs/{{job_id}}");
+  const result = await pm.eventually(async (attempt) => {
+    const r = await pm.sendRequest(url);
+    pm.expect(r.json().status).to.equal("DONE");     // throws until true
+    return { attempt, body: r.json() };
+  }, { timeout: 4000, interval: 100 });
+  pm.expect(result.attempt).to.be.above(1);          // it really had to wait
+});
+```
+
+If it never becomes true the failure says so:
+`pm.eventually: gave up after N attempts in T ms (timeout X ms). Last error: <message>`.
+The wait is capped by `--timeout-script` (default 5000 ms); raise it for long waits.
+
+**Retries and flaky marking.** The app's `/flaky` fails twice, then recovers.
+
+```toml
+[scripts.retry]
+retries = 2
+delay_ms = 50
+```
+
+```text
+→ 06-resilience / 03 Retries: a flaky endpoint passes on attempt 3 (attempt 3) flaky: passed after retry
+  GET http://127.0.0.1:49756/flaky [200 OK, 11 B, 1 ms]
+  ✓ eventually succeeds
+```
+
+The run stays green, but the request is reported as flaky (`stats.requests_flaky`, and in the summary
+line) so instability is visible rather than hidden. `--retries N` sets a default for requests with no policy.
+
+**Quarantine.** A known-broken test that you cannot fix today:
+
+```toml
+[scripts]
+tags = ["quarantine"]
+```
+
+```text
+→ 06-resilience / 04 Quarantine: known-broken test does not fail the run quarantined: failure does not fail the run
+  GET http://127.0.0.1:49756/broken [500 Internal Server Error, 21 B, 0 ms]
+  ✗ works (known bug: currently returns 500)
+    expected response to have status 200 but got 500 Internal Server Error
+```
+
+The failure is reported (`quarantined: true`) but does not fail the run, trigger `--bail`, or turn the
+JUnit result red. `rigel run ... --no-quarantine` counts it like any other failure. Put the tag on a folder
+to cover everything under it.
+
+## 07 Auth: schemes, JWT inspection, negative checks
+
+**Schemes** are set per request, folder or collection (`[auth]`): `bearer`, `basic`, `api_key`, `jwt`
+(Rigel signs the token), plus digest, OAuth 1/2, AWS SigV4, NTLM, Hawk and more (see `docs/tasks/auth-*.md`).
+
+```toml
+[auth]                       # 02-basic
+type = "basic"
+username = "admin"
+password = "s3cret"
+```
+
+```toml
+[auth]                       # 05-jwt-scheme: Rigel signs a fresh HS256 token per request
+type = "jwt"
+algorithm = "HS256"
+secret = "showcase-secret"
+payload = '{"sub":"showcase-client","scope":"read"}'
+```
+
+**`pm.jwt`** decodes a token (it does not verify the signature) so you can assert on claims and expiry:
+
+```js
+const token = pm.environment.get("token");
+pm.expect(pm.jwt.decode(token).header.alg).to.equal("HS256");
+const c = pm.jwt.claims(token);                       // { sub: "1", role: "admin", iss: "showcase-app", ... }
+pm.expect(pm.jwt.isExpired(token)).to.be.false;
+pm.expect(pm.jwt.expiresIn(token)).to.be.within(3000, 3600);   // seconds left
+```
+
+**Negative checks by hand** (`06`, `07`, `08`): no credentials, a garbage token, an expired token are
+each refused with `401`, and the response must not leak user data.
+
+**Generated negative tests: `rigel test auth`.** Rigel replays your authenticated requests without
+credentials, with a malformed token, with an expired JWT, with a token lacking the scope, and with
+another user's credentials (IDOR), and expects each to be refused:
+
+```sh
+rigel test auth examples/showcase --as local --folder 07-auth/01-bearer.req.toml \
+  --wrong-scope-token <a valid token without the scope> --other <second-user-env>
+```
+
+```text
+→ 07 Auth / 01 Bearer token [no_credentials]
+  GET {{base}}/me [401 Unauthorized, 24 B, 107 ms]
+  ✓ no_credentials refused (401/403/404)
+→ 07 Auth / 01 Bearer token [malformed_token]
+  GET {{base}}/me [401 Unauthorized, 24 B, 3 ms]
+  ✓ malformed_token refused (401/403/404)
+→ 07 Auth / 01 Bearer token [expired_jwt]
+  skipped          (the token is not a JWT, so an expired variant cannot be derived)
+```
+
+Variants that need input you did not give (`--other` for IDOR, a JWT for `expired_jwt`) are skipped, not
+silently passed. A variant that the app *accepts* fails the run. It writes the same reports
+(`--report-html`, `--report-junit`, ...) with the `rigel-auth-report.*` defaults.
+
+## 08 End-to-end capture: mail, webhooks, SMS, one-time codes
+
+**For:** what the app under test sends *out*. `rigel run --capture` starts local SMTP (mail), HTTP
+(webhooks, fake Twilio/SNS/FCM) servers on loopback, sets `{{rigel_run_id}}`, `{{rigel_smtp_host}}`,
+`{{rigel_smtp_port}}`, `{{rigel_http_base}}`, and stops them at the end. Nothing is relayed.
+Details and framework settings: [capture.md](capture.md).
+
+The request is a sign-up. The app answers `202` and then, in the background, sends a welcome mail
+(SMTP), a webhook to a billing service and an SMS (Twilio-style). The request body tells the app where
+the capture servers are, using the variables above:
+
+```json
+{ "email": "run-{{rigel_run_id}}+alice@example.test", "phone": "+15550001111",
+  "smtp_host": "{{rigel_smtp_host}}", "smtp_port": {{rigel_smtp_port}}, "http_base": "{{rigel_http_base}}" }
+```
+
+```js
+pm.test("welcome mail arrives with a 6-digit code", async () => {
+  const mail = await pm.mail.waitFor(
+    { to: `run-${runId}+alice@example.test`, subject: "^Welcome", runOnly: true }, { timeout: 4000 });
+  pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  const code = mail.code("code is (\\d{6})");          // first capture group
+  pm.collectionVariables.set("mail_code", code);       // the next request submits it
+});
+pm.test("billing webhook is delivered", async () => {
+  const hook = await pm.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" });
+  pm.expect(hook.json.event).to.equal("user.signed_up");
+});
+pm.test("SMS code is sent", async () => {
+  const sms = await pm.sms.waitFor({ to: "+15550001111" });
+  pm.expect(sms.provider).to.equal("twilio");
+  pm.expect(sms.code()).to.match(/^\d{6}$/);           // first 4-8 digit number
+});
+```
+
+`waitFor` wakes when the item arrives (no polling) and throws on timeout, which fails only that test.
+Run ids keep parallel runs apart: use `run-<id>+name@...` recipients and `/hooks/run-<id>/...` paths with
+`runOnly: true`.
+
+```text
+→ 08 End-to-end capture / 01 Sign up: the app sends mail, a webhook and an SMS
+  POST http://127.0.0.1:49756/signup [202 Accepted, 20 B, 8 ms]
+  ✓ signup accepted
+  ✓ welcome mail arrives with a 6-digit code
+  ✓ billing webhook is delivered
+  ✓ SMS code is sent
+
+→ 08 End-to-end capture / 02 Use the code from the captured mail
+  POST http://127.0.0.1:49756/verify [200 OK, 17 B, 3 ms]
+  ✓ the emailed code verifies the account
+```
+
+**`pm.otp`** computes the codes authenticator apps show, so a test can pass 2FA. The showcase checks
+the published RFC vectors (RFC 6238 and RFC 4226) so it needs no server:
+
+```js
+pm.otp.totp("12345678901234567890", { encoding: "ascii", digits: 8, timestamp: 59000 });  // "94287082"
+pm.otp.hotp("12345678901234567890", 0, { encoding: "ascii" });                             // "755224"
+pm.otp.totp("JBSWY3DPEHPK3PXP");    // base32 secret from the QR code, the code for "now"
+```
+
+## 09 Infrastructure: DNS, TCP, TLS
+
+**For:** checks outside HTTP. They honour the run's network policy like requests do.
+
+```js
+const r = await pm.dns.resolve("api.example.test", "A", { resolver: "127.0.0.1:5353" });
+pm.expect(r.records.map((x) => x.data)).to.have.members(["192.0.2.7", "192.0.2.8"]);
+pm.expect(r.min_ttl).to.be.at.least(60);
+(await pm.dns.resolve("nope.example.test", "A", { resolver })).status;   // "nxdomain"
+
+const t = await pm.tcp.check("127.0.0.1", 8080, { timeout: 2000 });
+pm.expect(t.open).to.be.true;  pm.expect(t.connect_ms).to.be.below(1000);
+// a closed port is a result ({ open: false, status: "closed" }), not an error
+
+const cert = await pm.tls.inspect("example.com", 443);        // against a real host
+pm.expect(cert.days_left).to.be.above(14);  pm.expect(cert.trusted).to.be.true;
+```
+
+The showcase runs against a tiny local resolver and the fake app's port. It has no TLS server (it must
+run offline), so the TLS test asserts that inspecting a plain-HTTP port fails; point it at a real host
+to check certificates. The same probes exist as commands:
+
+```sh
+rigel check dns api.example.com --type A --expect 192.0.2.7 --min-ttl 60
+rigel check tcp 127.0.0.1 8080 --expect open --max-ms 200
+rigel check tls example.com 443 --min-days 14
+rigel check http https://example.com/health --status 200 --contains ok
+```
+
+(`rigel check tcp 127.0.0.1 1 --expect closed` prints `127.0.0.1:1 closed (10.6 ms)`.)
+
+## 10 Database
+
+`rigel db` runs SQL against the connections in `databases/`. The showcase has `databases/local.toml`
+(SQLite, read-only by default; `{{db_file}}` comes from the environment), `db/schema.sql` and `db/seed.sql`.
+`10-database/01` checks over HTTP that the API serves the seeded rows; the Rust test also queries the
+file with `rigel db` and compares.
+
+```sh
+# Create and seed (writes need --allow-writes; one statement list per file)
+rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --file examples/showcase/db/schema.sql --allow-writes
+rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --file examples/showcase/db/seed.sql   --allow-writes
+
+rigel db list examples/showcase
+rigel db query examples/showcase local -e local --env-var db_file=./showcase.db --sql "SELECT id, name, role FROM users ORDER BY id"
+rigel db schema examples/showcase local -e local --env-var db_file=./showcase.db
+```
+
+```text
+local	sqlite	{{db_file}}	read-only
+
+id | name  | role
+---+-------+------
+1  | Ada   | admin
+2  | Grace | user
+3  | Linus | user
+(3 rows, 2 ms)
+
+schema main
+  table users
+    id [pk] INTEGER
+    name TEXT not null
+    role TEXT not null
+```
+
+See [Testing with databases](#testing-with-databases) for how to use this in tests today.
+
+## 11 GraphQL, cookies, sendRequest, visualizer
+
+* **GraphQL:** `[body] type = "graphql"` with `query` and `variables`; assert on `data` and `errors`
+  (GraphQL answers `200` even for errors, so check the body).
+* **Cookies:** one cookie jar is shared by every request in a run, like a browser session. `pm.cookies.get/has/toObject`
+  read it, `pm.cookies.jar()` edits it. Request 03 receives `Set-Cookie`, request 04 proves it was sent back.
+* **`pm.sendRequest`:** extra calls from a script, with `await` or a callback; counts toward the per-script send limit.
+* **`pm.visualizer.set(template, data)`:** renders an HTML view of the result in the app and the HTML report.
+
+```js
+const res = await pm.sendRequest({ method: "POST", url: base + "/echo",
+  header: { "Content-Type": "application/json" }, body: { mode: "raw", raw: JSON.stringify({ ping: "pong" }) } });
+pm.visualizer.set("<table>{{#each users}}<tr><td>{{id}}</td><td>{{name}}</td></tr>{{/each}}</table>", { users });
+```
+
+## 12 Mock: saved examples as a server
+
+A request can carry saved `[[examples]]` (status, headers, body, optional query/header matching and delay).
+`rigel mock` serves them:
+
+```sh
+rigel mock examples/showcase --port 4010
+rigel run examples/showcase --folder 12-mock --env-var base=http://127.0.0.1:4010
+```
+
+The Rust test starts the mock on a free port and runs the folder against it; the same request also passes
+against the real app, which makes the saved example a contract check.
+
+## 99 Failures demo: what a failure looks like
+
+The folder `99-failures-demo` fails on purpose (wrong status, wrong field, missing key, schema violation,
+an error thrown inside a test). It is tagged `quarantine`, so a normal run reports it but stays green.
+To see it as a real failure:
+
+```sh
+rigel run examples/showcase -e local --folder 99-failures-demo --no-quarantine \
+  --report-html failures.html --report-junit failures.xml
+echo $?   # 1
+```
+
+```text
+→ 99 Failures demo / 01 Wrong status code
+  GET http://127.0.0.1:49756/health [200 OK, 73 B, 13 ms]
+  ✗ expects 201 but the app answers 200
+    expected response to have status 201 but got 200 OK
+  ✓ this one passes
+
+→ 99 Failures demo / 02 Wrong JSON field and a missing key
+  GET http://127.0.0.1:49756/users/1 [200 OK, 119 B, 3 ms]
+  ✗ name is Grace (it is Ada)
+    expected "Ada" to equal "Grace"
+  ✗ has a phone field (it does not)
+    expected {"id":1,"name":"Ada",...} to have property "phone"
+
+→ 99 Failures demo / 04 Error thrown inside a test
+  ✗ throws inside the test
+    undefinedFunction is not defined
+
+                executed  failed
+  iterations           1       0
+  requests             4       0
+  tests                6       5
+
+  seed: 757266799 · run id: 5ca79f3a
+  ✗ failures
+```
+
+JUnit (`failures.xml`) carries each failure:
+
+```xml
+<testsuites name="rigel: Rigel Showcase" tests="6" skipped="0" failures="5" errors="0" time="0.859">
+  <testsuite name="99 Failures demo / 01 Wrong status code" tests="2" failures="1">
+    <testcase name="expects 201 but the app answers 200" classname="99 Failures demo / 01 Wrong status code">
+      <failure message="expected response to have status 201 but got 200 OK"/>
+    </testcase>
+```
+
+The HTML report lists a summary, the failures with their messages, the slowest requests and every
+request grouped by iteration, with a failures-only filter. The markdown report has a collapsible entry per
+failed request for PR comments. Reports from the full run: `rigel-report.html`, `rigel-report.xml`,
+`rigel-report.json`, `rigel-report.md` (the paths you gave, or those defaults).
+
+---
+
+## Testing with databases
+
+Your app writes to a database; a good end-to-end test checks the row, not only the response. Today:
+
+**1. `rigel db` from the shell or CI.** It is read-only unless the connection file says
+`allow_writes = true` or you pass `--allow-writes`; `--production` asks for confirmation on writes. Secrets
+(passwords, URLs) come from `password_var` / `url_var`, never from the file. Supported kinds include
+SQLite, PostgreSQL, MySQL (MariaDB) and SQL Server.
+
+**2. `--json` for any language.** Every `rigel db` command prints one JSON envelope on stdout
+(`data.columns`, `data.rows`, `data.truncated`) and uses the documented exit codes, so any test framework
+can call it as a subprocess and parse the rows. Bind parameters with `--param` instead of building SQL strings:
+
+```sh
+rigel --json db query examples/showcase local -e local --env-var db_file=./showcase.db \
+  --sql "SELECT id, name FROM users WHERE role = ?" --param admin
+```
+
+```json
+{
+  "schema": 1, "command": "db", "ok": true, "exit_code": 0,
+  "data": {
+    "columns": [{ "name": "id", "type_name": "INTEGER" }, { "name": "name", "type_name": "TEXT" }],
+    "rows": [{ "id": 1, "name": "Ada" }],
+    "truncated": false, "elapsed_ms": 33
+  },
+  "warnings": [], "error": null
+}
+```
+
+Python with pytest (this helper was run against the showcase database):
+
+```python
+import json, subprocess
+
+def rigel_query(sql, *params):
+    cmd = ["rigel", "--json", "db", "query", "examples/showcase", "local",
+           "-e", "local", "--env-var", "db_file=./showcase.db", "--sql", sql]
+    for p in params:
+        cmd += ["--param", str(p)]
+    out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    return json.loads(out)["data"]["rows"]
+
+def test_signup_created_the_admin_row():
+    rows = rigel_query("SELECT name FROM users WHERE role = ?", "admin")
+    assert [r["name"] for r in rows] == ["Ada"]
+```
+
+The same works from a Rust `std::process::Command` (this is what `showcase.rs` does), Node `execFile`, Go
+`exec.Command`, or a shell script in CI between `rigel run` steps (seed with `rigel db query --file`, run the
+collection, assert with `rigel db query --sql`).
+
+**3. Around a run.** Seed before and verify after in one pipeline:
+
+```sh
+rigel db query ./c local --file db/schema.sql --allow-writes
+rigel db query ./c local --file db/seed.sql   --allow-writes
+rigel run ./c -e local --capture -r junit
+rigel --json db query ./c local --sql "SELECT count(*) AS n FROM orders" | jq -e '.data.rows[0].n == 1'
+```
+
+**Upcoming (not available yet).**
+
+* `pm.db` inside scripts (query the database from a test or a hook, for example to assert the row a request
+  created, or to clean up in a teardown). Another lane is building it; the showcase does not use it.
+* Code-first tests: the same engine driven from a test file in your language instead of TOML, so a database
+  assertion sits next to the request that caused it.
+
+Until then, keep database assertions in the shell or CI step (as above) or in your language's test runner
+through `--json`, and keep request assertions in the collection.
+
+## Where to go next
+
+* [cli.md](cli.md): exit codes, `--json`, trust, reporters, lint, docs.
+* [testing.md](testing.md): hooks, `pm.eventually`, fixtures, seeds, retries and OTP in detail.
+* [capture.md](capture.md): the mail, webhook and SMS capture servers.
+* [TESTING_STRATEGY.md](TESTING_STRATEGY.md): how Rigel itself is tested.

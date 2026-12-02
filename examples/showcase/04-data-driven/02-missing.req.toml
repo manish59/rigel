@@ -1,0 +1,16 @@
+name = "02 Unknown ids are 404 (from the data file)"
+seq = 2
+method = "GET"
+url = "{{base}}/users/{{missing_id}}"
+
+[scripts.pre_request]
+code = '''
+if (pm.iterationData.get("missing_id") === undefined) {
+  pm.variables.set("missing_id", "404");
+}
+'''
+
+[scripts.tests]
+code = '''
+pm.test("unknown id returns 404", () => pm.response.to.have.status(404));
+'''

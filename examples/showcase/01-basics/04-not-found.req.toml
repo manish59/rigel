@@ -1,0 +1,20 @@
+name = "04 Negative assertions: 404"
+seq = 4
+method = "GET"
+url = "{{base}}/users/999"
+
+[scripts.tests]
+code = '''
+pm.test("status is 404", () => pm.response.to.have.status(404));
+pm.test("it is a client error", () => pm.response.to.be.clientError);
+pm.test("it is NOT a success", () => pm.response.to.not.be.success);
+pm.test("it is not OK", () => pm.response.to.not.be.ok);
+pm.test("body has an error and no user", () => {
+  const body = pm.response.json();
+  pm.expect(body).to.have.property("error");
+  pm.expect(body).to.not.have.property("id");
+  pm.expect(body.error).to.not.equal("");
+  pm.expect(body.error).to.not.include("exception");   // no stack traces leaked
+});
+pm.test("no Set-Cookie on an error", () => pm.response.to.not.have.header("Set-Cookie"));
+'''

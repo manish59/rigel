@@ -1,0 +1,20 @@
+name = "08 Negative: an expired token is refused"
+seq = 8
+method = "GET"
+url = "{{base}}/me"
+
+[auth]
+type = "bearer"
+token = "{{expired_token}}"
+
+[scripts.pre_request]
+code = '''
+// Build an expired, unsigned token: {"alg":"none"} . {"sub":"1","exp":1}
+const b64 = (o) => btoa(JSON.stringify(o)).replace(/=+$/, "").replace(/\+/g, "-").replace(/\//g, "_");
+pm.variables.set("expired_token", b64({ alg: "none", typ: "JWT" }) + "." + b64({ sub: "1", exp: 1 }) + ".");
+'''
+
+[scripts.tests]
+code = '''
+pm.test("401 for an expired token", () => pm.response.to.have.status(401));
+'''

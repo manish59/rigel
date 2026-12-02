@@ -1,0 +1,31 @@
+name = "Rigel Showcase"
+format = 1
+description = "One request folder per kind of test Rigel supports. Runs offline against the fake app in crates/rigel-cli/tests/showcase.rs; see docs/testing-guide.md."
+
+[[variables]]
+key = "api_version"
+value = "v1"
+description = "Shared by every folder; shows collection variables."
+
+# Collection hooks. They run once per run: setup before the first request,
+# teardown after the last one (even when requests failed).
+[scripts.setup]
+code = '''
+// Tell the app a run started. Teardown below tells it the run ended.
+pm.sendRequest({
+  method: "POST",
+  url: pm.environment.get("base") + "/events",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ event: "collection-setup", run: pm.run.id }) },
+});
+'''
+
+[scripts.teardown]
+code = '''
+pm.sendRequest({
+  method: "POST",
+  url: pm.environment.get("base") + "/events",
+  header: { "Content-Type": "application/json" },
+  body: { mode: "raw", raw: JSON.stringify({ event: "collection-teardown", run: pm.run.id }) },
+});
+'''

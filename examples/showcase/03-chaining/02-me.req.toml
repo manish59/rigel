@@ -1,0 +1,18 @@
+name = "02 Authenticated call with the saved token"
+seq = 2
+method = "GET"
+url = "{{base}}/me"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[scripts.tests]
+code = '''
+pm.test("authenticated", () => pm.response.to.have.status(200));
+pm.test("it is the user we logged in as", () => {
+  const me = pm.response.json();
+  pm.expect(String(me.id)).to.equal(pm.environment.get("user_id"));
+  pm.expect(me.name).to.equal("Ada");
+});
+'''

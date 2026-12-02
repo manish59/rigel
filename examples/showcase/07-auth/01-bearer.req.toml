@@ -1,0 +1,14 @@
+name = "01 Bearer token"
+seq = 1
+method = "GET"
+url = "{{base}}/me"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[scripts.tests]
+code = '''
+pm.test("bearer token accepted", () => pm.response.to.have.status(200));
+pm.test("identity matches the token", () => pm.expect(pm.response.json().name).to.equal("Ada"));
+'''

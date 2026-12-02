@@ -1,0 +1,16 @@
+name = "01 API data matches the database seed"
+seq = 1
+method = "GET"
+url = "{{base}}/users"
+docs = '''
+Today the database is checked from the command line (see README: `rigel db query ...`).
+This request asserts the API returns the rows db/seed.sql inserts. `pm.db` for scripts
+is being built separately and is not used here.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("API users equal the seeded rows (Ada, Grace, Linus)", () => {
+  pm.expect(pm.response.json().users.map((u) => u.name)).to.eql(["Ada", "Grace", "Linus"]);
+});
+'''

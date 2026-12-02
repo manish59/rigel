@@ -1,0 +1,7 @@
+name = "99 Failures demo"
+# Intentionally failing tests, to show what failures look like in the reports.
+# The folder is quarantined, so a normal run reports the failures but stays green.
+# See them as real failures with:
+#   rigel run examples/showcase --folder 99-failures-demo --no-quarantine
+[scripts]
+tags = ["quarantine"]

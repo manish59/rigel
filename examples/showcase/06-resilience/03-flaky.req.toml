@@ -1,0 +1,17 @@
+name = "03 Retries: a flaky endpoint passes on attempt 3"
+seq = 3
+method = "GET"
+url = "{{base}}/flaky"
+docs = '''
+The endpoint fails twice and then recovers. With retries = 2 the request passes, and
+the report marks it flaky (stats.requests_flaky) instead of hiding the instability.
+'''
+
+[scripts.retry]
+retries = 2
+delay_ms = 50
+
+[scripts.tests]
+code = '''
+pm.test("eventually succeeds", () => pm.response.to.have.status(200));
+'''

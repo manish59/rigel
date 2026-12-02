@@ -1,0 +1,16 @@
+name = "05 Clean up (DELETE)"
+seq = 5
+method = "DELETE"
+url = "{{base}}/orders/{{order_id}}"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[scripts.tests]
+code = '''
+pm.test("deleted (204, no body)", () => {
+  pm.response.to.have.status(204);
+  pm.expect(pm.response.text()).to.equal("");
+});
+'''
