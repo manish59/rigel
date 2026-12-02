@@ -8,6 +8,7 @@
 
 pub mod demo;
 pub mod form;
+pub mod grpc;
 pub mod logpane;
 pub mod messaging;
 pub mod model;
@@ -16,9 +17,12 @@ pub mod pump;
 pub mod realtime;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_grpc;
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement, Window};
 
+use self::grpc::GrpcView;
 use self::realtime::RealtimeView;
 use crate::app::AppView;
 use crate::panels::host::{Tool, tz_offset_min};
@@ -31,6 +35,7 @@ pub struct Protocols {
     /// Folder the open type picker creates HTTP and GraphQL requests in.
     pub picker: Option<String>,
     realtime: Option<Entity<RealtimeView>>,
+    grpc: Option<Entity<GrpcView>>,
 }
 
 impl AppView {
@@ -48,6 +53,19 @@ impl AppView {
                     .get_or_insert_with(|| cx.new(|cx| RealtimeView::new(tz_offset_min(), window, cx)))
                     .clone();
                 view.update(cx, |v, cx| v.set_context(scopes, root, cx));
+                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed {
+                    self.tools.protocols.demoed = true;
+                    view.update(cx, |v, cx| v.demo(window, cx));
+                }
+            }
+            Tool::Grpc => {
+                let view = self
+                    .tools
+                    .protocols
+                    .grpc
+                    .get_or_insert_with(|| cx.new(|cx| GrpcView::new(tz_offset_min(), window, cx)))
+                    .clone();
+                view.update(cx, |v, _| v.set_context(scopes, root));
                 if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
@@ -93,6 +111,12 @@ impl AppView {
                 .tools
                 .protocols
                 .realtime
+                .clone()
+                .map(IntoElement::into_any_element),
+            Tool::Grpc => self
+                .tools
+                .protocols
+                .grpc
                 .clone()
                 .map(IntoElement::into_any_element),
             _ => None,

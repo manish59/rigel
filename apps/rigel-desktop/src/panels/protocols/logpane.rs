@@ -429,6 +429,7 @@ impl Render for LogPane {
                                             .w(s(96.))
                                             .flex_none()
                                             .overflow_hidden()
+                                            .whitespace_nowrap()
                                             .text_color(p.c(p.violet))
                                             .child(l.label.clone()),
                                     )
