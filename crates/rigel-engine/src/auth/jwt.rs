@@ -87,8 +87,11 @@ pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
             "jwt payload must be a JSON object".into(),
         ));
     }
-    let payload =
-        serde_json::to_vec(&claims).map_err(|e| AuthError::Config(format!("jwt payload: {e}")))?;
+    let payload = if cfg.payload.trim().is_empty() {
+        b"{}".to_vec()
+    } else {
+        minify(&cfg.payload)
+    };
 
     let header = format!(r#"{{"alg":"{alg}","typ":"JWT"}}"#);
     let mut token = String::with_capacity(header.len() * 2 + payload.len() * 2 + 100);
@@ -105,6 +108,30 @@ pub fn encode(cfg: &JwtAuth) -> Result<String, AuthError> {
     token.push('.');
     URL_SAFE_NO_PAD.encode_string(sig, &mut token);
     Ok(token)
+}
+
+/// Remove JSON whitespace outside string literals, leaving everything else byte-exact.
+fn minify(src: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len());
+    let (mut in_str, mut esc) = (false, false);
+    for &b in src.as_bytes() {
+        if in_str {
+            out.push(b);
+            if esc {
+                esc = false;
+            } else if b == b'\\' {
+                esc = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+        } else if b == b'"' {
+            in_str = true;
+            out.push(b);
+        } else if !matches!(b, b' ' | b'\t' | b'\n' | b'\r') {
+            out.push(b);
+        }
+    }
+    out
 }
 
 fn hmac_sign<D>(key: &[u8], data: &[u8]) -> Result<Vec<u8>, AuthError>
@@ -188,6 +215,16 @@ mod tests {
         verify::<Sha384>(JwtAlgorithm::HS384, "HS384");
         verify::<Sha512>(JwtAlgorithm::HS512, "HS512");
         verify::<Sha256>(JwtAlgorithm::HS256, "HS256");
+    }
+
+    #[test]
+    fn payload_text_preserved_exactly() {
+        let mut c = cfg(JwtAlgorithm::HS256);
+        c.payload = "{ \"id\": 123456789012345678901234,\n \"s\": \"a  b \\\" c\" }".into();
+        assert_eq!(
+            payload_of(&encode(&c).unwrap()),
+            br#"{"id":123456789012345678901234,"s":"a  b \" c"}"#
+        );
     }
 
     #[test]
