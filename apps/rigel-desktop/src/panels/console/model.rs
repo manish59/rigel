@@ -98,6 +98,7 @@ impl Console {
     }
 
     /// Number of buffered lines (before filtering).
+    #[allow(dead_code)] // used by tests
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -153,6 +154,7 @@ impl Console {
 
     /// Replace the buffer with the console of one finished send: the request
     /// line, the script lines, then the response or error line.
+    #[allow(dead_code)] // used by tests
     pub fn set_script_lines(&mut self, lines: &[ConsoleLine]) {
         self.entries.clear();
         self.push_script(lines);

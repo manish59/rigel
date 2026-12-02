@@ -1,7 +1,6 @@
 //! Code generation panel: language picker over every `rigel-codegen` target
 //! and a live snippet for the active draft. Call [`CodegenView::set_request`]
 //! whenever the draft changes.
-#![allow(dead_code)] // Hosted by the lead after merge (palette command).
 
 use std::path::PathBuf;
 

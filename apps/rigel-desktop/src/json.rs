@@ -55,11 +55,29 @@ impl Doc {
     /// Like [`Doc::build`] with an explicit [`Mode`].
     pub fn build_mode(body: Vec<u8>, mode: Mode) -> Arc<Doc> {
         let bytes = match String::from_utf8(body) {
-            Ok(s) => s.into_bytes(),
-            Err(e) => String::from_utf8_lossy(e.as_bytes())
-                .into_owned()
-                .into_bytes(),
+            Ok(s) => std::borrow::Cow::Owned(s.into_bytes()),
+            Err(e) => std::borrow::Cow::Owned(
+                String::from_utf8_lossy(e.as_bytes())
+                    .into_owned()
+                    .into_bytes(),
+            ),
         };
+        Self::build_cow(bytes, mode)
+    }
+
+    /// Like [`Doc::build`] from a borrowed body: the bytes are copied at most
+    /// once (only when the document is not re-formatted JSON).
+    pub fn build_slice(body: &[u8], looks_json: bool) -> Arc<Doc> {
+        let bytes = match std::str::from_utf8(body) {
+            Ok(_) => std::borrow::Cow::Borrowed(body),
+            Err(_) => {
+                std::borrow::Cow::Owned(String::from_utf8_lossy(body).into_owned().into_bytes())
+            }
+        };
+        Self::build_cow(bytes, if looks_json { Mode::Json } else { Mode::Auto })
+    }
+
+    fn build_cow(bytes: std::borrow::Cow<'_, [u8]>, mode: Mode) -> Arc<Doc> {
         let first = bytes.iter().find(|b| !b.is_ascii_whitespace()).copied();
         let try_json = match mode {
             Mode::Raw => false,
@@ -74,7 +92,10 @@ impl Doc {
         let (mut text, is_json) = match pretty {
             // Only ASCII structure bytes are added or removed, so UTF-8 is preserved.
             Some(p) => (String::from_utf8(p).unwrap_or_default(), true),
-            None => (String::from_utf8(bytes).unwrap_or_default(), false),
+            None => (
+                String::from_utf8(bytes.into_owned()).unwrap_or_default(),
+                false,
+            ),
         };
         // Line starts are u32: refuse (truncate) anything past 4 GiB.
         if text.len() > u32::MAX as usize {
