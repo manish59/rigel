@@ -82,6 +82,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_github_repos(w, cx),
     },
     Cmd {
+        title: "Save response as example",
+        keys: "",
+        run: |a, _, cx| a.save_response_as_example(cx),
+    },
+    Cmd {
         title: "Send request",
         keys: "secondary-Enter",
         run: |a, w, cx| a.send(w, cx),

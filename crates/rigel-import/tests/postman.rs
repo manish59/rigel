@@ -66,12 +66,34 @@ fn v21_collection_level() {
     assert_eq!(c.root.name, "Shop API");
     assert_eq!(c.root.items.len(), 6);
 
-    // one summary warning about the 2 saved examples
+    // saved examples are imported, not dropped
     assert!(
-        imp.warnings
+        !imp.warnings
             .iter()
-            .any(|w| w.contains("2 saved response example(s)"))
+            .any(|w| w.contains("saved response example"))
     );
+    let total: usize = c
+        .flatten()
+        .iter()
+        .map(|(_, r)| r.request.examples.len())
+        .sum();
+    assert_eq!(total, 2);
+}
+
+#[test]
+fn postman_examples_import() {
+    let src = r#"{"info":{"name":"X","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+      "item":[{"name":"Get","request":{"method":"GET","url":"http://h/u?a=1"},
+        "response":[{"name":"found","originalRequest":{"method":"GET","url":{"raw":"http://h/u?a=1"}},
+          "code":404,"header":[{"key":"Content-Type","value":"application/json"}],"body":"{\"e\":1}"}]}]}"#;
+    let c = PostmanImporter.import(src).unwrap().collection;
+    let r = req(&c, "Get");
+    assert_eq!(r.examples.len(), 1);
+    let e = &r.examples[0];
+    assert_eq!((e.name.as_str(), e.status), ("found", 404));
+    assert_eq!(e.body, "{\"e\":1}");
+    assert_eq!(e.content_type.as_deref(), Some("application/json"));
+    assert_eq!(e.request_snapshot.as_ref().unwrap().method, "GET");
 }
 
 #[test]

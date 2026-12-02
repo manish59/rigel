@@ -165,6 +165,7 @@ mod tests {
         };
         Collection {
             meta: CollectionMeta {
+                network: Default::default(),
                 name: "c".into(),
                 format: 1,
                 description: None,

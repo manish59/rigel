@@ -233,6 +233,7 @@ impl EnvEditor {
                 .rows
                 .iter()
                 .map(|r| Variable {
+                    description: Default::default(),
                     key: r.key.read(cx).value().to_string(),
                     value: r.value.read(cx).value().to_string(),
                     secret: r.secret,
@@ -296,6 +297,7 @@ impl EnvEditor {
     fn add_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.make_row(
             &Variable {
+                description: Default::default(),
                 key: String::new(),
                 value: String::new(),
                 secret: false,
@@ -360,6 +362,7 @@ impl EnvEditor {
         self.collect(cx);
         self.entries.push(Entry {
             env: Environment {
+                color: Default::default(),
                 name,
                 variables: Vec::new(),
             },

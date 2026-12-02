@@ -391,6 +391,7 @@ mod tests {
 
     fn meta(policy: PublishPolicy) -> CollectionMeta {
         CollectionMeta {
+            network: Default::default(),
             name: "C".into(),
             format: 1,
             description: None,

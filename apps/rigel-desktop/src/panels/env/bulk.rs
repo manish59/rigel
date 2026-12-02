@@ -67,6 +67,7 @@ pub fn from_bulk(text: &str, old: &[Variable]) -> Vec<Variable> {
             value.to_owned()
         };
         out.push(Variable {
+            description: Default::default(),
             key: key.to_owned(),
             value,
             secret,
@@ -82,6 +83,7 @@ mod tests {
 
     fn v(k: &str, val: &str, secret: bool, enabled: bool) -> Variable {
         Variable {
+            description: Default::default(),
             key: k.into(),
             value: val.into(),
             secret,

@@ -314,8 +314,10 @@ async fn secret_from_env_var_is_masked_too() {
     // Secret left blank in the file and supplied via RIGEL_SECRET_<KEY>.
     let f = Fixture::new().await;
     let env = rigel_model::Environment {
+        color: Default::default(),
         name: "ci".into(),
         variables: vec![rigel_model::Variable {
+            description: Default::default(),
             key: "api_token".into(),
             value: String::new(),
             secret: true,

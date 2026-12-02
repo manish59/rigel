@@ -447,24 +447,28 @@ fn bruno_directory() {
         env.variables,
         [
             Variable {
+                description: Default::default(),
                 key: "base".into(),
                 value: "http://localhost:3000".into(),
                 secret: false,
                 enabled: true
             },
             Variable {
+                description: Default::default(),
                 key: "disabled".into(),
                 value: "x".into(),
                 secret: false,
                 enabled: false
             },
             Variable {
+                description: Default::default(),
                 key: "token".into(),
                 value: String::new(),
                 secret: true,
                 enabled: true
             },
             Variable {
+                description: Default::default(),
                 key: "pw".into(),
                 value: String::new(),
                 secret: true,
@@ -503,6 +507,7 @@ fn postman_environment_import() {
         env.variables,
         [
             Variable {
+                description: Default::default(),
                 key: "baseUrl".into(),
                 value: "https://staging.example.com".into(),
                 secret: false,
@@ -510,18 +515,21 @@ fn postman_environment_import() {
             },
             // Secret values are blanked and flagged.
             Variable {
+                description: Default::default(),
                 key: "token".into(),
                 value: String::new(),
                 secret: true,
                 enabled: true
             },
             Variable {
+                description: Default::default(),
                 key: "old".into(),
                 value: "x".into(),
                 secret: false,
                 enabled: false
             },
             Variable {
+                description: Default::default(),
                 key: "retries".into(),
                 value: "3".into(),
                 secret: false,

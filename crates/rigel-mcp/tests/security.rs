@@ -17,8 +17,10 @@ fn no() -> TestClient {
 /// process environment (as users do with `RIGEL_SECRET_*`).
 fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
     let env = Environment {
+        color: Default::default(),
         name: envname.into(),
         variables: vec![Variable {
+            description: Default::default(),
             key: key.into(),
             value: String::new(),
             secret: true,

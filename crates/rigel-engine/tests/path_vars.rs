@@ -11,6 +11,7 @@ use wiremock::{Mock, MockServer, Request as WmRequest, ResponseTemplate};
 fn one(request: Request) -> Collection {
     Collection {
         meta: CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "P".into(),
             format: 1,

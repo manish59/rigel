@@ -73,16 +73,38 @@ fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), FsError> {
             source,
         })?;
     }
-    std::fs::write(path, text).map_err(|source| FsError::Io {
+    atomic_write(path, text.as_bytes())
+}
+
+/// Write `bytes` to `path` atomically: temp file in the same directory,
+/// fsync, then rename over the target.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), FsError> {
+    use std::io::Write;
+    let io = |source| FsError::Io {
         path: path.to_owned(),
         source,
-    })
+    };
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let result = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(io(e));
+    }
+    Ok(())
 }
 
 /// Environment file; `name` defaults to the file stem.
 #[derive(Deserialize)]
 struct EnvFile {
     name: Option<String>,
+    #[serde(default)]
+    color: Option<String>,
     #[serde(default)]
     variables: Vec<crate::Variable>,
 }
@@ -117,6 +139,7 @@ pub fn load_environment(path: &Path) -> Result<Environment, FsError> {
         .unwrap_or_default();
     Ok(Environment {
         name: file.name.unwrap_or(stem),
+        color: file.color,
         variables: file.variables,
     })
 }
@@ -347,11 +370,13 @@ mod tests {
         save_collection_meta(
             root,
             &CollectionMeta {
+                network: Default::default(),
                 git: Default::default(),
                 name: "Demo".into(),
                 format: 1,
                 description: None,
                 variables: vec![Variable {
+                    description: Default::default(),
                     key: "base".into(),
                     value: "http://x".into(),
                     secret: false,
@@ -397,8 +422,10 @@ mod tests {
         save_environment(
             root,
             &Environment {
+                color: Default::default(),
                 name: "Dev".into(),
                 variables: vec![Variable {
+                    description: Default::default(),
                     key: "token".into(),
                     value: "s3cret".into(),
                     secret: true,
@@ -441,6 +468,7 @@ mod tests {
         };
         let collection = Collection {
             meta: CollectionMeta {
+                network: Default::default(),
                 git: Default::default(),
                 name: "Imported".into(),
                 format: 1,
@@ -493,18 +521,21 @@ mod tests {
     fn secret_collection_variables_are_blanked() {
         let dir = tempfile::tempdir().unwrap();
         let meta = CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name: "S".into(),
             format: 1,
             description: None,
             variables: vec![
                 Variable {
+                    description: Default::default(),
                     key: "k".into(),
                     value: "hunter2".into(),
                     secret: true,
                     enabled: true,
                 },
                 Variable {
+                    description: Default::default(),
                     key: "pub".into(),
                     value: "visible".into(),
                     secret: false,
@@ -523,6 +554,7 @@ mod tests {
     fn empty_collection(items: Vec<Item>, environments: Vec<Environment>) -> Collection {
         Collection {
             meta: CollectionMeta {
+                network: Default::default(),
                 git: Default::default(),
                 name: "C".into(),
                 format: 1,
@@ -576,8 +608,10 @@ mod tests {
     fn colliding_environment_names_are_deduped() {
         let dir = tempfile::tempdir().unwrap();
         let env = |n: &str, v: &str| Environment {
+            color: Default::default(),
             name: n.into(),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "k".into(),
                 value: v.into(),
                 secret: false,
@@ -597,5 +631,125 @@ mod tests {
             load_collection(dir.path()),
             Err(FsError::NotACollection(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod wave7_tests {
+    use super::*;
+    use crate::{
+        ClientCert, Example, KeyValue, NetworkSettings, ProxyMode, ProxySettings, RequestSnapshot,
+        Variable,
+    };
+
+    #[test]
+    fn examples_round_trip_in_request_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.req.toml");
+        let mut r = Request::new("A", "GET", "{{base}}/a");
+        r.examples.push(Example {
+            name: "ok".into(),
+            status: 201,
+            headers: vec![KeyValue::new("X-A", "1")],
+            body: "{\"a\":1}\nline2".into(),
+            content_type: Some("application/json".into()),
+            request_snapshot: Some(RequestSnapshot {
+                method: "GET".into(),
+                url: "http://x/a".into(),
+                headers: vec![],
+                body: Some("b".into()),
+            }),
+            match_query: vec![KeyValue::new("q", "1")],
+            delay_ms: Some(10),
+            body_file: Some("bodies/a.json".into()),
+            ..Default::default()
+        });
+        save_request(&path, &r).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[[examples]]"));
+        let back: Request = toml::from_str(&text).unwrap();
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn old_files_without_new_fields_load() {
+        let r: Request = toml::from_str("name = \"A\"\nmethod = \"GET\"\nurl = \"u\"\n").unwrap();
+        assert!(r.examples.is_empty());
+        let m: CollectionMeta = toml::from_str("name = \"C\"\n").unwrap();
+        assert!(m.network.is_none());
+        let v: Variable = toml::from_str("key = \"k\"\n").unwrap();
+        assert!(v.description.is_none());
+        // Defaults are not written back.
+        let text = toml::to_string_pretty(&Request::new("A", "GET", "u")).unwrap();
+        assert!(!text.contains("examples"));
+    }
+
+    #[test]
+    fn env_color_variable_description_and_network_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let env = Environment {
+            name: "Prod".into(),
+            color: Some("#ff0000".into()),
+            variables: vec![Variable {
+                key: "k".into(),
+                value: "v".into(),
+                secret: false,
+                enabled: true,
+                description: Some("the key".into()),
+            }],
+        };
+        let p = save_environment(root, &env).unwrap();
+        assert_eq!(load_environment(&p).unwrap(), env);
+
+        let meta = CollectionMeta {
+            git: Default::default(),
+            name: "C".into(),
+            format: 1,
+            description: None,
+            variables: vec![],
+            auth: crate::Auth::None,
+            scripts: Default::default(),
+            network: Some(NetworkSettings {
+                proxy: ProxySettings {
+                    mode: ProxyMode::Custom,
+                    url: "http://p:8080".into(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        };
+        save_collection_meta(root, &meta).unwrap();
+        let back: CollectionMeta = parse(&root.join(COLLECTION_FILE)).unwrap();
+        assert_eq!(back, meta);
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_temp() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub/f.txt");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        atomic_write(&p, b"one").unwrap();
+        atomic_write(&p, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        let n = std::fs::read_dir(p.parent().unwrap()).unwrap().count();
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn debug_redacts_secrets() {
+        let p = ProxySettings {
+            password: Some("hunter2".into()),
+            ..Default::default()
+        };
+        assert!(!format!("{p:?}").contains("hunter2"));
+        let c = ClientCert {
+            host: "*".into(),
+            cert_path: "c.p12".into(),
+            key_path: None,
+            passphrase: Some("s3cret".into()),
+        };
+        let d = format!("{c:?}");
+        assert!(!d.contains("s3cret") && d.contains("redacted"));
     }
 }

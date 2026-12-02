@@ -36,6 +36,7 @@ fn write_collection(root: &Path, base: &str) -> Collection {
     save_collection_meta(
         root,
         &CollectionMeta {
+            network: Default::default(),
             name: "Single".into(),
             format: 1,
             description: None,

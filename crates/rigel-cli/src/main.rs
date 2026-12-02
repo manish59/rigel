@@ -5,6 +5,7 @@ mod cmd_export;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
+mod cmd_mock;
 mod cmd_ws;
 mod json_out;
 mod report;
@@ -89,6 +90,8 @@ enum Command {
     Codegen(cmd_codegen::CodegenArgs),
     /// Serve collections to AI agents over MCP (stdio, or --http).
     Mcp(cmd_mcp::McpArgs),
+    /// Serve a collection's saved examples as a mock HTTP server.
+    Mock(cmd_mock::MockArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
 }
@@ -369,6 +372,7 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
     }
     if let Some(dir) = &args.export_environment {
         let template = environment.unwrap_or(Environment {
+            color: Default::default(),
             name: "exported".into(),
             variables: vec![],
         });
@@ -376,12 +380,14 @@ async fn run(args: RunArgs, json: bool) -> Result<bool> {
             secret_keys.contains(k) || template.variables.iter().any(|v| v.key == k && v.secret)
         };
         let exported = Environment {
+            color: Default::default(),
             name: template.name.clone(),
             variables: summary
                 .variables
                 .environment
                 .iter()
                 .map(|(k, v)| Variable {
+                    description: Default::default(),
                     key: k.clone(),
                     value: v.clone(),
                     secret: secret(k),
@@ -410,6 +416,7 @@ fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
     save_collection_meta(
         path,
         &CollectionMeta {
+            network: Default::default(),
             git: Default::default(),
             name,
             format: rigel_model::FORMAT_VERSION,
@@ -417,6 +424,7 @@ fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
                 "Created by `rigel new`. One file per request — commit it to git.".into(),
             ),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "base_url".into(),
                 value: "https://httpbin.org".into(),
                 secret: false,
@@ -460,8 +468,10 @@ pm.test("server received our JSON", () => {
     save_environment(
         path,
         &Environment {
+            color: Default::default(),
             name: "local".into(),
             variables: vec![Variable {
+                description: Default::default(),
                 key: "api_token".into(),
                 value: String::new(),
                 secret: true,
@@ -566,6 +576,7 @@ async fn main() -> ExitCode {
         Command::Sse(a) => cmd_ws::sse(a).await,
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
+        Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
     };
     match result {

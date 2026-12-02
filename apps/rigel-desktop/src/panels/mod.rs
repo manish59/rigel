@@ -7,6 +7,7 @@ pub mod compare;
 pub mod console;
 pub mod cookies;
 pub mod env;
+pub mod examples;
 pub mod export;
 pub mod git;
 pub mod github;
