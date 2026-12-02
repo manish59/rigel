@@ -5,6 +5,7 @@ mod cmd_ws;
 mod cmd_export;
 mod cmd_codegen;
 mod cmd_mcp;
+mod cmd_kafka;
 mod report;
 mod vcs;
 
@@ -79,6 +80,8 @@ enum Command {
     Codegen(cmd_codegen::CodegenArgs),
     /// Serve collections to AI agents over MCP (stdio, or --http).
     Mcp(cmd_mcp::McpArgs),
+    /// Kafka: topics, groups, consume, produce, Schema Registry.
+    Kafka(Box<cmd_kafka::KafkaArgs>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -482,6 +485,7 @@ async fn main() -> ExitCode {
         Command::Sse(a) => cmd_ws::sse(a).await,
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
+        Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,

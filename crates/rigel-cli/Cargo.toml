@@ -21,10 +21,12 @@ rigel-realtime.workspace = true
 rigel-codegen.workspace = true
 rigel-mcp.workspace = true
 uuid.workspace = true
+rigel-stream.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 csv.workspace = true
 quick-junit.workspace = true
 
