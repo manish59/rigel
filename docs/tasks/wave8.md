@@ -147,3 +147,17 @@ TR runs early: right after the current lanes, before more script-facing features
 - History is in-memory only; persist it per collection in app data.
 - Key bindings and Escape-to-close are untested in the running app (only compiled); verify them
   with real key events.
+
+## Variables UX (requested 2026-12-02; goes to the next desktop lane after the integration lane)
+
+- `gui.var-inline-edit`: like Postman, clicking or hovering a `{{var}}` anywhere (URL, params, headers,
+  body, auth fields) opens a popover: current resolved value, which scope it comes from, the value in
+  every scope (global, collection, environment, data, local), edit in place with a scope picker,
+  "create variable" for unresolved names, secrets masked with a reveal toggle. Saves through
+  rigel-model without blanking secrets or references.
+- `vars.choices`: a variable may declare `choices = ["https://dev…", "https://staging…"]` (and an
+  optional `multi = true`) in collection/environment TOML. The UI shows a dropdown in the env editor,
+  the variable popover and the request bar; single choice sets the value; multiple choices run the
+  request or collection once per selected value (a matrix), reported per value. CLI:
+  `rigel run --var base_url=dev,staging` runs the matrix. Engine: choices are validated (a value not in
+  the list is a warning) and exposed to scripts as `pm.variables.choices("name")`.

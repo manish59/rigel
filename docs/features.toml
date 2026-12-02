@@ -220,6 +220,8 @@ features = [
   { id = "gui.response-meta", area = "Desktop GUI", name = "Response headers, cookies, timing breakdown, size", status = "partial", verify = ["live"], task = "desktop-foundation" },
   { id = "gui.json-folding", area = "Desktop GUI", name = "JSON folding / tree view, copy path, filter (JSONPath)", status = "partial", verify = ["unit", "bench"], task = "app-core-editor" },
   { id = "gui.var-highlight", area = "Desktop GUI", name = "{{var}} highlighting: hover shows value + scope, unresolved flagged", status = "partial", verify = ["unit"], task = "app-core-state" },
+  { id = "gui.var-inline-edit", area = "Desktop GUI", name = "Click a {{var}} in URL/headers/body/auth: popover shows value per scope, edit in place, pick the scope to save to, create if missing", status = "todo" },
+  { id = "vars.choices", area = "Desktop GUI", name = "Choice variables: a variable has a list of allowed values (e.g. dev/staging/prod URLs); pick one or several from a dropdown; multi-select runs the request or collection once per selected value", status = "todo" },
   { id = "gui.env-quicklook", area = "Desktop GUI", name = "Environment selector + quick look", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit", "review"], task = "app-core-state" },
   { id = "gui.save", area = "Desktop GUI", name = "Save / save as / autosave drafts", status = "done", verify = ["unit"], task = "wave7-desktop-core" },
