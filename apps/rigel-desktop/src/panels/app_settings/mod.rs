@@ -461,7 +461,7 @@ impl Render for AppSettingsView {
         });
         let client_certs = section("Client certificates (mTLS)")
             .children(certs)
-            .child(div().pt(s(4.)).child(
+            .child(div().flex().pt(s(4.)).child(
                 small_btn("cert-add", "Add client certificate", p).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.prefs.client_certs.push(CertPref {
