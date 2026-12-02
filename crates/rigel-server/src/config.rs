@@ -75,6 +75,45 @@ pub struct Config {
     pub password_login: bool,
     /// Per-org OIDC and DNS-verified domains (enterprise feature, off by default).
     pub enterprise_org_sso: bool,
+    /// Exact hosts, IPs or CIDRs exempt from the private-address outbound guard
+    /// (e.g. a GitHub Enterprise Server on an internal address). Never a wildcard.
+    pub outbound_allow: Vec<String>,
+}
+
+/// Parse and validate `RIGEL_OUTBOUND_ALLOW` (comma-separated hosts, IPs or CIDRs).
+/// Wildcards and catch-all networks are rejected: this is an allow-list, not an off switch.
+pub fn parse_outbound_allow(s: &str) -> Result<Vec<String>> {
+    let mut out = Vec::new();
+    for raw in s.split(',') {
+        let e = raw.trim().to_lowercase();
+        if e.is_empty() {
+            continue;
+        }
+        if let Some((ip, prefix)) = e.split_once('/') {
+            let ip: std::net::IpAddr = ip
+                .parse()
+                .with_context(|| format!("RIGEL_OUTBOUND_ALLOW: bad CIDR {e}"))?;
+            let prefix: u8 = prefix
+                .parse()
+                .with_context(|| format!("RIGEL_OUTBOUND_ALLOW: bad CIDR {e}"))?;
+            let (max, min) = if ip.is_ipv4() { (32, 8) } else { (128, 16) };
+            if prefix > max || prefix < min {
+                bail!("RIGEL_OUTBOUND_ALLOW: {e} is too broad (minimum prefix /{min})");
+            }
+        } else if e.parse::<std::net::IpAddr>().is_err() {
+            let ok = e.len() <= 253
+                && e.contains('.')
+                && !e.starts_with(['.', '-'])
+                && !e.ends_with(['.', '-'])
+                && e.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+            if !ok {
+                bail!("RIGEL_OUTBOUND_ALLOW: {e} is not an exact host, IP or CIDR");
+            }
+        }
+        out.push(e);
+    }
+    Ok(out)
 }
 
 impl std::fmt::Debug for Config {
@@ -116,6 +155,7 @@ impl Config {
             microsoft_issuer: String::new(),
             password_login: true,
             enterprise_org_sso: true,
+            outbound_allow: vec![],
         }
     }
 
@@ -170,6 +210,9 @@ impl Config {
             microsoft_issuer,
             password_login: flag("RIGEL_PASSWORD_LOGIN", !any_provider)?,
             enterprise_org_sso: flag("RIGEL_ENTERPRISE_ORG_SSO", false)?,
+            outbound_allow: parse_outbound_allow(
+                &var("RIGEL_OUTBOUND_ALLOW")?.unwrap_or_default(),
+            )?,
             bind: var("RIGEL_BIND")?
                 .unwrap_or_else(|| "0.0.0.0:8080".into())
                 .parse()
@@ -254,6 +297,25 @@ mod tests {
         let s = format!("{c:?}");
         assert!(!s.contains("hunter2"));
         assert!(!s.contains("7, 7"));
+    }
+
+    #[test]
+    fn outbound_allow_is_exact_not_a_switch() {
+        let ok = parse_outbound_allow("ghe.corp.example, 10.1.2.3, 10.20.0.0/16").unwrap();
+        assert_eq!(ok.len(), 3);
+        for bad in [
+            "*",
+            "*.corp.example",
+            "0.0.0.0/0",
+            "::/0",
+            "10.0.0.0/4",
+            "localhost",
+            "bad host.com",
+            "10.0.0.0/33",
+        ] {
+            assert!(parse_outbound_allow(bad).is_err(), "{bad}");
+        }
+        assert!(parse_outbound_allow("").unwrap().is_empty());
     }
 
     #[test]

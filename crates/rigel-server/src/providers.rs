@@ -131,12 +131,17 @@ async fn gh_call(
 ) -> ApiResult<(u16, Value)> {
     let base = url::Url::parse(&st.cfg.github_url)
         .map_err(|_| AppError::Internal("bad RIGEL_GITHUB_URL".into()))?;
-    oidc::check_outbound(url, &base, st.cfg.allow_insecure_idp)
-        .await
-        .map_err(|e| {
-            tracing::warn!(error = %e, "github request blocked");
-            AppError::Internal("github endpoint not allowed".into())
-        })?;
+    oidc::check_outbound(
+        url,
+        &base,
+        st.cfg.allow_insecure_idp,
+        &st.cfg.outbound_allow,
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "github request blocked");
+        AppError::Internal("github endpoint not allowed".into())
+    })?;
     let mut req = match form {
         Some(body) => st
             .http
@@ -167,6 +172,57 @@ async fn gh_call(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// Ask GitHub whether `token` was issued to *this server's* OAuth app (and is still valid):
+/// `POST <api>/applications/{client_id}/token` with the app's basic auth. Returns the
+/// token's user `(id, login)`, or `None` for tokens of other apps, revoked or unknown tokens.
+async fn gh_check_token(st: &Shared, token: &str) -> ApiResult<Option<(u64, String)>> {
+    let creds = st.cfg.github.as_ref().ok_or(AppError::NotFound)?;
+    let url = format!("{}/applications/{}/token", gh_api(st), creds.client_id);
+    let base = url::Url::parse(&st.cfg.github_url)
+        .map_err(|_| AppError::Internal("bad RIGEL_GITHUB_URL".into()))?;
+    oidc::check_outbound(
+        &url,
+        &base,
+        st.cfg.allow_insecure_idp,
+        &st.cfg.outbound_allow,
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!(error = %e, "github request blocked");
+        AppError::Internal("github endpoint not allowed".into())
+    })?;
+    let body = serde_json::json!({ "access_token": token }).to_string();
+    let resp = st
+        .http
+        .post(&url)
+        .basic_auth(&creds.client_id, Some(&creds.client_secret.0))
+        .header("content-type", "application/json")
+        .header("accept", "application/json")
+        .header("user-agent", "rigel-server")
+        .header("x-github-api-version", "2022-11-28")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "github check-token failed");
+            AppError::Internal("github request failed".into())
+        })?;
+    let status = resp.status().as_u16();
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|_| AppError::Internal("github response unreadable".into()))?;
+    if status != 200 || bytes.len() > 1024 * 1024 {
+        // 404 = not a token of this app (or revoked); anything else is treated as "no".
+        return Ok(None);
+    }
+    let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    Ok(v["user"]["id"]
+        .as_u64()
+        .zip(v["user"]["login"].as_str())
+        .map(|(id, l)| (id, l.to_string())))
 }
 
 /// A provider-asserted identity.
@@ -318,6 +374,8 @@ pub struct ProvidersOut {
     pub password: bool,
     /// Per-org OIDC (enterprise) enabled.
     pub org_sso: bool,
+    /// GitHub OAuth client id (the desktop starts its device flow with this id).
+    pub github_client_id: Option<String>,
 }
 
 /// Enabled sign-in providers (for the web UI and the desktop app).
@@ -329,6 +387,7 @@ pub async fn providers(State(st): State<Shared>) -> Json<ProvidersOut> {
         microsoft: st.cfg.microsoft.is_some(),
         password: st.cfg.password_login,
         org_sso: st.cfg.enterprise_org_sso,
+        github_client_id: st.cfg.github.as_ref().map(|g| g.client_id.clone()),
     })
 }
 
@@ -828,9 +887,18 @@ pub async fn github_token(
     if req.access_token.is_empty() || req.access_token.len() > 512 {
         return Err(AppError::bad("access_token is required"));
     }
-    let ident = gh_identity(&st, &req.access_token)
+    // Only tokens issued to this server's own OAuth app are accepted: a token minted for any
+    // other app the user authorized must not become a Rigel session.
+    let (gh_id, gh_login) = gh_check_token(&st, &req.access_token)
         .await?
         .ok_or_else(|| deny(&slot, "github_token_rejected", false))?;
+    let mut ident = gh_identity(&st, &req.access_token)
+        .await?
+        .ok_or_else(|| deny(&slot, "github_token_rejected", false))?;
+    if ident.subject != gh_id.to_string() {
+        return Err(deny(&slot, "github_token_mismatch", false));
+    }
+    ident.login = Some(gh_login);
     if let Some(e) = &ident.email {
         slot.update(|a| a.actor = Some(e.clone()));
     }

@@ -87,6 +87,41 @@ pub fn ip_is_public(ip: IpAddr) -> bool {
 /// Accept https issuers on public hosts; http loopback only when `allow_loopback_http`
 /// (development / tests).
 pub fn issuer_ok(s: &str, allow_loopback_http: bool) -> bool {
+    issuer_ok_with(s, allow_loopback_http, &[])
+}
+
+/// Does an `RIGEL_OUTBOUND_ALLOW` entry (exact IP or CIDR) cover `ip`?
+fn entry_contains(entry: &str, ip: IpAddr) -> bool {
+    let Some((net, prefix)) = entry.split_once('/') else {
+        return entry.parse::<IpAddr>().is_ok_and(|a| a == ip);
+    };
+    let (Ok(net), Ok(p)) = (net.parse::<IpAddr>(), prefix.parse::<u32>()) else {
+        return false;
+    };
+    match (net, ip) {
+        (IpAddr::V4(n), IpAddr::V4(i)) if p <= 32 => {
+            let mask = if p == 0 { 0 } else { u32::MAX << (32 - p) };
+            u32::from(n) & mask == u32::from(i) & mask
+        }
+        (IpAddr::V6(n), IpAddr::V6(i)) if p <= 128 => {
+            let mask = if p == 0 { 0 } else { u128::MAX << (128 - p) };
+            u128::from(n) & mask == u128::from(i) & mask
+        }
+        _ => false,
+    }
+}
+
+/// Public, or explicitly allowed by the operator (exact IP / CIDR match only).
+fn ip_permitted(ip: IpAddr, allow: &[String]) -> bool {
+    ip_is_public(ip) || allow.iter().any(|e| entry_contains(e, ip))
+}
+
+fn host_allowed(host: &str, allow: &[String]) -> bool {
+    allow.iter().any(|e| e.eq_ignore_ascii_case(host))
+}
+
+/// [`issuer_ok`] honouring the operator's `RIGEL_OUTBOUND_ALLOW` list.
+pub fn issuer_ok_with(s: &str, allow_loopback_http: bool, allow: &[String]) -> bool {
     let Ok(u) = url::Url::parse(s) else {
         return false;
     };
@@ -94,9 +129,11 @@ pub fn issuer_ok(s: &str, allow_loopback_http: bool) -> bool {
         return false;
     }
     match (u.scheme(), u.host()) {
-        ("https", Some(url::Host::Domain(d))) => !d.eq_ignore_ascii_case("localhost"),
-        ("https", Some(url::Host::Ipv4(ip))) => ip_is_public(IpAddr::V4(ip)),
-        ("https", Some(url::Host::Ipv6(ip))) => ip_is_public(IpAddr::V6(ip)),
+        ("https", Some(url::Host::Domain(d))) => {
+            !d.eq_ignore_ascii_case("localhost") || host_allowed(d, allow)
+        }
+        ("https", Some(url::Host::Ipv4(ip))) => ip_permitted(IpAddr::V4(ip), allow),
+        ("https", Some(url::Host::Ipv6(ip))) => ip_permitted(IpAddr::V6(ip), allow),
         ("http", Some(url::Host::Domain("localhost"))) => allow_loopback_http,
         ("http", Some(url::Host::Ipv4(ip))) => allow_loopback_http && ip.is_loopback(),
         ("http", Some(url::Host::Ipv6(ip))) => allow_loopback_http && ip.is_loopback(),
@@ -121,6 +158,7 @@ pub async fn check_outbound(
     target: &str,
     issuer: &url::Url,
     allow_insecure_idp: bool,
+    allow: &[String],
 ) -> Result<(), String> {
     let u = url::Url::parse(target).map_err(|_| "unparsable IdP endpoint".to_string())?;
     if !u.username().is_empty() || u.password().is_some() {
@@ -139,14 +177,16 @@ pub async fn check_outbound(
     }
     let port = u.port_or_known_default().unwrap_or(443);
     match u.host() {
-        Some(url::Host::Ipv4(ip)) if ip_is_public(IpAddr::V4(ip)) => Ok(()),
-        Some(url::Host::Ipv6(ip)) if ip_is_public(IpAddr::V6(ip)) => Ok(()),
+        Some(url::Host::Ipv4(ip)) if ip_permitted(IpAddr::V4(ip), allow) => Ok(()),
+        Some(url::Host::Ipv6(ip)) if ip_permitted(IpAddr::V6(ip), allow) => Ok(()),
+        // An exactly-listed host name is trusted whatever it resolves to (internal GHE/IdP).
+        Some(url::Host::Domain(d)) if host_allowed(d, allow) => Ok(()),
         Some(url::Host::Domain(d)) => {
             let addrs: Vec<_> = tokio::net::lookup_host((d, port))
                 .await
                 .map_err(|_| "IdP host did not resolve".to_string())?
                 .collect();
-            if !addrs.is_empty() && addrs.iter().all(|a| ip_is_public(a.ip())) {
+            if !addrs.is_empty() && addrs.iter().all(|a| ip_permitted(a.ip(), allow)) {
                 Ok(())
             } else {
                 Err("IdP host resolves to a non-public address".into())
@@ -161,6 +201,7 @@ pub struct Guarded {
     inner: openidconnect::reqwest::Client,
     issuer: url::Url,
     allow_insecure_idp: bool,
+    outbound_allow: Vec<String>,
 }
 
 impl<'c> AsyncHttpClient<'c> for Guarded {
@@ -173,6 +214,7 @@ impl<'c> AsyncHttpClient<'c> for Guarded {
                 &request.uri().to_string(),
                 &self.issuer,
                 self.allow_insecure_idp,
+                &self.outbound_allow,
             )
             .await
             .map_err(GuardError)?;
@@ -190,6 +232,7 @@ pub(crate) fn guard(st: &Shared, cfg: &OrgOidc) -> ApiResult<Guarded> {
         issuer: url::Url::parse(&cfg.issuer)
             .map_err(|_| AppError::Internal("bad issuer".into()))?,
         allow_insecure_idp: st.cfg.allow_insecure_idp,
+        outbound_allow: st.cfg.outbound_allow.clone(),
     })
 }
 
@@ -859,7 +902,11 @@ pub async fn put_config(
         return Err(AppError::NotFound);
     }
     ctx.authorize(&st, org, Action::OidcManage, None).await?;
-    if !issuer_ok(&req.issuer, st.cfg.allow_insecure_idp) {
+    if !issuer_ok_with(
+        &req.issuer,
+        st.cfg.allow_insecure_idp,
+        &st.cfg.outbound_allow,
+    ) {
         return Err(AppError::bad(
             "issuer must be an https URL on a public host, without query or credentials",
         ));
@@ -973,6 +1020,86 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn outbound_allow_list_is_exact_only() {
+        let iss = url::Url::parse("https://ghe.corp.example").unwrap();
+        let allow = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<_>>();
+        // Exact IP and CIDR entries exempt only what they name.
+        assert!(
+            check_outbound("https://10.1.2.3/api", &iss, false, &allow(&["10.1.2.3"]))
+                .await
+                .is_ok()
+        );
+        assert!(
+            check_outbound("https://10.1.9.9/api", &iss, false, &allow(&["10.1.2.3"]))
+                .await
+                .is_err()
+        );
+        assert!(
+            check_outbound(
+                "https://10.1.9.9/api",
+                &iss,
+                false,
+                &allow(&["10.1.0.0/16"])
+            )
+            .await
+            .is_ok()
+        );
+        assert!(
+            check_outbound(
+                "https://10.2.0.1/api",
+                &iss,
+                false,
+                &allow(&["10.1.0.0/16"])
+            )
+            .await
+            .is_err()
+        );
+        assert!(
+            check_outbound("https://192.168.0.1/", &iss, false, &allow(&["10.0.0.0/8"]))
+                .await
+                .is_err()
+        );
+        // A listed host name is exempt from the resolution check; a different name is not.
+        assert!(
+            check_outbound("https://localhost/x", &iss, false, &[])
+                .await
+                .is_err()
+        );
+        assert!(
+            check_outbound("https://localhost/x", &iss, false, &allow(&["localhost"]))
+                .await
+                .is_ok()
+        );
+        assert!(
+            check_outbound(
+                "https://localhost/x",
+                &iss,
+                false,
+                &allow(&["otherhost.example"])
+            )
+            .await
+            .is_err()
+        );
+        // Exemptions never lift the https requirement or the credentials ban.
+        assert!(
+            check_outbound("http://10.1.2.3/", &iss, false, &allow(&["10.1.2.3"]))
+                .await
+                .is_err()
+        );
+        assert!(
+            check_outbound("https://u:p@10.1.2.3/", &iss, false, &allow(&["10.1.2.3"]))
+                .await
+                .is_err()
+        );
+        assert!(issuer_ok_with(
+            "https://10.1.2.3",
+            false,
+            &allow(&["10.0.0.0/8"])
+        ));
+        assert!(!issuer_ok_with("https://10.1.2.3", false, &[]));
+    }
+
+    #[tokio::test]
     async fn outbound_guard_blocks_internal_targets() {
         let iss = url::Url::parse("https://idp.example.com").unwrap();
         for t in [
@@ -982,22 +1109,22 @@ mod tests {
             "https://[::1]/x",
             "https://user:pw@8.8.8.8/x",
         ] {
-            assert!(check_outbound(t, &iss, false).await.is_err(), "{t}");
+            assert!(check_outbound(t, &iss, false, &[]).await.is_err(), "{t}");
         }
         assert!(
-            check_outbound("https://8.8.8.8/jwks", &iss, false)
+            check_outbound("https://8.8.8.8/jwks", &iss, false, &[])
                 .await
                 .is_ok()
         );
         // Dev mode: loopback http IdP, but only on its own origin.
         let dev = url::Url::parse("http://127.0.0.1:9000").unwrap();
         assert!(
-            check_outbound("http://127.0.0.1:9000/jwks", &dev, true)
+            check_outbound("http://127.0.0.1:9000/jwks", &dev, true, &[])
                 .await
                 .is_ok()
         );
         assert!(
-            check_outbound("http://127.0.0.1:9001/jwks", &dev, true)
+            check_outbound("http://127.0.0.1:9001/jwks", &dev, true, &[])
                 .await
                 .is_err()
         );

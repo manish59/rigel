@@ -55,6 +55,8 @@ struct GhState {
     /// authorization `code` -> user; the access token is `tok-<code>`.
     users: HashMap<String, GhUser>,
     challenge: String,
+    /// Codes whose token belongs to a different OAuth app or was revoked (check-token: 404).
+    foreign: std::collections::HashSet<String>,
 }
 
 struct Gh(Arc<Mutex<GhState>>);
@@ -87,6 +89,32 @@ impl Respond for Gh {
         let Some(rest) = path.strip_prefix("/api/v3") else {
             return ResponseTemplate::new(404);
         };
+        // POST /applications/{client_id}/token: GitHub's check-token (basic auth, own app only).
+        if let Some(cid) = rest
+            .strip_prefix("/applications/")
+            .and_then(|r| r.strip_suffix("/token"))
+        {
+            let basic = base64::engine::general_purpose::STANDARD.encode("gh-client:gh-secret");
+            let authed = req
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                == Some(format!("Basic {basic}").as_str());
+            if !authed || cid != "gh-client" {
+                return ResponseTemplate::new(401);
+            }
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let code = body["access_token"]
+                .as_str()
+                .and_then(|t| t.strip_prefix("tok-"))
+                .unwrap_or("");
+            return match st.users.get(code) {
+                Some(u) if !st.foreign.contains(code) => ResponseTemplate::new(200).set_body_json(
+                    json!({"id": 1, "app": {"client_id": "gh-client"}, "user": {"id": u.id, "login": u.login}}),
+                ),
+                _ => ResponseTemplate::new(404).set_body_json(json!({"message": "Not Found"})),
+            };
+        }
         let token = req
             .headers
             .get("authorization")
@@ -607,6 +635,33 @@ gh_test!(token_exchange_gives_a_session, async {
         )
         .await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
+});
+
+gh_test!(token_from_another_app_or_revoked_is_refused, async {
+    let w = world().await;
+    w.set("stranger", user(50, "stranger", "stranger@x.com"));
+    w.set("gone", user(51, "gone", "gone@x.com"));
+    // Valid GitHub tokens, but minted for some other OAuth app / revoked: check-token says 404.
+    w.state.lock().unwrap().foreign.insert("stranger".into());
+    w.state.lock().unwrap().foreign.insert("gone".into());
+    for tok in ["tok-stranger", "tok-gone"] {
+        let r =
+            w.t.post(
+                "/api/v1/auth/github/token",
+                &Auth::None,
+                json!({"access_token": tok}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text());
+        assert!(r.set_cookies().iter().all(|c| !c.contains("rigel_session")));
+    }
+    assert_eq!(w.count("SELECT count(*) FROM users").await, 0);
+});
+
+gh_test!(providers_lists_the_github_client_id, async {
+    let w = world().await;
+    let p = w.t.get("/api/v1/auth/providers", &Auth::None).await.json();
+    assert_eq!(p["github_client_id"], "gh-client");
 });
 
 gh_test!(org_oidc_is_off_by_default_and_providers_are_listed, async {

@@ -1338,3 +1338,74 @@ oidc_test!(
         );
     }
 );
+
+// Microsoft sign-in (fixed per-tenant issuer, here pointed at the mock IdP): validated like org OIDC,
+// keyed by `sub`, never linked by email.
+oidc_test!(
+    microsoft_signin_creates_identity_and_never_links_by_email,
+    async {
+        let idp = start_idp().await;
+        let issuer = idp.server.uri();
+        let t = spawn_app_with(move |c| {
+            c.microsoft = Some(rigel_server::config::ProviderCreds {
+                client_id: "rigel-client".into(),
+                client_secret: rigel_server::config::Secret("s3cr3t".into()),
+            });
+            c.microsoft_issuer = issuer;
+        })
+        .await;
+        let run = |expect: StatusCode| {
+            let t = &t;
+            let idp = &idp;
+            async move {
+                let r = t.get("/api/v1/auth/microsoft/login", &Auth::None).await;
+                assert_eq!(r.status, StatusCode::FOUND, "{}", r.text());
+                let loc = url::Url::parse(r.headers["location"].to_str().unwrap()).unwrap();
+                let q: std::collections::HashMap<String, String> =
+                    loc.query_pairs().into_owned().collect();
+                assert_eq!(q["code_challenge_method"], "S256");
+                assert_eq!(
+                    q["redirect_uri"],
+                    "http://rigel.test/api/v1/auth/microsoft/callback"
+                );
+                let cookie = r
+                    .set_cookies()
+                    .into_iter()
+                    .find(|c| c.starts_with("rigel_login="))
+                    .unwrap();
+                {
+                    let mut b = idp.behavior.lock().unwrap();
+                    b.nonce = q["nonce"].clone();
+                    b.challenge = q["code_challenge"].clone();
+                }
+                let r = t
+                    .get(
+                        &format!(
+                            "/api/v1/auth/microsoft/callback?code=abc&state={}",
+                            q["state"]
+                        ),
+                        &Auth::Cookie(cookie.split(';').next().unwrap().into()),
+                    )
+                    .await;
+                assert_eq!(r.status, expect, "{}", r.text());
+                r
+            }
+        };
+        run(StatusCode::FOUND).await;
+        run(StatusCode::FOUND).await;
+        let pool = sqlx::PgPool::connect(&t.db_url).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(n, 1);
+        // A different Microsoft subject asserting the same verified email is refused.
+        idp.behavior.lock().unwrap().sub = "someone-else".into();
+        let r = run(StatusCode::FORBIDDEN).await;
+        assert!(
+            r.text().contains("account_exists_connect_first"),
+            "{}",
+            r.text()
+        );
+    }
+);

@@ -44,6 +44,7 @@ curl -H 'authorization: Bearer rgl_...' :8080/api/v1/orgs        # tokens need n
 | `RIGEL_CORS_ORIGINS` | empty (CORS off) | Comma-separated allowed origins |
 | `RIGEL_TRUST_PROXY` | `false` | Use the last `X-Forwarded-For` hop as client IP. **Set `true` behind a reverse proxy**: otherwise every client shares the proxy's address and the per-IP login limiter becomes a global lockout (the server logs a warning when it sees the header with this off) |
 | `RIGEL_ENTERPRISE_ORG_SSO` | `false` | Enable per-org OIDC providers and DNS-verified domains (routes return 404 when off) |
+| `RIGEL_OUTBOUND_ALLOW` | empty | Comma-separated exact hosts, IPs or CIDRs (min /8 or /16) exempt from the private-address outbound guard, e.g. a GitHub Enterprise Server on an internal address. Exact match only: wildcards and catch-all networks are rejected at startup; https is still required |
 | `RIGEL_ALLOW_INSECURE_IDP` | `false` | Development only: allow an `http` loopback IdP |
 | `RIGEL_MIGRATE_DATABASE_URL` | unset | Optional owner-role URL used only for migrations, so `RIGEL_DATABASE_URL` can be the least-privilege `rigel_app` role (see `deploy/postgres-init`) |
 | `RIGEL_LOGIN_MAX_ATTEMPTS` / `RIGEL_LOGIN_WINDOW_SECS` | 5 / 900 | Failed-login lockout (per IP and per account) |
@@ -132,8 +133,13 @@ user's role: `read` = read actions, `write` = + workspace create/write,
   `POST auth/github/token {"access_token": "..."}`. The server verifies the
   token with `GET /user` on the configured GitHub URL, applies the same identity
   rules and returns a session cookie plus CSRF token (same body as password
-  login). Caveat: any valid GitHub token for the user is accepted (it is not
-  checked to belong to this server's OAuth app).
+  login). The token is verified with GitHub's check-token endpoint
+  (`POST <api>/applications/{client_id}/token`, basic auth with the server's
+  client id and secret), so only tokens issued to **this server's own OAuth
+  app** and still valid are accepted (other apps' tokens and revoked tokens get
+  401); the returned user id and login are used. The desktop device flow must
+  therefore use the server's client id, which `GET auth/providers` returns as
+  `github_client_id`.
 - **Invite controls and domain capture (`ent.domain`).** `PATCH orgs/{org}`
   accepts `invite_by` (`admin` or `owner`) and `allowed_domains` (invitations to
   other domains are refused; without enterprise org SSO this is only an invite
