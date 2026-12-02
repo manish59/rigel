@@ -150,16 +150,16 @@ features = [
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "todo" },
   { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "todo" },
   { id = "gui.environments", area = "Desktop GUI", name = "Environment & variable editor", status = "todo" },
-  { id = "gui.history", area = "Desktop GUI", name = "History", status = "todo" },
+  { id = "gui.history", area = "Desktop GUI", name = "History", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.cookies", area = "Desktop GUI", name = "Cookie manager", status = "todo" },
   { id = "gui.console", area = "Desktop GUI", name = "Console (network + script logs)", status = "todo" },
   { id = "gui.runner", area = "Desktop GUI", name = "Collection runner UI", status = "todo" },
-  { id = "gui.search", area = "Desktop GUI", name = "Search + command palette + shortcuts", status = "todo" },
+  { id = "gui.search", area = "Desktop GUI", name = "Search + command palette + shortcuts", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.themes", area = "Desktop GUI", name = "Themes (light/dark) + accessibility", status = "todo" },
   { id = "gui.interceptor", area = "Desktop GUI", name = "Proxy capture / interceptor", status = "todo" },
-  { id = "gui.params-table", area = "Desktop GUI", name = "Params table: enable toggles, bulk edit, two-way sync with URL", status = "todo" },
-  { id = "gui.headers-editor", area = "Desktop GUI", name = "Headers editor: auto-generated headers visible, presets, bulk edit", status = "todo" },
-  { id = "gui.body-modes", area = "Desktop GUI", name = "Body mode selector: none, form-data, urlencoded, raw (JSON/XML/Text/HTML/JS), binary, GraphQL", status = "todo" },
+  { id = "gui.params-table", area = "Desktop GUI", name = "Params table: enable toggles, bulk edit, two-way sync with URL", status = "partial", verify = ["unit"], task = "app-core-state" },
+  { id = "gui.headers-editor", area = "Desktop GUI", name = "Headers editor: auto-generated headers visible, presets, bulk edit", status = "partial", verify = ["unit"], task = "app-core-state" },
+  { id = "gui.body-modes", area = "Desktop GUI", name = "Body mode selector: none, form-data, urlencoded, raw (JSON/XML/Text/HTML/JS), binary, GraphQL", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.beautify", area = "Desktop GUI", name = "Beautify body (JSON/XML/HTML/GraphQL)", status = "todo" },
   { id = "gui.find-replace", area = "Desktop GUI", name = "Find, replace, replace all (match case, whole word, regex) in body + script editors", status = "todo" },
   { id = "gui.response-find", area = "Desktop GUI", name = "Find in response (incl. 50 MB bodies)", status = "todo" },
@@ -169,16 +169,16 @@ features = [
   { id = "gui.response-tabs", area = "Desktop GUI", name = "Response views: pretty, raw, preview (HTML/image/PDF), visualize", status = "todo" },
   { id = "gui.response-meta", area = "Desktop GUI", name = "Response headers, cookies, timing breakdown, size", status = "todo" },
   { id = "gui.json-folding", area = "Desktop GUI", name = "JSON folding / tree view, copy path, filter (JSONPath)", status = "todo" },
-  { id = "gui.var-highlight", area = "Desktop GUI", name = "{{var}} highlighting: hover shows value + scope, unresolved flagged", status = "todo" },
-  { id = "gui.env-quicklook", area = "Desktop GUI", name = "Environment selector + quick look", status = "todo" },
-  { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "todo" },
+  { id = "gui.var-highlight", area = "Desktop GUI", name = "{{var}} highlighting: hover shows value + scope, unresolved flagged", status = "partial", verify = ["unit"], task = "app-core-state" },
+  { id = "gui.env-quicklook", area = "Desktop GUI", name = "Environment selector + quick look", status = "partial", verify = ["unit"], task = "app-core-state" },
+  { id = "gui.tab-mgmt", area = "Desktop GUI", name = "Tabs: pin, duplicate, reorder, close others, unsaved markers", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.save", area = "Desktop GUI", name = "Save / save as / autosave drafts", status = "todo" },
   { id = "gui.codegen-panel", area = "Desktop GUI", name = "Code snippet panel", status = "todo" },
   { id = "gui.import-dialog", area = "Desktop GUI", name = "Import: drag-drop files, paste cURL, from URL/GitHub", status = "todo" },
   { id = "gui.response-download", area = "Desktop GUI", name = "Save / download response, copy as cURL", status = "todo" },
-  { id = "gui.settings", area = "Desktop GUI", name = "Settings (proxy, certs, TLS, timeouts, editor)", status = "todo" },
+  { id = "gui.settings", area = "Desktop GUI", name = "Settings (proxy, certs, TLS, timeouts, editor)", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.docs", area = "Desktop GUI", name = "Collection/request docs (Markdown)", status = "todo" },
-  { id = "gui.zoom", area = "Desktop GUI", name = "Zoom: UI scale + editor font zoom (Cmd/Ctrl +, -, 0) with toolbar buttons, persisted", status = "todo" },
+  { id = "gui.zoom", area = "Desktop GUI", name = "Zoom: UI scale + editor font zoom (Cmd/Ctrl +, -, 0) with toolbar buttons, persisted", status = "partial", verify = ["unit"], task = "app-core-state" },
   { id = "gui.diff", area = "Desktop GUI", name = "Compare responses / requests side by side", status = "todo" },
   { id = "gui.trace", area = "Desktop GUI", name = "OpenTelemetry: inject traceparent, link to trace in Jaeger/Tempo/Honeycomb", status = "todo" },
   { id = "ai.mcp", area = "AI-native", name = "MCP server (rigel mcp, stdio + HTTP): list/run requests and collections, read history", status = "todo" },
@@ -405,3 +405,11 @@ tokens = 102001
 tool_calls = 12
 minutes = 2.6
 note = "VCS + workspace review: 2 high (autostash pops user stash; cat-file desync lets hostile repo forge diff), 4 medium, 3 low"
+
+[tasks.app-core-state]
+model = "sonnet-5.5"
+tokens = 191579
+tool_calls = 46
+minutes = 13.5
+tests = 76
+note = "View-model: tabs, drafts, URL<->params sync, auto headers, vars, 60 commands + keymaps, zoom, settings, history (logic done; UI wiring pending)"
