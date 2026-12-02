@@ -529,6 +529,7 @@ mod tests {
                 value: "https://api.example.com/".into(),
                 secret: false,
                 enabled: true,
+                description: None,
             }],
             ..c.meta
         };

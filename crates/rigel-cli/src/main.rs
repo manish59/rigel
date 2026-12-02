@@ -608,5 +608,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Codegen(_) => "codegen",
         Command::Mcp(_) => "mcp",
         Command::Kafka(_) => "kafka",
+        Command::Mock(_) => "mock",
     }
 }
