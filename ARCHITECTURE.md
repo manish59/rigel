@@ -165,3 +165,21 @@ Kafka uses `rdkafka` (librdkafka, the industry-standard client, with full
 SASL/TLS/MSK IAM support) behind a `trait StreamClient`. The same UI also
 serves MQTT, AMQP, NATS, Redis streams and cloud queues. Message lists use the
 same virtualized viewer as HTTP responses.
+
+
+## Decision: desktop UI framework = gpui (2026-12-02)
+
+Measured with the same prototype and benchmark (`docs/spikes/`), macOS, release builds:
+
+| | gpui | iced | Tauri |
+|---|---|---|---|
+| Startup | **182 ms** | 742 ms | 1,623 ms |
+| RSS, 200 tabs | **84 MB** | 97 MB | 212 MB (tree) |
+| Load 50 MB JSON | **114 ms** | 250 ms | 1,132 ms |
+| Frame p99 while scrolling | 16.8 ms | 17.2 ms | 45 ms (30 Hz cap) |
+| Idle CPU | **0.01%** | 0.4% | 1.1% |
+
+gpui also has the strongest editing story (gpui-component editor: tree-sitter,
+undo, IME). Conditions: **must build on stable Rust** (pin compatible
+gpui/gpui-component revisions; no nightly), and keep behaviour in
+`rigel-app-core` so the UI layer stays thin and replaceable.
