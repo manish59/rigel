@@ -23,6 +23,7 @@ enum Act {
     ExportFolder(String),
     Open(String),
     TogglePin(u64),
+    RenameTab(u64),
     CloseTab(u64),
     CloseOthers(u64),
     Settings(Option<String>),
@@ -102,6 +103,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
                     Act::TogglePin(*id),
                     false,
                 ),
+                ("Rename…  (double-click)".into(), Act::RenameTab(*id), false),
                 ("Close tab".into(), Act::CloseTab(*id), false),
                 ("Close other tabs".into(), Act::CloseOthers(*id), false),
             ]
@@ -618,6 +620,7 @@ impl AppView {
                     self.toggle_pin(ix, cx);
                 }
             }
+            Act::RenameTab(id) => self.start_tab_rename(id, window, cx),
             Act::CloseTab(id) => {
                 if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
                     self.close_tab(ix, false, window, cx);

@@ -192,6 +192,73 @@ async fn new_folder_is_named_by_typing_and_requests_nest_one_deeper(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_tab_renames_its_request_on_disk(cx: &mut TestAppContext) {
+    let (view, cx) = open_app(cx);
+    let path = view.read_with(cx, |v, _| {
+        v.rows
+            .iter()
+            .find(|r| matches!(r.kind, crate::app::RowKind::Req { .. }))
+            .map(|r| r.path.clone())
+            .unwrap()
+    });
+    cx.update(|window, app| view.update(app, |v, cx| v.open_request(&path, window, cx)));
+    wait_until(cx, "the request tab", |cx| {
+        view.read_with(cx, |v, _| {
+            v.tabs.iter().any(|t| t.src.as_deref() == Some(&path))
+        })
+    });
+    let id = view.read_with(cx, |v, _| {
+        v.tabs
+            .iter()
+            .find(|t| t.src.as_deref() == Some(&path))
+            .unwrap()
+            .id
+    });
+    cx.update(|window, app| view.update(app, |v, cx| v.start_tab_rename(id, window, cx)));
+    cx.run_until_parked();
+    assert_eq!(
+        view.read_with(cx, |v, _| v.rename.as_ref().and_then(|r| r.tab)),
+        Some(id),
+        "the field opens in the tab, not the sidebar"
+    );
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    // The app selects the name on the next display frame, which the test platform
+    // does not drive; select it the way the user could.
+    cx.dispatch_action(gpui_component::input::SelectAll);
+    cx.simulate_input("Renamed from tab");
+    view.update(cx, |v, cx| v.commit_rename(cx));
+    wait_until(cx, "the renamed sidebar row and tab", |cx| {
+        view.read_with(cx, |v, _| {
+            v.rows.iter().any(|r| r.label == "Renamed from tab")
+                && v.tabs
+                    .iter()
+                    .any(|t| t.id == id && t.title == "Renamed from tab")
+        })
+    });
+}
+
+#[gpui::test]
+async fn a_scratch_tab_can_be_renamed(cx: &mut TestAppContext) {
+    let (view, cx) = open_app(cx);
+    cx.update(|window, app| view.update(app, |v, cx| v.new_scratch(window, cx)));
+    cx.run_until_parked();
+    let id = view.read_with(cx, |v, _| v.tabs.last().unwrap().id);
+    cx.update(|window, app| view.update(app, |v, cx| v.start_tab_rename(id, window, cx)));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    cx.dispatch_action(gpui_component::input::SelectAll);
+    cx.simulate_input("Scratch probe");
+    view.update(cx, |v, cx| v.commit_rename(cx));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| {
+        v.tabs
+            .iter()
+            .any(|t| t.id == id && t.title == "Scratch probe")
+    }));
+}
+
+#[gpui::test]
 async fn many_tabs_overflow_into_a_list_that_can_activate_any_tab(cx: &mut TestAppContext) {
     let (view, cx) = open_app(cx);
     for _ in 0..30 {

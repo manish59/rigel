@@ -195,6 +195,8 @@ pub struct Rename {
     pub is_folder: bool,
     /// Text input.
     pub input: Entity<InputState>,
+    /// Tab whose title shows the field (`None`: the sidebar row shows it).
+    pub tab: Option<u64>,
     pub(crate) _sub: Subscription,
 }
 

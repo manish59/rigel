@@ -259,7 +259,7 @@ impl AppView {
         let renaming = self
             .rename
             .as_ref()
-            .filter(|r| r.path == row.path)
+            .filter(|r| r.tab.is_none() && r.path == row.path)
             .map(|r| r.input.clone());
         let selected = !is_folder && active_src == row.path;
         // The row a context menu belongs to stays highlighted while it is open.
@@ -456,7 +456,12 @@ impl AppView {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         input.update(cx, |s, cx| s.focus(window, cx));
         // Select the whole default name so typing replaces it.
+        // Select the text now (works when started during render) and again on the next
+        // frame, when a field started from a click is first in the tree.
         window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        });
         let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
             _ => {}
@@ -465,6 +470,37 @@ impl AppView {
             path: path.to_owned(),
             is_folder,
             input,
+            tab: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Begin renaming the request shown in tab `id`, editing the name in the tab itself.
+    /// Saved requests are renamed on disk; scratch tabs only change their title.
+    pub fn start_tab_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let text = tab.title.clone();
+        let path = tab.src.clone().unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        // Select the text now (works when started during render) and again on the next
+        // frame, when a field started from a click is first in the tree.
+        window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        });
+        let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
+            _ => {}
+        });
+        self.rename = Some(Rename {
+            path,
+            is_folder: false,
+            input,
+            tab: Some(id),
             _sub: sub,
         });
         cx.notify();
@@ -474,6 +510,28 @@ impl AppView {
     pub fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.rename.take() else { return };
         let name = r.input.read(cx).value().trim().to_owned();
+        if let Some(id) = r.tab {
+            let current = self
+                .tabs
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.title.clone());
+            if name.is_empty() || current.as_deref() == Some(name.as_str()) {
+                cx.notify();
+                return;
+            }
+            if r.path.is_empty() {
+                // Scratch request: only the title changes.
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    t.title = name.clone();
+                    if let Some(l) = &t.live {
+                        l.draft.update(cx, |d, _| d.request.name = name.clone());
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        }
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };

@@ -21,6 +21,9 @@ const GAP: f32 = 2.0;
 /// Width in unscaled pixels of a tab: sized to its title (method badge, close
 /// button and padding included), between a minimum and a maximum. Long titles
 /// ellipsize inside the maximum and show the full title in a tooltip.
+/// Width of a tab while its title is being edited.
+const RENAME_W: f32 = 300.0;
+
 pub(crate) fn tab_width(title: &str, pinned: bool) -> f32 {
     if pinned {
         return PINNED_W;
@@ -61,10 +64,18 @@ impl AppView {
         let p = pal(cx);
         // Fixed widths make the strip virtualizable: only tabs intersecting
         // the viewport are built; spacers stand in for the rest.
+        let rename_id = self.rename.as_ref().and_then(|r| r.tab);
         let widths: Vec<f32> = self
             .tabs
             .iter()
-            .map(|t| tab_width(&t.title, t.pinned) * crate::theme::ui_scale() + GAP)
+            .map(|t| {
+                let w = if Some(t.id) == rename_id {
+                    RENAME_W
+                } else {
+                    tab_width(&t.title, t.pinned)
+                };
+                w * crate::theme::ui_scale() + GAP
+            })
             .collect();
         let view_w = self.tab_scroll.bounds().size.width.as_f32().max(400.0);
         if self.reveal_tab {
@@ -117,7 +128,16 @@ impl AppView {
                         .unwrap_or_default()
                 )
                 .into();
-                let tab_w = tab_width(&t.title, pinned);
+                let renaming = self
+                    .rename
+                    .as_ref()
+                    .filter(|r| r.tab == Some(id))
+                    .map(|r| r.input.clone());
+                let tab_w = if renaming.is_some() {
+                    RENAME_W
+                } else {
+                    tab_width(&t.title, pinned)
+                };
                 let drag = DragTab {
                     id,
                     title: title.clone(),
@@ -156,9 +176,12 @@ impl AppView {
                     .on_drop(
                         cx.listener(move |this, d: &DragTab, _, cx| this.reorder_tab(d.id, id, cx)),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                         if let Some(ix) = this.tabs.iter().position(|t| t.id == id) {
                             this.activate(ix, window, cx);
+                            if e.click_count() >= 2 {
+                                this.start_tab_rename(id, window, cx);
+                            }
                         }
                     }))
                     .on_mouse_up(
@@ -183,8 +206,31 @@ impl AppView {
                         d.child(div().text_size(s(9.)).text_color(p.c(p.accent)).child("◆"))
                     })
                     .child(method_badge(&t.method, p, if pinned { 0.0 } else { 34.0 }))
-                    .when(!pinned || active, |d| {
+                    .when(renaming.is_none() && (!pinned || active), |d| {
                         d.child(div().truncate().child(title.clone()))
+                    })
+                    .when_some(renaming, |d, input| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w(s(180.))
+                                .h(s(24.))
+                                .flex()
+                                .items_center()
+                                .px(s(4.))
+                                .rounded(s(4.))
+                                .bg(p.c(p.panel))
+                                .border_1()
+                                .border_color(p.c(p.accent))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    gpui_component::input::Input::new(&input)
+                                        .w_full()
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false),
+                                ),
+                        )
                     })
                     .child(
                         div()
