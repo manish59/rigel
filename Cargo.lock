@@ -8401,6 +8401,8 @@ dependencies = [
  "rigel-app-core",
  "rigel-capture",
  "rigel-codegen",
+ "rigel-db",
+ "rigel-db-nosql",
  "rigel-engine",
  "rigel-import",
  "rigel-model",

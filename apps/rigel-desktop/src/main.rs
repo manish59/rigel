@@ -82,6 +82,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
                 MenuItem::action("Capture Inbox", ToggleInbox),
+                MenuItem::action("Database", ToggleDatabase),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),

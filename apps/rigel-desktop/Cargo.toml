@@ -28,6 +28,8 @@ rigel-secrets.workspace = true
 rigel-app-core.workspace = true
 rigel-codegen.workspace = true
 rigel-capture.workspace = true
+rigel-db.workspace = true
+rigel-db-nosql = { path = "../../crates/rigel-db-nosql" }
 
 anyhow.workspace = true
 serde.workspace = true

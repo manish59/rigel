@@ -266,6 +266,11 @@ pub const COMMANDS: &[Cmd] = &[
         keys: "",
         run: |a, _, cx| a.close_workspace(cx),
     },
+    Cmd {
+        title: "Open Database",
+        keys: "secondary-alt-D",
+        run: |a, w, cx| a.toggle_tool(Tool::Database, w, cx),
+    },
 ];
 
 /// Palette state.
