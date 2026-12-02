@@ -6,6 +6,35 @@ Read this first when starting a new session. Then read `CLAUDE.md`, `ARCHITECTUR
 
 Last updated: 2026-12-02.
 
+## 0. First thing in the new session: launch wave 6 (12 agents in parallel)
+
+The user wants **more parallelism** ("you are not running enough agents"). Right after
+reading this file:
+1. Merge the release-packaging branch if it reported (section 1, "In flight").
+2. Write `docs/tasks/wave6.md` with one lane per agent below. Each lane lists its owned
+   files and its contract, and asks for tests.
+3. Launch all 12 Sonnet worktree agents **in one message**.
+4. While they run, launch the Opus reviews (section 4, item 2) in parallel as well.
+
+| # | Lane | Owns |
+|---|---|---|
+| 1 | Integration fixes + single-request engine API (section 4, item 3) | `rigel-engine` runner/http, `rigel-cli` import, desktop `exec.rs` |
+| 2 | Auth panel (forms for every auth type, inherit preview) | `apps/rigel-desktop/src/panels/request/auth.rs` (+ submodules) |
+| 3 | Headers + Settings + Docs panels | `panels/request/{headers,settings,docs}.rs` |
+| 4 | Body panel (all modes, file picker, Beautify, find/replace, zoom) on the app-core editor | `panels/request/body.rs`, `src/widgets/editor*.rs` |
+| 5 | Scripts panel + Tests results view | `panels/request/scripts.rs`, `panels/response/tests.rs` |
+| 6 | Environments & variables editor (+ env colors, diff, usages, bulk edit, var hover) | `src/panels/env/**` |
+| 7 | OS keychain secrets (`vars.keychain`) | new `crates/rigel-secrets` |
+| 8 | Git panel (A) + publish flow (branch+PR or direct, per section 4 item 6 — confirm with user) | `src/panels/git/**`, `rigel-vcs` additions |
+| 9 | GitHub sign-in (device flow) + repo browser + collection-location choice (B) | `rigel-vcs/src/github_auth.rs`, `src/panels/github/**` |
+| 10 | GitHub Action (C) + markdown reporter | `integrations/github-action/**`, `rigel-cli` reporter module |
+| 11 | Runner UI + History + Console | `src/panels/{runner,history,console}/**` |
+| 12 | Import/Export dialogs + Codegen panel + response Preview (HTML/image) | `src/panels/{import,export,codegen}/**`, `panels/response/preview.rs` |
+
+Lanes 2–6 and 11–12 also register in `panels/*/mod.rs` (add-only lines). Merge conflicts
+there are expected and trivial. Jinja-style templating (section 4, item 6) becomes a 13th
+lane once the user confirms the proposal.
+
 ## 1. Where things stand
 
 - **Repo:** public at https://github.com/manish59/rigel (Apache-2.0).
