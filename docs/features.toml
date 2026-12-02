@@ -51,15 +51,15 @@ features = [
   { id = "auth.oauth2-password", area = "Authorization", name = "OAuth 2.0 password grant", status = "done", verify = ["unit", "mock", "review"], task = "auth-oauth2" },
   { id = "auth.sigv4", area = "Authorization", name = "AWS Signature v4", status = "done", verify = ["unit", "vectors", "review"], task = "auth-sigv4" },
   { id = "auth.jwt", area = "Authorization", name = "JWT bearer (HS256/384/512)", status = "done", verify = ["unit", "vectors", "review"], task = "auth-jwt" },
-  { id = "auth.jwt-rs", area = "Authorization", name = "JWT RS/ES/PS algorithms", status = "done", verify = ["unit", "vectors"], task = "auth-asymmetric" },
-  { id = "auth.oauth2-code", area = "Authorization", name = "OAuth 2.0 auth code + PKCE", status = "done", verify = ["unit", "vectors", "mock"], task = "auth-oauth2-interactive" },
-  { id = "auth.oauth2-implicit", area = "Authorization", name = "OAuth 2.0 implicit", status = "done", verify = ["mock"], task = "auth-oauth2-interactive" },
-  { id = "auth.oauth2-device", area = "Authorization", name = "OAuth 2.0 device flow", status = "done", verify = ["mock"], task = "auth-oauth2-interactive" },
-  { id = "auth.oauth1", area = "Authorization", name = "OAuth 1.0", status = "partial", verify = ["unit", "vectors"], task = "auth-signatures" },
-  { id = "auth.ntlm", area = "Authorization", name = "NTLM", status = "done", verify = ["unit", "vectors", "mock"], task = "auth-ntlm" },
-  { id = "auth.hawk", area = "Authorization", name = "Hawk", status = "done", verify = ["unit", "vectors"], task = "auth-signatures" },
-  { id = "auth.akamai", area = "Authorization", name = "Akamai EdgeGrid", status = "done", verify = ["unit"], task = "auth-signatures" },
-  { id = "auth.asap", area = "Authorization", name = "ASAP (Atlassian)", status = "done", verify = ["unit"], task = "auth-asymmetric" },
+  { id = "auth.jwt-rs", area = "Authorization", name = "JWT RS/ES/PS algorithms", status = "done", verify = ["unit", "vectors", "review"], task = "auth-asymmetric" },
+  { id = "auth.oauth2-code", area = "Authorization", name = "OAuth 2.0 auth code + PKCE", status = "done", verify = ["unit", "vectors", "mock", "review"], task = "auth-oauth2-interactive", defects = 4 },
+  { id = "auth.oauth2-implicit", area = "Authorization", name = "OAuth 2.0 implicit", status = "done", verify = ["mock", "review"], task = "auth-oauth2-interactive" },
+  { id = "auth.oauth2-device", area = "Authorization", name = "OAuth 2.0 device flow", status = "done", verify = ["mock", "review"], task = "auth-oauth2-interactive", defects = 2 },
+  { id = "auth.oauth1", area = "Authorization", name = "OAuth 1.0", status = "partial", verify = ["unit", "vectors", "review"], task = "auth-signatures" },
+  { id = "auth.ntlm", area = "Authorization", name = "NTLM", status = "done", verify = ["unit", "vectors", "mock", "review"], task = "auth-ntlm" },
+  { id = "auth.hawk", area = "Authorization", name = "Hawk", status = "done", verify = ["unit", "vectors", "review"], task = "auth-signatures" },
+  { id = "auth.akamai", area = "Authorization", name = "Akamai EdgeGrid", status = "done", verify = ["unit", "review"], task = "auth-signatures" },
+  { id = "auth.asap", area = "Authorization", name = "ASAP (Atlassian)", status = "done", verify = ["unit", "review"], task = "auth-asymmetric" },
 
   # ---- Scripting & tests
   { id = "script.pre", area = "Scripting & tests", name = "Pre-request scripts (collection/folder/request)", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
@@ -96,7 +96,7 @@ features = [
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "todo" },
 
   # ---- Import / export / codegen
-  { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman" },
+  { id = "import.postman", area = "Import / export / codegen", name = "Import Postman v2.0/v2.1", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-postman", defects = 1 },
   { id = "import.curl", area = "Import / export / codegen", name = "Import cURL", status = "done", verify = ["unit", "mock", "live", "review"], task = "import-curl" },
   { id = "import.openapi", area = "Import / export / codegen", name = "Import OpenAPI 3 / Swagger 2", status = "todo" },
   { id = "import.har", area = "Import / export / codegen", name = "Import HAR", status = "todo" },
@@ -141,10 +141,10 @@ features = [
   { id = "api.examples", area = "API lifecycle", name = "Saved response examples", status = "todo" },
 
   # ---- Desktop GUI
-  { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "done", verify = ["unit"], task = "workspace-fast-open" },
-  { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit"], task = "workspace-fast-open" },
-  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit"], task = "workspace-fast-open" },
-  { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit"], task = "workspace-fast-open" },
+  { id = "perf.parallel-load", area = "Desktop GUI", name = "Parallel collection loading", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
+  { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit", "review"], task = "workspace-fast-open", defects = 1 },
+  { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "partial", verify = ["unit", "review"], task = "workspace-fast-open", defects = 1 },
+  { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit", "review"], task = "workspace-fast-open", defects = 2 },
   { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "done", verify = ["bench"], task = "gui-spike-gpui" },
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "todo" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "todo" },
@@ -195,10 +195,10 @@ features = [
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "done", verify = ["unit", "manual"], task = "vcs-github" },
-  { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "done", verify = ["unit", "manual"], task = "vcs-github" },
-  { id = "vcs.github-repos", area = "Version control", name = "List GitHub / GHE repos with token or gh CLI", status = "done", verify = ["mock"], task = "vcs-github" },
-  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "partial", verify = ["unit"], task = "vcs-github" },
+  { id = "vcs.clone", area = "Version control", name = "Clone repo + discover collections (Rigel, Postman JSON, OpenAPI)", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github", defects = 2 },
+  { id = "vcs.pull-summary", area = "Version control", name = "Pull with request-level change summary", status = "done", verify = ["unit", "manual", "review"], task = "vcs-github", defects = 2 },
+  { id = "vcs.github-repos", area = "Version control", name = "List GitHub / GHE repos with token or gh CLI", status = "done", verify = ["mock", "review"], task = "vcs-github" },
+  { id = "vcs.ops", area = "Version control", name = "Branch / commit / push / pull in app", status = "partial", verify = ["unit", "review"], task = "vcs-github", defects = 3 },
   { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "todo" },
   { id = "vcs.merge", area = "Version control", name = "Merge + conflict resolution UI", status = "todo" },
   { id = "vcs.providers", area = "Version control", name = "GitHub / GitLab / Bitbucket / Azure DevOps", status = "todo" },
@@ -391,3 +391,17 @@ tokens = 193334
 tool_calls = 98
 minutes = 38.0
 note = "gpui wins: 182 ms startup, 84 MB @200 tabs, 50 MB in 114 ms, 0.01% idle; needed nightly (to fix)"
+
+[tasks.review-auth3]
+model = "opus-5.5"
+tokens = 128652
+tool_calls = 17
+minutes = 2.7
+note = "Auth batch review: 0 high, 3 medium, 6 low; signing verified correct; 1 fixed by lead (URL in transport errors)"
+
+[tasks.review-vcs-workspace]
+model = "opus-5.5"
+tokens = 102001
+tool_calls = 12
+minutes = 2.6
+note = "VCS + workspace review: 2 high (autostash pops user stash; cat-file desync lets hostile repo forge diff), 4 medium, 3 low"
