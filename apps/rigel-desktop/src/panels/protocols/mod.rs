@@ -6,6 +6,9 @@
 //! so connections keep running while the window is closed. Network I/O runs on
 //! the shared tokio runtime; the views only render batches of events.
 
+// Accessors and helpers that only tests and the demo scenes call.
+#![cfg_attr(not(test), allow(dead_code))]
+
 pub mod demo;
 pub mod form;
 pub mod grpc;
@@ -22,11 +25,14 @@ mod tests;
 mod tests_grpc;
 #[cfg(test)]
 mod tests_kafka;
+#[cfg(test)]
+mod tests_messaging;
 
 use gpui::{AnyElement, AppContext as _, Context, Entity, IntoElement, Window};
 
 use self::grpc::GrpcView;
 use self::kafka::KafkaView;
+use self::messaging::MessagingView;
 use self::realtime::RealtimeView;
 use crate::app::AppView;
 use crate::panels::host::{Tool, tz_offset_min};
@@ -41,6 +47,7 @@ pub struct Protocols {
     realtime: Option<Entity<RealtimeView>>,
     grpc: Option<Entity<GrpcView>>,
     kafka: Option<Entity<KafkaView>>,
+    messaging: Option<Entity<MessagingView>>,
 }
 
 impl AppView {
@@ -103,6 +110,22 @@ impl AppView {
                     view.update(cx, |v, cx| v.demo(window, cx));
                 }
             }
+            Tool::Messaging => {
+                let view = self
+                    .tools
+                    .protocols
+                    .messaging
+                    .get_or_insert_with(|| {
+                        cx.new(|cx| MessagingView::new(tz_offset_min(), window, cx))
+                    })
+                    .clone();
+                view.update(cx, |v, _| v.set_context(scopes));
+                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                {
+                    self.tools.protocols.demoed = true;
+                    view.update(cx, |v, cx| v.demo(window, cx));
+                }
+            }
             _ => return,
         }
         self.tools.open = Some(tool);
@@ -127,13 +150,16 @@ impl AppView {
     /// Open the Messaging window on `source`.
     pub(crate) fn open_messaging(
         &mut self,
-        _source: messaging::model::Source,
+        source: messaging::model::Source,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_tool(cx);
         self.git_panel = None;
         self.open_protocol(Tool::Messaging, window, cx);
+        if let Some(v) = self.tools.protocols.messaging.clone() {
+            v.update(cx, |v, cx| v.set_source(source, window, cx));
+        }
     }
 
     /// The body of an open protocol window.
@@ -155,6 +181,12 @@ impl AppView {
                 .tools
                 .protocols
                 .kafka
+                .clone()
+                .map(IntoElement::into_any_element),
+            Tool::Messaging => self
+                .tools
+                .protocols
+                .messaging
                 .clone()
                 .map(IntoElement::into_any_element),
             _ => None,

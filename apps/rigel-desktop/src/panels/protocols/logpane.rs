@@ -75,11 +75,6 @@ impl LogPane {
         &self.log
     }
 
-    /// Number of lines passing the filter.
-    pub fn shown_len(&self) -> usize {
-        self.shown.len()
-    }
-
     /// Mask these values in every line stored from now on.
     pub fn set_secrets(&mut self, secrets: Vec<String>) {
         self.log.set_secrets(secrets);

@@ -38,16 +38,6 @@ impl Kind {
         }
     }
 
-    /// Placeholder for the URL box.
-    pub fn url_hint(self) -> &'static str {
-        match self {
-            Kind::WebSocket => "ws://localhost:8080/socket   or   wss://{{host}}/ws",
-            Kind::SocketIo => "http://localhost:3000   (namespace below)",
-            Kind::Sse => "http://localhost:8080/events",
-            Kind::GraphQl => "ws://localhost:4000/graphql",
-        }
-    }
-
     /// True when the compose box can send anything.
     pub fn can_send(self) -> bool {
         self != Kind::Sse

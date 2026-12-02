@@ -1,8 +1,6 @@
 //! Window-level test of the Kafka screen. No broker is available, so this
 //! covers rendering, validation errors and the sample-data state.
 
-use gpui::AppContext as _;
-
 use super::kafka::KafkaView;
 use super::tests::open_view;
 

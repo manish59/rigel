@@ -178,11 +178,6 @@ impl KafkaView {
         &self.log
     }
 
-    /// Set the bootstrap servers.
-    pub fn set_brokers(&mut self, b: &str, window: &mut Window, cx: &mut Context<Self>) {
-        form::set_text(&self.brokers, b, window, cx);
-    }
-
     /// Fill the window with sample data (no broker needed), for screenshots.
     pub fn demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use rigel_stream::kafka::{BrokerInfo, PartitionInfo, PartitionLag, TopicSummary};

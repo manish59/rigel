@@ -34,16 +34,6 @@ impl Dir {
             Dir::Error => "!",
         }
     }
-
-    /// Short name used by filters.
-    pub fn name(self) -> &'static str {
-        match self {
-            Dir::Sent => "Sent",
-            Dir::Received => "Received",
-            Dir::Info => "Info",
-            Dir::Error => "Errors",
-        }
-    }
 }
 
 /// One log line (a message, a notice or an error).

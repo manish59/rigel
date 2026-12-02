@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, FontWeight, IntoElement, SharedString, Window, div};
+use gpui::{Context, Entity, FontWeight, IntoElement, Window, div};
 use gpui_component::input::InputState;
 use rigel_app_core::editor::Language;
 use rigel_realtime::model::{MessageFormat, SavedMessage};
@@ -24,7 +24,7 @@ use super::logpane::LogPane;
 use super::model::{ConnState, Dir, Ev, Line, now_ms, parse_num};
 use super::pump::pump;
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{empty_state, label};
+use crate::ui::label;
 use crate::widgets::editor::CodeEditor;
 
 /// The realtime view entity. It outlives the window so connections stay open.
@@ -154,11 +154,6 @@ impl RealtimeView {
     /// Replace the compose text.
     pub fn set_body(&mut self, text: &str, cx: &mut Context<Self>) {
         self.body.update(cx, |e, cx| e.set_text(text, cx));
-    }
-
-    /// Set the Socket.IO event name or the GraphQL variables.
-    pub fn set_extra(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        form::set_text(&self.extra, text, window, cx);
     }
 
     /// Screenshot demo (`RIGEL_PROTOCOL_DEMO=1`): connect to a local echo
@@ -806,9 +801,6 @@ impl Render for RealtimeView {
             .child(self.expect_panel(cx))
             .child(self.files_panel(cx));
 
-        let hint = (self.state == ConnState::Idle && self.log.read(cx).log().is_empty())
-            .then(|| empty_state("", "", p).h(s(0.)));
-        let _ = hint;
         div()
             .flex()
             .flex_col()
@@ -825,7 +817,3 @@ impl Render for RealtimeView {
             )
     }
 }
-
-/// Unused-import guard for `SharedString` in doc builds.
-#[allow(dead_code)]
-type _Ss = SharedString;
