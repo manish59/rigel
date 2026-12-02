@@ -11,6 +11,7 @@ fn var(k: &str, v: &str, secret: bool) -> Variable {
         value: v.into(),
         secret,
         enabled: true,
+        ..Default::default()
     }
 }
 

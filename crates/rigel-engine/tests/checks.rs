@@ -456,6 +456,7 @@ fn var(k: &str, v: &str) -> Variable {
         value: v.into(),
         secret: false,
         enabled: true,
+        ..Default::default()
     }
 }
 

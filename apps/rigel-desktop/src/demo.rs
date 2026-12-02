@@ -108,6 +108,7 @@ pub fn collection(port: u16) -> Collection {
             value: format!("http://127.0.0.1:{port}"),
             secret: false,
             enabled: true,
+            ..Default::default()
         }],
         auth: Auth::None,
         scripts: Scripts::default(),
@@ -118,6 +119,7 @@ pub fn collection(port: u16) -> Collection {
         value: v.into(),
         secret,
         enabled: true,
+        ..Default::default()
     };
     Collection {
         root: Folder {

@@ -3,6 +3,7 @@
 //! and, for Redis, a command console that is read-only unless writes are
 //! allowed.
 
+mod bound;
 pub mod demo;
 pub mod model;
 pub mod session;
@@ -16,12 +17,14 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::AbortHandle;
 
 use self::model::{Form, Source};
-use super::form::{self, boxed, button, field, seg, state_pill, toggle};
+use super::form::{self, boxed, button, field, payload_box, seg, state_pill, toggle};
 use super::logpane::LogPane;
 use super::model::{ConnState, Dir, Ev, Line};
 use super::pump::pump;
 use crate::exec::runtime;
 use crate::theme::{font, pal, radius, s};
+use crate::widgets::editor::CodeEditor;
+use rigel_app_core::editor::Language;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
@@ -57,7 +60,10 @@ pub struct MessagingView {
     extra: Entity<InputState>,
     target: Entity<InputState>,
     sub: Entity<InputState>,
-    payload: Entity<InputState>,
+    payload: Entity<CodeEditor>,
+    /// Height of the payload editor (0: default) and the window height.
+    payload_h: f32,
+    vh: f32,
     headers: Entity<InputState>,
     console: Entity<InputState>,
     tls: bool,
@@ -121,7 +127,9 @@ impl MessagingView {
             extra: form::input(window, cx, "", ""),
             target: form::input(window, cx, "", ""),
             sub: form::input(window, cx, "", ""),
-            payload: form::area(window, cx, "Message payload", "", 5),
+            payload: cx.new(|cx| CodeEditor::new("", Language::Text, cx)),
+            payload_h: 0.0,
+            vh: 800.0,
             headers: form::area(window, cx, "name: value (headers, attributes)", "", 2),
             console,
             tls: false,
@@ -218,7 +226,11 @@ impl MessagingView {
 
     /// Set the payload text.
     pub fn set_payload(&mut self, p: &str, window: &mut Window, cx: &mut Context<Self>) {
-        form::set_text(&self.payload, p, window, cx);
+        let _ = window;
+        self.payload.update(cx, |e, cx| {
+            e.set_language(form::language_for(p), cx);
+            e.set_text(p, cx);
+        });
     }
 
     fn form(&self, cx: &Context<Self>) -> Form {
@@ -231,7 +243,7 @@ impl MessagingView {
         f.insecure = self.insecure;
         f.target = form::text(&self.target, cx);
         f.sub = form::text(&self.sub, cx);
-        f.payload = form::text(&self.payload, cx);
+        f.payload = self.payload.read(cx).text();
         f.headers = form::text(&self.headers, cx);
         f.format = FORMATS[self.format].1;
         f.qos = u8::try_from(self.qos).unwrap_or(0);
@@ -528,7 +540,19 @@ impl MessagingView {
                     .border_b_1()
                     .border_color(p.c(p.border))
                     .child(top)
-                    .child(field("Payload", boxed(&self.payload, p), p))
+                    .child(field(
+                        "Payload",
+                        payload_box(
+                            "msg-payload",
+                            &self.payload,
+                            self.payload_h,
+                            self.vh,
+                            p,
+                            cx,
+                            |v: &mut Self, h| v.payload_h = h,
+                        ),
+                        p,
+                    ))
                     .child(field("Headers", boxed(&self.headers, p), p))
                     .child(
                         div().flex().child(
@@ -626,7 +650,8 @@ impl MessagingView {
 }
 
 impl Render for MessagingView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.vh = window.viewport_size().height.into();
         let p = pal(cx);
         let tabs = tabs_for(self.source);
         let tab_ix = tabs.iter().position(|(_, t)| *t == self.tab).unwrap_or(0);

@@ -334,6 +334,7 @@ async fn reports_carry_the_timeline_without_bodies_or_secrets() {
         enabled: true,
         secret: true,
         description: None,
+        ..Default::default()
     });
     let leaky = r#"
         pm.test("leaky", async () => {

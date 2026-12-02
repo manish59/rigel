@@ -81,6 +81,7 @@ fn bundle(base: &str, reqs: &[(&str, &str, Option<&str>)]) -> Value {
                 value: String::new(),
                 secret: true,
                 enabled: true,
+                ..Default::default()
             }],
             auth: rigel_model::Auth::None,
             scripts: Default::default(),
@@ -98,6 +99,7 @@ fn bundle(base: &str, reqs: &[(&str, &str, Option<&str>)]) -> Value {
                 value: base.into(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             }],
         },
     )

@@ -123,7 +123,7 @@ fn sample_collection(port: u16) -> Collection {
             key: "base_url".into(),
             value: format!("http://127.0.0.1:{port}"),
             secret: false,
-            enabled: true,
+            enabled: true, ..Default::default()
         }],
         auth: Auth::None,
         scripts: Scripts::default(),

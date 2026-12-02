@@ -9,6 +9,7 @@
 // Accessors and helpers that only tests and the demo scenes call.
 #![cfg_attr(not(test), allow(dead_code))]
 
+pub mod bind;
 pub mod demo;
 pub mod form;
 pub mod grpc;
@@ -44,10 +45,34 @@ pub struct Protocols {
     pub demoed: bool,
     /// Folder the open type picker creates HTTP and GraphQL requests in.
     pub picker: Option<String>,
+    /// The saved item the open screen edits.
+    pub bound: Option<bind::Bound>,
     realtime: Option<Entity<RealtimeView>>,
     grpc: Option<Entity<GrpcView>>,
     kafka: Option<Entity<KafkaView>>,
     messaging: Option<Entity<MessagingView>>,
+}
+
+impl Protocols {
+    /// The Realtime screen, once created.
+    pub fn realtime_view(&self) -> Option<&Entity<RealtimeView>> {
+        self.realtime.as_ref()
+    }
+
+    /// The gRPC screen, once created.
+    pub fn grpc_view(&self) -> Option<&Entity<GrpcView>> {
+        self.grpc.as_ref()
+    }
+
+    /// The Kafka screen, once created.
+    pub fn kafka_view(&self) -> Option<&Entity<KafkaView>> {
+        self.kafka.as_ref()
+    }
+
+    /// The Messaging screen, once created.
+    pub fn messaging_view(&self) -> Option<&Entity<MessagingView>> {
+        self.messaging.as_ref()
+    }
 }
 
 impl AppView {

@@ -58,6 +58,7 @@ impl Importer for GraphqlSdlImporter {
             secret: false,
             enabled: true,
             description: Some("GraphQL endpoint host".into()),
+            ..Default::default()
         });
         let mut warnings = Vec::new();
         let mut items = Vec::new();

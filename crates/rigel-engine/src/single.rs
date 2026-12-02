@@ -4,7 +4,7 @@
 //! Pipeline: pre-request scripts (collection, folders, request), prepare,
 //! auth, send with 401 challenge retry, test scripts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -80,6 +80,8 @@ pub struct SendOptions {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
+    pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
 }
 
 impl Default for SendOptions {
@@ -101,6 +103,7 @@ impl Default for SendOptions {
             capture: None,
             db: None,
             messages: None,
+            protocols: None,
             secret_resolver: None,
         }
     }
@@ -374,6 +377,10 @@ pub(crate) struct ExecParams<'a> {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for non-HTTP items.
+    pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
+    /// Declared choices of choice variables (`pm.variables.choices`).
+    pub choices: Arc<BTreeMap<String, Vec<String>>>,
     /// Resolver behind `pm.vault.get`.
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Steps (db, message, mail, probe calls) the scripts of this request performed.
@@ -521,6 +528,11 @@ pub async fn send_one(
         capture: opts.capture.clone(),
         db: opts.db.clone(),
         messages: opts.messages.clone(),
+        protocols: opts.protocols.clone(),
+        choices: Arc::new(crate::protocol::choices_of(
+            collection,
+            opts.environment.as_ref(),
+        )),
         secret_resolver: opts.secret_resolver.clone(),
         steps: Arc::default(),
         log: log.clone(),
@@ -577,6 +589,7 @@ async fn execute_request_inner(
         run_id: p.run.run_id.clone(),
         seed: p.run.seed,
         stream: 0,
+        choices: (*p.choices).clone(),
     };
     let mut result = RequestResult {
         iteration: p.iteration,
@@ -701,53 +714,123 @@ async fn execute_request_inner(
     }
 
     // ---- send
-    let effective_auth = Collection::effective_auth(ancestors, req);
-    let (mut prepared, display_url) = match prepare(
-        req,
-        &view,
-        effective_auth,
-        vars,
-        p.base_dir,
-        p.allow_outside_files,
-    )
-    .await
-    {
-        Ok(x) => x,
-        Err(e) => return fail(result, next, e.to_string()),
-    };
-    let resolved_auth = auth::resolve(effective_auth, vars);
-    let auth_ctx = AuthContext {
-        http,
-        tokens,
-        interactive: p.interactive,
-    };
-    if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
-        return fail(result, next, e.to_string());
-    }
-    result.method = prepared.method.clone();
-    // Report the URL as it was before credentials were added to the query.
-    result.url = display_url;
-
-    let mut response = match guarded_send(http, &prepared, settings, p.guard.as_ref(), &p.log).await
-    {
-        Ok(r) => r,
-        Err(e) => return fail(result, next, e.to_string()),
-    };
-    if response.status == 401 {
-        match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
-            Ok(Some(retry)) => {
-                match guarded_send(http, &retry, settings, p.guard.as_ref(), &p.log).await {
-                    Ok(r) => {
-                        response = r;
-                        prepared = retry;
-                    }
-                    Err(e) => return fail(result, next, e.to_string()),
-                }
+    let (prepared, response) = 'send: {
+        if !req.kind.is_http_like() {
+            if p.trust == Trust::Restricted {
+                return fail(
+                    result,
+                    next,
+                    format!(
+                        "{} item refused: workspace not trusted (run `rigel trust <dir>`)",
+                        req.kind.as_str()
+                    ),
+                );
             }
-            Ok(None) => {}
-            Err(e) => return fail(result, next, e.to_string()),
+            let mut with_auth = req.clone();
+            with_auth.auth = Collection::effective_auth(ancestors, req).clone();
+            let resolved = match crate::protocol::resolve(&with_auth, vars) {
+                Ok(r) => r,
+                Err(e) => return fail(result, next, e),
+            };
+            if let (Some(g), Some(url)) = (&p.guard, resolved.network_url())
+                && let Err(e) = g.check(&req.kind.as_str().to_uppercase(), &url)
+            {
+                return fail(result, next, e);
+            }
+            let sv = crate::protocol::Services {
+                db: p.db.clone(),
+                messages: p.messages.clone(),
+                protocols: p.protocols.clone(),
+                steps: p.steps.clone(),
+                log: p.log.clone(),
+                base_dir: p.base_dir.to_path_buf(),
+            };
+            result.method = req.kind.as_str().to_uppercase();
+            result.url = p.log.scrub(&resolved.target());
+            let started = std::time::Instant::now();
+            let fin = match crate::protocol::run(&resolved, &sv).await {
+                Ok(f) => f,
+                Err(e) => {
+                    result.time_ms = started.elapsed().as_millis() as u64;
+                    return fail(result, next, p.log.scrub(&e));
+                }
+            };
+            let total_ms = started.elapsed().as_millis() as u64;
+            let body = serde_json::to_vec(&fin.body).unwrap_or_default();
+            let timing = crate::http::Timing {
+                total_ms,
+                headers_ms: total_ms,
+                ..Default::default()
+            };
+            let resp = HttpResponse {
+                status: 200,
+                status_text: fin.summary,
+                http_version: String::new(),
+                final_url: fin.target.clone(),
+                headers: vec![Header {
+                    key: "content-type".into(),
+                    value: "application/json".into(),
+                }],
+                body: Bytes::from(body),
+                timing,
+            };
+            let prep = PreparedRequest {
+                method: result.method.clone(),
+                url: result.url.clone(),
+                headers: vec![],
+                body: PreparedBody::None,
+            };
+            break 'send (prep, resp);
         }
-    }
+        let effective_auth = Collection::effective_auth(ancestors, req);
+        let (mut prepared, display_url) = match prepare(
+            req,
+            &view,
+            effective_auth,
+            vars,
+            p.base_dir,
+            p.allow_outside_files,
+        )
+        .await
+        {
+            Ok(x) => x,
+            Err(e) => return fail(result, next, e.to_string()),
+        };
+        let resolved_auth = auth::resolve(effective_auth, vars);
+        let auth_ctx = AuthContext {
+            http,
+            tokens,
+            interactive: p.interactive,
+        };
+        if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
+            return fail(result, next, e.to_string());
+        }
+        result.method = prepared.method.clone();
+        // Report the URL as it was before credentials were added to the query.
+        result.url = display_url;
+
+        let mut response =
+            match guarded_send(http, &prepared, settings, p.guard.as_ref(), &p.log).await {
+                Ok(r) => r,
+                Err(e) => return fail(result, next, e.to_string()),
+            };
+        if response.status == 401 {
+            match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
+                Ok(Some(retry)) => {
+                    match guarded_send(http, &retry, settings, p.guard.as_ref(), &p.log).await {
+                        Ok(r) => {
+                            response = r;
+                            prepared = retry;
+                        }
+                        Err(e) => return fail(result, next, e.to_string()),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => return fail(result, next, e.to_string()),
+            }
+        }
+        (prepared, response)
+    };
     result.status = Some(response.status);
     result.status_text = response.status_text.clone();
     result.time_ms = response.timing.total_ms;

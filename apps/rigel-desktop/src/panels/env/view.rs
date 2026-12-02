@@ -87,7 +87,52 @@ struct RowUi {
     secret: bool,
     key: Entity<InputState>,
     value: Entity<InputState>,
-    _subs: [Subscription; 2],
+    /// Comma separated allowed values (`vars.choices`).
+    choices: Entity<InputState>,
+    /// Several choices may be selected (a run matrix).
+    multi: bool,
+    /// The choices editor line is open.
+    edit_choices: bool,
+    /// Note kept from the loaded variable.
+    description: Option<String>,
+    _subs: [Subscription; 3],
+}
+
+/// Parse the comma separated choices box.
+fn parse_choices(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in text.split(',').map(str::trim).filter(|c| !c.is_empty()) {
+        if !out.iter().any(|o| o == c) {
+            out.push(c.to_owned());
+        }
+    }
+    out
+}
+
+/// The value after clicking `choice`: it replaces the value, or for a multi
+/// variable toggles it in the comma separated selection (kept in choice order).
+pub fn toggle_choice(value: &str, choice: &str, multi: bool, all: &[String]) -> String {
+    if !multi {
+        return choice.to_owned();
+    }
+    let mut picked: Vec<&str> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .collect();
+    match picked.iter().position(|v| *v == choice) {
+        Some(i) => {
+            picked.remove(i);
+        }
+        None => picked.push(choice),
+    }
+    let mut ordered: Vec<&str> = all
+        .iter()
+        .map(String::as_str)
+        .filter(|c| picked.contains(c))
+        .collect();
+    ordered.extend(picked.iter().filter(|p| !all.iter().any(|c| c == **p)));
+    ordered.join(",")
 }
 
 enum UsageState {
@@ -233,11 +278,13 @@ impl EnvEditor {
                 .rows
                 .iter()
                 .map(|r| Variable {
-                    description: Default::default(),
+                    description: r.description.clone(),
                     key: r.key.read(cx).value().to_string(),
                     value: r.value.read(cx).value().to_string(),
                     secret: r.secret,
                     enabled: r.enabled,
+                    choices: parse_choices(&r.choices.read(cx).value()),
+                    multi: r.multi,
                 })
                 .collect(),
             Mode::Bulk => bulk::from_bulk(&self.bulk_input.read(cx).value(), &old),
@@ -272,12 +319,18 @@ impl EnvEditor {
                 }
             })
         };
-        let subs = [mk(&key, cx), mk(&value, cx)];
+        let choices = cx.new(|cx| InputState::new(window, cx).placeholder("dev, staging, prod"));
+        choices.update(cx, |s, cx| s.set_value(v.choices.join(", "), window, cx));
+        let subs = [mk(&key, cx), mk(&value, cx), mk(&choices, cx)];
         RowUi {
             enabled: v.enabled,
             secret: v.secret,
             key,
             value,
+            choices,
+            multi: v.multi,
+            edit_choices: false,
+            description: v.description.clone(),
             _subs: subs,
         }
     }
@@ -302,6 +355,7 @@ impl EnvEditor {
                 value: String::new(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             },
             window,
             cx,
@@ -329,6 +383,39 @@ impl EnvEditor {
             self.dirty = true;
             cx.notify();
         }
+    }
+
+    fn toggle_choices_editor(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix) {
+            r.edit_choices = !r.edit_choices;
+            cx.notify();
+        }
+    }
+
+    fn toggle_multi(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(r) = self.rows.get_mut(ix) {
+            r.multi = !r.multi;
+            self.dirty = true;
+            cx.notify();
+        }
+    }
+
+    /// Click on a choice chip: set (or toggle, for a multi variable) the value.
+    fn pick_choice(
+        &mut self,
+        ix: usize,
+        choice: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(r) = self.rows.get(ix) else {
+            return;
+        };
+        let all = parse_choices(&r.choices.read(cx).value());
+        let now = toggle_choice(&r.value.read(cx).value(), choice, r.multi, &all);
+        r.value.update(cx, |s, cx| s.set_value(now, window, cx));
+        self.dirty = true;
+        cx.notify();
     }
 
     fn toggle_enabled(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -884,7 +971,44 @@ impl EnvEditor {
         let rows = self.rows.iter().enumerate().map(|(i, r)| {
             let on = r.enabled;
             let secret = r.secret;
-            div()
+            let choices = parse_choices(&r.choices.read(cx).value());
+            let picked: Vec<String> = r
+                .value
+                .read(cx)
+                .value()
+                .split(',')
+                .map(|v| v.trim().to_owned())
+                .collect();
+            let multi = r.multi;
+            let has_choices = !choices.is_empty();
+            let editing = r.edit_choices;
+            let chips: Vec<AnyElement> = choices
+                .iter()
+                .enumerate()
+                .map(|(ci, c)| {
+                    let sel = picked.iter().any(|v| v == c);
+                    let value = c.clone();
+                    div()
+                        .id(("var-choice", i * 1000 + ci))
+                        .h(s(22.))
+                        .px(s(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(s(11.))
+                        .border_1()
+                        .border_color(if sel { p.c(p.accent) } else { p.c(p.border) })
+                        .when(sel, |d| d.bg(p.c(p.accent)).text_color(p.c(p.on_accent)))
+                        .font_family(font::MONO)
+                        .text_size(s(font::XS))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.pick_choice(i, &value, w, cx)
+                        }))
+                        .child(c.clone())
+                        .into_any_element()
+                })
+                .collect();
+            let main = div()
                 .flex()
                 .items_center()
                 .gap(s(8.))
@@ -922,13 +1046,63 @@ impl EnvEditor {
                         .on_click(cx.listener(move |this, _, w, cx| this.toggle_secret(i, w, cx))),
                 )
                 .child(
+                    btn(("var-choices", i), "Choices", false, p)
+                        .when(has_choices, |d| {
+                            d.border_color(p.c(p.accent)).text_color(p.c(p.accent))
+                        })
+                        .tooltip(crate::ui::tip(
+                            "Allowed values: pick one from a dropdown, or several to run a matrix",
+                        ))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_choices_editor(i, cx)),
+                        ),
+                )
+                .child(
                     btn(("var-used", i), "Usages", false, p)
                         .on_click(cx.listener(move |this, _, _, cx| this.find_usages(i, cx))),
                 )
                 .child(
                     crate::ui::icon_btn(("var-del", i), "✕", "Remove", p)
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
-                )
+                );
+            div()
+                .flex()
+                .flex_col()
+                .child(main)
+                .when(editing, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(8.))
+                            .h(s(34.))
+                            .pl(s(24.))
+                            .child(cell(&r.choices, on, p, None))
+                            .child(
+                                btn(("var-multi", i), "Multi", false, p)
+                                    .when(multi, |d| {
+                                        d.border_color(p.c(p.accent)).text_color(p.c(p.accent))
+                                    })
+                                    .tooltip(crate::ui::tip(
+                                        "Select several values; running with a matrix runs once per value",
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_multi(i, cx)
+                                    })),
+                            ),
+                    )
+                })
+                .when(has_choices, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(s(6.))
+                            .pl(s(24.))
+                            .pb(s(4.))
+                            .children(chips),
+                    )
+                })
         });
         div()
             .flex()

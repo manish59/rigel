@@ -26,6 +26,7 @@ fn collection(dir: &Path, base: &str, reference: &str) {
                 value: String::new(),
                 secret: true,
                 enabled: true,
+                ..Default::default()
             }],
             auth: Auth::Bearer {
                 token: "{{token}}".into(),

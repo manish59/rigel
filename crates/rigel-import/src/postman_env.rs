@@ -64,6 +64,7 @@ impl Importer for PostmanEnvImporter {
                 value: if secret { String::new() } else { value },
                 secret,
                 enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                ..Default::default()
             });
         }
         let mut collection = empty_collection(name);

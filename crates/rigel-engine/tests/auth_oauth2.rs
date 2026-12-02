@@ -425,6 +425,7 @@ async fn runner_end_to_end() {
                 value: server.uri(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             }],
         }),
         base_dir: dir.path().to_owned(),

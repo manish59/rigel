@@ -530,6 +530,7 @@ mod tests {
                 secret: false,
                 enabled: true,
                 description: None,
+                ..Default::default()
             }],
             ..c.meta
         };

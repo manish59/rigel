@@ -81,6 +81,35 @@ impl StepSink {
         res
     }
 
+    /// Record a step that already ran (async callers): `started` is when it began.
+    pub fn record(
+        &self,
+        kind: &str,
+        name: &str,
+        target: String,
+        started: Instant,
+        outcome: Result<String, String>,
+    ) {
+        let (ok, outcome) = match outcome {
+            Ok(o) => (true, o),
+            Err(e) => (false, e),
+        };
+        let step = Step {
+            kind: kind.to_owned(),
+            name: name.to_owned(),
+            target: clip(&target),
+            at_ms: u64::try_from(started.duration_since(self.origin).as_millis())
+                .unwrap_or(u64::MAX),
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ok,
+            outcome: clip(&outcome),
+        };
+        self.steps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(step);
+    }
+
     /// Take the recorded steps, in order.
     pub fn take(&self) -> Vec<Step> {
         std::mem::take(&mut *self.steps.lock().unwrap_or_else(|e| e.into_inner()))

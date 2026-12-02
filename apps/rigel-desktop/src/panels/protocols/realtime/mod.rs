@@ -4,6 +4,7 @@
 //! environment), compose and send messages, keep saved messages and
 //! connections, watch the live log and assert that a message arrives.
 
+mod bound;
 pub mod model;
 pub mod session;
 
@@ -19,11 +20,11 @@ use rigel_script::VariableScopes;
 
 use self::model::{AuthKind, Expect, ExpectStatus, FORMATS, Form, Kind};
 use self::session::Session;
-use super::form::{self, boxed, button, field, heading, seg, state_pill, toggle};
+use super::form::{self, boxed, button, field, heading, payload_box, seg, state_pill, toggle};
 use super::logpane::LogPane;
 use super::model::{ConnState, Dir, Ev, Line, now_ms, parse_num};
 use super::pump::pump;
-use crate::theme::{font, pal, radius, s};
+use crate::theme::{font, pal, s};
 use crate::ui::label;
 use crate::widgets::editor::CodeEditor;
 
@@ -43,6 +44,9 @@ pub struct RealtimeView {
     init_payload: Entity<InputState>,
     extra: Entity<InputState>,
     body: Entity<CodeEditor>,
+    /// Height of the compose editor (0: default) and the window height.
+    payload_h: f32,
+    vh: f32,
     save_msg_name: Entity<InputState>,
     conn_name: Entity<InputState>,
     ex_path: Entity<InputState>,
@@ -90,6 +94,8 @@ impl RealtimeView {
             init_payload: form::input(window, cx, "{\"token\":\"…\"}", ""),
             extra: form::input(window, cx, "event name", ""),
             body: cx.new(|cx| CodeEditor::new("", Language::Text, cx)),
+            payload_h: 0.0,
+            vh: 800.0,
             save_msg_name: form::input(window, cx, "Name", ""),
             conn_name: form::input(window, cx, "Connection name", ""),
             ex_path: form::input(window, cx, "$.data.id", ""),
@@ -185,7 +191,7 @@ impl RealtimeView {
         .detach();
     }
 
-    fn snapshot(&self, cx: &Context<Self>) -> Form {
+    fn snapshot(&self, cx: &gpui::App) -> Form {
         Form {
             kind: self.kind,
             url: form::text(&self.url, cx),
@@ -348,10 +354,14 @@ impl RealtimeView {
         };
         let conn = form.to_connection(&name, &self.saved);
         let dir = model::saved_dir(&root);
-        let path = dir.join(format!("{}.ws.toml", model::file_stem(&name)));
+        let path = dir.join(format!("{}.req.toml", model::file_stem(&name)));
+        let req = super::bind::request_from_conn(
+            &rigel_model::Request::of_kind(&name, rigel_model::RequestKind::Websocket),
+            &conn,
+        );
         let res = std::fs::create_dir_all(&dir)
             .map_err(|e| e.to_string())
-            .and_then(|()| rigel_realtime::model::save(&path, &conn).map_err(|e| e.to_string()));
+            .and_then(|()| rigel_model::fs::save_request(&path, &req).map_err(|e| e.to_string()));
         self.status = Some(match res {
             Ok(()) => format!("Saved {}", path.display()),
             Err(e) => format!("Could not save: {e}"),
@@ -364,15 +374,32 @@ impl RealtimeView {
         let Some(path) = self.files.get(ix).cloned() else {
             return;
         };
-        let conn = match rigel_realtime::model::load(&path) {
+        let loaded = if path.to_string_lossy().ends_with(".req.toml") {
+            rigel_workspace::load_request(&path)
+                .map(|r| super::bind::conn_from_request(&r))
+                .map_err(|e| e.to_string())
+        } else {
+            rigel_realtime::model::load(&path).map_err(|e| e.to_string())
+        };
+        let conn = match loaded {
             Ok(c) => c,
             Err(e) => {
-                self.status = Some(e.to_string());
+                self.status = Some(e);
                 cx.notify();
                 return;
             }
         };
-        let f = Form::from_connection(&conn);
+        self.apply_connection(&conn, window, cx);
+    }
+
+    /// Show a saved connection in the form.
+    fn apply_connection(
+        &mut self,
+        conn: &rigel_realtime::model::RealtimeConnection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let f = Form::from_connection(conn);
         self.kind = f.kind;
         self.auth = f.auth;
         self.insecure = f.insecure;
@@ -384,7 +411,7 @@ impl RealtimeView {
         form::set_text(&self.namespace, &f.namespace, window, cx);
         form::set_text(&self.subprotocols, &f.subprotocols, window, cx);
         form::set_text(&self.conn_name, &conn.name, window, cx);
-        self.saved = conn.messages;
+        self.saved = conn.messages.clone();
         self.set_kind(f.kind, cx);
     }
 
@@ -556,15 +583,15 @@ impl RealtimeView {
             _ => "Body",
         };
         col.child(label(title, p))
-            .child(
-                div()
-                    .h(s(120.))
-                    .rounded(s(radius::S))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .overflow_hidden()
-                    .child(self.body.clone()),
-            )
+            .child(payload_box(
+                "rt-body",
+                &self.body,
+                self.payload_h,
+                self.vh,
+                p,
+                cx,
+                |v: &mut Self, h| v.payload_h = h,
+            ))
             .child(
                 div()
                     .flex()
@@ -748,7 +775,8 @@ impl RealtimeView {
 }
 
 impl Render for RealtimeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.vh = window.viewport_size().height.into();
         let p = pal(cx);
         let kind_ix = Kind::ALL.iter().position(|k| *k == self.kind).unwrap_or(0);
         let connected = self.state.active();

@@ -266,6 +266,7 @@ impl Runner {
             capture: opts.capture.clone(),
             db: opts.db.clone(),
             messages: opts.messages.clone(),
+            protocols: opts.protocols.clone(),
             trust: opts.trust,
             secret_resolver: opts.secret_resolver.clone(),
         };
@@ -389,6 +390,7 @@ impl Runner {
                 run_id,
                 seed: Some(seed),
                 stream: 0,
+                choices: Default::default(),
             },
         });
         let call: RigelCall = {

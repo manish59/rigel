@@ -3,7 +3,7 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, deferred, div};
-use rigel_model::{Body, Request};
+use rigel_model::{Body, Request, RequestKind};
 
 use super::messaging::model::Source;
 use super::realtime::model::Kind as RtKind;
@@ -55,6 +55,21 @@ pub const CHOICES: [Choice; 15] = [
 ];
 
 impl Choice {
+    /// The saved-item kind (and messaging source) this choice creates; `None`
+    /// for HTTP and GraphQL, which are ordinary requests.
+    pub fn saved_kind(self) -> Option<(RequestKind, Option<Source>)> {
+        Some(match self {
+            Choice::Http | Choice::GraphQl => return None,
+            Choice::WebSocket => (RequestKind::Websocket, None),
+            Choice::SocketIo => (RequestKind::Socketio, None),
+            Choice::Sse => (RequestKind::Sse, None),
+            Choice::Grpc => (RequestKind::Grpc, None),
+            Choice::Kafka => (RequestKind::Kafka, None),
+            Choice::Messaging(src) => (RequestKind::Message, Some(src)),
+            Choice::Database => (RequestKind::Db, None),
+        })
+    }
+
     /// Menu title.
     pub fn title(self) -> &'static str {
         match self {
@@ -148,6 +163,14 @@ impl AppView {
     /// Run a picker choice.
     pub fn pick_type(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.tools.protocols.picker.take().unwrap_or_default();
+        // With a collection open, protocol types become saved items.
+        if let Some((kind, source)) = choice.saved_kind()
+            && self.ws.is_some()
+        {
+            self.new_saved_item(&folder, kind, source, window, cx);
+            cx.notify();
+            return;
+        }
         match choice {
             Choice::Http => {
                 if self.ws.is_some() {
@@ -166,6 +189,38 @@ impl AppView {
             Choice::Database => self.open_exclusive(Tool::Database, window, cx),
         }
         cx.notify();
+    }
+
+    /// Create a saved item of `kind` in `folder` and start naming it inline;
+    /// clicking it in the sidebar opens its screen.
+    pub(crate) fn new_saved_item(
+        &mut self,
+        folder: &str,
+        kind: RequestKind,
+        source: Option<Source>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return;
+        };
+        let seq = self.rows.len() as u32 + 1;
+        let res = ops::new_request(&root, folder, "New request", seq).and_then(|path| {
+            let mut req = super::bind::starter("New request", kind, source);
+            req.seq = seq;
+            rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
+            Ok(path)
+        });
+        match res {
+            Ok(path) => {
+                if !folder.is_empty() {
+                    self.expanded.insert(folder.to_owned());
+                }
+                self.pending_rename = Some(path);
+                self.revalidate(cx);
+            }
+            Err(e) => self.toast(e, cx),
+        }
     }
 
     fn open_exclusive(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {

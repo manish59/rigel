@@ -555,6 +555,8 @@ impl AppView {
         let gen_ = self.open_gen;
         let ephemeral = self.ephemeral;
         let job = runtime().spawn_blocking(move || {
+            // Earlier `*.ws.toml` connections become ordinary saved items.
+            let _ = rigel_model::fs::migrate_legacy_realtime(&r2);
             let idx = WorkspaceIndex::open(&r2, &cache_dir);
             let mut session = rigel_workspace::load_session(&session_path);
             if session.tabs.is_empty() {
@@ -857,6 +859,9 @@ impl AppView {
             return;
         };
         match rigel_workspace::load_request(&root.join(path)) {
+            Ok(req) if !req.kind.is_http_like() => {
+                self.open_saved_protocol(path, req, window, cx);
+            }
             Ok(req) => {
                 let ix = self.push_tab(Some(path.to_owned()), req, false);
                 self.activate(ix, window, cx);
@@ -1352,6 +1357,10 @@ impl AppView {
     /// Save the active request to its file.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        // A protocol screen bound to a saved item saves that item.
+        if self.save_bound(cx) {
+            return;
+        }
         let ix = self.active;
         if ix >= self.tabs.len() {
             return;

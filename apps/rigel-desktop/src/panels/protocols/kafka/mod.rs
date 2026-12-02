@@ -3,6 +3,7 @@
 //! consume with filters and Schema Registry decoding, a produce form and
 //! consumer-group lag.
 
+mod bound;
 pub mod model;
 pub mod session;
 
@@ -19,7 +20,7 @@ use rigel_stream::kafka::{ClusterInfo, GroupLag, GroupSummary, KafkaClient, Topi
 use tokio::sync::mpsc::unbounded_channel;
 
 use self::model::{ConsumeForm, Form, ProduceForm, Sasl, Start};
-use super::form::{self, boxed, button, field, heading, seg, state_pill, toggle};
+use super::form::{self, boxed, button, field, heading, payload_box, seg, state_pill, toggle};
 use super::logpane::LogPane;
 use super::model::{ConnState, Ev, Line, now_ms};
 use super::pump::pump;
@@ -82,6 +83,9 @@ pub struct KafkaView {
     stop: Arc<AtomicBool>,
     p_key: Entity<InputState>,
     p_value: Entity<CodeEditor>,
+    /// Height of the value editor (0: default) and the window height.
+    payload_h: f32,
+    vh: f32,
     p_headers: Entity<InputState>,
     p_partition: Entity<InputState>,
     p_count: Entity<InputState>,
@@ -150,6 +154,8 @@ impl KafkaView {
             stop: Arc::new(AtomicBool::new(false)),
             p_key: form::input(window, cx, "key (optional)", ""),
             p_value: cx.new(|cx| CodeEditor::new("{}", Language::Json, cx)),
+            payload_h: 0.0,
+            vh: 800.0,
             p_headers: form::input(window, cx, "name: value", ""),
             p_partition: form::input(window, cx, "auto", ""),
             p_count: form::input(window, cx, "1", "1"),
@@ -905,15 +911,15 @@ impl KafkaView {
                                 p,
                             ))),
                     )
-                    .child(
-                        div()
-                            .h(s(130.))
-                            .rounded(s(radius::S))
-                            .border_1()
-                            .border_color(p.c(p.border))
-                            .overflow_hidden()
-                            .child(self.p_value.clone()),
-                    )
+                    .child(payload_box(
+                        "kafka-value",
+                        &self.p_value,
+                        self.payload_h,
+                        self.vh,
+                        p,
+                        cx,
+                        |v: &mut Self, h| v.payload_h = h,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -1010,7 +1016,8 @@ impl KafkaView {
 }
 
 impl Render for KafkaView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.vh = window.viewport_size().height.into();
         let p = pal(cx);
         let tab_ix = TABS.iter().position(|(_, t)| *t == self.tab).unwrap_or(0);
         let tabs = div()

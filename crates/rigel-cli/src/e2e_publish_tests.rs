@@ -190,6 +190,7 @@ async fn publish_steps_and_errors_never_leak_secrets() {
         enabled: true,
         secret: true,
         description: None,
+        ..Default::default()
     });
     let leaky = r#"
         pm.test("leaky", async () => {
