@@ -406,7 +406,7 @@ impl GraphqlView {
         div()
             .relative()
             .flex_1()
-            .min_h_0()
+            .min_h(s(90.))
             .rounded(s(radius::M))
             .border_1()
             .border_color(p.c(p.border))

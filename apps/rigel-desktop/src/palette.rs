@@ -451,6 +451,18 @@ impl AppView {
                                     .p(s(6.))
                                     .overflow_y_scroll()
                                     .children(rows)
+                                    .when(n > 12, |d| {
+                                        d.child(
+                                            div()
+                                                .px(s(12.))
+                                                .py(s(6.))
+                                                .text_size(s(font::XS))
+                                                .text_color(p.c(p.faint))
+                                                .child(format!(
+                                                    "Showing 12 of {n} commands. Type to narrow."
+                                                )),
+                                        )
+                                    })
                                     .when(n == 0, |d| {
                                         d.child(
                                             div()
@@ -512,6 +524,12 @@ fn shortcut_chips(keys: &str, p: crate::theme::Palette) -> Vec<gpui::Div> {
                 "secondary" => crate::ui::mod_key().trim_end_matches('+').to_owned(),
                 "shift" => "⇧".into(),
                 "ctrl" => "⌃".into(),
+                "alt" => if cfg!(target_os = "macos") {
+                    "⌥"
+                } else {
+                    "Alt"
+                }
+                .into(),
                 "Enter" => "↵".into(),
                 o => o.to_owned(),
             };

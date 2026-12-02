@@ -372,8 +372,7 @@ impl Render for HeadersPanel {
 
         let body = if let Some(bulk) = &self.bulk {
             div()
-                .flex_1()
-                .min_h(s(120.))
+                .h(s(220.))
                 .p(s(8.))
                 .rounded(s(radius::M))
                 .bg(p.c(p.panel))
@@ -495,8 +494,6 @@ impl Render for HeadersPanel {
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h(s(80.))
                 .child(kv_header(
                     &[
                         (KvCol::Key, "Header"),
@@ -505,12 +502,7 @@ impl Render for HeadersPanel {
                     ],
                     p,
                 ))
-                .child(div().flex_1().min_h_0().child(crate::ui::vscroll(
-                    "hdr-scroll",
-                    window,
-                    cx,
-                    table,
-                )))
+                .child(table)
                 .into_any_element()
         };
 
@@ -573,10 +565,9 @@ impl Render for HeadersPanel {
                 })
         });
 
-        div()
+        let content = div()
             .flex()
             .flex_col()
-            .size_full()
             .p(s(14.))
             .gap(s(8.))
             .child(
@@ -674,16 +665,9 @@ impl Render for HeadersPanel {
                     ),
             )
             .when(auto_on, |d| {
-                d.child(
-                    div()
-                        .id("hdr-auto")
-                        .flex()
-                        .flex_col()
-                        .max_h(s(260.))
-                        .overflow_y_scroll()
-                        .children(auto_rows),
-                )
-            })
+                d.child(div().id("hdr-auto").flex().flex_col().children(auto_rows))
+            });
+        crate::ui::vscroll("hdr-panel-scroll", window, cx, content)
     }
 }
 

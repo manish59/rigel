@@ -96,7 +96,7 @@ impl Palette {
             chrome: 0xf4f6fa,
             panel: 0xffffff,
             raised: 0xe9edf4,
-            border: 0xd8dee9,
+            border: 0xc8d0de,
             text: 0x111827,
             muted: 0x465169,
             faint: 0x566178,
@@ -300,6 +300,9 @@ mod tests {
             assert!(contrast(p.on_accent, p.accent) >= 4.5);
             assert!(contrast(p.accent, p.bg) >= 4.5);
             assert!(contrast(p.tok_punct, p.panel) >= 4.5);
+            // Card borders must stay visible against the panel and background.
+            assert!(contrast(p.border, p.panel) >= 1.4, "border on panel");
+            assert!(contrast(p.border, p.bg) >= 1.4, "border on bg");
         }
     }
 

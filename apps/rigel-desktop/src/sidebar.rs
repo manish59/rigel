@@ -93,8 +93,10 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_x(s(6.))
                     .px(s(14.))
                     .pt(s(10.))
                     .pb(s(4.))
@@ -102,8 +104,10 @@ impl AppView {
                         div()
                             .flex()
                             .flex_col()
-                            .min_w_0()
-                            .child(label("Collection", p))
+                            .flex_none()
+                            .max_w_full()
+                            .min_w(s(110.))
+                            .child(label("Collection", p).whitespace_nowrap())
                             .child(
                                 div()
                                     .truncate()
@@ -258,6 +262,11 @@ impl AppView {
             .filter(|r| r.path == row.path)
             .map(|r| r.input.clone());
         let selected = !is_folder && active_src == row.path;
+        // The row a context menu belongs to stays highlighted while it is open.
+        let menu_target = matches!(
+            self.menu.as_ref().map(|m| &m.target),
+            Some(MenuTarget::Row { path, .. }) if *path == row.path
+        );
         let drag = DragRow {
             path: row.path.clone(),
             is_folder,
@@ -278,7 +287,8 @@ impl AppView {
             .text_size(s(font::M))
             .border_1()
             .border_color(gpui::Hsla::transparent_black())
-            .when(selected, |d| d.bg(p.c(p.raised)))
+            .when(selected || menu_target, |d| d.bg(p.c(p.raised)))
+            .when(menu_target, |d| d.border_1().border_color(p.c(p.accent)))
             .hover(move |d| d.bg(p.c(p.raised)))
             .focus(move |d| d.border_color(p.c(p.accent)))
             .tab_index(0)
