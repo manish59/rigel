@@ -1,10 +1,16 @@
 // Rigel JavaScript prelude: a Postman-compatible `pm` API built on the
 // language-neutral JSON contract (`__rigel_input` in, `__rigel_finish()` out).
 // A future Python engine implements the same contract with its own wrapper.
-(function () {
+const finish = (function () {
   "use strict";
   const input = JSON.parse(globalThis.__rigel_input);
   delete globalThis.__rigel_input;
+
+  // Intrinsics captured before any user code runs; the finish step uses only
+  // these so a script cannot hijack result collection.
+  const jsonStringify = JSON.stringify;
+  const objectKeys = Object.keys;
+  const isArray = Array.isArray;
 
   const state = {
     vars: input.variables,
@@ -19,8 +25,25 @@
   function toStr(v) {
     if (v === undefined || v === null) return "";
     if (typeof v === "string") return v;
-    if (typeof v === "object") return JSON.stringify(v);
+    if (typeof v === "object") return jsonStringify(v);
     return String(v);
+  }
+
+  // Conversion used by the finish step: never calls user toString, and
+  // serializes objects with the captured stringify (bounded by the deadline).
+  function safeStr(v) {
+    if (v === undefined || v === null) return "";
+    if (typeof v === "string") return v;
+    if (typeof v === "object") {
+      try {
+        const s = jsonStringify(v);
+        return typeof s === "string" ? s : "[object]";
+      } catch (_) {
+        return "[object]";
+      }
+    }
+    if (typeof v === "number" || typeof v === "boolean" || typeof v === "bigint") return String(v);
+    return "[object]";
   }
 
   function inspect(v) {
@@ -82,7 +105,7 @@
       set: (k, v) => { state.vars[name][k] = toStr(v); },
       unset: (k) => { delete state.vars[name][k]; },
       has: (k) => Object.prototype.hasOwnProperty.call(state.vars[name], k),
-      clear: () => { state.vars[name] = {}; },
+      clear: () => { const o = state.vars[name]; for (const k of Object.keys(o)) delete o[k]; },
       toObject: () => Object.assign({}, state.vars[name]),
       replaceIn: replaceIn,
     };
@@ -130,6 +153,10 @@
     this._neg = false;
     this._deep = false;
     this._any = false;
+    this._include = false;
+    this._nested = false;
+    this._len = false;
+    this._msg = undefined;
     if (flags) Object.assign(this, flags);
   }
 
@@ -139,11 +166,15 @@
   Object.defineProperty(Assertion.prototype, "not", { get() { this._neg = !this._neg; return this; } });
   Object.defineProperty(Assertion.prototype, "deep", { get() { this._deep = true; return this; } });
   Object.defineProperty(Assertion.prototype, "any", { get() { this._any = true; return this; } });
+  Object.defineProperty(Assertion.prototype, "nested", { get() { this._nested = true; return this; } });
   Object.defineProperty(Assertion.prototype, "all", { get() { this._any = false; return this; } });
 
   Assertion.prototype._assert = function (cond, msg, negMsg) {
     const pass = this._neg ? !cond : !!cond;
-    if (!pass) throw new AssertionError(this._neg ? negMsg : msg);
+    if (!pass) {
+      const text = this._neg ? negMsg : msg;
+      throw new AssertionError(this._msg ? this._msg + ": " + text : text);
+    }
     return this;
   };
 
@@ -162,16 +193,17 @@
       `expected ${e(this._obj)} to not deeply equal ${e(v)}`);
   };
 
-  function above(n) { return this._assert(this._obj > n, `expected ${e(this._obj)} to be above ${e(n)}`, `expected ${e(this._obj)} to be at most ${e(n)}`); }
-  function below(n) { return this._assert(this._obj < n, `expected ${e(this._obj)} to be below ${e(n)}`, `expected ${e(this._obj)} to be at least ${e(n)}`); }
-  function least(n) { return this._assert(this._obj >= n, `expected ${e(this._obj)} to be at least ${e(n)}`, `expected ${e(this._obj)} to be below ${e(n)}`); }
-  function most(n) { return this._assert(this._obj <= n, `expected ${e(this._obj)} to be at most ${e(n)}`, `expected ${e(this._obj)} to be above ${e(n)}`); }
+  function numOf(a) { return a._len ? (a._obj == null ? undefined : a._obj.length) : a._obj; }
+  function above(n) { return this._assert(numOf(this) > n, `expected ${e(numOf(this))} to be above ${e(n)}`, `expected ${e(numOf(this))} to be at most ${e(n)}`); }
+  function below(n) { return this._assert(numOf(this) < n, `expected ${e(numOf(this))} to be below ${e(n)}`, `expected ${e(numOf(this))} to be at least ${e(n)}`); }
+  function least(n) { return this._assert(numOf(this) >= n, `expected ${e(numOf(this))} to be at least ${e(n)}`, `expected ${e(numOf(this))} to be below ${e(n)}`); }
+  function most(n) { return this._assert(numOf(this) <= n, `expected ${e(numOf(this))} to be at most ${e(n)}`, `expected ${e(numOf(this))} to be above ${e(n)}`); }
   P.above = P.gt = P.greaterThan = above;
   P.below = P.lt = P.lessThan = below;
   P.least = P.gte = P.greaterThanOrEqual = least;
   P.most = P.lte = P.lessThanOrEqual = most;
   P.within = function (a, b) {
-    const o = this._obj;
+    const o = numOf(this);
     return this._assert(o >= a && o <= b, `expected ${e(o)} to be within ${a}..${b}`, `expected ${e(o)} to not be within ${a}..${b}`);
   };
   P.closeTo = P.approximately = function (v, delta) {
@@ -194,18 +226,41 @@
     else ok = false;
     return this._assert(ok, `expected ${e(o)} to include ${e(v)}`, `expected ${e(o)} to not include ${e(v)}`);
   }
-  P.include = P.includes = P.contain = P.contains = include;
+  // A callable view of the assertion: `to.include(x)` and `to.include.keys(...)`.
+  function callable(self, fn) {
+    const f = function () { return fn.apply(self, arguments); };
+    delete f.length;
+    delete f.name;
+    Object.setPrototypeOf(f, self);
+    return f;
+  }
+  for (const n of ["include", "includes", "contain", "contains"]) {
+    Object.defineProperty(P, n, { get() { this._include = true; return callable(this, include); } });
+  }
 
   P.property = function (name, value) {
     const o = this._obj;
-    const has = o !== null && o !== undefined && name in Object(o);
+    let has, val;
+    if (this._nested) {
+      const parts = String(name).replace(/\[(\d+)\]/g, ".$1").split(".");
+      let cur = o;
+      has = true;
+      for (const part of parts) {
+        if (cur === null || cur === undefined || !(part in Object(cur))) { has = false; break; }
+        cur = cur[part];
+      }
+      val = cur;
+    } else {
+      has = o !== null && o !== undefined && name in Object(o);
+      val = has ? o[name] : undefined;
+    }
     if (arguments.length > 1) {
-      const ok = has && (this._deep ? deepEqual(o[name], value) : o[name] === value);
+      const ok = has && (this._deep ? deepEqual(val, value) : val === value);
       this._assert(ok, `expected ${e(o)} to have property ${e(name)} of ${e(value)}`, `expected ${e(o)} to not have property ${e(name)} of ${e(value)}`);
     } else {
       this._assert(has, `expected ${e(o)} to have property ${e(name)}`, `expected ${e(o)} to not have property ${e(name)}`);
     }
-    if (!this._neg && has) return new Assertion(o[name]);
+    if (!this._neg && has) return new Assertion(val, { _msg: this._msg, _deep: this._deep });
     return this;
   };
   P.ownProperty = P.haveOwnProperty = function (name) {
@@ -214,10 +269,12 @@
     return this._assert(has, `expected ${e(o)} to have own property ${e(name)}`, `expected ${e(o)} to not have own property ${e(name)}`);
   };
 
-  P.lengthOf = function (n) {
+  function lengthOf(n) {
     const len = this._obj == null ? undefined : this._obj.length;
     return this._assert(len === n, `expected ${e(this._obj)} to have length ${n} but got ${len}`, `expected ${e(this._obj)} to not have length ${n}`);
-  };
+  }
+  P.lengthOf = lengthOf;
+  Object.defineProperty(P, "length", { get() { this._len = true; return callable(this, lengthOf); } });
 
   P.match = P.matches = function (re) {
     return this._assert(re.test(String(this._obj)), `expected ${e(this._obj)} to match ${re}`, `expected ${e(this._obj)} not to match ${re}`);
@@ -232,7 +289,9 @@
     const have = Object.keys(Object(this._obj));
     const ok = this._any
       ? want.some((k) => have.includes(k))
-      : want.length === have.length && want.every((k) => have.includes(k));
+      : this._include
+        ? want.every((k) => have.includes(k))
+        : want.length === have.length && want.every((k) => have.includes(k));
     return this._assert(ok, `expected ${e(this._obj)} to have ${this._any ? "any of" : "keys"} ${e(want)}`, `expected ${e(this._obj)} to not have keys ${e(want)}`);
   };
 
@@ -242,8 +301,8 @@
 
   P.members = function (list) {
     const o = this._obj;
-    const ok = Array.isArray(o) && o.length === list.length && list.every((x) => o.some((y) => deepEqual(x, y)));
-    return this._assert(ok, `expected ${e(o)} to have the same members as ${e(list)}`, `expected ${e(o)} to not have the same members as ${e(list)}`);
+    const ok = Array.isArray(o) && (this._include || o.length === list.length) && list.every((x) => o.some((y) => deepEqual(x, y)));
+    return this._assert(ok, `expected ${e(o)} to have ${this._include ? "members including" : "the same members as"} ${e(list)}`, `expected ${e(o)} to not have the same members as ${e(list)}`);
   };
 
   P.satisfy = P.satisfies = function (fn) {
@@ -289,15 +348,7 @@
   }
 
   function expect(v, message) {
-    const a = new Assertion(v);
-    if (message) {
-      const orig = a._assert;
-      a._assert = function (cond, msg, negMsg) {
-        try { return orig.call(this, cond, msg, negMsg); }
-        catch (err) { throw new AssertionError(message + ": " + err.message); }
-      };
-    }
-    return a;
+    return new Assertion(v, message ? { _msg: String(message) } : undefined);
   }
 
   // ---------------------------------------------------------------- response
@@ -378,6 +429,32 @@
       },
     };
     res.to.be.have = res.to.have;
+    // `to.not.*`: run the positive check and invert it.
+    const invert = (name, fn) => function () {
+      let failed = false;
+      try { fn.apply(this, arguments); } catch (err) {
+        if (!(err instanceof AssertionError)) throw err;
+        failed = true;
+      }
+      if (!failed) throw new AssertionError(`expected response to not ${name}`);
+      return true;
+    };
+    const notHave = {};
+    for (const k of Object.keys(res.to.have)) {
+      const f = res.to.have[k];
+      if (typeof f === "function") notHave[k] = invert("have " + k, f);
+      else {
+        notHave[k] = {};
+        for (const k2 of Object.keys(f)) notHave[k][k2] = invert("have " + k + "." + k2, f[k2]);
+      }
+    }
+    const notBe = {};
+    for (const k of Object.getOwnPropertyNames(be)) {
+      if (k === "have") continue;
+      Object.defineProperty(notBe, k, { get: invert("be " + k, () => be[k]) });
+    }
+    res.to.not = { have: notHave, be: notBe };
+    notBe.have = notHave;
     return res;
   }
 
@@ -516,24 +593,55 @@
   };
 
   // ------------------------------------------------------------------ finish
-  globalThis.__rigel_finish = function () {
-    for (const [name, value] of Object.entries(globalThis.tests || {})) {
-      state.tests.push({ name: name, status: value ? "passed" : "failed", error: value ? undefined : "legacy test evaluated to false" });
+  return function () {
+    const tests = state.tests;
+    const legacy = globalThis.tests;
+    if (legacy !== null && typeof legacy === "object") {
+      const names = objectKeys(legacy);
+      for (let i = 0; i < names.length; i++) {
+        const ok = !!legacy[names[i]];
+        tests[tests.length] = { name: names[i], status: ok ? "passed" : "failed", error: ok ? undefined : "legacy test evaluated to false" };
+      }
     }
-    for (const s of Object.keys(state.vars)) {
-      for (const k of Object.keys(state.vars[s])) state.vars[s][k] = toStr(state.vars[s][k]);
+    const scopes = ["globals", "collection", "environment", "data", "local"];
+    const variables = {};
+    for (let i = 0; i < scopes.length; i++) {
+      const src = state.vars[scopes[i]];
+      const dst = {};
+      const keys = objectKeys(src);
+      for (let j = 0; j < keys.length; j++) dst[keys[j]] = safeStr(src[keys[j]]);
+      variables[scopes[i]] = dst;
     }
-    for (const t of state.tests) {
-      if (t.pending) { t.status = "failed"; t.error = "async test never settled"; }
+    const outTests = [];
+    for (let i = 0; i < tests.length; i++) {
+      const t = tests[i];
+      const pending = t.pending;
+      outTests[i] = {
+        name: safeStr(t.name),
+        status: pending ? "failed" : t.status,
+        error: pending ? "async test never settled" : t.error === undefined ? undefined : safeStr(t.error),
+      };
+    }
+    const headers = [];
+    const rh = req.headers;
+    if (isArray(rh)) {
+      for (let i = 0; i < rh.length; i++) headers[i] = { key: safeStr(rh[i].key), value: safeStr(rh[i].value) };
+    }
+    const request = { method: safeStr(req.method), url: safeStr(req.url), headers: headers };
+    if (req.body !== undefined && req.body !== null) request.body = safeStr(req.body);
+    const consoleOut = [];
+    for (let i = 0; i < state.console.length; i++) {
+      consoleOut[i] = { level: state.console[i].level, message: safeStr(state.console[i].message) };
     }
     const out = {
-      variables: state.vars,
-      request: state.request,
-      tests: state.tests.map((t) => ({ name: t.name, status: t.status, error: t.error })),
-      console: state.console,
-      skip_request: state.skip,
+      variables: variables,
+      request: request,
+      tests: outTests,
+      console: consoleOut,
+      skip_request: !!state.skip,
     };
-    if (state.next !== undefined) out.next_request = { name: state.next };
-    return JSON.stringify(out);
+    if (state.next !== undefined) out.next_request = { name: state.next === null ? null : safeStr(state.next) };
+    return jsonStringify(out);
   };
 })();
+export { finish };

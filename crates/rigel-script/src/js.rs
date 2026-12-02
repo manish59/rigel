@@ -1,18 +1,26 @@
 //! JavaScript engine on QuickJS.
 //!
-//! Each run gets a fresh runtime (sub-millisecond to create), so scripts
-//! cannot leak state into each other. The sandbox exposes no file system,
+//! A QuickJS runtime is cached per thread and each run gets a fresh context,
+//! so scripts cannot leak state into each other. The prelude is compiled to
+//! bytecode once per process; a runtime that hit a limit is discarded. The sandbox exposes no file system,
 //! network or process APIs; CPU time and memory are capped by [`Limits`].
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
-use rquickjs::{Context, Ctx, Runtime, Value, convert::Coerced};
+use rquickjs::{
+    Context, Ctx, Function, Module, Runtime, Value, convert::Coerced, module::WriteOptions,
+};
 
 use crate::{Limits, ScriptEngine, ScriptError, ScriptInput, ScriptLang, ScriptOutput};
 
 const PRELUDE: &str = include_str!("prelude.js");
+/// Leftover heap in a cached runtime that triggers a GC before reuse.
+const GC_LEFTOVER_BYTES: usize = 512 * 1024;
+/// Extra time granted to result collection after the script deadline.
+const FINISH_GRACE: Duration = Duration::from_millis(250);
 const STACK_BYTES: usize = 1024 * 1024;
 
 pub struct QuickJsEngine;
@@ -53,17 +61,19 @@ impl ScriptEngine for QuickJsEngine {
         let input_json =
             serde_json::to_string(input).map_err(|e| ScriptError::Internal(e.to_string()))?;
 
-        let rt = Runtime::new().map_err(internal)?;
+        let rt = take_runtime().map_err(internal)?;
         rt.set_memory_limit(limits.memory_bytes);
         rt.set_max_stack_size(STACK_BYTES);
 
-        let deadline = Instant::now() + limits.timeout;
-        let armed = Arc::new(AtomicBool::new(true));
+        // The deadline (ns since `base`) stays armed for the whole run; result
+        // collection gets a short grace period instead of running unbounded.
+        let base = Instant::now();
+        let deadline = Arc::new(AtomicU64::new(nanos(limits.timeout)));
         let fired = Arc::new(AtomicBool::new(false));
         {
-            let (armed, fired) = (armed.clone(), fired.clone());
+            let (deadline, fired) = (deadline.clone(), fired.clone());
             rt.set_interrupt_handler(Some(Box::new(move || {
-                if armed.load(Ordering::Relaxed) && Instant::now() >= deadline {
+                if nanos(base.elapsed()) >= deadline.load(Ordering::Relaxed) {
                     fired.store(true, Ordering::Relaxed);
                     true
                 } else {
@@ -71,18 +81,24 @@ impl ScriptEngine for QuickJsEngine {
                 }
             })));
         }
+        // Cleared whenever a run hits a limit or an engine error.
+        let mut healthy = true;
 
         let ctx = Context::full(&rt).map_err(internal)?;
-        ctx.with(|ctx| {
+        let result = ctx.with(|ctx| {
             ctx.globals()
                 .set("__rigel_input", input_json)
                 .map_err(internal)?;
-            if let Err(e) = ctx.eval::<(), _>(PRELUDE) {
-                return Err(ScriptError::Internal(format!(
-                    "prelude failed: {}",
-                    describe(&ctx, e)
-                )));
-            }
+            let finish = match load_prelude(&ctx) {
+                Ok(f) => f,
+                Err(e) => {
+                    healthy = false;
+                    return Err(ScriptError::Internal(format!(
+                        "prelude failed: {}",
+                        describe(&ctx, e)
+                    )));
+                }
+            };
 
             let mut error = match ctx.eval::<(), _>(code) {
                 Ok(()) => None,
@@ -97,6 +113,7 @@ impl ScriptEngine for QuickJsEngine {
                 });
             }
             if fired.load(Ordering::Relaxed) {
+                healthy = false;
                 error = Some(format!(
                     "script timed out after {} ms",
                     limits.timeout.as_millis()
@@ -104,8 +121,11 @@ impl ScriptEngine for QuickJsEngine {
             }
 
             // Collect state even after a timeout so recorded tests survive.
-            armed.store(false, Ordering::Relaxed);
-            let out = match ctx.eval::<String, _>("__rigel_finish()") {
+            // `finish` is the prelude's module export, which scripts cannot reach
+            // or replace; it still gets only a short grace period.
+            fired.store(false, Ordering::Relaxed);
+            deadline.store(nanos(base.elapsed() + FINISH_GRACE), Ordering::Relaxed);
+            let out = match finish.call::<_, String>(()) {
                 Ok(json) => {
                     let mut out: ScriptOutput = serde_json::from_str(&json)
                         .map_err(|e| ScriptError::Internal(e.to_string()))?;
@@ -114,13 +134,89 @@ impl ScriptEngine for QuickJsEngine {
                 }
                 // e.g. out of memory: nothing reliable to collect.
                 Err(e) => {
-                    let finish_err = describe(&ctx, e);
+                    healthy = false;
+                    let finish_err = if fired.load(Ordering::Relaxed) {
+                        "script timed out while collecting results".to_string()
+                    } else {
+                        describe(&ctx, e)
+                    };
                     ScriptOutput::unchanged(input, error.unwrap_or(finish_err))
                 }
             };
             Ok(out)
-        })
+        });
+        drop(ctx);
+        rt.set_interrupt_handler(None);
+        // Dropping the context frees its heap by refcount. Cyclic garbage is
+        // collected only when leftovers grow, since a full GC costs about as
+        // much as a whole script run. A runtime that hit a limit, errored, or
+        // keeps too much memory after GC is discarded, so a run never starts
+        // with a meaningful part of its budget already used.
+        if healthy {
+            let used = |rt: &Runtime| rt.memory_usage().memory_used_size.max(0) as usize;
+            let mut keep = used(&rt) < GC_LEFTOVER_BYTES;
+            if !keep {
+                rt.run_gc();
+                keep = used(&rt) < (limits.memory_bytes / 16).max(GC_LEFTOVER_BYTES);
+            }
+            if keep {
+                return_runtime(rt);
+            }
+        }
+        result
     }
+}
+
+/// Prelude bytecode, compiled once per process.
+fn prelude_bytecode() -> Result<&'static [u8], String> {
+    static CODE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+    CODE.get_or_init(|| {
+        let rt = Runtime::new().map_err(|e| e.to_string())?;
+        let ctx = Context::full(&rt).map_err(|e| e.to_string())?;
+        ctx.with(|ctx| {
+            let module = match Module::declare(ctx.clone(), "prelude", PRELUDE) {
+                Ok(m) => m,
+                Err(e) => return Err(describe(&ctx, e)),
+            };
+            module
+                .write(WriteOptions::default())
+                .map_err(|e| e.to_string())
+        })
+    })
+    .as_ref()
+    .map(Vec::as_slice)
+    .map_err(Clone::clone)
+}
+
+/// Run the precompiled prelude in `ctx` (no parsing).
+fn load_prelude<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
+    let bytes = prelude_bytecode()
+        .map_err(|e| rquickjs::Error::new_from_js_message("prelude", "bytecode", e))?;
+    // SAFETY: the bytes came from `Module::write` in this same process.
+    let module = unsafe { Module::load(ctx.clone(), bytes)? };
+    let (module, promise) = module.eval()?;
+    promise.finish::<()>()?;
+    module.get("finish")
+}
+
+fn nanos(d: Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+thread_local! {
+    static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
+}
+
+/// Take this thread's cached runtime, or create one.
+fn take_runtime() -> rquickjs::Result<Runtime> {
+    match RUNTIME.with(|r| r.borrow_mut().take()) {
+        Some(rt) => Ok(rt),
+        None => Runtime::new(),
+    }
+}
+
+fn return_runtime(rt: Runtime) {
+    RUNTIME.with(|r| *r.borrow_mut() = Some(rt));
 }
 
 #[cfg(test)]
