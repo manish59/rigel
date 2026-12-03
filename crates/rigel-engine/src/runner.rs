@@ -107,6 +107,8 @@ pub struct RunOptions {
     pub parallel_all: bool,
     /// Run only this slice of the requests (CI sharding).
     pub shard: Option<Shard>,
+    /// Checks every exchange against an API contract (OpenAPI).
+    pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -191,6 +193,7 @@ impl Default for RunOptions {
             db: None,
             messages: None,
             protocols: None,
+            contract: None,
         }
     }
 }
@@ -459,7 +462,11 @@ impl Runner {
         }
 
         self.http.set_base_dir(opts.base_dir.clone());
-        if let Some(n) = &opts.network {
+        // Explicit options win; otherwise a trusted collection's `[network]` block applies.
+        let collection_net = (opts.trust == Trust::Full)
+            .then_some(collection.meta.network.as_ref())
+            .flatten();
+        if let Some(n) = opts.network.as_ref().or(collection_net) {
             self.http.set_network(n.clone());
         }
         let mut vars = initial_scopes(
@@ -536,6 +543,7 @@ impl Runner {
             log: log.clone(),
             secret_keys: keys.clone(),
             run: scope.clone(),
+            contract: opts.contract.clone(),
         };
         let cancelled = || {
             opts.cancel

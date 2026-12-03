@@ -4,6 +4,8 @@
 pub mod auth;
 pub mod checks;
 pub mod codefirst;
+pub mod contract;
+pub mod extract;
 pub mod fixtures;
 pub mod graphql;
 pub mod history;
@@ -23,6 +25,7 @@ pub mod single;
 pub mod soap;
 pub mod steps;
 pub mod template;
+pub mod trends;
 pub mod vars;
 
 pub use codefirst::TestFile;

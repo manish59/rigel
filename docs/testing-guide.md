@@ -577,6 +577,27 @@ rigel run examples/showcase --folder 12-mock --env-var base=http://127.0.0.1:401
 The Rust test starts the mock on a free port and runs the folder against it; the same request also passes
 against the real app, which makes the saved example a contract check.
 
+### Verify what the mock received, and make it misbehave
+
+`rigel run <collection> --mock <dir>` serves the saved examples of `<dir>` on loopback for the duration of the
+run (global `rigel_mock_base`) and enables `pm.mock`:
+
+```js
+await pm.mock.verify({ method: "POST", path: "/orders", bodyContains: "sku-42", times: 1 });
+await pm.mock.verify({ method: "DELETE", path: "/orders/*", never: true });      // never called
+await pm.mock.verifyInOrder([{ path: "/login" }, { path: "/orders" }]);          // in this order
+const calls = await pm.mock.calls({ method: "POST" });                            // what it received
+await pm.mock.fault({ kind: "status", status: 503, path: "/orders", times: 2 });  // inject a fault
+await pm.mock.clearFaults();
+```
+
+A failed `verify` names the expected and actual counts and lists the calls received. Expectations take
+`method`, `path` (`:param`, `*`, trailing `*`), `query`, `headers`, `bodyContains` and one of `times`, `atLeast`,
+`atMost`, `never` (default: at least once). Faults: `latency` (`ms`), `status`, `drop` (the connection is cut),
+`slow` (the body arrives in small chunks, `ms` apart) and `garbage` (a body that is not valid for any content type).
+`rigel run --mock-fault 'GET /orders=status:503@2'` and `rigel mock --fault ... --log` set faults from the
+command line (`@N` limits a fault to the first N matching requests).
+
 ## 99 Failures demo: what a failure looks like
 
 The folder `99-failures-demo` fails on purpose (wrong status, wrong field, missing key, schema violation,

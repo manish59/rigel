@@ -6,6 +6,9 @@
 #[cfg(test)]
 mod e2e_hooks;
 pub mod model;
+pub mod options;
+mod options_ui;
+mod tests_mode;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,6 +33,10 @@ enum Msg {
     Result(Box<RequestResult>),
     Done(Box<RunSummary>),
     Error(String),
+    /// A line for the status strip (reports written, environment exported).
+    Note(String),
+    /// What the saved runs say about slow and flaky requests.
+    Hint(String),
 }
 
 /// The runner view entity.
@@ -48,6 +55,16 @@ pub struct RunnerView {
     run_id: u64,
     note: Option<SharedString>,
     scroll: UniformListScrollHandle,
+    /// Extra options (seed, parallel, retries, hooks, capture, reporters, ...).
+    options: options::Options,
+    options_open: bool,
+    seed_input: Option<gpui::Entity<gpui_component::input::InputState>>,
+    overrides_input: Option<gpui::Entity<gpui_component::input::InputState>>,
+    /// Requests or code-first tests.
+    mode: options_ui::Mode,
+    tests: Vec<tests_mode::TestEntry>,
+    /// Slow/flaky summary over the saved runs, shown under the progress bar.
+    trend_hint: Option<SharedString>,
 }
 
 impl RunnerView {
@@ -60,6 +77,7 @@ impl RunnerView {
         default_env: Option<String>,
     ) -> Self {
         let folders = model::folder_choices(&collection);
+        let base_dir_for_scan = base_dir.clone();
         Self {
             collection,
             base_dir,
@@ -77,7 +95,52 @@ impl RunnerView {
             run_id: 0,
             note: None,
             scroll: UniformListScrollHandle::new(),
+            options: options::Options::default(),
+            options_open: std::env::var("RIGEL_DEMO_RUNNER").is_ok_and(|v| v == "options"),
+            seed_input: None,
+            overrides_input: None,
+            mode: if std::env::var("RIGEL_DEMO_RUNNER").is_ok_and(|v| v == "tests") {
+                options_ui::Mode::Tests
+            } else {
+                options_ui::Mode::default()
+            },
+            tests: if std::env::var("RIGEL_DEMO_RUNNER").is_ok_and(|v| v == "tests") {
+                tests_mode::discover(&base_dir_for_scan)
+            } else {
+                Vec::new()
+            },
+            trend_hint: None,
         }
+    }
+
+    /// Apply one message of a run task; false when the run is stale.
+    fn on_msg(&mut self, id: u64, msg: Msg, cx: &mut Context<Self>) -> bool {
+        if self.run_id != id {
+            return false;
+        }
+        match msg {
+            Msg::Started(n) => self.state.expected = n,
+            Msg::Result(r) => {
+                self.state.push(*r);
+                self.refresh();
+                if let Some(last) = self.shown.len().checked_sub(1) {
+                    self.scroll
+                        .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
+                }
+            }
+            Msg::Done(s) => {
+                self.state.finish(&s);
+                self.cancel = None;
+            }
+            Msg::Error(e) => {
+                self.state.fail(e);
+                self.cancel = None;
+            }
+            Msg::Note(n) => self.note = Some(n.into()),
+            Msg::Hint(h) => self.trend_hint = Some(h.into()),
+        }
+        cx.notify();
+        true
     }
 
     /// Pre-select a folder or request path to run.
@@ -105,9 +168,12 @@ impl RunnerView {
         self.run_id += 1;
         let id = self.run_id;
         let per_iter = model::planned_requests(&self.collection, self.config.only.as_deref());
+        self.sync_option_inputs(cx);
+        let options = self.options.clone();
         self.state.start(0);
         self.shown.clear();
         self.note = None;
+        self.trend_hint = None;
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
         let (ctx, mut crx) = tokio::sync::oneshot::channel::<()>();
@@ -143,7 +209,24 @@ impl RunnerView {
             let _ = tx.send(Msg::Started(
                 model::expected_results(per_iter, iterations, data.len()) * groups,
             ));
-            let base = config.to_options(&collection, data, &base_dir, allow, trust);
+            let mut base = config.to_options(&collection, data, &base_dir, allow, trust);
+            if let Err(e) = options.apply(&mut base) {
+                let _ = tx.send(Msg::Error(e));
+                return;
+            }
+            // Held until the run ends; dropping it stops the capture servers.
+            let _capture = if options.capture {
+                match tokio::runtime::Handle::current().block_on(options::start_capture(&mut base))
+                {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        let _ = tx.send(Msg::Error(e));
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let runner = Runner::default();
             let tx2 = tx.clone();
             // Every run lands in the run history (`.rigel/runs/`).
@@ -207,7 +290,22 @@ impl RunnerView {
                                 secrets,
                                 ..Default::default()
                             };
-                            let _ = w.finish(&s, &info);
+                            if let Ok(meta) = w.finish(&s, &info) {
+                                for n in options::finish_outputs(
+                                    &s,
+                                    &options.reporters,
+                                    options.export_env,
+                                    &base_dir,
+                                    &meta.id,
+                                    base.environment.as_ref(),
+                                ) {
+                                    let _ = tx.send(Msg::Note(n));
+                                }
+                            }
+                        }
+                        let trends = rigel_engine::trends::load(&base_dir, None, 20);
+                        if let Some(h) = rigel_engine::trends::hint(&trends) {
+                            let _ = tx.send(Msg::Hint(h));
                         }
                         let _ = tx.send(Msg::Done(Box::new(s)));
                     }
@@ -226,32 +324,7 @@ impl RunnerView {
         cx.spawn(async move |this, cx| {
             while let Some(msg) = rx.recv().await {
                 let alive = this
-                    .update(cx, |this, cx| {
-                        if this.run_id != id {
-                            return false;
-                        }
-                        match msg {
-                            Msg::Started(n) => this.state.expected = n,
-                            Msg::Result(r) => {
-                                this.state.push(*r);
-                                this.refresh();
-                                if let Some(last) = this.shown.len().checked_sub(1) {
-                                    this.scroll
-                                        .scroll_to_item(last, gpui::ScrollStrategy::Bottom);
-                                }
-                            }
-                            Msg::Done(s) => {
-                                this.state.finish(&s);
-                                this.cancel = None;
-                            }
-                            Msg::Error(e) => {
-                                this.state.fail(e);
-                                this.cancel = None;
-                            }
-                        }
-                        cx.notify();
-                        true
-                    })
+                    .update(cx, |this, cx| this.on_msg(id, msg, cx))
                     .unwrap_or(false);
                 if !alive {
                     break;
@@ -299,6 +372,8 @@ impl RunnerView {
         };
         cfg.delay_ms = self.config.delay_ms;
         cfg.bail = self.config.bail;
+        self.sync_option_inputs(cx);
+        self.options.to_config(&mut cfg, &self.base_dir);
         cfg.data_file = self.data_file.as_ref().map(|f| {
             f.strip_prefix(&self.base_dir)
                 .unwrap_or(f)
@@ -406,7 +481,26 @@ impl RunnerView {
             .child(label(name, p))
     }
 
-    fn config_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
+    fn options_toggle(&self, p: Palette, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let label = if self.options.is_set() {
+            "More options •"
+        } else {
+            "More options"
+        };
+        Self::chip("run-more", label, self.options_open, p).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.options_open = !this.options_open;
+                cx.notify();
+            },
+        ))
+    }
+
+    fn config_panel(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let running = self.state.is_running();
         let folder_label = self
             .folders
@@ -434,6 +528,42 @@ impl RunnerView {
                 .child(Self::field(name, p))
         };
 
+        if self.mode == options_ui::Mode::Tests {
+            let sw = self.mode_switch(p, cx);
+            let panel = self.tests_panel(p, cx);
+            let opts = self.options_open.then(|| self.options_panel(p, window, cx));
+            return div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .px(s(12.))
+                        .pt(s(10.))
+                        .child(sw)
+                        .child(div().flex_1())
+                        .child(self.options_toggle(p, cx)),
+                )
+                .child(panel)
+                .children(opts.map(|o| {
+                    div()
+                        .p(s(12.))
+                        .border_b_1()
+                        .border_color(p.c(p.border))
+                        .child(o)
+                }));
+        }
+        let mode_row = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .child(self.mode_switch(p, cx))
+            .child(div().flex_1())
+            .child(self.options_toggle(p, cx));
+        let extra = self.options_open.then(|| self.options_panel(p, window, cx));
         div()
             .flex()
             .flex_col()
@@ -441,6 +571,7 @@ impl RunnerView {
             .p(s(12.))
             .border_b_1()
             .border_color(p.c(p.border))
+            .child(mode_row)
             .child(row("Folder").child(
                 Self::chip("run-folder", format!("{folder_label}  ▸"), true, p).on_click(
                     cx.listener(|this, _, _, cx| {
@@ -563,7 +694,36 @@ impl RunnerView {
                             this.config.matrix = !this.config.matrix;
                             cx.notify();
                         })),
-                    ),
+                    )
+                    .child({
+                        // Contract: check every exchange against the spec chosen in API design.
+                        use crate::panels::spec::logic::contract;
+                        let c = contract::status(&self.base_dir);
+                        let on = c.as_ref().is_some_and(|(_, on)| *on);
+                        let text = match &c {
+                            Some((path, _)) => format!(
+                                "Contract: {}",
+                                path.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            ),
+                            None => "Contract: choose a spec in API design".to_owned(),
+                        };
+                        Self::chip("run-contract", text, on, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                match contract::status(&this.base_dir) {
+                                    Some((_, on)) => contract::set_enabled(&this.base_dir, !on),
+                                    None => {
+                                        this.note = Some(
+                                            "Open a spec in API design and use it as the contract first"
+                                                .into(),
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    }),
             )
             .child(
                 div()
@@ -604,6 +764,7 @@ impl RunnerView {
                             .on_click(cx.listener(|this, _, _, cx| this.save_as_config(cx))),
                     ),
             )
+            .children(extra)
     }
 
     fn progress_bar(&self, p: Palette) -> gpui::Div {
@@ -670,6 +831,11 @@ impl RunnerView {
                             .clone()
                             .map(|n| div().text_color(p.c(p.faint)).child(n)),
                     ),
+            )
+            .children(
+                self.trend_hint
+                    .clone()
+                    .map(|h| div().text_size(s(font::S)).text_color(p.c(p.warn)).child(h)),
             )
     }
 }
@@ -811,7 +977,7 @@ fn result_header(p: Palette) -> gpui::Div {
 }
 
 impl Render for RunnerView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let body = if self.shown.is_empty() {
             let (t, sub) = match self.state.phase {
@@ -843,7 +1009,7 @@ impl Render for RunnerView {
             .flex_col()
             .size_full()
             .bg(p.c(p.bg))
-            .child(self.config_panel(p, cx))
+            .child(self.config_panel(p, window, cx))
             .child(self.progress_bar(p))
             .when(!self.shown.is_empty(), |d| d.child(result_header(p)))
             .child(body)

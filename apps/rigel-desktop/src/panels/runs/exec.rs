@@ -81,12 +81,31 @@ pub fn execute(
         allow_outside_files: job.allow_outside_files,
         trust: job.trust,
         seed: job.seed,
+        contract: crate::panels::spec::logic::contract::current(&job.root),
         ..RunOptions::default()
     };
     if let Err(e) = run_store::apply_config(&job.config, &collection, &job.root, &mut opts) {
         let _ = tx.send(Msg::Error(e));
         return;
     }
+    // A re-run reproduces the seed of the run it repeats.
+    if job.seed.is_some() {
+        opts.seed = job.seed;
+    }
+    // Held until the run ends; dropping it stops the capture servers.
+    let _capture = if job.config.capture {
+        match tokio::runtime::Handle::current()
+            .block_on(crate::panels::runner::options::start_capture(&mut opts))
+        {
+            Ok(c) => Some(c),
+            Err(e) => {
+                let _ = tx.send(Msg::Error(e));
+                return;
+            }
+        }
+    } else {
+        None
+    };
     opts.environment_overrides.extend(job.overrides.clone());
     let combos = job.config.matrix_combinations();
     let rows = if opts.data.is_empty() {
@@ -148,6 +167,14 @@ pub fn execute(
     };
     match w.finish(&summary, &info) {
         Ok(meta) => {
+            crate::panels::runner::options::finish_outputs(
+                &summary,
+                &job.config.reporters,
+                job.config.export_environment,
+                &job.root,
+                &meta.id,
+                opts.environment.as_ref(),
+            );
             let _ = tx.send(Msg::Done(Box::new(meta)));
         }
         Err(e) => {

@@ -24,7 +24,14 @@ impl Importer for PostmanImporter {
 
     fn detect(&self, input: &str) -> bool {
         let head: String = input.chars().take(4096).collect();
-        head.trim_start().starts_with('{') && head.contains("schema.getpostman.com")
+        if !head.trim_start().starts_with('{') {
+            return false;
+        }
+        // `info.schema` is usually near the top, but some exports (Stripe's
+        // official collection) put `info` last: fall back to a full scan.
+        head.contains("schema.getpostman.com")
+            || (input.contains("schema.getpostman.com/json/collection")
+                && input.contains("\"item\""))
     }
 
     fn import(&self, input: &str) -> Result<Imported, ImportError> {

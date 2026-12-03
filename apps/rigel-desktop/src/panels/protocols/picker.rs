@@ -9,7 +9,6 @@ use super::messaging::model::Source;
 use super::realtime::model::Kind as RtKind;
 use crate::app::AppView;
 use crate::ops;
-use crate::panels::host::Tool;
 use crate::theme::{Palette, font, pal, radius, s};
 
 /// A request type offered by the picker.
@@ -183,10 +182,12 @@ impl AppView {
             Choice::WebSocket => self.new_realtime(RtKind::WebSocket, window, cx),
             Choice::SocketIo => self.new_realtime(RtKind::SocketIo, window, cx),
             Choice::Sse => self.new_realtime(RtKind::Sse, window, cx),
-            Choice::Grpc => self.open_exclusive(Tool::Grpc, window, cx),
-            Choice::Kafka => self.open_exclusive(Tool::Kafka, window, cx),
-            Choice::Messaging(src) => self.open_messaging(src, window, cx),
-            Choice::Database => self.open_exclusive(Tool::Database, window, cx),
+            Choice::Grpc => self.new_scratch_kind(RequestKind::Grpc, None, window, cx),
+            Choice::Kafka => self.new_scratch_kind(RequestKind::Kafka, None, window, cx),
+            Choice::Messaging(src) => {
+                self.new_scratch_kind(RequestKind::Message, Some(src), window, cx)
+            }
+            Choice::Database => self.new_scratch_kind(RequestKind::Db, None, window, cx),
         }
         cx.notify();
     }
@@ -198,7 +199,7 @@ impl AppView {
         folder: &str,
         kind: RequestKind,
         source: Option<Source>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(root) = self.root().map(|r| r.to_owned()) else {
@@ -216,17 +217,12 @@ impl AppView {
                 if !folder.is_empty() {
                     self.expanded.insert(folder.to_owned());
                 }
-                self.pending_rename = Some(path);
+                self.pending_rename = Some(path.clone());
+                self.open_request(&path, window, cx);
                 self.revalidate(cx);
             }
             Err(e) => self.toast(e, cx),
         }
-    }
-
-    fn open_exclusive(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_tool(cx);
-        self.git_panel = None;
-        self.open_protocol(tool, window, cx);
     }
 
     /// Create a GraphQL request (POST, GraphQL body) and start renaming it.

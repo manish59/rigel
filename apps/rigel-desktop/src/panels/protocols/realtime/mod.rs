@@ -7,6 +7,7 @@
 mod bound;
 pub mod model;
 pub mod session;
+mod tab;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -456,44 +457,52 @@ impl RealtimeView {
         cx.notify();
     }
 
-    fn settings_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn headers_field(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .child(field("Headers", boxed(&self.headers, p), p))
+    }
+
+    fn auth_field(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let auth_ix = match self.auth {
             AuthKind::None => 0,
             AuthKind::Bearer => 1,
             AuthKind::Basic => 2,
         };
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(s(8.))
-            .child(heading("Connection", p))
-            .child(field("Headers", boxed(&self.headers, p), p))
-            .child(field(
-                "Auth",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(s(4.))
-                    .child(seg(
-                        "rt-auth",
-                        &["None", "Bearer", "Basic"],
-                        auth_ix,
-                        p,
-                        cx,
-                        |this: &mut Self, ix, cx| {
-                            this.auth = [AuthKind::None, AuthKind::Bearer, AuthKind::Basic][ix];
-                            cx.notify();
-                        },
-                    ))
-                    .when(self.auth != AuthKind::None, |d| {
-                        d.child(boxed(&self.token, p))
-                    })
-                    .when(self.auth == AuthKind::Basic, |d| {
-                        d.child(boxed(&self.password, p))
-                    }),
-                p,
-            ));
+        div().flex().flex_col().gap(s(8.)).child(field(
+            "Auth",
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(4.))
+                .child(seg(
+                    "rt-auth",
+                    &["None", "Bearer", "Basic"],
+                    auth_ix,
+                    p,
+                    cx,
+                    |this: &mut Self, ix, cx| {
+                        this.auth = [AuthKind::None, AuthKind::Bearer, AuthKind::Basic][ix];
+                        cx.notify();
+                    },
+                ))
+                .when(self.auth != AuthKind::None, |d| {
+                    d.child(boxed(&self.token, p))
+                })
+                .when(self.auth == AuthKind::Basic, |d| {
+                    d.child(boxed(&self.password, p))
+                }),
+            p,
+        ))
+    }
+
+    fn options_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap(s(8.));
         col = match self.kind {
             Kind::SocketIo => col.child(field("Namespace", boxed(&self.namespace, p), p)),
             Kind::WebSocket => col.child(field("Subprotocols", boxed(&self.subprotocols, p), p)),
@@ -531,6 +540,18 @@ impl RealtimeView {
                     },
                 )),
         )
+    }
+
+    fn settings_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .child(heading("Connection", p))
+            .child(self.headers_field(cx))
+            .child(self.auth_field(cx))
+            .child(self.options_panel(cx))
     }
 
     fn compose_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {

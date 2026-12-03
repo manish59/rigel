@@ -424,8 +424,13 @@ struct CommandToken(String);
 
 impl TokenProvider for CommandToken {
     fn token(&self) -> Result<OAuthTokenData> {
-        let out = std::process::Command::new("sh")
-            .arg("-c")
+        let (shell, flag) = if cfg!(windows) {
+            ("cmd", "/C")
+        } else {
+            ("sh", "-c")
+        };
+        let out = std::process::Command::new(shell)
+            .arg(flag)
             .arg(&self.0)
             .output()
             .context("running oauth_token_command")?;

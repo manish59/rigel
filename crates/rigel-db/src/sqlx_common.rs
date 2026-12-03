@@ -74,7 +74,9 @@ macro_rules! sqlx_conn {
                 sql: &str,
                 params: &[crate::core::DbValue],
             ) -> crate::core::DbResult<Box<dyn crate::core::RowStream>> {
-                use ::sqlx::{Column as _, Executor as _, Statement as _, TypeInfo as _};
+                use ::sqlx::{
+                    Column as _, Executor as _, SqlSafeStr as _, Statement as _, TypeInfo as _,
+                };
                 use ::tokio::sync::{mpsc, oneshot};
                 let sql = sql.to_owned();
                 let params = params.to_vec();
@@ -89,7 +91,10 @@ macro_rules! sqlx_conn {
                             htx.send(Err(crate::core::DbError::Query("connection closed".into())));
                         return;
                     };
-                    let cols = match (&mut *c).prepare(&sql).await {
+                    let cols = match (&mut *c)
+                        .prepare(::sqlx::AssertSqlSafe(sql.clone()).into_sql_str())
+                        .await
+                    {
                         Ok(st) => st
                             .columns()
                             .iter()
@@ -103,7 +108,7 @@ macro_rules! sqlx_conn {
                             return;
                         }
                     };
-                    let mut q: $Query = ::sqlx::query(&sql);
+                    let mut q: $Query = ::sqlx::query(::sqlx::AssertSqlSafe(sql));
                     for p in &params {
                         q = match bind(q, p) {
                             Ok(q) => q,
@@ -144,7 +149,7 @@ macro_rules! sqlx_conn {
                 let c = guard
                     .as_mut()
                     .ok_or_else(|| crate::core::DbError::Query("connection closed".into()))?;
-                let mut q: $Query = ::sqlx::query(sql);
+                let mut q: $Query = ::sqlx::query(::sqlx::AssertSqlSafe(sql.to_owned()));
                 for p in params {
                     q = bind(q, p)?;
                 }

@@ -23,6 +23,12 @@ use super::inbox::InboxView;
 use super::protocols::Protocols;
 use super::runner::RunnerView;
 use super::runs::{RunsContext, RunsView};
+use super::safety::{SafetyEvent, SafetyView};
+use super::traffic::{
+    mock::MockView,
+    netcheck::NetCheckView,
+    proxy::{ProxyEvent, ProxyView},
+};
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
 use crate::theme::{font, pal, radius, s};
@@ -66,6 +72,16 @@ pub enum Tool {
     Kafka,
     /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
     Messaging,
+    /// Safety: policy, trusted folders, secrets, secret scan, plugins, OAuth tokens (sheet).
+    Safety,
+    /// API design: spec editor, lint, diff, test generation, docs, contract (sheet).
+    Spec,
+    /// Mock servers: serve saved examples, watch calls, inject faults (sheet).
+    Mock,
+    /// Proxy and interceptor: record what the app under test sends out (sheet).
+    Proxy,
+    /// Network checks: DNS, TCP, TLS certificate, HTTP reachability (sheet).
+    NetCheck,
 }
 
 impl Tool {
@@ -87,6 +103,11 @@ impl Tool {
             Tool::Grpc => "gRPC",
             Tool::Kafka => "Kafka",
             Tool::Messaging => "Messaging",
+            Tool::Safety => "Safety",
+            Tool::Spec => "API design",
+            Tool::Mock => "Mock servers",
+            Tool::Proxy => "Proxy & interceptor",
+            Tool::NetCheck => "Network checks",
         }
     }
 
@@ -111,6 +132,11 @@ impl Tool {
             Tool::AppSettings => (720.0, Some(0.86)),
             Tool::Database => (1240.0, Some(0.9)),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
+            Tool::Safety => (1100.0, Some(0.88)),
+            Tool::Spec => (1280.0, Some(0.9)),
+            Tool::Mock => (1100.0, Some(0.86)),
+            Tool::Proxy => (1180.0, Some(0.88)),
+            Tool::NetCheck => (820.0, Some(0.86)),
         }
     }
 }
@@ -135,6 +161,19 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
+    /// Safety window; lives for the whole session so a blocked send can leave its prompt.
+    pub safety: Entity<SafetyView>,
+    _safety_sub: Subscription,
+    /// API design window; kept for the session so unsaved spec edits survive closing.
+    pub spec: Option<Entity<super::spec::SpecView>>,
+    pub(crate) spec_sub: Option<Subscription>,
+    /// Mock server, proxy and network checks; live for the whole session so servers keep running.
+    pub mock: Entity<MockView>,
+    /// Proxy and interceptor.
+    pub proxy: Entity<ProxyView>,
+    /// Network checks.
+    pub netcheck: Entity<NetCheckView>,
+    _proxy_sub: Subscription,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
     pub(crate) sub: Option<Subscription>,
@@ -145,7 +184,33 @@ pub struct Tools {
 impl Tools {
     /// Create the host state (and the session console).
     pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        let safety = cx.new(|cx| SafetyView::new(window, cx));
+        let _safety_sub = cx.subscribe_in(
+            &safety,
+            window,
+            |this: &mut AppView, _, ev: &SafetyEvent, window, cx| {
+                this.on_safety_event(ev, window, cx)
+            },
+        );
+        let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
+        let proxy_sub = cx.subscribe_in(
+            &proxy,
+            window,
+            |this: &mut AppView, _, ev: &ProxyEvent, window, cx| match ev {
+                ProxyEvent::SaveRequest(req) => {
+                    let req = (**req).clone();
+                    this.close_tool(cx);
+                    let ix = this.tabs.len();
+                    this.open_new_tab(req);
+                    this.activate(ix, window, cx);
+                }
+            },
+        );
         Self {
+            mock: cx.new(|cx| MockView::new(tz_offset_min(), window, cx)),
+            netcheck: cx.new(|cx| NetCheckView::new(window, cx)),
+            proxy,
+            _proxy_sub: proxy_sub,
             open: None,
             console: cx.new(|cx| ConsoleView::new(window, cx)),
             runner: None,
@@ -159,6 +224,10 @@ impl Tools {
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
             runs: cx.new(|cx| RunsView::new(window, cx)),
+            safety,
+            _safety_sub,
+            spec: None,
+            spec_sub: None,
             protocols: Protocols::default(),
             sub: None,
             loading: false,
@@ -209,6 +278,7 @@ impl AppView {
         self.tools.coll_settings = None;
         self.tools.app_settings = None;
         self.tools.sub = None;
+        self.tools.safety.update(cx, |v, _| v.forget());
         if was {
             cx.notify();
         }
@@ -229,6 +299,7 @@ impl AppView {
                 | Tool::Codegen
                 | Tool::Settings
                 | Tool::Database
+                | Tool::Spec
         );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
@@ -251,14 +322,55 @@ impl AppView {
             Tool::Runs => self.open_runs(cx),
             Tool::Codegen => self.open_codegen(window, cx),
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
+            Tool::Mock => {
+                let root = self.ws.as_ref().map(|w| w.root.clone());
+                self.tools.mock.update(cx, |m, cx| m.set_context(root, cx));
+                self.tools.open = Some(Tool::Mock);
+            }
+            Tool::Proxy => self.tools.open = Some(Tool::Proxy),
+            Tool::NetCheck => self.tools.open = Some(Tool::NetCheck),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
             Tool::AppSettings => self.open_app_settings(window, cx),
+            Tool::Safety => self.open_safety(super::safety::Section::Policy, window, cx),
             Tool::Database => self.open_database(cx),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.open_protocol(tool, window, cx)
             }
+            Tool::Spec => self.open_spec(super::spec::Tab::Editor, window, cx),
         }
+        cx.notify();
+    }
+
+    /// Open the API design window on `tab` (creating it on first use).
+    pub fn open_spec(
+        &mut self,
+        tab: super::spec::Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a collection first", cx);
+            return;
+        };
+        let view = match self.tools.spec.clone() {
+            Some(v) => v,
+            None => {
+                let v = cx.new(|cx| super::spec::SpecView::new(window, cx));
+                self.tools.spec_sub = Some(
+                    cx.subscribe(&v, |this: &mut Self, _, _: &super::spec::SpecEvent, cx| {
+                        this.revalidate(cx)
+                    }),
+                );
+                self.tools.spec = Some(v.clone());
+                v
+            }
+        };
+        view.update(cx, |v, cx| {
+            v.set_root(root, cx);
+            v.set_tab(tab, cx);
+        });
+        self.tools.open = Some(Tool::Spec);
         cx.notify();
     }
 
@@ -665,30 +777,30 @@ impl AppView {
             Tool::Export => self.tools.export.clone()?.into_any_element(),
             Tool::Codegen => self.tools.codegen.clone()?.into_any_element(),
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
+            Tool::Mock => self.tools.mock.clone().into_any_element(),
+            Tool::Proxy => self.tools.proxy.clone().into_any_element(),
+            Tool::NetCheck => self.tools.netcheck.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
             Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
             Tool::Database => self.tools.database.clone().into_any_element(),
+            Tool::Safety => self.tools.safety.clone().into_any_element(),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.protocol_body(tool)?
             }
+            Tool::Spec => self.tools.spec.clone()?.into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
             tool,
-            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings | Tool::AppSettings
+            Tool::Import
+                | Tool::Export
+                | Tool::Codegen
+                | Tool::Settings
+                | Tool::AppSettings
+                | Tool::Safety
         );
-        // A screen bound to a saved item shows its name and a dirty dot.
-        let title: gpui::SharedString = match &self.tools.protocols.bound {
-            Some(b) if Some(b.tool) == self.tools.open => format!(
-                "{} · {}{}",
-                tool.title(),
-                b.saved.name,
-                if self.bound_dirty(cx) { " ●" } else { "" }
-            )
-            .into(),
-            _ => tool.title().into(),
-        };
+        let title: gpui::SharedString = tool.title().into();
         let bar = (!own_close).then(|| {
             div()
                 .flex()
@@ -709,6 +821,10 @@ impl AppView {
                         Tool::History => "history",
                         Tool::Console => "terminal",
                         Tool::Runner => "play",
+                        Tool::Spec => "file-code",
+                        Tool::Mock => "flask-conical",
+                        Tool::Proxy => "waypoints",
+                        Tool::NetCheck => "network",
                         _ => "panel-top",
                     },
                     16.0,

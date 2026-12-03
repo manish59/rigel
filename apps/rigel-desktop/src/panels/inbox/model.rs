@@ -10,6 +10,7 @@ pub const MAX_ROWS: usize = 300;
 
 /// Parse a port box: 1..=65535 (0 asks the OS for a free port, which the
 /// UI does not offer because the app under test needs a known address).
+#[allow(dead_code)]
 pub fn parse_port(s: &str) -> Result<u16, String> {
     match s.trim().parse::<u16>() {
         Ok(p) if p > 0 => Ok(p),

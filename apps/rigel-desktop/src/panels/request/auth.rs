@@ -703,12 +703,41 @@ impl AuthPanel {
                         Segment::Text(_) => None,
                     })
                     .collect();
-                let mut cell = div()
-                    .relative()
-                    .flex_1()
-                    .min_w_0()
-                    .h(s(30.))
-                    .px(s(8.))
+                // Every text field is the same box: full column width, 32 px tall.
+                // A secret's reveal toggle sits inside the box so it keeps that width.
+                let reveal = secret.then(|| {
+                    div()
+                        .id(("auth-reveal", i))
+                        .flex_none()
+                        .size(s(24.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(s(radius::S))
+                        .cursor_pointer()
+                        .hover(move |h| h.bg(p.c(p.raised)))
+                        .tooltip(crate::ui::tip(if shown {
+                            "Hide value"
+                        } else {
+                            "Reveal value"
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.toggle_reveal(spec.id, window, cx)
+                        }))
+                        .child(crate::ui::icon(
+                            if shown { "eye-off" } else { "eye" },
+                            15.0,
+                            p.c(p.muted),
+                        ))
+                });
+                let row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(s(4.))
+                    .h(s(32.))
+                    .pl(s(8.))
+                    .pr(s(if secret { 4. } else { 8. }))
                     .rounded(s(radius::M))
                     .bg(p.c(p.panel))
                     .border_1()
@@ -716,29 +745,14 @@ impl AuthPanel {
                     .font_family(font::MONO)
                     .text_size(s(font::S + 0.5))
                     .child(
-                        Input::new(input)
-                            .appearance(false)
-                            .bordered(false)
-                            .focus_bordered(false),
-                    );
-                if secret {
-                    // The reveal toggle sits inside the field so every field in
-                    // the form keeps the same width.
-                    cell = cell.child(
-                        div().absolute().right(s(2.)).top(s(0.)).child(
-                            icon_btn(
-                                ("auth-reveal", i),
-                                if shown { "Hide" } else { "Show" },
-                                if shown { "Hide value" } else { "Reveal value" },
-                                p,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, window, cx| this.toggle_reveal(spec.id, window, cx),
-                            )),
+                        div().flex_1().min_w_0().child(
+                            Input::new(input)
+                                .appearance(false)
+                                .bordered(false)
+                                .focus_bordered(false),
                         ),
-                    );
-                }
-                let row = div().flex().items_center().child(cell);
+                    )
+                    .children(reveal);
                 let mut col = div().flex().flex_col().gap(s(4.)).child(row);
                 if !vars.is_empty() {
                     col = col.child(
@@ -787,7 +801,8 @@ impl AuthPanel {
             .flex()
             .flex_col()
             .gap(s(6.))
-            .child(div().child(button));
+            .pl(s(LABEL_W + 16.))
+            .child(div().flex().child(button.flex_none()));
         match &self.token {
             TokenState::Idle | TokenState::Fetching => {}
             TokenState::Failed(e) => {

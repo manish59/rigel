@@ -73,6 +73,7 @@ impl AppView {
     /// Back to the welcome screen.
     pub fn close_workspace(&mut self, cx: &mut Context<Self>) {
         self.save_session(cx);
+        self.close_all_protos(cx);
         self.ws = None;
         self.tabs.clear();
         self.rows.clear();

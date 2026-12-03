@@ -10,7 +10,7 @@ code-first files) with the same sandbox guarantees as the QuickJS engine.
 ## Decision
 
 - `rigel-script` gains cargo feature `python` (default **off**, see size below; `rigel-cli --features python` turns it on) using `rustpython-vm`
-  **0.4.0** (pure Rust). 0.5/0.6 need rustc 1.95+/1.97; the workspace is on 1.93.
+  **0.6.0** (pure Rust; upgraded from 0.4.0 for RUSTSEC-2026-0394, which needed the MSRV bump to 1.95). Its `malachite` big-integer crates are LGPL-3.0-only and are allowed by narrow `deny.toml` exceptions pending an owner decision.
 - The interpreter is built without the RustPython standard library crate. The
   `pm` API is a Python prelude (`src/python/prelude.py`) over the same host
   operations as JS (`host_call`), so the runner is unchanged.

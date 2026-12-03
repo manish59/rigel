@@ -82,6 +82,84 @@ impl TokenCache {
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
     }
+
+    /// Cached tokens for display: values are masked, never returned. Sorted by key.
+    pub fn entries(&self) -> Vec<TokenInfo> {
+        let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut out: Vec<TokenInfo> = map
+            .iter()
+            .map(|(key, (tok, exp))| {
+                let (base, kind) = match key.rsplit_once('#') {
+                    Some((b, "refresh")) => (b, TokenKind::Refresh),
+                    Some((b, "last")) => (b, TokenKind::Last),
+                    _ => (key.as_str(), TokenKind::Access),
+                };
+                let mut parts = base.split('\n');
+                let (url, client, grant) = (parts.next(), parts.next(), parts.next());
+                TokenInfo {
+                    key: key.clone(),
+                    base: base.to_owned(),
+                    kind,
+                    token_url: url.unwrap_or(base).to_owned(),
+                    client_id: client.unwrap_or_default().to_owned(),
+                    grant: grant.unwrap_or_default().to_owned(),
+                    masked: format!("**** ({} chars)", tok.chars().count()),
+                    expires_in: exp.map(|e| e.saturating_duration_since(now)),
+                    expired: exp.is_some_and(|e| e <= now),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.key.cmp(&b.key));
+        out
+    }
+
+    /// Drop every cached token.
+    pub fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// Drop the access tokens of one identity (`TokenInfo::base`) but keep its
+    /// refresh token, so the next use refreshes instead of logging in again.
+    pub fn expire_access(&self, base: &str) {
+        let mut map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(base);
+        map.remove(&format!("{base}#last"));
+    }
+}
+
+/// Which token a [`TokenInfo`] row is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenKind {
+    /// The access token in use.
+    Access,
+    /// The refresh token kept for the next refresh.
+    Refresh,
+    /// The last access token, kept to retry after a 401.
+    Last,
+}
+
+/// A cached token as shown in the token manager (the value is masked).
+#[derive(Debug, Clone)]
+pub struct TokenInfo {
+    /// Cache key (unique).
+    pub key: String,
+    /// Key of the identity this token belongs to (shared by its access and refresh tokens).
+    pub base: String,
+    /// Access, refresh or last-access token.
+    pub kind: TokenKind,
+    /// Token endpoint.
+    pub token_url: String,
+    /// Client id.
+    pub client_id: String,
+    /// Grant type name.
+    pub grant: String,
+    /// `**** (N chars)`.
+    pub masked: String,
+    /// Time left; `None` when it never expires on its own.
+    pub expires_in: Option<std::time::Duration>,
+    /// Already past its expiry.
+    pub expired: bool,
 }
 
 /// What a scheme may use besides its own config.
@@ -153,5 +231,32 @@ pub async fn challenge(
         Auth::OAuth2(c) => oauth2::challenge(c, req, ctx).await,
         Auth::Ntlm(c) => ntlm::challenge(c, req, resp),
         _ => Ok(None),
+    }
+}
+
+#[cfg(test)]
+mod token_cache_tests {
+    use super::*;
+
+    #[test]
+    fn entries_are_masked_and_expire_access_keeps_the_refresh_token() {
+        let c = TokenCache::default();
+        let base = "https://idp/token\ncid\nclient_credentials\n\n\n\nabc";
+        c.put(base, "super-secret-access", None);
+        c.put(format!("{base}#last"), "super-secret-access", None);
+        c.put(format!("{base}#refresh"), "super-secret-refresh", None);
+        let e = c.entries();
+        assert_eq!(e.len(), 3);
+        let all = format!("{e:?}");
+        assert!(!all.contains("super-secret"), "{all}");
+        assert!(e.iter().all(|t| t.masked.starts_with("****")));
+        assert_eq!(e[0].token_url, "https://idp/token");
+        assert_eq!(e[0].grant, "client_credentials");
+        c.expire_access(base);
+        let left = c.entries();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].kind, TokenKind::Refresh);
+        c.clear();
+        assert!(c.entries().is_empty());
     }
 }
