@@ -146,7 +146,7 @@ No certificate authority is involved.
 This key signs the update manifest that installed copies of Rigel check before updating. It is
 separate from Apple and Windows signing, and works before you have either certificate.
 
-The auto-update lane adds a `keygen` command (see `docs/decisions/0017-auto-update.md` when it
+The auto-update lane adds a `keygen` command (see `docs/decisions/0018-auto-update.md` when it
 lands). When it does:
 
 1. Generate the key on your own machine, not in CI.
