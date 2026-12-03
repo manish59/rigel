@@ -300,9 +300,9 @@ pub async fn append(pool: &PgPool, ev: NewEvent) -> Result<AuditRecord, AppError
         .bind(ev.chain_id.to_string())
         .execute(&mut *tx)
         .await?;
-    let prev = sqlx::query(&format!(
+    let prev = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM audit_log WHERE chain_id = $1 ORDER BY seq DESC LIMIT 1"
-    ))
+    )))
     .bind(ev.chain_id)
     .fetch_optional(&mut *tx)
     .await?
@@ -408,9 +408,9 @@ pub async fn list(
     before_seq: Option<i64>,
     limit: i64,
 ) -> Result<Vec<AuditRecord>, AppError> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM audit_log WHERE chain_id = $1 AND seq < $2 ORDER BY seq DESC LIMIT $3"
-    ))
+    )))
     .bind(chain)
     .bind(before_seq.unwrap_or(i64::MAX))
     .bind(limit.clamp(1, 1000))
@@ -427,9 +427,9 @@ pub async fn verify(pool: &PgPool, chain: Uuid) -> Result<VerifyResult, AppError
     };
     let mut after = v.prev_seq;
     loop {
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
             "SELECT {COLS} FROM audit_log WHERE chain_id = $1 AND seq > $2 ORDER BY seq ASC LIMIT 2000"
-        ))
+        )))
         .bind(chain)
         .bind(after)
         .fetch_all(pool)
@@ -448,9 +448,9 @@ pub async fn verify(pool: &PgPool, chain: Uuid) -> Result<VerifyResult, AppError
 
 /// All records of a chain in order (for export).
 pub async fn export_all(pool: &PgPool, chain: Uuid) -> Result<Vec<AuditRecord>, AppError> {
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM audit_log WHERE chain_id = $1 ORDER BY seq ASC"
-    ))
+    )))
     .bind(chain)
     .fetch_all(pool)
     .await?;

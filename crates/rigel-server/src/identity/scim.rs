@@ -494,12 +494,14 @@ async fn reprovision(st: &Shared, org: Uuid, user: Uuid, created_user: bool) -> 
 
 async fn load_user(st: &Shared, org: Uuid, id: &str) -> SResult<UserRow> {
     let id: Uuid = id.parse().map_err(|_| ScimError::not_found())?;
-    let r = sqlx::query(&format!("{USER_SELECT} WHERE s.org_id = $1 AND s.id = $2"))
-        .bind(org)
-        .bind(id)
-        .fetch_optional(&st.db)
-        .await?
-        .ok_or_else(ScimError::not_found)?;
+    let r = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{USER_SELECT} WHERE s.org_id = $1 AND s.id = $2"
+    )))
+    .bind(org)
+    .bind(id)
+    .fetch_optional(&st.db)
+    .await?
+    .ok_or_else(ScimError::not_found)?;
     Ok(user_row(&r)?)
 }
 
@@ -611,7 +613,7 @@ pub async fn list_users(
         }
     };
     let bind_arg = arg.unwrap_or_default();
-    let total: i64 = sqlx::query_scalar(&format!(
+    let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT count(*) FROM scim_users s JOIN users u ON u.id = s.user_id
          WHERE s.org_id = $1{clause}{}",
         if clause.is_empty() {
@@ -619,15 +621,15 @@ pub async fn list_users(
         } else {
             ""
         }
-    ))
+    )))
     .bind(org)
     .bind(&bind_arg)
     .fetch_one(&st.db)
     .await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "{USER_SELECT} WHERE s.org_id = $1{clause}{} ORDER BY s.created_at, s.id LIMIT $3 OFFSET $4",
         if clause.is_empty() { " AND $2 = $2" } else { "" }
-    ))
+    )))
     .bind(org)
     .bind(&bind_arg)
     .bind(count)

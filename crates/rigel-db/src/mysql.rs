@@ -214,7 +214,7 @@ impl DbDriver for MySqlDriver {
                     .await
                     .map_err(|_| DbError::Connect("cancel connection timed out".into()))?
                     .map_err(|e| DbError::Connect(e.to_string()))?;
-                    sqlx::query(&format!("KILL QUERY {id}"))
+                    sqlx::query(sqlx::AssertSqlSafe(format!("KILL QUERY {id}")))
                         .execute(&mut c)
                         .await
                         .map_err(|e| DbError::Query(e.to_string()))?;

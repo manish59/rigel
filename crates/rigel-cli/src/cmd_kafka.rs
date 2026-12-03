@@ -295,8 +295,24 @@ fn split_kv(s: &str, what: &str) -> Result<(String, String)> {
         .with_context(|| format!("{what} `{s}` must be NAME=VALUE"))
 }
 
-/// Entry point for `rigel kafka`.
-pub async fn run(args: KafkaArgs) -> Result<()> {
+/// Entry point for `rigel kafka`; `Ok(false)` means a consume found fewer matching
+/// messages than asked for (exit 1, like a failed test).
+pub async fn run(args: KafkaArgs) -> Result<bool> {
+    if let KafkaCommand::Consume(_) = &args.command {
+        let profile = profile_from(&args.conn)?;
+        for w in profile.warnings() {
+            eprintln!("warning: {w}");
+        }
+        let client = KafkaClient::with_trust(&profile, trust_from(&args.conn))?;
+        let KafkaCommand::Consume(a) = args.command else {
+            unreachable!("checked above")
+        };
+        return consume(&client, a).await;
+    }
+    run_admin(args).await.map(|()| true)
+}
+
+async fn run_admin(args: KafkaArgs) -> Result<()> {
     let profile = profile_from(&args.conn)?;
     for w in profile.warnings() {
         eprintln!("warning: {w}");
@@ -339,13 +355,15 @@ pub async fn run(args: KafkaArgs) -> Result<()> {
             topics,
         } => print_json(&client.group_lag(&g, &topics).await?),
         KafkaCommand::Groups { lag: None, .. } => print_json(&client.groups().await?),
-        KafkaCommand::Consume(a) => consume(&client, a).await,
+        KafkaCommand::Consume(_) => Ok(()),
         KafkaCommand::Produce(a) => produce(&client, a).await,
     }
 }
 
-async fn consume(client: &KafkaClient, a: ConsumeArgs) -> Result<()> {
+async fn consume(client: &KafkaClient, a: ConsumeArgs) -> Result<bool> {
     let start = parse_start(&a.from)?;
+    let filtered =
+        a.key.is_some() || !a.headers.is_empty() || a.jsonpath.is_some() || a.contains.is_some();
     let filter = MessageFilter {
         key_equals: a.key,
         header_equals: a
@@ -375,11 +393,15 @@ async fn consume(client: &KafkaClient, a: ConsumeArgs) -> Result<()> {
         client.registry.clone()
     };
     let out = std::io::stdout();
+    // Count what passed the filter: `summary.received` counts everything read.
+    let matched = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let seen = matched.clone();
     let pipeline = Pipeline {
         registry,
         filter,
         limit: a.max_messages,
         sink: Box::new(move |v| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut w = out.lock();
             // A closed pipe (e.g. `| head`) ends the run quietly, still committing offsets.
             if writeln!(w, "{v}").and_then(|()| w.flush()).is_err() {
@@ -390,16 +412,33 @@ async fn consume(client: &KafkaClient, a: ConsumeArgs) -> Result<()> {
         }),
     };
     let summary = client.consume(spec, pipeline.into_handler()).await?;
+    let matched = matched.load(std::sync::atomic::Ordering::Relaxed);
     eprintln!(
-        "read {} message(s){}",
+        "read {} message(s){}{}",
         summary.received,
+        if filtered {
+            format!(", {matched} matched")
+        } else {
+            String::new()
+        },
         if summary.timed_out {
             " (duration reached)"
         } else {
             ""
         }
     );
-    Ok(())
+    // Waiting for N messages (or any match of a filter) and not getting them is a failure.
+    if let Some(want) = a.max_messages
+        && matched < want
+    {
+        eprintln!("expected {want} matching message(s), got {matched}");
+        return Ok(false);
+    }
+    if filtered && matched == 0 {
+        eprintln!("no message matched the filter");
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 fn parse_start(s: &str) -> Result<StartPosition> {

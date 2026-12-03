@@ -159,7 +159,10 @@ fn main() {
             let opts = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Rigel".into()),
-                    appears_transparent: cfg!(target_os = "macos"),
+                    // macOS and Windows: the app draws the title bar. Linux keeps the
+                    // window manager's (client-side controls appear only if the
+                    // compositor requires them).
+                    appears_transparent: cfg!(any(target_os = "macos", windows)),
                     traffic_light_position: Some(point(px(16.), px(13.))),
                 }),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(

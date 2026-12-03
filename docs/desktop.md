@@ -19,7 +19,7 @@ snapshot use newer std APIs). The app instead pins the older, stable-compatible 
 | `gpui` | `=0.2.2` (crates.io, Zed's gpui as of Oct 2025), feature `runtime_shaders` |
 | `gpui-component` | `=0.5.1` (targets `gpui 0.2.x`) |
 
-Builds on the repo's stable 1.93 toolchain; no `rust-toolchain.toml`.
+Builds on the repo's stable toolchain (MSRV 1.95); no `rust-toolchain.toml`.
 `runtime_shaders` compiles the Metal shaders on first launch (about 250 ms the very first
 time, cached by the OS after), so building does not require Xcode's separate Metal Toolchain
 component. Remove the feature if your machine has `xcrun metal`.

@@ -163,7 +163,6 @@ fn a_custom_ca_bundle_makes_a_private_ca_trusted() {
 }
 
 #[test]
-#[ignore = "BUG: CollectionMeta.network ([network] in rigel.toml) is never applied by `rigel run`: RunOptions.network stays None (crates/rigel-cli/src/main.rs:624)"]
 fn collection_level_network_settings_apply_to_every_request() {
     let pki = Pki::new();
     let app = Fixture::start_tls(pki.acceptor());

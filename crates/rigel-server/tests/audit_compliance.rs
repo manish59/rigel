@@ -34,7 +34,7 @@ async fn pool(t: &TestApp) -> sqlx::PgPool {
 }
 
 async fn count(t: &TestApp, sql: &str, org: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
         .bind(Uuid::parse_str(org).unwrap())
         .fetch_one(&pool(t).await)
         .await

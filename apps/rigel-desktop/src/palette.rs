@@ -355,6 +355,11 @@ pub const COMMANDS: &[Cmd] = &[
         keys: "secondary-alt-Q",
         run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),
     },
+    Cmd {
+        title: "Quit Rigel",
+        keys: "secondary-Q",
+        run: |a, _, cx| a.request_quit(cx),
+    },
 ];
 
 /// Palette state.
@@ -679,14 +684,12 @@ fn shortcut_chips(keys: &str, p: crate::theme::Palette) -> Vec<gpui::Div> {
         .map(|k| {
             let t = match k.as_str() {
                 "secondary" => crate::ui::mod_key().trim_end_matches('+').to_owned(),
-                "shift" => "⇧".into(),
-                "ctrl" => "⌃".into(),
-                "alt" => if cfg!(target_os = "macos") {
-                    "⌥"
-                } else {
-                    "Alt"
-                }
-                .into(),
+                "shift" if cfg!(target_os = "macos") => "⇧".into(),
+                "shift" => "Shift".into(),
+                "alt" if cfg!(target_os = "macos") => "⌥".into(),
+                "alt" => "Alt".into(),
+                "ctrl" if cfg!(target_os = "macos") => "⌃".into(),
+                "ctrl" => "Ctrl".into(),
                 "Enter" => "↵".into(),
                 o => o.to_owned(),
             };

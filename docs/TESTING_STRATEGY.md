@@ -53,7 +53,20 @@ Default test runs must not touch the internet or need Docker:
 | Kafka end to end | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka` | Docker |
 | Server + Postgres + OIDC | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server` | Docker, the `openssl` CLI |
 | OS keychain | `cargo test -p rigel-secrets -- --ignored` | a real keychain (touches it) |
+| Real services (Kafka, Postgres, MySQL, Redis, RabbitMQ, MQTT, NATS) | `scripts/test-services.sh test` | Docker (about 1 GB idle; see below) |
 | Databases (planned) | `--features live-db` | local containers (`docs/tasks/wave8.md`) |
+
+### Real-service suite
+
+`testenv/docker-compose.yml` defines the stack (pinned images, health checks, every port bound to
+127.0.0.1 on a high port: Kafka 19092, Postgres 15432, MySQL 13306, Redis 16379, RabbitMQ 15672,
+MQTT 11883, NATS 14222). `scripts/test-services.sh up|down|status|test` manages it; `test` starts the
+stack, waits for health, runs `cargo test -p rigel-cli --test e2e_services` single-threaded with
+`RIGEL_TEST_SERVICES=1`, then tears the stack down (`KEEP_UP=1` keeps it). Without the variable each
+test prints a skip note and passes, so the default `cargo test` stays offline. The existing
+`RIGEL_TEST_KAFKA`, `RIGEL_TEST_PG_URL` and `RIGEL_TEST_MYSQL_URL` variables are set by the script
+(`RIGEL_TEST_KAFKA` is the Kafka bootstrap address used by the suite). Every behaviour is a
+`_passes` / `_fails_correctly` pair; see `docs/testing/e2e-matrix.md`.
 
 Tests that need the environment skip themselves with a message when the variable is not
 set (`crates/rigel-server/tests/common/mod.rs`, `crates/rigel-stream/tests/docker_kafka.rs`).
