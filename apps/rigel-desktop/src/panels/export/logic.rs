@@ -9,17 +9,20 @@ pub enum Format {
     Postman,
     /// HAR 1.2 (requests only).
     Har,
+    /// OpenAPI 3.1 JSON (operations; auth as security schemes, never secrets).
+    OpenApi,
 }
 
 impl Format {
     /// All formats, in display order.
-    pub const ALL: [Format; 2] = [Format::Postman, Format::Har];
+    pub const ALL: [Format; 3] = [Format::Postman, Format::OpenApi, Format::Har];
 
     /// Label for the picker.
     pub fn label(self) -> &'static str {
         match self {
             Format::Postman => "Postman Collection v2.1",
             Format::Har => "HAR 1.2",
+            Format::OpenApi => "OpenAPI 3.1",
         }
     }
 
@@ -27,6 +30,7 @@ impl Format {
         match self {
             Format::Postman => ".postman_collection.json",
             Format::Har => ".har",
+            Format::OpenApi => ".openapi.json",
         }
     }
 }
@@ -47,6 +51,10 @@ pub fn export(c: &Collection, format: Format) -> Output {
     let (text, warnings) = match format {
         Format::Postman => {
             let e = rigel_import::export::postman_with_warnings(c);
+            (e.text, e.warnings)
+        }
+        Format::OpenApi => {
+            let e = rigel_import::export::openapi_with_warnings(c);
             (e.text, e.warnings)
         }
         Format::Har => (
@@ -140,6 +148,11 @@ mod tests {
 
     #[test]
     fn har_has_all_entries() {
+        let out = export(&sample(), Format::OpenApi);
+        assert_eq!(out.file_name, "my-api.openapi.json");
+        let back = rigel_import::import(&out.text, Some("openapi")).unwrap();
+        assert_eq!(back.collection.flatten().len(), 2);
+
         let out = export(&sample(), Format::Har);
         assert!(out.file_name.ends_with(".har"));
         let v: serde_json::Value = serde_json::from_str(&out.text).unwrap();
