@@ -117,7 +117,7 @@ Keep the catalog current at each merge; it currently lags the code (see
   `rigel-app-core` is tested. Rendering, focus, keyboard handling, drag and drop, IME,
   dialogs and file pickers are untested.
 - Most panels were built in parallel lanes (waves 6 and 7) and have not been exercised
-  together in a running app. `gui.shell` has 7 open defects.
+  together in a running app. Open defects are listed in `docs/defects.md`.
 - The recorded runs and benchmarks are all on macOS. No run on Linux (X11, Wayland) or Windows is recorded.
 - The `--bench` numbers regressed against the spike and have not been re-measured since the
   panel waves.
