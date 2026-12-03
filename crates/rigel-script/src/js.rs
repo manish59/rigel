@@ -93,6 +93,33 @@ impl ScriptEngine for QuickJsEngine {
                 }
             })));
         }
+        // Promises rejected with no handler: (tag, description). A later handler removes the entry.
+        let rejections: Arc<std::sync::Mutex<Vec<(u64, String)>>> = Arc::default();
+        {
+            let rejections = rejections.clone();
+            let next_tag = std::sync::atomic::AtomicU64::new(0);
+            rt.set_host_promise_rejection_tracker(Some(Box::new(
+                move |_ctx, promise, reason, is_handled| {
+                    const TAG: &str = "__rigel_rejection_tag";
+                    let Ok(mut list) = rejections.lock() else {
+                        return;
+                    };
+                    let Some(obj) = promise.as_object() else {
+                        return;
+                    };
+                    if is_handled {
+                        if let Ok(tag) = obj.get::<_, u64>(TAG) {
+                            list.retain(|(t, _)| *t != tag);
+                        }
+                    } else {
+                        let tag = next_tag.fetch_add(1, Ordering::Relaxed) + 1;
+                        if obj.set(TAG, tag).is_ok() {
+                            list.push((tag, describe_value(&reason)));
+                        }
+                    }
+                },
+            )));
+        }
         // Cleared whenever a run hits a limit or an engine error.
         let mut healthy = true;
 
@@ -136,6 +163,12 @@ impl ScriptEngine for QuickJsEngine {
                     }
                 }
             }
+            if error.is_none()
+                && let Ok(list) = rejections.lock()
+                && let Some((_, msg)) = list.first()
+            {
+                error = Some(format!("unhandled promise rejection: {msg}"));
+            }
             if fired.load(Ordering::Relaxed) {
                 healthy = false;
                 error = Some(format!(
@@ -171,6 +204,7 @@ impl ScriptEngine for QuickJsEngine {
         });
         drop(ctx);
         rt.set_interrupt_handler(None);
+        rt.set_host_promise_rejection_tracker(None);
         // Jobs left queued (drain cut short by a limit) must not reach the
         // next script on this cached runtime.
         if rt.is_job_pending() {

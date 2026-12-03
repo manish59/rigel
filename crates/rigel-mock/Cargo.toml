@@ -12,6 +12,8 @@ rigel-model.workspace = true
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1"] }
 tokio = { workspace = true, features = ["net"] }
 serde_json.workspace = true
+rigel-script.workspace = true
+futures-util.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

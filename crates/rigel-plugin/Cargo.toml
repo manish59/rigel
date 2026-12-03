@@ -11,8 +11,8 @@ rust-version.workspace = true
 rigel-model.workspace = true
 rigel-import.workspace = true
 rigel-db.workspace = true
-wasmtime = { version = "45", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
-wasmtime-wasi = { version = "45", default-features = false, features = ["p2"] }
+wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
+wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
 sha2 = "0.10"
 hex = "0.4"
 base64.workspace = true

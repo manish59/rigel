@@ -133,6 +133,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         tokens: Some(env.tokens.clone()),
         guard: env.guard.clone(),
         secret_resolver: env.secret_resolver.clone(),
+        contract: crate::panels::spec::logic::contract::current(&env.base_dir),
         ..SendOptions::default()
     };
     let out = send_one(

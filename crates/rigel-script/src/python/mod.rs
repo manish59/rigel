@@ -173,7 +173,7 @@ fn watch(
                     "script timed out".into(),
                 )
             } else {
-                vm.new_memory_error("script exceeded its memory limit".into())
+                vm.new_memory_error("script exceeded its memory limit")
             })
         }));
         // Keep raising (a script may catch the exception) without flooding.
@@ -244,7 +244,7 @@ fn run_interpreter(
                         &sends,
                         max_sends,
                         remaining,
-                        op.as_str(),
+                        &op.to_string_lossy(),
                         &arg.to_string(),
                     );
                     let v: serde_json::Value = serde_json::from_str(&reply)
@@ -260,7 +260,7 @@ fn run_interpreter(
             );
             globals.set_item("_host", host_fn.into(), vm)?;
             let loads = vm.new_function("_loads", |s: PyStrRef, vm: &VirtualMachine| -> PyResult {
-                let v: serde_json::Value = serde_json::from_str(s.as_str())
+                let v: serde_json::Value = serde_json::from_str(&s.to_string_lossy())
                     .map_err(|e| vm.new_value_error(format!("invalid JSON: {e}")))?;
                 Ok(convert::from_json(vm, &v))
             });
@@ -292,7 +292,7 @@ fn run_interpreter(
             let scope = Scope::with_builtins(None, globals.clone(), vm);
             let prelude = vm
                 .compile(PRELUDE, Mode::Exec, "<rigel>".to_owned())
-                .map_err(|e| vm.new_syntax_error(&e, Some(PRELUDE)))?;
+                .map_err(|e| e.into_pyexception(vm, Some(PRELUDE)))?;
             vm.run_code_obj(prelude, scope)?;
             globals.get_item("_exports", vm)
         };
@@ -312,7 +312,7 @@ fn run_interpreter(
 
         let outcome = match vm.compile(code, Mode::Exec, SCRIPT_FILE.to_owned()) {
             Ok(obj) => vm.run_code_obj(obj, user_scope),
-            Err(e) => Err(vm.new_syntax_error(&e, Some(code))),
+            Err(e) => Err(e.into_pyexception(vm, Some(code))),
         };
         // Stop interrupting before results are collected.
         finished.store(true, Ordering::Relaxed);
@@ -322,7 +322,7 @@ fn run_interpreter(
                 describe
                     .call((exc.clone(),), vm)
                     .ok()
-                    .and_then(|o| o.str(vm).ok().map(|s| s.as_str().to_owned()))
+                    .and_then(|o| o.str(vm).ok().map(|s| s.to_string_lossy().into_owned()))
                     .unwrap_or_else(|| fmt_exc(vm, &exc)),
             );
         }
@@ -336,6 +336,6 @@ fn run_interpreter(
             .call((error,), vm)
             .map_err(|e| format!("python finish failed: {}", fmt_exc(vm, &e)))?;
         let s = out.str(vm).map_err(|e| fmt_exc(vm, &e))?;
-        Ok(s.as_str().to_owned())
+        Ok(s.to_string_lossy().into_owned())
     })
 }

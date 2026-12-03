@@ -81,6 +81,7 @@ pub fn execute(
         allow_outside_files: job.allow_outside_files,
         trust: job.trust,
         seed: job.seed,
+        contract: crate::panels::spec::logic::contract::current(&job.root),
         ..RunOptions::default()
     };
     if let Err(e) = run_store::apply_config(&job.config, &collection, &job.root, &mut opts) {

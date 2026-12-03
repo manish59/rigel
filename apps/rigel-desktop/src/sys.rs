@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-/// Current resident set size in MB.
+/// Current resident set size in MB (0 where unavailable).
+#[cfg(target_os = "macos")]
 #[allow(deprecated)]
 pub fn rss_mb() -> f64 {
     // SAFETY: plain mach call filling a zeroed POD struct of the declared size.
@@ -25,7 +26,19 @@ pub fn rss_mb() -> f64 {
     }
 }
 
+/// Current resident set size in MB (0 where unavailable).
+#[cfg(not(target_os = "macos"))]
+pub fn rss_mb() -> f64 {
+    // Linux: the second field of /proc/self/statm is resident pages.
+    let pages = std::fs::read_to_string("/proc/self/statm")
+        .ok()
+        .and_then(|s| s.split_whitespace().nth(1)?.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    pages * 4096.0 / (1024.0 * 1024.0)
+}
+
 /// Total user+system CPU time consumed by the process so far.
+#[cfg(unix)]
 pub fn cpu_time() -> Duration {
     // SAFETY: getrusage fills a zeroed rusage.
     unsafe {
@@ -34,4 +47,10 @@ pub fn cpu_time() -> Duration {
         let tv = |t: libc::timeval| Duration::new(t.tv_sec as u64, t.tv_usec as u32 * 1000);
         tv(ru.ru_utime) + tv(ru.ru_stime)
     }
+}
+
+/// Total user+system CPU time consumed by the process so far (zero on Windows).
+#[cfg(not(unix))]
+pub fn cpu_time() -> Duration {
+    Duration::ZERO
 }
