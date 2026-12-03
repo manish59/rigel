@@ -8633,6 +8633,7 @@ dependencies = [
  "base64 0.22.1",
  "mail-parser",
  "regex",
+ "reqwest 0.13.5",
  "rigel-engine",
  "rigel-model",
  "rigel-script",
@@ -8768,6 +8769,7 @@ dependencies = [
  "rigel-grpc",
  "rigel-import",
  "rigel-messaging",
+ "rigel-mock",
  "rigel-model",
  "rigel-queues",
  "rigel-realtime",
@@ -8924,8 +8926,10 @@ name = "rigel-mock"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "reqwest 0.13.5",
  "rigel-model",
+ "rigel-script",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",

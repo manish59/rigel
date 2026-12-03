@@ -102,6 +102,21 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Inbox, w, cx),
     },
     Cmd {
+        title: "Mock: open servers",
+        keys: "secondary-alt-S",
+        run: |a, w, cx| a.toggle_tool(Tool::Mock, w, cx),
+    },
+    Cmd {
+        title: "Proxy: open interceptor",
+        keys: "secondary-alt-P",
+        run: |a, w, cx| a.toggle_tool(Tool::Proxy, w, cx),
+    },
+    Cmd {
+        title: "Network: open checks",
+        keys: "secondary-alt-N",
+        run: |a, w, cx| a.toggle_tool(Tool::NetCheck, w, cx),
+    },
+    Cmd {
         title: "Examples: show saved examples",
         keys: "",
         run: |a, w, cx| a.toggle_tool(Tool::Examples, w, cx),

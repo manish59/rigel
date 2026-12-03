@@ -371,6 +371,11 @@ impl Render for AppView {
                 cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
             )
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleMock, w, cx| t.toggle_tool(Tool::Mock, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleProxy, w, cx| t.toggle_tool(Tool::Proxy, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleNetCheck, w, cx| t.toggle_tool(Tool::NetCheck, w, cx)),
+            )
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
             )
@@ -554,6 +559,9 @@ impl AppView {
             "import" => Tool::Import,
             "export" => Tool::Export,
             "inbox" => Tool::Inbox,
+            "mock" => Tool::Mock,
+            "proxy" => Tool::Proxy,
+            "netcheck" => Tool::NetCheck,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
             "app-settings" => Tool::AppSettings,
@@ -567,6 +575,7 @@ impl AppView {
         // Open right away: a window hidden behind others stops drawing, so a
         // delayed open may never reach the screen in a screenshot run.
         self.toggle_tool(tool, window, cx);
+        crate::panels::traffic::demo::seed(tool, window, self, cx);
     }
 }
 

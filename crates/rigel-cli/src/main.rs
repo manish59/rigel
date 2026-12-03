@@ -259,6 +259,17 @@ struct RunArgs {
     capture: bool,
     #[command(flatten)]
     capture_server: cmd_capture::ServerArgs,
+    /// Serve the saved examples of the collection in DIR on loopback for the duration of
+    /// the run and enable `pm.mock.verify` / `pm.mock.calls` / `pm.mock.fault`. Sets the
+    /// global `rigel_mock_base`.
+    #[arg(long, value_name = "DIR")]
+    mock: Option<PathBuf>,
+    /// Port for `--mock` (0 picks a free one).
+    #[arg(long, value_name = "PORT", default_value_t = 0, requires = "mock")]
+    mock_port: u16,
+    /// Fault rule for `--mock`: `[METHOD ]PATH=KIND[:ARG][@N]` (repeatable); see `rigel mock --help`.
+    #[arg(long, value_name = "RULE", requires = "mock")]
+    mock_fault: Vec<String>,
     #[command(flatten)]
     e2e: e2e_db::E2eArgs,
     /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
@@ -669,6 +680,29 @@ async fn run_collection_once(
         None
     };
 
+    let run_mock = match &args.mock {
+        Some(dir) => {
+            let m = cmd_mock::start_for_run(dir, args.mock_port, &args.mock_fault).await?;
+            globals.insert("rigel_mock_base".into(), format!("http://{}", m.addr));
+            eprintln!("mock: http://{}", m.addr);
+            Some(m)
+        }
+        None => None,
+    };
+    let script_capture: Option<std::sync::Arc<dyn rigel_script::CaptureService>> =
+        if run_mock.is_some() {
+            Some(std::sync::Arc::new(cmd_mock::Composite {
+                mock: run_mock.as_ref().map(|m| m.handler.clone()),
+                capture: capture
+                    .as_ref()
+                    .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
+            }))
+        } else {
+            capture
+                .as_ref()
+                .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>)
+        };
+
     // Secret variables holding vault://, aws-sm://, ... references resolve once per run.
     let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
     let trust = cmd_trust::decide(dir, args.trust);
@@ -736,9 +770,7 @@ async fn run_collection_once(
         secret_resolver: secret_resolver
             .clone()
             .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
-        capture: capture
-            .as_ref()
-            .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
+        capture: script_capture,
         environment: environment.clone(),
         environment_overrides: overrides,
         globals,
