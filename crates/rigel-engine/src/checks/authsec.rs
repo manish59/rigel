@@ -208,11 +208,9 @@ fn strip_credentials(req: &mut Request, auth: &Auth) {
             ApiKeyLocation::Header => drop_header(req, key),
             ApiKeyLocation::Query => req.params.retain(|p| p.key != *key),
         },
-        Auth::Jwt(c) => {
-            if c.location == ApiKeyLocation::Query {
-                let name = c.query_param.clone().unwrap_or_else(|| "token".into());
-                req.params.retain(|p| p.key != name);
-            }
+        Auth::Jwt(c) if c.location == ApiKeyLocation::Query => {
+            let name = c.query_param.clone().unwrap_or_else(|| "token".into());
+            req.params.retain(|p| p.key != name);
         }
         _ => {}
     }

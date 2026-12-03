@@ -1284,7 +1284,7 @@ async fn main() -> ExitCode {
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
-        Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Kafka(a) => cmd_kafka::run(*a).await,
         Command::Capture(a) => cmd_capture::run(a).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
         Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),

@@ -300,7 +300,6 @@ fn kafka_real_cli_consume_filter_hides_non_matching_messages() {
 }
 
 #[test]
-#[ignore = "BUG: `rigel kafka consume -n 1 --contains X` exits 0 and reports `read 1 message(s)` when nothing matched, so a script cannot tell that the expected message never arrived"]
 fn kafka_real_cli_consume_a_missing_message_fails_correctly() {
     if !enabled() {
         return;
