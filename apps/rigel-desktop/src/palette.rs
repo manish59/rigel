@@ -188,6 +188,21 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_git_panel(w, cx),
     },
     Cmd {
+        title: "Git: review changes (semantic diff, staging)",
+        keys: "",
+        run: |a, _, cx| a.open_vcs(crate::panels::vcs::Tab::Changes, None, cx),
+    },
+    Cmd {
+        title: "Git: merge and resolve conflicts",
+        keys: "",
+        run: |a, _, cx| a.open_vcs(crate::panels::vcs::Tab::Merge, None, cx),
+    },
+    Cmd {
+        title: "GitHub: pull requests",
+        keys: "",
+        run: |a, _, cx| a.open_vcs(crate::panels::vcs::Tab::Pulls, None, cx),
+    },
+    Cmd {
         title: "Cookies: manage",
         keys: "",
         run: |a, w, cx| a.toggle_cookies(w, cx),

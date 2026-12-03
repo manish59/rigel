@@ -144,7 +144,10 @@ fn main() {
             }
         }
         match demo::write_with(port, args.iter().any(|a| a == "--demo-deep")) {
-            Ok(dir) => root = Some(dir),
+            Ok(dir) => {
+                // Screenshot runs of git screens bring their own repository.
+                root = Some(std::env::var_os("RIGEL_DEMO_ROOT").map_or(dir, PathBuf::from));
+            }
             Err(e) => {
                 eprintln!("cannot write demo collection: {e}");
                 std::process::exit(1);

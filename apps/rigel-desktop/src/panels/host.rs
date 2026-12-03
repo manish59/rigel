@@ -85,6 +85,8 @@ pub enum Tool {
     Proxy,
     /// Network checks: DNS, TCP, TLS certificate, HTTP reachability (sheet).
     NetCheck,
+    /// Version control: semantic change review, merge conflicts, pull requests (sheet).
+    Vcs,
 }
 
 impl Tool {
@@ -112,6 +114,7 @@ impl Tool {
             Tool::Mock => "Mock servers",
             Tool::Proxy => "Proxy & interceptor",
             Tool::NetCheck => "Network checks",
+            Tool::Vcs => "Version control",
         }
     }
 
@@ -142,6 +145,7 @@ impl Tool {
             Tool::Mock => (1100.0, Some(0.86)),
             Tool::Proxy => (1180.0, Some(0.88)),
             Tool::NetCheck => (820.0, Some(0.86)),
+            Tool::Vcs => (1240.0, Some(0.9)),
         }
     }
 }
@@ -180,6 +184,8 @@ pub struct Tools {
     pub proxy: Entity<ProxyView>,
     /// Network checks.
     pub netcheck: Entity<NetCheckView>,
+    /// Version control window; kept for the session so a half-written review survives closing.
+    pub vcs: Entity<super::vcs::VcsView>,
     _proxy_sub: Subscription,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
@@ -216,6 +222,7 @@ impl Tools {
         Self {
             mock: cx.new(|cx| MockView::new(tz_offset_min(), window, cx)),
             netcheck: cx.new(|cx| NetCheckView::new(window, cx)),
+            vcs: cx.new(|cx| super::vcs::VcsView::new(window, cx)),
             proxy,
             _proxy_sub: proxy_sub,
             open: None,
@@ -309,6 +316,7 @@ impl AppView {
                 | Tool::Settings
                 | Tool::Database
                 | Tool::Spec
+                | Tool::Vcs
         );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
@@ -339,6 +347,7 @@ impl AppView {
             }
             Tool::Proxy => self.tools.open = Some(Tool::Proxy),
             Tool::NetCheck => self.tools.open = Some(Tool::NetCheck),
+            Tool::Vcs => self.open_vcs(super::vcs::Tab::Changes, None, cx),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
             Tool::AppSettings => self.open_app_settings(window, cx),
@@ -349,6 +358,27 @@ impl AppView {
             }
             Tool::Spec => self.open_spec(super::spec::Tab::Editor, window, cx),
         }
+        cx.notify();
+    }
+
+    /// Open the Version control window on `tab`; `filter` limits Changes to one request file
+    /// (collection-relative path).
+    pub fn open_vcs(
+        &mut self,
+        tab: super::vcs::Tab,
+        filter: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a collection first", cx);
+            return;
+        };
+        self.close_tool(cx);
+        self.git_panel = None;
+        self.tools
+            .vcs
+            .update(cx, |v, cx| v.open(root, tab, filter, cx));
+        self.tools.open = Some(Tool::Vcs);
         cx.notify();
     }
 
@@ -823,6 +853,7 @@ impl AppView {
             Tool::Mock => self.tools.mock.clone().into_any_element(),
             Tool::Proxy => self.tools.proxy.clone().into_any_element(),
             Tool::NetCheck => self.tools.netcheck.clone().into_any_element(),
+            Tool::Vcs => self.tools.vcs.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
             Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
@@ -869,6 +900,7 @@ impl AppView {
                         Tool::Mock => "flask-conical",
                         Tool::Proxy => "waypoints",
                         Tool::NetCheck => "network",
+                        Tool::Vcs => "git-branch",
                         _ => "panel-top",
                     },
                     16.0,

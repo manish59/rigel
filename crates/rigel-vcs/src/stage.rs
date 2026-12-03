@@ -125,6 +125,29 @@ impl Repo {
         Ok(changes)
     }
 
+    /// Commit exactly what is staged; returns the new commit id.
+    pub fn commit_staged(&self, message: &str) -> Result<String> {
+        if message.trim().is_empty() {
+            return Err(VcsError::Invalid {
+                what: "commit message",
+                reason: "must not be empty".into(),
+            });
+        }
+        // `--quiet` exits 0 when nothing is staged.
+        if self.run_ro(&["diff", "--cached", "--quiet"]).is_ok() {
+            return Err(VcsError::NothingToCommit);
+        }
+        self.run(&["commit", "-m", message])?;
+        self.rev("HEAD")
+    }
+
+    /// The best common ancestor of two revisions.
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String> {
+        crate::git::validate_ref("revision", a)?;
+        crate::git::validate_ref("revision", b)?;
+        self.text(&["merge-base", a, b])
+    }
+
     /// Stage whole files (additions, edits and deletions).
     pub fn stage_paths(&self, paths: &[String]) -> Result<()> {
         self.pathspec_cmd(&["add", "-A", "--"], paths)
@@ -276,6 +299,27 @@ mod tests {
         r.apply_hunk("a.req.toml", 0, true).unwrap();
         assert!(r.hunks("a.req.toml", true).unwrap().is_empty());
         assert_eq!(r.hunks("a.req.toml", false).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn commit_staged_commits_only_the_index() {
+        if !have_git() {
+            return;
+        }
+        let (d, r) = repo_with(BASE);
+        std::fs::write(d.path().join("a.req.toml"), BASE.replace("GET", "POST")).unwrap();
+        std::fs::write(d.path().join("b.req.toml"), "name = \"B\"\n").unwrap();
+        assert!(matches!(
+            r.commit_staged("nothing"),
+            Err(VcsError::NothingToCommit)
+        ));
+        assert!(r.commit_staged("  ").is_err());
+        r.stage_paths(&["b.req.toml".into()]).unwrap();
+        r.commit_staged("add b").unwrap();
+        let left = r.work_changes().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].path, "a.req.toml");
+        assert_eq!(left[0].unstaged, Some("modified"));
     }
 
     #[test]

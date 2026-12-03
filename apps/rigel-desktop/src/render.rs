@@ -612,6 +612,16 @@ impl AppView {
             "mock" => Tool::Mock,
             "proxy" => Tool::Proxy,
             "netcheck" => Tool::NetCheck,
+            "vcs" | "vcs-changes" => Tool::Vcs,
+            "vcs-merge" | "vcs-prs" => {
+                let tab = if name == "vcs-merge" {
+                    crate::panels::vcs::Tab::Merge
+                } else {
+                    crate::panels::vcs::Tab::Pulls
+                };
+                self.open_vcs(tab, None, cx);
+                return;
+            }
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
             "app-settings" => Tool::AppSettings,
