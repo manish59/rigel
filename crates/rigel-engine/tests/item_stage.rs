@@ -36,9 +36,8 @@ fn item() -> Request {
     let mut r = Request::new("ws", "GET", "ws://127.0.0.1:1/never");
     r.kind = RequestKind::Websocket;
     r.scripts.pre_request = js("pm.test('pre ran', () => {});");
-    r.scripts.tests = js(
-        "pm.test('got two', () => pm.expect(pm.response.json().messages.length).to.equal(2));",
-    );
+    r.scripts.tests =
+        js("pm.test('got two', () => pm.expect(pm.response.json().messages.length).to.equal(2));");
     r
 }
 
