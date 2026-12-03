@@ -8,12 +8,14 @@
 //!   queries, `wait_for` and a `subscribe()` stream a UI can render.
 //! * [`serve_smtp`]: SMTP catcher (never relays).
 //! * [`serve_http`]: webhook catcher plus fake Twilio, AWS SNS and FCM v1.
+//! * [`Proxy`]: forward proxy that records the HTTP the app under test sends out.
 //! * [`Capture`]: starts both and refuses non-loopback binds unless allowed.
 //! * [`CaptureHandler`]: the `ScriptHost` backend for `pm.mail` and friends.
 
 pub mod http;
 pub mod mime;
 pub mod model;
+pub mod proxy;
 pub mod service;
 pub mod smtp;
 pub mod store;
@@ -23,6 +25,7 @@ use std::sync::Arc;
 
 pub use http::{HttpConfig, WebhookRoute, serve_http};
 pub use model::{Attachment, Channel, Item, Mail, Mailbox, Payload, Sms, Webhook};
+pub use proxy::{HostAction, HostRule, Proxy, ProxyState};
 pub use service::{CaptureHandler, item_json};
 pub use smtp::{Faults, ServerHandle, SmtpConfig, serve_smtp};
 pub use store::{CaptureStore, Filter, StoreConfig};

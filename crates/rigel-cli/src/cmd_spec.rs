@@ -352,10 +352,9 @@ fn gen_tests(a: GenTestsArgs, json: bool) -> Result<()> {
             println!("{f}");
         }
         println!(
-            "{} {} test request(s) {} {}",
+            "{} {} test request(s) to {}",
             if a.dry_run { "would write" } else { "wrote" },
             tests.len(),
-            if a.dry_run { "to" } else { "to" },
             a.out.display()
         );
     }

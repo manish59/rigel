@@ -21,7 +21,7 @@ use crate::sqlx_common::{CancelFn, sqlx_conn};
 /// The SQLite driver.
 pub struct SqliteDriver;
 
-type Q<'q> = Query<'q, Sqlite, SqliteArguments<'q>>;
+type Q<'q> = Query<'q, Sqlite, SqliteArguments>;
 
 fn bind<'q>(q: Q<'q>, v: &DbValue) -> DbResult<Q<'q>> {
     Ok(match v {

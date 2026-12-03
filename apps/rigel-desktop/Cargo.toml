@@ -41,6 +41,7 @@ rigel-stream.workspace = true
 rigel-queues.workspace = true
 rigel-messaging.workspace = true
 rigel-spec.workspace = true
+rigel-mock = { path = "../../crates/rigel-mock" }
 
 anyhow.workspace = true
 regex.workspace = true

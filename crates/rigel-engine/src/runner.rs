@@ -462,7 +462,11 @@ impl Runner {
         }
 
         self.http.set_base_dir(opts.base_dir.clone());
-        if let Some(n) = &opts.network {
+        // Explicit options win; otherwise a trusted collection's `[network]` block applies.
+        let collection_net = (opts.trust == Trust::Full)
+            .then_some(collection.meta.network.as_ref())
+            .flatten();
+        if let Some(n) = opts.network.as_ref().or(collection_net) {
             self.http.set_network(n.clone());
         }
         let mut vars = initial_scopes(

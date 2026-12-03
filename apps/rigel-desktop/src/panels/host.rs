@@ -23,6 +23,11 @@ use super::inbox::InboxView;
 use super::protocols::Protocols;
 use super::runner::RunnerView;
 use super::runs::{RunsContext, RunsView};
+use super::traffic::{
+    mock::MockView,
+    netcheck::NetCheckView,
+    proxy::{ProxyEvent, ProxyView},
+};
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
 use crate::theme::{font, pal, radius, s};
@@ -68,6 +73,12 @@ pub enum Tool {
     Messaging,
     /// API design: spec editor, lint, diff, test generation, docs, contract (sheet).
     Spec,
+    /// Mock servers: serve saved examples, watch calls, inject faults (sheet).
+    Mock,
+    /// Proxy and interceptor: record what the app under test sends out (sheet).
+    Proxy,
+    /// Network checks: DNS, TCP, TLS certificate, HTTP reachability (sheet).
+    NetCheck,
 }
 
 impl Tool {
@@ -90,6 +101,9 @@ impl Tool {
             Tool::Kafka => "Kafka",
             Tool::Messaging => "Messaging",
             Tool::Spec => "API design",
+            Tool::Mock => "Mock servers",
+            Tool::Proxy => "Proxy & interceptor",
+            Tool::NetCheck => "Network checks",
         }
     }
 
@@ -115,6 +129,9 @@ impl Tool {
             Tool::Database => (1240.0, Some(0.9)),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
             Tool::Spec => (1280.0, Some(0.9)),
+            Tool::Mock => (1100.0, Some(0.86)),
+            Tool::Proxy => (1180.0, Some(0.88)),
+            Tool::NetCheck => (820.0, Some(0.86)),
         }
     }
 }
@@ -142,6 +159,13 @@ pub struct Tools {
     /// API design window; kept for the session so unsaved spec edits survive closing.
     pub spec: Option<Entity<super::spec::SpecView>>,
     pub(crate) spec_sub: Option<Subscription>,
+    /// Mock server, proxy and network checks; live for the whole session so servers keep running.
+    pub mock: Entity<MockView>,
+    /// Proxy and interceptor.
+    pub proxy: Entity<ProxyView>,
+    /// Network checks.
+    pub netcheck: Entity<NetCheckView>,
+    _proxy_sub: Subscription,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
     pub(crate) sub: Option<Subscription>,
@@ -152,7 +176,25 @@ pub struct Tools {
 impl Tools {
     /// Create the host state (and the session console).
     pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
+        let proxy_sub = cx.subscribe_in(
+            &proxy,
+            window,
+            |this: &mut AppView, _, ev: &ProxyEvent, window, cx| match ev {
+                ProxyEvent::SaveRequest(req) => {
+                    let req = (**req).clone();
+                    this.close_tool(cx);
+                    let ix = this.tabs.len();
+                    this.open_new_tab(req);
+                    this.activate(ix, window, cx);
+                }
+            },
+        );
         Self {
+            mock: cx.new(|cx| MockView::new(tz_offset_min(), window, cx)),
+            netcheck: cx.new(|cx| NetCheckView::new(window, cx)),
+            proxy,
+            _proxy_sub: proxy_sub,
             open: None,
             console: cx.new(|cx| ConsoleView::new(window, cx)),
             runner: None,
@@ -261,6 +303,13 @@ impl AppView {
             Tool::Runs => self.open_runs(cx),
             Tool::Codegen => self.open_codegen(window, cx),
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
+            Tool::Mock => {
+                let root = self.ws.as_ref().map(|w| w.root.clone());
+                self.tools.mock.update(cx, |m, cx| m.set_context(root, cx));
+                self.tools.open = Some(Tool::Mock);
+            }
+            Tool::Proxy => self.tools.open = Some(Tool::Proxy),
+            Tool::NetCheck => self.tools.open = Some(Tool::NetCheck),
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
             Tool::AppSettings => self.open_app_settings(window, cx),
@@ -708,6 +757,9 @@ impl AppView {
             Tool::Export => self.tools.export.clone()?.into_any_element(),
             Tool::Codegen => self.tools.codegen.clone()?.into_any_element(),
             Tool::Inbox => self.tools.inbox.clone().into_any_element(),
+            Tool::Mock => self.tools.mock.clone().into_any_element(),
+            Tool::Proxy => self.tools.proxy.clone().into_any_element(),
+            Tool::NetCheck => self.tools.netcheck.clone().into_any_element(),
             Tool::Examples => self.tools.examples.clone()?.into_any_element(),
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
             Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
@@ -754,6 +806,9 @@ impl AppView {
                         Tool::Console => "terminal",
                         Tool::Runner => "play",
                         Tool::Spec => "file-code",
+                        Tool::Mock => "flask-conical",
+                        Tool::Proxy => "waypoints",
+                        Tool::NetCheck => "network",
                         _ => "panel-top",
                     },
                     16.0,

@@ -1290,6 +1290,37 @@ class _Capture:
         raise AttributeError(name)
 
 
+class _Mock:
+    def _call(self, op, spec=None):
+        return _host("capture", {"op": op, "channel": "mock", "spec": spec})
+
+    def verify(self, spec=None, **kw):
+        self._call("verify", dict(spec or {}, **kw))
+        return True
+
+    def verify_in_order(self, specs):
+        self._call("verifyOrder", specs)
+        return True
+
+    def calls(self, spec=None, **kw):
+        return self._call("calls", dict(spec or {}, **kw))
+
+    def clear(self):
+        self._call("clear")
+
+    def fault(self, spec=None, **kw):
+        self._call("fault", spec if isinstance(spec, str) else dict(spec or {}, **kw))
+
+    def clear_faults(self):
+        self._call("clearFaults")
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
 class _Dns:
     def resolve(self, name, type="A", **o):
         return _host("probe", {"op": "dns", "name": str(name), "type": type, "resolver": o.get("resolver"), "timeout_ms": o.get("timeout")})
@@ -1633,6 +1664,7 @@ class _PM:
         self.mail = _Capture("mail")
         self.webhook = _Capture("webhook")
         self.sms = _Capture("sms")
+        self.mock = _Mock()
         self.dns = _Dns()
         self.tcp = _Tcp()
         self.tls = _Tls()

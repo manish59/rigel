@@ -7,20 +7,21 @@
 //! shared tokio runtime; this view only reads the store.
 
 pub mod model;
+pub mod settings;
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{ClipboardItem, Context, Entity, FontWeight, IntoElement, Subscription, Window, div};
 use gpui_component::input::{Input, InputEvent, InputState};
-use rigel_capture::{Capture, CaptureOptions, CaptureStore, Channel, Filter, Item};
+use rigel_capture::{Capture, CaptureStore, Channel, Filter, Item};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::exec::runtime;
 use crate::panels::history::model::clock;
 use crate::theme::{Palette, font, pal, radius, s};
-use crate::ui::{empty_state, icon_btn, label};
+use crate::ui::{BtnKind, BtnSize, button, empty_state, icon_btn, label};
+use settings::CaptureSettings;
 
 /// The inbox view entity. It outlives the window so the servers keep running.
 pub struct InboxView {
@@ -36,11 +37,24 @@ pub struct InboxView {
     search: Entity<InputState>,
     smtp_port: Entity<InputState>,
     http_port: Entity<InputState>,
+    /// The capture-settings panel is open.
+    show_settings: bool,
+    persist: bool,
+    cfg: SettingsInputs,
+    cfg_path: std::path::PathBuf,
     _sub: Subscription,
+    _cfg_subs: Vec<Subscription>,
 }
 
-fn loopback(port: u16) -> SocketAddr {
-    SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+/// Inputs of the settings panel (the ports live in the top bar).
+struct SettingsInputs {
+    max_items: Entity<InputState>,
+    max_size_kb: Entity<InputState>,
+    fail_rcpt: Entity<InputState>,
+    fail_rcpt_code: Entity<InputState>,
+    tempfail_first: Entity<InputState>,
+    smtp_delay_ms: Entity<InputState>,
+    hook_routes: Entity<InputState>,
 }
 
 impl InboxView {
@@ -53,16 +67,51 @@ impl InboxView {
                 cx.notify();
             }
         });
-        let smtp_port = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("SMTP")
-                .default_value(rigel_capture::DEFAULT_SMTP.port().to_string())
-        });
-        let http_port = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("HTTP")
-                .default_value(rigel_capture::DEFAULT_HTTP.port().to_string())
-        });
+        let cfg_path = CaptureSettings::path();
+        let saved = CaptureSettings::load(&cfg_path);
+        let mk = |ph: &'static str, v: &str, window: &mut Window, cx: &mut Context<Self>| {
+            let v = v.to_owned();
+            cx.new(|cx| InputState::new(window, cx).placeholder(ph).default_value(v))
+        };
+        let smtp_port = mk("SMTP", &saved.smtp_port, window, cx);
+        let http_port = mk("HTTP", &saved.http_port, window, cx);
+        let cfg = SettingsInputs {
+            max_items: mk("1000", &saved.max_items, window, cx),
+            max_size_kb: mk("10240", &saved.max_size_kb, window, cx),
+            fail_rcpt: mk(
+                "^bounce@  (regex, empty = off)",
+                &saved.fail_rcpt,
+                window,
+                cx,
+            ),
+            fail_rcpt_code: mk("550", &saved.fail_rcpt_code, window, cx),
+            tempfail_first: mk("0", &saved.tempfail_first, window, cx),
+            smtp_delay_ms: mk("0", &saved.smtp_delay_ms, window, cx),
+            hook_routes: mk(
+                "POST /hooks/pay=500:200; /hooks/*=202",
+                &saved.hook_routes,
+                window,
+                cx,
+            ),
+        };
+        let cfg_subs = [
+            &cfg.max_items,
+            &cfg.max_size_kb,
+            &cfg.fail_rcpt,
+            &cfg.fail_rcpt_code,
+            &cfg.tempfail_first,
+            &cfg.smtp_delay_ms,
+            &cfg.hook_routes,
+        ]
+        .into_iter()
+        .map(|i| {
+            cx.subscribe(i, |_, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    cx.notify();
+                }
+            })
+        })
+        .collect();
         Self {
             capture: None,
             store: None,
@@ -76,13 +125,93 @@ impl InboxView {
             search,
             smtp_port,
             http_port,
+            show_settings: false,
+            persist: saved.persist,
+            cfg,
+            cfg_path,
             _sub: sub,
+            _cfg_subs: cfg_subs,
         }
     }
 
     /// True while the servers are up.
     pub fn running(&self) -> bool {
         self.capture.is_some()
+    }
+
+    /// The settings form as a value.
+    pub fn collect(&self, cx: &Context<Self>) -> CaptureSettings {
+        let v = |i: &Entity<InputState>| i.read(cx).value().to_string();
+        CaptureSettings {
+            smtp_port: v(&self.smtp_port),
+            http_port: v(&self.http_port),
+            persist: self.persist,
+            max_items: v(&self.cfg.max_items),
+            max_size_kb: v(&self.cfg.max_size_kb),
+            fail_rcpt: v(&self.cfg.fail_rcpt),
+            fail_rcpt_code: v(&self.cfg.fail_rcpt_code),
+            tempfail_first: v(&self.cfg.tempfail_first),
+            smtp_delay_ms: v(&self.cfg.smtp_delay_ms),
+            hook_routes: v(&self.cfg.hook_routes),
+        }
+    }
+
+    /// Fill the form from `f` (ports included).
+    #[allow(dead_code)]
+    pub fn set_form(&mut self, f: &CaptureSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let mut put = |i: &Entity<InputState>, v: &str| {
+            i.update(cx, |i, cx| i.set_value(v.to_owned(), window, cx));
+        };
+        put(&self.smtp_port, &f.smtp_port);
+        put(&self.http_port, &f.http_port);
+        put(&self.cfg.max_items, &f.max_items);
+        put(&self.cfg.max_size_kb, &f.max_size_kb);
+        put(&self.cfg.fail_rcpt, &f.fail_rcpt);
+        put(&self.cfg.fail_rcpt_code, &f.fail_rcpt_code);
+        put(&self.cfg.tempfail_first, &f.tempfail_first);
+        put(&self.cfg.smtp_delay_ms, &f.smtp_delay_ms);
+        put(&self.cfg.hook_routes, &f.hook_routes);
+        self.persist = f.persist;
+        cx.notify();
+    }
+
+    /// The last status line.
+    #[allow(dead_code)]
+    pub fn status_text(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    /// Point the settings file somewhere else (tests).
+    #[allow(dead_code)]
+    pub fn set_settings_path(&mut self, path: std::path::PathBuf) {
+        self.cfg_path = path;
+    }
+
+    /// Show or hide the settings panel.
+    pub fn toggle_settings(&mut self, cx: &mut Context<Self>) {
+        self.show_settings = !self.show_settings;
+        cx.notify();
+    }
+
+    /// Save the settings form without starting the servers.
+    pub fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let form = self.collect(cx);
+        self.status = Some(match form.to_options(&CaptureSettings::data_dir()) {
+            Ok(_) => match form.save(&self.cfg_path) {
+                Ok(()) if self.running() => "Saved; restart the servers to apply".to_owned(),
+                Ok(()) => "Settings saved".to_owned(),
+                Err(e) => format!("Cannot save the settings: {e}"),
+            },
+            Err(e) => e,
+        });
+        cx.notify();
+    }
+
+    fn copy_app_settings(&mut self, cx: &mut Context<Self>) {
+        let text = self.collect(cx).app_snippet();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.status = Some("App settings copied".into());
+        cx.notify();
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
@@ -105,26 +234,18 @@ impl InboxView {
         if self.capture.is_some() || self.starting {
             return;
         }
-        let ports = model::parse_port(self.smtp_port.read(cx).value().as_ref()).and_then(|a| {
-            Ok((
-                a,
-                model::parse_port(self.http_port.read(cx).value().as_ref())?,
-            ))
-        });
-        let (smtp, http) = match ports {
-            Ok(p) => p,
+        let form = self.collect(cx);
+        let opts = match form.to_options(&CaptureSettings::data_dir()) {
+            Ok(o) => o,
             Err(e) => {
                 self.status = Some(e);
                 cx.notify();
                 return;
             }
         };
-        let opts = CaptureOptions {
-            smtp: Some(loopback(smtp)),
-            http: Some(loopback(http)),
-            allow_remote: false,
-            ..CaptureOptions::default()
-        };
+        if let Err(e) = form.save(&self.cfg_path) {
+            self.status = Some(format!("Cannot save the settings: {e}"));
+        }
         self.starting = true;
         self.status = Some("Starting…".into());
         let job = runtime().spawn(Capture::start(opts));
@@ -183,6 +304,169 @@ impl InboxView {
         self.refresh(cx);
     }
 
+    fn settings_panel(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let row = |label: &str, hint: &str, input: &Entity<InputState>, w: f32| {
+            div()
+                .flex()
+                .items_center()
+                .gap(s(10.))
+                .h(s(30.))
+                .child(
+                    div()
+                        .w(s(210.))
+                        .flex_none()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.text))
+                        .child(label.to_owned()),
+                )
+                .child(crate::panels::traffic::field(input, w, p))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child(hint.to_owned()),
+                )
+        };
+        let persist = self.persist;
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(s(2.))
+            .px(s(14.))
+            .py(s(10.))
+            .bg(p.c(p.chrome))
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(s(30.))
+                    .gap(s(10.))
+                    .child(
+                        div()
+                            .w(s(210.))
+                            .flex_none()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.text))
+                            .child("Keep messages across restarts"),
+                    )
+                    .child(crate::ui::segmented(
+                        "inbox-persist",
+                        &["Off", "On"],
+                        persist as usize,
+                        p,
+                        {
+                            let this = cx.entity();
+                            move |ix, _, app| {
+                                this.update(app, |t, cx| {
+                                    t.persist = ix == 1;
+                                    cx.notify();
+                                });
+                            }
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child("Stored as JSON lines in the app config folder"),
+                    ),
+            )
+            .child(row(
+                "Keep at most (messages)",
+                "Oldest are dropped first",
+                &self.cfg.max_items,
+                90.,
+            ))
+            .child(row(
+                "Largest message (KB)",
+                "Bigger mail or bodies are refused",
+                &self.cfg.max_size_kb,
+                90.,
+            ))
+            .child(
+                div()
+                    .mt(s(6.))
+                    .child(crate::panels::traffic::section("Fault simulation", p)),
+            )
+            .child(row(
+                "Reject recipients matching",
+                "SMTP RCPT TO regex",
+                &self.cfg.fail_rcpt,
+                220.,
+            ))
+            .child(row(
+                "Reject with code",
+                "4xx = retry later, 5xx = permanent",
+                &self.cfg.fail_rcpt_code,
+                90.,
+            ))
+            .child(row(
+                "Answer 451 to the first",
+                "messages, then accept (retry testing)",
+                &self.cfg.tempfail_first,
+                90.,
+            ))
+            .child(row(
+                "Delay every SMTP answer (ms)",
+                "slow server",
+                &self.cfg.smtp_delay_ms,
+                90.,
+            ))
+            .child(row(
+                "Webhook answers",
+                "[METHOD ]PATH=STATUS[:DELAY_MS]; ...",
+                &self.cfg.hook_routes,
+                320.,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .mt(s(8.))
+                    .child(
+                        button(
+                            "inbox-cfg-save",
+                            "Save settings",
+                            Some("save"),
+                            BtnKind::Primary,
+                            BtnSize::Md,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save_settings(cx))),
+                    )
+                    .child(
+                        button(
+                            "inbox-cfg-copy",
+                            "Copy app settings",
+                            Some("copy"),
+                            BtnKind::Secondary,
+                            BtnSize::Md,
+                            false,
+                            p,
+                        )
+                        .tooltip(crate::ui::tip(
+                            "SMTP_HOST, SMTP_PORT and WEBHOOK_BASE_URL for the app under test",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_app_settings(cx))),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child("Changes apply the next time the servers start."),
+                    ),
+            )
+            .into_any_element()
+    }
+
     fn chips(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut row = div().flex().items_center().gap(s(4.));
         for (ix, (name, ch)) in [
@@ -231,7 +515,7 @@ impl InboxView {
             )
             .child(
                 div()
-                    .w(s(64.))
+                    .w(s(80.))
                     .rounded(s(radius::S))
                     .border_1()
                     .border_color(p.c(p.border))
@@ -353,7 +637,18 @@ impl Render for InboxView {
                     .text_size(s(font::XS))
                     .text_color(p.c(p.faint))
                     .child("loopback only"),
+            )
+            .child(
+                icon_btn(
+                    "inbox-settings",
+                    "@settings",
+                    "Capture settings and fault simulation",
+                    p,
+                )
+                .when(self.show_settings, |b| b.bg(p.c(p.raised)))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_settings(cx))),
             );
+        let settings = self.show_settings.then(|| self.settings_panel(p, cx));
         let filters = div()
             .flex()
             .items_center()
@@ -477,6 +772,7 @@ impl Render for InboxView {
             .size_full()
             .bg(p.c(p.bg))
             .child(top)
+            .children(settings)
             .child(filters)
             .child(div().flex().flex_1().min_h_0().child(list))
     }

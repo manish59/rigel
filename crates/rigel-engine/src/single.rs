@@ -489,7 +489,10 @@ pub async fn send_one(
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
     http.set_base_dir(opts.base_dir.clone());
-    if let Some(n) = &opts.network {
+    let collection_net = (opts.trust == Trust::Full)
+        .then_some(collection.meta.network.as_ref())
+        .flatten();
+    if let Some(n) = opts.network.as_ref().or(collection_net) {
         http.set_network(n.clone());
     }
     let ancestors = ancestors_of(collection, path);

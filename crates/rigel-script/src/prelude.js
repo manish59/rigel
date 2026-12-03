@@ -720,6 +720,7 @@ const finish = (function () {
     get messages() { return extras().messages; },
     get webhook() { return extras().webhook; },
     get sms() { return extras().sms; },
+    get mock() { return extras().mock; },
     eventually: (fn, o) => extras().eventually(fn, o),
     get otp() { return extras().otp; },
     get fixtures() { return extras().fixtures; },

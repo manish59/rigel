@@ -1428,7 +1428,10 @@ oidc_test!(
 const TID: &str = "11111111-2222-3333-4444-555555555555";
 
 async fn count_sql(pool: &sqlx::PgPool, sql: String) -> i64 {
-    sqlx::query_scalar(&sql).fetch_one(pool).await.unwrap()
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await
+        .unwrap()
 }
 
 // F14: an anonymous caller who cannot present the flow's binding cookie leaves no trace in

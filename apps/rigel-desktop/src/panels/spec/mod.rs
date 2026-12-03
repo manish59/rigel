@@ -231,11 +231,7 @@ impl SpecView {
         match tab {
             Tab::Tests => self.refresh_preview(cx),
             Tab::Docs => self.refresh_docs(cx),
-            Tab::Diff => {
-                if self.base.is_some() {
-                    self.run_diff(cx);
-                }
-            }
+            Tab::Diff if self.base.is_some() => self.run_diff(cx),
             _ => {}
         }
         cx.notify();

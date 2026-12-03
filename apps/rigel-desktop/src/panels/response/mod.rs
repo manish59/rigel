@@ -413,12 +413,14 @@ impl Render for ResponseView {
         match &self.state {
             RespState::Idle => shell.child(empty_state(
                 "Ready when you are",
-                "Press Send (or ⌘↵) to run this request. If the URL uses {{variables}}, pick an environment first.",
+                &crate::ui::plat(
+                    "Press Send (or ⌘↵) to run this request. If the URL uses {{variables}}, pick an environment first.",
+                ),
                 p,
             )),
             RespState::Loading => shell.child(empty_state(
                 "Waiting for response…",
-                "Request in flight. Press ⌘. to cancel.",
+                &crate::ui::plat("Request in flight. Press ⌘. to cancel."),
                 p,
             )),
             RespState::Error(e) => {

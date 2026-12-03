@@ -66,7 +66,7 @@ impl SpecContract {
             })
             .collect();
         // Most specific templates first, so `/pets/mine` beats `/pets/{id}`.
-        entries.sort_by(|a, b| b.literals.cmp(&a.literals));
+        entries.sort_by_key(|e| std::cmp::Reverse(e.literals));
         let mut prefixes: Vec<String> = spec.servers().iter().map(|s| base_path(&s.url)).collect();
         prefixes.push(String::new());
         prefixes.sort();

@@ -78,7 +78,12 @@ impl RunConfig {
             .cloned();
         RunOptions {
             environment,
-            iterations: self.iterations.max(1),
+            // 0 = one iteration per data row (as the CLI); the engine uses 1 when there is no data.
+            iterations: if data.is_empty() {
+                self.iterations.max(1)
+            } else {
+                0
+            },
             data,
             only: self.only.clone(),
             bail: self.bail,

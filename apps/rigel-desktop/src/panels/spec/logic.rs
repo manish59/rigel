@@ -174,6 +174,7 @@ pub mod contract {
     use std::sync::{Arc, Mutex};
 
     use rigel_engine::contract::{ContractChecker, ContractReport, Exchange, Violation};
+    #[cfg(test)]
     use rigel_spec::Spec;
     use rigel_spec::contract::SpecContract;
 
@@ -261,6 +262,7 @@ pub mod contract {
     }
 
     /// Use already parsed `spec` as the contract (tests).
+    #[cfg(test)]
     pub fn set_spec(root: &Path, path: &Path, spec: Spec) {
         put(root, fresh(path, SpecContract::new(spec)));
     }

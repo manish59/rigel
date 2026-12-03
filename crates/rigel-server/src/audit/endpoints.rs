@@ -59,7 +59,7 @@ pub async fn search_audit(
     Query(q): Query<SearchQuery>,
 ) -> ApiResult<Json<Vec<AuditRecord>>> {
     rbac::authorize(&st, &ctx, Action::AuditRead, &ResourceRef::org(org)).await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {COLS} FROM audit_log
          WHERE chain_id = $1 AND seq < $2
            AND ($3::text IS NULL OR category = $3)
@@ -70,7 +70,7 @@ pub async fn search_audit(
            AND ($8::bigint IS NULL OR ts_micros >= $8)
            AND ($9::bigint IS NULL OR ts_micros <= $9)
          ORDER BY seq DESC LIMIT $10"
-    ))
+    )))
     .bind(org)
     .bind(q.before_seq.unwrap_or(i64::MAX))
     .bind(q.category)
