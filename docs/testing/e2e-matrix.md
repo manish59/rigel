@@ -15,15 +15,15 @@ CLI files: `crates/rigel-cli/tests/e2e_*.rs` (`e2e_negative.rs` holds the pairs)
 | HTTP | body json, raw, urlencoded, multipart (files), binary, graphql | `http_body_*_passes` | `http_body_*_fails_correctly` | P | P |
 | HTTP | query params, redirects on/off, timeout | `http_query_params_*`, `http_redirect_follow_*`, `http_timeout_*` | `_fails_correctly` | P | P |
 | HTTP | TLS verify, CA bundle, min TLS, mTLS, proxy, HTTP version | `e2e_settings.rs` | rejected cert / wrong CA | P | P (verify) |
-| HTTP | collection-level `[network]` | `collection_level_network_settings_apply_to_every_request` | - | I (bug 1) | - |
+| HTTP | collection-level `[network]` | `collection_level_network_settings_apply_to_every_request` | - | P (fixed) | - |
 | Auth | basic, bearer, api key (header, query), digest, jwt, SigV4, OAuth2 | `auth_*_passes`, `http_auth_*_passes` | `auth_*_fails_correctly` | P | P |
 | Auth | hawk, oauth1, akamai, asap, NTLM, grants, token cache | `e2e_auth.rs` | wrong secret cases | P | - |
 | Scripts | Chai, variables, JS and Python tests | `script_*_passes` | `script_*_fails_correctly` | P | P |
 | Scripts | thrown error, syntax error, async reject | `script_error_fails_correctly`, `e2e_negative_space.rs` | same | P | - |
-| Scripts | unhandled rejection after tests | `an_unhandled_error_after_the_test_body_is_not_swallowed` | - | I (bug 4) | - |
+| Scripts | unhandled rejection after tests | `an_unhandled_error_after_the_test_body_is_not_swallowed` | - | P (fixed) | - |
 | Runner | iterations, CSV/JSON data, bail, delay, retries, quarantine | `runner_*_passes` | `runner_*_fails_correctly` | P | P |
 | Runner | parallel, shard, folder selection, before/after-all, seed | `e2e_runner.rs` | exit-code cases | P | P (folder) |
-| Runner | data file rows drive iterations (desktop) | `runner_data_file_rows_drive_the_iterations` | - | - | I (bug 5) |
+| Runner | data file rows drive iterations (desktop) | `runner_data_file_rows_drive_the_iterations` | - | - | P (fixed) |
 | Reports | JSON, JUnit, HTML, markdown, console | `e2e_runner.rs`, `assert_fails_correctly` | failure present in each | P | - |
 | Exit codes | 0 green, 1 test failure, 2 usage, 4 config | `exit_codes_are_*` | - | P | - |
 | Trust, policy | restricted, trusted, policy deny | `e2e_scripts.rs`, `e2e_runner.rs` | refusal asserts | P | - |
@@ -45,12 +45,12 @@ CLI files: `crates/rigel-cli/tests/e2e_*.rs` (`e2e_negative.rs` holds the pairs)
 
 ## Negative space (a broken server or test that still showed green)
 
-Treated as bugs; each has an ignored test.
+Found as bugs, now fixed; each has a regression test.
 
-- `rigel run --folder <missing>` is green with nothing run (bug 2).
-- `rigel run -d <header-only.csv>` is green with nothing run (bug 3).
-- A floating `Promise.reject` in a test script is swallowed (bug 4).
-- `rigel kafka consume -n 1 --contains X` exits 0 and prints `read 1 message(s)` when nothing matched (bug 6, service suite).
-- Desktop runner ignores a data file's row count (bug 5).
+- `rigel run --folder <missing>` was green with nothing run (bug 2): now exit 2 naming the folder.
+- `rigel run -d <header-only.csv>` was green with nothing run (bug 3): now exit 2.
+- A floating `Promise.reject` in a script was swallowed (bug 4): now a script error.
+- Desktop runner ignored a data file's row count (bug 5): fixed (0 = one iteration per row).
+- `rigel kafka consume -n 1 --contains X` exits 0 and prints `read 1 message(s)` when nothing matched (bug 6, service suite): open.
 - By design: a request with no test and a 500 response is green (the 500 shows in the report; asserted by
   `a_request_without_any_test_is_green_even_when_the_server_answers_500`).

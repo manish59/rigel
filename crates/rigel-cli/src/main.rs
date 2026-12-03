@@ -356,7 +356,51 @@ fn parse_kv(items: &[String]) -> Result<VarMap> {
         .collect()
 }
 
+/// Fail when `--folder` names nothing in the collection, listing close matches.
+fn check_folder_exists(collection: &rigel_model::Collection, only: Option<&str>) -> Result<()> {
+    let Some(sel) = only else { return Ok(()) };
+    let flat = collection.flatten();
+    let hit = flat.iter().any(|(anc, item)| {
+        item.path == sel
+            || item.request.name == sel
+            || anc.iter().skip(1).any(|f| f.path == sel || f.name == sel)
+    });
+    if hit {
+        return Ok(());
+    }
+    let low = sel.to_ascii_lowercase();
+    let mut near: Vec<String> = flat
+        .iter()
+        .flat_map(|(anc, _)| anc.iter().skip(1).map(|f| f.path.clone()))
+        .filter(|p| {
+            let l = p.to_ascii_lowercase();
+            l.contains(&low) || low.contains(&l)
+        })
+        .collect();
+    near.sort();
+    near.dedup();
+    near.truncate(5);
+    if near.is_empty() {
+        bail!("--folder {sel:?} matches no folder or request in the collection");
+    }
+    bail!(
+        "--folder {sel:?} matches no folder or request in the collection (similar: {})",
+        near.join(", ")
+    )
+}
+
 fn load_data(path: &Path) -> Result<Vec<VarMap>> {
+    let rows = load_data_rows(path)?;
+    if rows.is_empty() {
+        bail!(
+            "data file {} has no rows; nothing would run",
+            path.display()
+        );
+    }
+    Ok(rows)
+}
+
+fn load_data_rows(path: &Path) -> Result<Vec<VarMap>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     if path
@@ -725,6 +769,7 @@ async fn run_collection_once(
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
     });
 
+    check_folder_exists(&collection, args.folder.as_deref())?;
     let opts = RunOptions {
         db: db_hub
             .clone()

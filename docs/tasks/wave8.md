@@ -178,16 +178,16 @@ flaky combined test (the 500 ms script deadline had denied extra sends under loa
 
 ## Bugs found by the E2E suite (2026-12-02)
 
-Each has an `#[ignore = "BUG: ..."]` test that fails today and passes once fixed.
+All five are fixed (2026-12-02); their tests are no longer ignored.
 
-1. `net.collection-settings`: `[network]` in `rigel.toml` (proxy, TLS, CA bundles) is never applied by
+1. FIXED `net.collection-settings`: `[network]` in `rigel.toml` (proxy, TLS, CA bundles) is never applied by
    `rigel run`: `RunOptions.network` stays `None` (`crates/rigel-cli/src/main.rs` ~624).
    Repro: `cargo test -p rigel-cli --test e2e_settings -- --ignored collection_level_network`.
-2. `runner.folder-select`: `rigel run --folder no-such-folder` runs nothing and exits 0 (green). Should be an error.
+2. FIXED `runner.folder-select`: `rigel run --folder no-such-folder` runs nothing and exits 0 (green). Should be an error.
    Repro: `cargo test -p rigel-cli --test e2e_negative_space -- --ignored selecting_a_folder`.
-3. `runner.data`: `rigel run -d empty.csv` (header only) runs nothing and exits 0. Should be an error.
-4. `script.unhandled-rejection`: `Promise.reject(...)` outside `pm.test` is swallowed; the run is green.
-5. `desktop.runner-data`: the runner panel ignores the data file's row count. `RunConfig::to_options`
+3. FIXED `runner.data`: `rigel run -d empty.csv` (header only) runs nothing and exits 0. Should be an error.
+4. FIXED `script.unhandled-rejection`: `Promise.reject(...)` outside `pm.test` is swallowed; the run is green.
+5. FIXED `desktop.runner-data`: the runner panel ignores the data file's row count. `RunConfig::to_options`
    passes `iterations.max(1)`, so a 2-row CSV runs once (the CLI passes 0 = one per row).
    Repro: `cargo test -p rigel-desktop -- --ignored runner_data_file_rows_drive`.
 
