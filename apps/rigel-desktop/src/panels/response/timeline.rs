@@ -321,6 +321,7 @@ mod tests {
             duration_ms: d,
             ok: true,
             outcome: String::new(),
+            artifact: None,
         };
         let (axis, bars) = step_bars(&[st(0, 50), st(50, 50)]);
         assert_eq!(axis, 100);

@@ -1,0 +1,363 @@
+//! Connection files: `storage/<name>.toml`, `observability/<name>.toml` and `browser.toml`.
+//!
+//! String fields may hold `{{vars}}`. Credentials are never written in the file: a `*_var` field
+//! names a secret that is looked up in the run's variables, the keychain and the process
+//! environment (`RIGEL_SECRET_<NAME>`, then `<NAME>`), like database passwords.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rigel_engine::single::SendGuard;
+use rigel_script::VariableScopes;
+use rigel_secrets::{SecretKey, SecretStore};
+use serde::{Deserialize, Serialize};
+
+/// Folder of object-storage connections.
+pub const STORAGE_DIR: &str = "storage";
+/// Folder of log and trace backends.
+pub const OBSERVABILITY_DIR: &str = "observability";
+/// Collection-level browser settings.
+pub const BROWSER_FILE: &str = "browser.toml";
+
+fn default_timeout() -> u64 {
+    10_000
+}
+fn default_max_bytes() -> u64 {
+    8 * 1024 * 1024
+}
+fn yes() -> bool {
+    true
+}
+
+/// An object-storage connection (`storage/<name>.toml`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageConfig {
+    /// `s3`, `minio`, `r2` or `gcs` (S3 interoperability); all speak the S3 API.
+    pub kind: String,
+    /// Endpoint URL; defaults to `https://s3.<region>.amazonaws.com` for `s3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// Signing region (`auto` for R2 and GCS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// Access key id (may be `{{var}}`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
+    /// Name of the secret holding the access key id (instead of `access_key`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key_var: Option<String>,
+    /// Name of the secret holding the secret access key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_key_var: Option<String>,
+    /// Name of the secret holding a session token (temporary credentials).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_token_var: Option<String>,
+    /// `bucket` in the path (`host/bucket/key`); default when a custom endpoint is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_style: Option<bool>,
+    /// Permit `put` and `delete`. Off by default.
+    #[serde(default)]
+    pub allow_writes: bool,
+    /// Per-request timeout.
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+    /// Largest object body `get` returns (the rest is cut, `truncated: true`).
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: u64,
+}
+
+/// A log or trace backend (`observability/<name>.toml`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObsConfig {
+    /// `loki`, `elasticsearch`, `opensearch`, `jaeger` or `tempo`.
+    pub kind: String,
+    /// Base URL of the HTTP API.
+    pub url: String,
+    /// Elasticsearch/OpenSearch index or pattern (`app-logs-*`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<String>,
+    /// Timestamp field of log documents (default `@timestamp`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_field: Option<String>,
+    /// Field holding the log line (default: `message`, `log`, `msg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_field: Option<String>,
+    /// Basic-auth user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// Name of the secret holding the basic-auth password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_var: Option<String>,
+    /// Name of the secret holding a bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_var: Option<String>,
+    /// Loki tenant (`X-Scope-OrgID`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<String>,
+    /// Extra request headers.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    /// Per-request timeout.
+    #[serde(default = "default_timeout")]
+    pub timeout_ms: u64,
+}
+
+/// Collection-level browser settings (`browser.toml`). The browser step is off unless
+/// `enabled = true`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrowserConfig {
+    /// Allow `pm.browser` for this collection.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Path of Chrome/Chromium/Edge (default: look in the usual places, or `RIGEL_BROWSER`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    /// Run without a window (default).
+    #[serde(default = "yes")]
+    pub headless: bool,
+    /// Per-action timeout.
+    #[serde(default = "browser_timeout")]
+    pub timeout_ms: u64,
+    /// Pass `--no-sandbox` (containers that run as root).
+    #[serde(default)]
+    pub no_sandbox: bool,
+    /// Allow `file://` URLs.
+    #[serde(default)]
+    pub allow_file_urls: bool,
+}
+
+fn browser_timeout() -> u64 {
+    30_000
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            executable: None,
+            headless: true,
+            timeout_ms: browser_timeout(),
+            no_sandbox: false,
+            allow_file_urls: false,
+        }
+    }
+}
+
+/// Reject names that could leave the connection folder.
+pub fn valid_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
+}
+
+fn load<T: serde::de::DeserializeOwned>(root: &Path, dir: &str, name: &str) -> Result<T, String> {
+    if !valid_name(name) {
+        return Err(format!("invalid connection name `{name}`"));
+    }
+    let path = root.join(dir).join(format!("{name}.toml"));
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("no connection `{name}` in {dir}/ ({}: {e})", path.display()))?;
+    toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Load `storage/<name>.toml`.
+pub fn load_storage(root: &Path, name: &str) -> Result<StorageConfig, String> {
+    load(root, STORAGE_DIR, name)
+}
+
+/// Load `observability/<name>.toml`.
+pub fn load_observability(root: &Path, name: &str) -> Result<ObsConfig, String> {
+    load(root, OBSERVABILITY_DIR, name)
+}
+
+/// Load `browser.toml` (missing means disabled).
+pub fn load_browser(root: &Path) -> Result<BrowserConfig, String> {
+    let path = root.join(BROWSER_FILE);
+    match std::fs::read_to_string(&path) {
+        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BrowserConfig::default()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Names of the connections in `<root>/<dir>/*.toml`, sorted.
+pub fn list_names(root: &Path, dir: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root.join(dir))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension().is_some_and(|x| x == "toml"))
+                .then(|| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+                .flatten()
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// What a connection file holds, for editors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    /// `storage/<name>.toml`
+    Storage,
+    /// `observability/<name>.toml`
+    Observability,
+    /// `browser.toml`
+    Browser,
+}
+
+/// Check that `text` is a valid file of `kind` (what a run would load).
+pub fn validate(kind: FileKind, text: &str) -> Result<(), String> {
+    match kind {
+        FileKind::Storage => toml::from_str::<StorageConfig>(text).map(|_| ()),
+        FileKind::Observability => toml::from_str::<ObsConfig>(text).map(|_| ()),
+        FileKind::Browser => toml::from_str::<BrowserConfig>(text).map(|_| ()),
+    }
+    .map_err(|e| e.to_string())
+}
+
+/// A starting point for a new file of `kind`.
+pub fn template(kind: FileKind) -> &'static str {
+    match kind {
+        FileKind::Storage => {
+            "kind = \"minio\"                       # s3 | minio | r2 | gcs\nendpoint = \"http://localhost:9000\"\nregion = \"us-east-1\"\naccess_key = \"{{MINIO_USER}}\"\nsecret_key_var = \"MINIO_SECRET\"       # name of a secret, never the value\n# allow_writes = true                # needed for pm.storage.put / delete\n"
+        }
+        FileKind::Observability => {
+            "kind = \"loki\"                        # loki | elasticsearch | opensearch | jaeger | tempo\nurl = \"http://localhost:3100\"\n# token_var = \"LOKI_TOKEN\"\n# org_id = \"tenant-a\"\n# index = \"app-logs-*\"               # Elasticsearch / OpenSearch\n"
+        }
+        FileKind::Browser => {
+            "enabled = true\nheadless = true\n# executable = \"/path/to/chrome\"\n# timeout_ms = 30000\n"
+        }
+    }
+}
+
+/// Where variables and secrets come from, plus the run's policy for the integrations.
+#[derive(Clone)]
+pub struct Context {
+    /// Collection directory.
+    pub root: PathBuf,
+    /// Variable scopes for `{{var}}` interpolation.
+    pub vars: VariableScopes,
+    /// Keychain scope (see `rigel_secrets::scope_for_root`).
+    pub scope: String,
+    /// Active environment name.
+    pub environment: Option<String>,
+    /// Keychain (or other secret store); `None` skips it.
+    pub store: Option<Arc<dyn SecretStore>>,
+    /// Treat the run as production (writes need `allow_prod_writes`).
+    pub production: bool,
+    /// Permit writes in a production run.
+    pub allow_prod_writes: bool,
+    /// Run id (names the screenshot folder).
+    pub run_id: String,
+    /// Policy guard every outgoing URL is checked against.
+    pub guard: Option<Arc<dyn SendGuard>>,
+    /// Where browser screenshots go.
+    pub artifacts_dir: PathBuf,
+}
+
+impl Context {
+    /// Replace `{{vars}}` in `s`.
+    pub fn interp(&self, s: &str) -> String {
+        rigel_engine::vars::interpolate(s, &self.vars)
+    }
+
+    /// Look a secret up: variables, keychain, then `RIGEL_SECRET_<NAME>` / `<NAME>`.
+    pub fn secret(&self, name: &str) -> Option<String> {
+        if let Some(v) = self.vars.resolve(name).filter(|v| !v.is_empty()) {
+            return Some(rigel_engine::vars::interpolate(v, &self.vars));
+        }
+        if let Some(store) = &self.store {
+            for env in [self.environment.as_deref(), None] {
+                if let Ok(Some(v)) = store.get(&SecretKey::new(&self.scope, env, name))
+                    && !v.is_empty()
+                {
+                    return Some(v);
+                }
+            }
+        }
+        std::env::var(format!("RIGEL_SECRET_{name}"))
+            .or_else(|_| std::env::var(name))
+            .ok()
+            .filter(|v| !v.is_empty())
+    }
+
+    /// A required secret, with a clear error naming it.
+    pub fn require_secret(&self, name: &str) -> Result<String, String> {
+        self.secret(name).ok_or_else(|| {
+            format!(
+                "secret `{name}` not found (set it as a secret variable, in the keychain, or as \
+                 an environment variable)"
+            )
+        })
+    }
+
+    /// Ask the policy guard about an outgoing request.
+    pub fn check(&self, method: &str, url: &str) -> Result<(), String> {
+        match &self.guard {
+            Some(g) => g.check(method, url),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuse writes in a production run unless the run allows them.
+    pub fn check_write(&self, what: &str, allow_writes: bool) -> Result<(), String> {
+        if !allow_writes {
+            return Err(format!(
+                "{what} is a write and this connection is read-only (set `allow_writes = true` in its file)"
+            ));
+        }
+        if self.production && !self.allow_prod_writes {
+            return Err(format!(
+                "{what} is a write in a production run (pass --allow-prod-writes to permit it)"
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for Context {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Context")
+            .field("root", &self.root)
+            .field("production", &self.production)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_storage_and_rejects_unknown_fields() {
+        let c: StorageConfig = toml::from_str(
+            "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\nregion = \"us-east-1\"\nsecret_key_var = \"S\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.kind, "minio");
+        assert!(!c.allow_writes);
+        assert_eq!(c.max_bytes, 8 * 1024 * 1024);
+        assert!(toml::from_str::<StorageConfig>("kind = \"s3\"\nsecret = \"x\"\n").is_err());
+    }
+
+    #[test]
+    fn browser_is_off_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!load_browser(dir.path()).unwrap().enabled);
+        std::fs::write(dir.path().join(BROWSER_FILE), "enabled = true\n").unwrap();
+        let b = load_browser(dir.path()).unwrap();
+        assert!(b.enabled && b.headless);
+    }
+
+    #[test]
+    fn names_cannot_escape() {
+        assert!(!valid_name("../x"));
+        assert!(!valid_name(".hidden"));
+        assert!(valid_name("minio"));
+    }
+}

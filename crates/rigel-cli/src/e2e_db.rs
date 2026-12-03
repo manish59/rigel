@@ -29,6 +29,10 @@ pub struct E2eArgs {
     /// Let `pm.db` write to connections with `allow_writes` even in a production run.
     #[arg(long = "allow-prod-writes")]
     pub allow_prod_writes: bool,
+    /// Send a W3C `traceparent` and an `x-rigel-run-id` header with every request, so
+    /// `pm.logs` / `pm.traces` can find what the app emitted for it.
+    #[arg(long)]
+    pub correlate: bool,
 }
 
 /// Whether `env` looks like a production environment.
@@ -308,14 +312,8 @@ pub struct HubInputs<'a> {
     pub guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
 }
 
-/// The `pm.db` and `pm.messages` backends, when the collection has `databases/` or
-/// `messaging/` folders. Call inside a tokio runtime.
-pub fn build_hubs(
-    i: &HubInputs<'_>,
-) -> (
-    Option<Arc<DbHub>>,
-    Option<Arc<crate::e2e_messages::MessageHub>>,
-) {
+/// Variable scopes that fill `{{placeholders}}` in connection files.
+fn scopes_of(i: &HubInputs<'_>) -> VariableScopes {
     let mut v = VariableScopes::default();
     for var in i.collection.meta.variables.iter().filter(|x| x.enabled) {
         v.collection.insert(var.key.clone(), var.value.clone());
@@ -328,6 +326,47 @@ pub fn build_hubs(
     }
     v.environment.extend(i.overrides.clone());
     v.globals.extend(i.globals.clone());
+    v
+}
+
+/// The `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser` backend, when the collection has
+/// `storage/`, `observability/` or a `browser.toml`. Call inside a tokio runtime.
+pub fn build_integrations(
+    i: &HubInputs<'_>,
+    run_id: &str,
+) -> Option<Arc<rigel_integrations::Integrations>> {
+    let root = std::fs::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());
+    if !rigel_integrations::Integrations::configured(&root) {
+        return None;
+    }
+    let env_name = i.environment.map(|e| e.name.clone());
+    let production = i.e2e.production || env_is_production(env_name.as_deref());
+    let store: Arc<dyn rigel_secrets::SecretStore> = Arc::new(rigel_secrets::KeychainStore::new());
+    Some(rigel_integrations::Integrations::new(
+        rigel_integrations::config::Context {
+            scope: rigel_secrets::scope_for_root(&root),
+            artifacts_dir: root.join(".rigel").join("artifacts"),
+            root,
+            vars: scopes_of(i),
+            environment: env_name,
+            store: Some(store),
+            production,
+            allow_prod_writes: i.e2e.allow_prod_writes,
+            run_id: run_id.to_owned(),
+            guard: i.guard.clone(),
+        },
+    ))
+}
+
+/// The `pm.db` and `pm.messages` backends, when the collection has `databases/` or
+/// `messaging/` folders. Call inside a tokio runtime.
+pub fn build_hubs(
+    i: &HubInputs<'_>,
+) -> (
+    Option<Arc<DbHub>>,
+    Option<Arc<crate::e2e_messages::MessageHub>>,
+) {
+    let v = scopes_of(i);
     let env_name = i.environment.map(|e| e.name.clone());
     let production = i.e2e.production || env_is_production(env_name.as_deref());
     let root = std::fs::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());

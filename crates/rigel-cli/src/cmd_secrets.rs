@@ -293,6 +293,7 @@ mod tests {
                 duration_ms: 1,
                 ok: false,
                 outcome: "bad hunter2-secret".into(),
+                artifact: None,
             }],
         };
         let m = serde_json::to_string(&mask_result(&r, &red)).unwrap();

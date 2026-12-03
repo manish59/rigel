@@ -68,6 +68,13 @@ test prints a skip note and passes, so the default `cargo test` stays offline. T
 (`RIGEL_TEST_KAFKA` is the Kafka bootstrap address used by the suite). Every behaviour is a
 `_passes` / `_fails_correctly` pair; see `docs/testing/e2e-matrix.md`.
 
+### Browser step (`pm.browser`)
+
+The DevTools message layer and every browser action are tested against a local fake CDP
+WebSocket server (always on, no browser needed). `RIGEL_TEST_BROWSER=1 cargo test -p
+rigel-integrations --test browser` additionally drives a real Chrome, Chromium or Edge against a
+local page (skips with a note when none is installed).
+
 Tests that need the environment skip themselves with a message when the variable is not
 set (`crates/rigel-server/tests/common/mod.rs`, `crates/rigel-stream/tests/docker_kafka.rs`).
 

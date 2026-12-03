@@ -445,6 +445,9 @@ pub(crate) fn host_call(
             "library" => host.library(&text("path")).map(Value::from),
             "db" => host.db(arg, remaining.max(Duration::from_millis(1))),
             "messages" => host.messages(arg, remaining.max(Duration::from_millis(1))),
+            "storage" | "logs" | "traces" | "browser" => {
+                host.integration(op, arg, remaining.max(Duration::from_millis(1)))
+            }
             _ => Err(format!("unknown host operation {op:?}")),
         }
     };

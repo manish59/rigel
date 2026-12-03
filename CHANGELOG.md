@@ -7,6 +7,10 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- End-to-end integrations (JavaScript and Python): `pm.storage` (S3, MinIO, R2, GCS), `pm.logs` (Loki,
+  Elasticsearch, OpenSearch), `pm.traces` (Jaeger, Tempo) with `--correlate` (`traceparent`, `x-rigel-run-id`),
+  and `pm.browser` (Chrome, Chromium or Edge over CDP, opt-in per collection). New `rigel-integrations` crate,
+  docs in `docs/storage.md`, `docs/observability.md`, `docs/browser.md`.
 - End-to-end assertions: `pm.db` (SQL and NoSQL), `pm.messages.waitFor` (Kafka, SQS, Redis, MQTT, AMQP, NATS)
   and a combined timeline of database, message, mail and probe steps in the JSON, HTML and JUnit reports.
 - Request engine: all HTTP methods and body modes, cookies, redirects, proxies, custom CAs,

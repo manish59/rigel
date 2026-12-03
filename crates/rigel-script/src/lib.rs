@@ -318,6 +318,29 @@ pub trait ScriptHost: Send + Sync {
     ) -> Result<serde_json::Value, String> {
         Err("pm.messages is not available here (messaging is not enabled for this run)".into())
     }
+    /// Integration call behind `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`
+    /// (`kind` is `storage`, `logs`, `traces` or `browser`); may block up to `timeout`.
+    fn integration(
+        &self,
+        kind: &str,
+        _arg: serde_json::Value,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err(format!(
+            "pm.{kind} is not available here (not enabled for this run)"
+        ))
+    }
+}
+
+/// Backend for `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`.
+pub trait IntegrationService: Send + Sync + std::fmt::Debug {
+    /// Handle one script call of `kind`; blocks up to `timeout`.
+    fn call(
+        &self,
+        kind: &str,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String>;
 }
 
 /// Backend for `pm.db` (implemented by the embedder over `rigel-db`).

@@ -34,6 +34,7 @@ rigel-app-core.workspace = true
 rigel-codegen.workspace = true
 rigel-capture.workspace = true
 rigel-db.workspace = true
+rigel-integrations.workspace = true
 rigel-db-nosql = { path = "../../crates/rigel-db-nosql" }
 rigel-realtime.workspace = true
 rigel-grpc.workspace = true
