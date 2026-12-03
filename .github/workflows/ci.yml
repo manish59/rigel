@@ -54,7 +54,9 @@ jobs:
   windows:
     # Pure-Rust crates (no gpui, no librdkafka): must build and pass tests.
     name: build + test (windows)
-    runs-on: windows-latest
+    # Pinned like release.yml: windows-latest ships Visual Studio 2026, which the
+    # bundled cmake cannot drive yet (rdkafka-sys: "Could not create named generator").
+    runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -70,7 +72,7 @@ jobs:
     # and NASM, all installed here) and the desktop window code has never been
     # run on Windows. Promote to required once it has been green for a while.
     name: build desktop + kafka (windows, experimental)
-    runs-on: windows-latest
+    runs-on: windows-2022
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4

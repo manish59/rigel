@@ -51,7 +51,8 @@ fn example(dir: &Path) -> PathBuf {
         root.join("rigel.toml"),
         rigel.replace(
             "value = \"app.db\"",
-            &format!("value = \"{}\"", db.display()),
+            // A TOML literal string: Windows paths contain backslashes.
+            &format!("value = '{}'", db.display()),
         ),
     )
     .unwrap();
