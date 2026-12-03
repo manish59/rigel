@@ -8630,7 +8630,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "mail-parser",
  "regex",
  "rigel-engine",
@@ -8651,7 +8651,7 @@ name = "rigel-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "csv",
  "quick-junit",
@@ -8791,7 +8791,7 @@ name = "rigel-engine"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hex",
@@ -8834,7 +8834,7 @@ dependencies = [
 name = "rigel-grpc"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "prost",
  "prost-reflect",
  "prost-types",
@@ -8856,7 +8856,7 @@ dependencies = [
 name = "rigel-import"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "quick-xml",
  "rigel-engine",
@@ -8905,7 +8905,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-nats",
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "lapin",
  "rumqttc",
@@ -8946,7 +8946,7 @@ dependencies = [
 name = "rigel-plugin"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "directories",
  "getrandom 0.4.3",
  "hex",
@@ -8988,7 +8988,7 @@ name = "rigel-queues"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hex",
@@ -9015,7 +9015,7 @@ dependencies = [
 name = "rigel-realtime"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "futures-util",
  "hex",
@@ -9041,7 +9041,7 @@ name = "rigel-runner"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "reqwest 0.13.5",
  "rigel-engine",
@@ -9077,7 +9077,7 @@ dependencies = [
 name = "rigel-secrets"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "indexmap 2.14.2",
  "keyring",
@@ -9097,7 +9097,7 @@ dependencies = [
 name = "rigel-secretscan"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "regex",
  "serde",
  "serde_json",
@@ -9113,7 +9113,7 @@ dependencies = [
  "argon2",
  "aws-lc-rs",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "hex",
  "http-body-util",
@@ -9171,7 +9171,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "apache-avro",
- "base64 0.22.1",
+ "base64 0.23.1",
  "hex",
  "hmac 0.13.0",
  "prost-reflect",
@@ -9194,7 +9194,7 @@ dependencies = [
 name = "rigel-testkit"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "futures-util",
  "hex",
  "hmac 0.13.0",
