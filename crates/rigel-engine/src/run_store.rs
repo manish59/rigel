@@ -6,10 +6,20 @@
 //! run) and `meta.json` (a few hundred bytes, written last: its presence marks
 //! the record complete, so listing the history reads only `meta.json` files).
 //! While a run is in progress, results stream to `results.ndjson`.
+//!
+//! Each request's response (status, headers, masked body) streams to
+//! `responses.ndjson.zst` ([`responses`]); two records can then be diffed
+//! field by field ([`diff`]) and one record per configuration pinned as the
+//! baseline ([`baseline`]), whose diff lands in `baseline-check.json`.
+
+pub mod baseline;
+pub mod diff;
+pub mod responses;
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rigel_model::run_config::RunConfig;
@@ -18,6 +28,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner};
 use crate::single::RunRuntime;
+use baseline::BaselineDiff;
+use responses::{ResponseSettings, ResponseSink, ResponseStore};
 
 /// Run records live here, relative to the collection root.
 pub const RUNS_PATH: &str = ".rigel/runs";
@@ -325,6 +337,27 @@ pub struct RunWriter {
     started_ms: u64,
     secrets: Vec<String>,
     stream: Option<BufWriter<std::fs::File>>,
+    responses: Option<Arc<ResponseStore>>,
+}
+
+/// Small summary of a record's diff against its baseline (`baseline-check.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaselineCheck {
+    /// Baseline record id.
+    pub baseline: String,
+    /// Requests that differ.
+    pub differing: usize,
+    /// Total differences.
+    pub changes: usize,
+}
+
+/// File name of the baseline summary inside a record.
+pub const BASELINE_CHECK_FILE: &str = "baseline-check.json";
+
+/// The baseline summary of record `id`, if it was diffed against one.
+pub fn read_baseline_check(root: &Path, id: &str) -> Option<BaselineCheck> {
+    let text = std::fs::read_to_string(runs_dir(root).join(id).join(BASELINE_CHECK_FILE)).ok()?;
+    serde_json::from_str(&text).ok()
 }
 
 impl RunWriter {
@@ -353,7 +386,22 @@ impl RunWriter {
             started_ms,
             secrets,
             stream: Some(stream),
+            responses: None,
         })
+    }
+
+    /// Start keeping responses (status, headers, masked bodies) in this
+    /// record; set the returned sink as [`RunOptions::responses`]. `None` when
+    /// `settings.mode` is off or the file cannot be created.
+    pub fn response_sink(&mut self, settings: ResponseSettings) -> Option<Arc<dyn ResponseSink>> {
+        if settings.mode == responses::ResponseMode::Off {
+            return None;
+        }
+        if self.responses.is_none() {
+            let store = ResponseStore::create(&self.dir, settings, self.secrets.clone()).ok()?;
+            self.responses = Some(Arc::new(store));
+        }
+        self.responses.clone().map(|s| s as Arc<dyn ResponseSink>)
     }
 
     /// Id (directory name) of the record being written.
@@ -382,11 +430,47 @@ impl RunWriter {
     }
 
     /// Finish the record: write the summary, reports, snapshot and meta.
-    pub fn finish(mut self, summary: &RunSummary, info: &RunInfo) -> std::io::Result<RunMeta> {
+    pub fn finish(self, summary: &RunSummary, info: &RunInfo) -> std::io::Result<RunMeta> {
+        self.finish_full(summary, info).map(|(m, _)| m)
+    }
+
+    /// [`RunWriter::finish`], then diff against the configuration's baseline
+    /// when one is pinned and responses were kept (summary in
+    /// `baseline-check.json`). The second value is `None` when there was
+    /// nothing to diff against, and the diff's error when it failed.
+    pub fn finish_full(
+        mut self,
+        summary: &RunSummary,
+        info: &RunInfo,
+    ) -> std::io::Result<(RunMeta, Option<std::io::Result<BaselineDiff>>)> {
         drop(self.stream.take());
         let _ = std::fs::remove_file(self.dir.join("results.ndjson"));
         let mut secrets = self.secrets.clone();
         secrets.extend(info.secrets.iter().cloned());
+        let mut kept_responses = false;
+        if let Some(store) = self.responses.take() {
+            // Secrets learned after a response was written (resolved late, or
+            // only reported at the end): mask the file again.
+            let done = store.finish().and_then(|used| {
+                let late: Vec<String> = secrets
+                    .iter()
+                    .filter(|v| v.len() >= 4 && !used.contains(*v))
+                    .cloned()
+                    .collect();
+                if late.is_empty() {
+                    Ok(())
+                } else {
+                    responses::remask(store.path(), &late)
+                }
+            });
+            match done {
+                Ok(()) => kept_responses = true,
+                // Never leave a file that may hold an unmasked secret.
+                Err(_) => {
+                    let _ = std::fs::remove_file(store.path());
+                }
+            }
+        }
         let mut s = summary.clone();
         mask_summary(&mut s, &secrets);
         for r in &mut s.results {
@@ -458,9 +542,28 @@ impl RunWriter {
             self.dir.join("meta.json"),
             serde_json::to_vec_pretty(&meta).map_err(std::io::Error::other)?,
         )?;
+        let check = if kept_responses {
+            match baseline::diff_against_baseline(&self.root, &meta.id) {
+                Ok(Some(d)) => {
+                    let c = BaselineCheck {
+                        baseline: d.baseline.clone(),
+                        differing: d.differing(),
+                        changes: d.diff.change_count(),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec_pretty(&c) {
+                        let _ = std::fs::write(self.dir.join(BASELINE_CHECK_FILE), bytes);
+                    }
+                    Some(Ok(d))
+                }
+                Ok(None) => None,
+                Err(e) => Some(Err(e)),
+            }
+        } else {
+            None
+        };
         let retention = load_retention(&self.root);
         let _ = prune(&self.root, retention, now_ms());
-        Ok(meta)
+        Ok((meta, check))
     }
 }
 
@@ -528,11 +631,17 @@ pub fn record_file(root: &Path, id: &str, name: &str) -> PathBuf {
     runs_dir(root).join(id).join(name)
 }
 
-/// Delete one record.
-pub fn delete_run(root: &Path, id: &str) -> std::io::Result<()> {
-    if id.contains(['/', '\\']) || id.starts_with('.') {
+/// Refuse ids that could leave the runs directory.
+fn check_id(id: &str) -> std::io::Result<()> {
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
         return Err(std::io::Error::other("invalid run id"));
     }
+    Ok(())
+}
+
+/// Delete one record.
+pub fn delete_run(root: &Path, id: &str) -> std::io::Result<()> {
+    check_id(id)?;
     std::fs::remove_dir_all(runs_dir(root).join(id))
 }
 
@@ -576,7 +685,12 @@ pub fn prune(root: &Path, r: Retention, now: u64) -> std::io::Result<Vec<String>
         }
     }
     let ids = list_ids(root);
+    // A pinned baseline is never pruned.
+    let pinned = baseline::pinned_ids(root);
     for (i, id) in ids.iter().enumerate() {
+        if pinned.contains(id) {
+            continue;
+        }
         let too_many = r.keep_last.is_some_and(|n| i >= n);
         let too_old = r.max_age_days.is_some_and(|days| {
             read_meta(root, id).is_ok_and(|m| now.saturating_sub(m.started_ms) > days * 86_400_000)
@@ -1019,6 +1133,41 @@ mod tests {
                 .name,
             "Smoke"
         );
+    }
+
+    #[test]
+    fn late_secrets_are_masked_in_stored_responses() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut w = RunWriter::begin(dir.path(), None, vec!["EARLY-SECRET".into()]).unwrap();
+        let sink = w.response_sink(ResponseSettings::default()).unwrap();
+        let resp = crate::http::HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            http_version: "HTTP/1.1".into(),
+            final_url: "http://x/a".into(),
+            headers: vec![rigel_script::Header {
+                key: "X-Late".into(),
+                value: "LATE-SECRET".into(),
+            }],
+            body: bytes::Bytes::from_static(br#"{"a":"EARLY-SECRET","b":"LATE-SECRET"}"#),
+            timing: Default::default(),
+        };
+        let r = result("a", true, 1);
+        sink.record(&r, Some(&resp), &[]);
+        drop(sink);
+        let info = RunInfo {
+            secrets: vec!["LATE-SECRET".into()],
+            ..RunInfo::default()
+        };
+        let meta = w.finish(&summary(vec![r]), &info).unwrap();
+        let stored = responses::load_responses(dir.path(), &meta.id).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        assert!(
+            !text.contains("EARLY-SECRET") && !text.contains("LATE-SECRET"),
+            "{text}"
+        );
+        assert_eq!(stored[0].header("x-late"), Some("***"));
+        assert!(responses::load_responses(dir.path(), "../x").is_err());
     }
 
     #[test]

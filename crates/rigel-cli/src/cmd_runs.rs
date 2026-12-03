@@ -1,9 +1,11 @@
-//! `rigel runs`: list, show, compare and prune stored run records
-//! (`<collection>/.rigel/runs/`).
+//! `rigel runs`: list, show, compare, diff, baseline and prune stored run
+//! records (`<collection>/.rigel/runs/`).
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
+use rigel_engine::run_store::baseline::{self, BaselineDiff};
+use rigel_engine::run_store::diff::{ChangeKind, Presence, RequestDiff, RunDiff};
 use rigel_engine::run_store::{self, Retention, RunMeta};
 use rigel_script::TestStatus;
 
@@ -38,6 +40,29 @@ enum RunsCommand {
         a: String,
         /// Newer run id (`latest` works).
         b: String,
+    },
+    /// Diff the stored responses of two runs field by field (status, headers,
+    /// JSON body paths), honoring `runs/diff.toml`. Exit 1 when they differ.
+    Diff {
+        /// Older run id; `baseline` is the newer run's pinned baseline.
+        a: String,
+        /// Newer run id (`latest` works).
+        #[arg(default_value = "latest")]
+        b: String,
+        /// Also list requests that did not change.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Pin a run as the baseline of its configuration, or list the pins.
+    Baseline {
+        /// Run id to pin (`latest` works). Without it, list the pins.
+        run: Option<String>,
+        /// Remove the pin of `--config` (or of runs without a configuration).
+        #[arg(long, conflicts_with = "run")]
+        clear: bool,
+        /// Configuration whose pin `--clear` removes.
+        #[arg(long, requires = "clear")]
+        config: Option<String>,
     },
     /// Delete old records (and save the setting).
     Prune {
@@ -78,6 +103,91 @@ fn row(m: &RunMeta) -> String {
         m.duration_ms,
         run_store::format_time(m.started_ms),
     )
+}
+
+fn short(v: &Option<serde_json::Value>) -> String {
+    let Some(v) = v else {
+        return "(none)".to_owned();
+    };
+    let s = v.to_string();
+    if s.chars().count() <= 120 {
+        return s;
+    }
+    let head: String = s.chars().take(117).collect();
+    format!("{head}...")
+}
+
+fn print_request(r: &RequestDiff) {
+    let what = match r.presence {
+        Presence::Added => " (only in the newer run)",
+        Presence::Removed => " (only in the older run)",
+        Presence::Both => "",
+    };
+    println!(
+        "{}  {}  {} change(s){what}  ({} ms -> {} ms)",
+        r.label,
+        r.method,
+        r.change_count(),
+        r.time_ms.0,
+        r.time_ms.1
+    );
+    if let Some((a, b)) = r.status {
+        let s = |x: Option<u16>| x.map_or("(no response)".to_owned(), |c| c.to_string());
+        println!("  status {} -> {}", s(a), s(b));
+    }
+    for h in &r.headers {
+        println!(
+            "  header {}: {} -> {}",
+            h.name,
+            h.old.as_deref().unwrap_or("(none)"),
+            h.new.as_deref().unwrap_or("(none)")
+        );
+    }
+    for c in &r.body {
+        match c.kind {
+            ChangeKind::Added => println!("  + {}: {}", c.path, short(&c.new)),
+            ChangeKind::Removed => println!("  - {}: {}", c.path, short(&c.old)),
+            ChangeKind::Changed => {
+                println!("  ~ {}: {} -> {}", c.path, short(&c.old), short(&c.new))
+            }
+        }
+    }
+    if r.more {
+        println!("  ... more body changes not listed");
+    }
+    for n in &r.notes {
+        println!("  note: {n}");
+    }
+}
+
+fn print_diff(d: &RunDiff, all: bool) {
+    println!("{}  ->  {}", d.a, d.b);
+    println!(
+        "{} of {} request(s) differ ({} change(s))",
+        d.differing(),
+        d.requests.len(),
+        d.change_count()
+    );
+    for r in d.requests.iter().filter(|r| all || r.differs()) {
+        println!();
+        print_request(r);
+    }
+}
+
+/// Print a run's diff against its baseline (after `rigel run`).
+pub fn print_baseline(d: &BaselineDiff) {
+    let n = d.differing();
+    if n == 0 {
+        eprintln!("baseline {}: no differences", d.baseline);
+        return;
+    }
+    eprintln!(
+        "baseline {}: {n} request(s) differ (rigel runs diff {} {})",
+        d.baseline, d.baseline, d.diff.b
+    );
+    for r in d.diff.changed() {
+        eprintln!("  {}: {} change(s)", r.label, r.change_count());
+    }
 }
 
 /// Entry point for `rigel runs`.
@@ -208,6 +318,91 @@ pub fn run(args: RunsArgs, json: bool) -> Result<bool> {
                 }
             }
             Ok(!regressed)
+        }
+        RunsCommand::Diff { a, b, all } => {
+            let b = resolve(&root, &b)?;
+            let a = if a == "baseline" {
+                let meta = run_store::read_meta(&root, &b)?;
+                baseline::baseline_for(&root, meta.config.as_deref()).with_context(|| {
+                    format!(
+                        "no baseline pinned for {}",
+                        baseline::config_key(meta.config.as_deref())
+                    )
+                })?
+            } else {
+                resolve(&root, &a)?
+            };
+            let d = run_store::diff::diff_runs(&root, &a, &b)?;
+            let same = d.differing() == 0;
+            if json {
+                let requests: Vec<&RequestDiff> =
+                    d.requests.iter().filter(|r| all || r.differs()).collect();
+                crate::json_out::emit(
+                    "runs",
+                    same,
+                    &serde_json::json!({
+                        "a": d.a,
+                        "b": d.b,
+                        "requests_compared": d.requests.len(),
+                        "differing": d.differing(),
+                        "changes": d.change_count(),
+                        "requests": requests,
+                    }),
+                    &[],
+                );
+            } else {
+                print_diff(&d, all);
+            }
+            Ok(same)
+        }
+        RunsCommand::Baseline { run, clear, config } => {
+            if clear {
+                let had = baseline::unpin_baseline(&root, config.as_deref())?;
+                let key = baseline::config_key(config.as_deref());
+                if json {
+                    crate::json_out::emit(
+                        "runs",
+                        true,
+                        &serde_json::json!({ "cleared": had, "config": key }),
+                        &[],
+                    );
+                } else if had {
+                    println!("Removed the baseline of {key}.");
+                } else {
+                    println!("No baseline pinned for {key}.");
+                }
+                return Ok(true);
+            }
+            if let Some(run) = run {
+                let id = resolve(&root, &run)?;
+                let key = baseline::pin_baseline(&root, &id)?;
+                if json {
+                    crate::json_out::emit(
+                        "runs",
+                        true,
+                        &serde_json::json!({ "pinned": id, "config": key }),
+                        &[],
+                    );
+                } else {
+                    println!("Pinned {id} as the baseline of {key}.");
+                }
+                return Ok(true);
+            }
+            let pins = baseline::load_baselines(&root).pins;
+            if json {
+                crate::json_out::emit("runs", true, &serde_json::json!({ "baselines": pins }), &[]);
+            } else if pins.is_empty() {
+                println!("No baselines pinned. Pin a good run with `rigel runs baseline <run>`.");
+            } else {
+                for (cfg, p) in &pins {
+                    println!(
+                        "{cfg:<20} {}  (pinned {})",
+                        p.run,
+                        run_store::format_time(p.pinned_ms)
+                    );
+                }
+            }
+            Ok(true)
         }
         RunsCommand::Prune { keep, days } => {
             if keep.is_some() || days.is_some() {

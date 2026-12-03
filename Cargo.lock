@@ -8911,6 +8911,7 @@ dependencies = [
  "reqwest 0.13.5",
  "rigel-model",
  "rigel-script",
+ "rigel-secretscan",
  "rsa 0.10.0",
  "rustls",
  "rustls-platform-verifier",
@@ -8928,6 +8929,7 @@ dependencies = [
  "uuid",
  "wiremock",
  "x509-parser",
+ "zstd",
 ]
 
 [[package]]

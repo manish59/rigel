@@ -51,6 +51,7 @@ csv = "1"
 quick-junit = "0.8"
 wiremock = "0.6"
 tempfile = "3"
+zstd = { version = "0.14.5", default-features = false }
 rayon = "1"
 postcard = { version = "1", features = ["use-std"] }
 memmap2 = "0.9"

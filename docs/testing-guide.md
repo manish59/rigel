@@ -645,6 +645,38 @@ wire are masked wherever they appear, and anything the secret scanner flags beco
 bodies are not recorded (a warning names the request). `--dry-run` shows what would be saved; `--folder`
 limits the pass. In the desktop app: Mock servers > pick the environment > Record.
 
+## 13 Regression: what changed since the last good run?
+
+Assertions check what you thought of. A baseline catches the rest: every stored run keeps each
+response (status, headers, body, secrets masked), so two runs can be compared field by field.
+
+```sh
+rigel run --config runs/smoke.run.toml          # stores the run, responses included
+rigel runs baseline latest                      # pin it as the known-good run of "smoke"
+# ... change the app ...
+rigel run --config runs/smoke.run.toml --against-baseline
+echo $?   # 1 when a response differs beyond runs/diff.toml
+rigel runs diff baseline latest                 # what changed, path by path
+```
+
+```text
+users/list.req.toml  GET  2 change(s)  (41 ms -> 44 ms)
+  status 200 -> 206
+  ~ $.items[id=42].email: "ada@example.com" -> null
+```
+
+Fields that legitimately change on every run (timestamps, generated ids) go in `runs/diff.toml`:
+
+```toml
+ignore = ["$.createdAt", "$..requestId"]
+[requests."users/list"]
+ignore = ["$.items[*].lastSeen"]
+```
+
+Volatile headers (`Date`, `X-Request-Id`, `traceparent`, `Set-Cookie` values, ...) are skipped
+already. Arrays whose elements carry a unique `id` are matched by it, so a reordered list is not a
+change. See [cli.md](cli.md#stored-responses-run-diff-and-baselines) for caps and modes.
+
 ## 99 Failures demo: what a failure looks like
 
 The folder `99-failures-demo` fails on purpose (wrong status, wrong field, missing key, schema violation,

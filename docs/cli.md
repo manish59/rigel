@@ -100,6 +100,50 @@ Each record holds `summary.json`, `junit.xml`, `report.html`, `snapshot.json` an
 `--json` works on every `runs` command, and `rigel run --json` adds a `record` id. The desktop
 app's Runs window (Cmd-Alt-U) reads the same records.
 
+### Stored responses, run diff and baselines
+
+A stored run also keeps what the API returned: per request the status, response headers and body,
+in `responses.ndjson.zst` (zstd). Bodies are capped at 1 MiB per request and 50 MiB per run;
+binary bodies keep only a SHA-256 and size. Secrets are masked before anything is written: values
+of secret variables (raw, JSON-escaped and percent-encoded), credential headers (`Authorization`,
+`Cookie`, `X-Api-Key`, ...), `Set-Cookie` values, and whatever the secret scanner detects.
+
+```sh
+rigel run . --save-results --save-responses failures   # off | failures | all (default all)
+rigel runs diff <older> <newer>                 # field-by-field diff; exit 1 when they differ
+rigel runs diff baseline latest                 # the newer run against its pinned baseline
+rigel runs diff <a> <b> --all                   # also list unchanged requests
+rigel runs baseline <run>                       # pin a known-good run for its configuration
+rigel runs baseline                             # list pins
+rigel runs baseline --clear [--config NAME]     # remove a pin
+rigel run --config runs/smoke.run.toml --against-baseline   # CI: exit 1 on unexpected differences
+```
+
+The diff compares JSON bodies semantically: added, removed and changed paths with old and new
+values. Arrays match by index, or by `id` when every element on both sides is an object with a
+unique `id` (`$.items[id=42].name`). Headers that change on every response are skipped (`Date`,
+`Age`, `X-Request-Id`, `X-Correlation-Id`, `traceparent`, `tracestate`, `Content-Length`; for
+`Set-Cookie` only the cookie names count). Status changes and response times are reported too;
+time alone never counts as a difference.
+
+Ignore rules live in `runs/diff.toml` (commit it):
+
+```toml
+ignore = ["$.createdAt", "$..requestId", "$.items[*].updatedAt"]   # JSONPath subset
+ignore_headers = ["ETag"]
+
+[requests."users/get-user"]   # extra rules for one request (path, `.req.toml` optional)
+ignore = ["$.lastLogin"]
+```
+
+One baseline per run configuration (`(adhoc)` for runs without one) is kept in
+`.rigel/runs/baseline.json`; retention never deletes a pinned run. Every stored run whose
+configuration has a baseline is diffed against it when it finishes (`baseline-check.json` in the
+record), and `rigel run` prints `baseline <id>: n request(s) differ`. With `--against-baseline`
+(implies `--save-results`), the run exits 1 when any request differs beyond the ignore rules, and
+exits 4 before sending anything when no baseline is pinned. `rigel run --json` adds a `baseline`
+object (`run`, `differing`, `changes`, `requests`).
+
 ## Load testing: `rigel load`
 
 Virtual users, ramping stages, constant or ramping arrival rate, thresholds, JSON and HTML reports,

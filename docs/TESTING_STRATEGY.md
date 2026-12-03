@@ -159,3 +159,8 @@ For the end-to-end lanes (`docs/tasks/wave8.md`), the same rules apply:
 - the Playwright step is tested with a fake subprocess that prints recorded JSON, not a real
   browser;
 - the unified report gets golden-file tests for HTML and JUnit output.
+- run history with stored responses (`docs/tasks/run-history-diff.md`) runs two real runs
+  against `wiremock` with a changed upstream field and checks the diff, the ignore rules, the
+  caps and the baseline exit codes (`crates/rigel-engine/tests/run_history.rs`,
+  `crates/rigel-cli/tests/runs.rs`). Masking tests read every file of the record, raw and
+  decompressed, and fail if a secret value appears anywhere.

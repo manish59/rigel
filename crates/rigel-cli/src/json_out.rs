@@ -164,6 +164,7 @@ pub fn classify(err: &anyhow::Error) -> ErrorKind {
         "workspace not trusted",
         "not a collection",
         "already contains",
+        "no baseline pinned",
     ]
     .iter()
     .any(|m| msg.contains(m))
