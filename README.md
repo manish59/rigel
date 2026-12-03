@@ -49,16 +49,25 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
 ## Install
 
 Pre-built packages (Homebrew, `.deb`, `.rpm`, `.tar.gz`, AppImage, MSI) are planned for the
-first release. For now, build from source with Rust 1.95 or newer:
+first release. For now, install from a clone. You need [Rust](https://rustup.rs) 1.95 or newer
+and CMake (for the Kafka client):
 
 ```sh
 git clone https://github.com/manish59/rigel && cd rigel
-cargo build --release
+./scripts/install.sh --deps        # macOS and Ubuntu/Debian
 ```
 
-On Linux, the desktop app also needs: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
-libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev`, and `cmake`
-(for the Kafka client). `scripts/linux-check.sh` runs clippy and the tests in Docker.
+This builds a release, installs the `rigel` CLI to `~/.local/bin`, and installs the desktop app
+(`~/Applications/Rigel.app` on macOS; an app-menu entry on Linux). `--deps` installs missing
+system packages (Homebrew `cmake` on macOS; the `apt` packages below on Linux, with `sudo`).
+Update with `git pull && ./scripts/install.sh`; remove with `./scripts/install.sh --uninstall`.
+On Windows run `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` (needs Visual
+Studio Build Tools, CMake, Perl and NASM; not yet verified on real Windows hardware).
+
+Linux packages the desktop app needs: `build-essential cmake pkg-config libssl-dev
+libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev
+libfontconfig-dev libasound2-dev libdbus-1-dev`. `scripts/linux-check.sh` runs clippy and the
+tests in Docker.
 
 ## Platform support
 
