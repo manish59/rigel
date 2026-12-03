@@ -72,6 +72,21 @@ pub struct RunConfig {
     /// Reporters to produce: `json`, `junit`, `html`, `markdown`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reporters: Vec<String>,
+    /// Seed of `pm.faker`, `random.*` and `{{$guid}}` (reproduces a run).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
+    /// Run-level script (file relative to the collection) before everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_all: Option<String>,
+    /// Run-level script (file relative to the collection) after everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_all: Option<String>,
+    /// Start the capture servers (mail, webhook, SMS) for the run.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub capture: bool,
+    /// Write the variables the run ended with as an environment file.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub export_environment: bool,
 }
 
 impl RunConfig {
@@ -195,6 +210,11 @@ mod tests {
             variables: [("token".to_owned(), "abc".to_owned())].into(),
             matrix: [("region".to_owned(), vec!["eu".to_owned(), "us".to_owned()])].into(),
             reporters: vec!["junit".into(), "html".into()],
+            seed: Some(42),
+            before_all: Some("hooks/before.js".into()),
+            after_all: Some("hooks/after.py".into()),
+            capture: true,
+            export_environment: true,
         }
     }
 

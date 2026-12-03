@@ -107,6 +107,38 @@ pub fn compute(summaries: &[RunSummary]) -> Vec<RequestTrend> {
     out
 }
 
+/// One line for the runner: how many requests are flaky or always failing and
+/// which is slowest. `None` when there is nothing to say.
+pub fn hint(trends: &[RequestTrend]) -> Option<String> {
+    let runs = trends.iter().map(|t| t.runs).max().unwrap_or(0);
+    if runs < 2 {
+        return None;
+    }
+    let flaky: Vec<&RequestTrend> = trends.iter().filter(|t| t.flaky).collect();
+    let broken = trends.iter().filter(|t| !t.flaky && t.passed == 0).count();
+    let slowest = trends.iter().max_by_key(|t| t.p95_ms).filter(|t| t.p95_ms >= 500);
+    let mut parts = vec![];
+    if let Some(f) = flaky.first() {
+        parts.push(format!(
+            "{} flaky (worst: {}, passed {}/{})",
+            flaky.len(),
+            f.name,
+            f.passed,
+            f.runs
+        ));
+    }
+    if broken > 0 {
+        parts.push(format!("{broken} failing in every run"));
+    }
+    if let Some(t) = slowest {
+        parts.push(format!("slowest: {} (p95 {} ms)", t.name, t.p95_ms));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("Last {runs} runs: {}. See Runs > Trends.", parts.join("; ")))
+}
+
 /// Trends over the newest `limit` saved runs of the collection at `root`
 /// (optionally one configuration's). Reads full records, so keep `limit` small.
 pub fn load(root: &Path, config: Option<&str>, limit: usize) -> Vec<RequestTrend> {
@@ -211,6 +243,26 @@ mod tests {
         assert!(get("retried").flaky);
         // Flaky requests are listed first.
         assert!(t[0].flaky && t[1].flaky);
+    }
+
+    #[test]
+    fn hint_summarises_or_stays_quiet() {
+        let runs: Vec<RunSummary> = (0..4)
+            .map(|i| {
+                run(vec![
+                    result("steady", 10, true, false),
+                    result("mixed", 900, i % 2 == 0, false),
+                    result("broken", 20, false, false),
+                ])
+            })
+            .collect();
+        let h = hint(&compute(&runs)).unwrap();
+        assert!(h.contains("1 flaky"), "{h}");
+        assert!(h.contains("1 failing in every run"), "{h}");
+        assert!(h.contains("p95 900"), "{h}");
+        let calm: Vec<RunSummary> = (0..3).map(|_| run(vec![result("a", 5, true, false)])).collect();
+        assert_eq!(hint(&compute(&calm)), None);
+        assert_eq!(hint(&compute(&calm[..1])), None);
     }
 
     #[test]

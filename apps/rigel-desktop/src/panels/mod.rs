@@ -12,6 +12,7 @@ pub mod database;
 pub mod env;
 pub mod examples;
 pub mod export;
+pub mod extract;
 pub mod git;
 pub mod github;
 pub mod history;

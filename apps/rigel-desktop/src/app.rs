@@ -928,6 +928,13 @@ impl AppView {
         let dirty = t.dirty;
         let draft = cx.new(|_| Draft::new(req, dirty));
         let resp = cx.new(|_| ResponseView::new());
+        let resp_sub = cx.subscribe_in(
+            &resp,
+            window,
+            move |this: &mut Self, _, ev: &crate::panels::response::setvar::SetVarEvent, _, cx| {
+                this.on_set_variable(id, ev, cx);
+            },
+        );
         let text = draft.read(cx).url_text();
         let (url, url_sub) = self.make_url_input(id, text, window, cx);
         let sub = cx.subscribe_in(
@@ -964,7 +971,7 @@ impl AppView {
             inflight: Inflight::default(),
             url,
             _url_sub: url_sub,
-            _subs: vec![sub],
+            _subs: vec![sub, resp_sub],
         });
         if let Some(r) = resp_ref {
             self.restore_response(r, resp, cx);
@@ -1077,6 +1084,7 @@ impl AppView {
                                 console: vec![],
                                 visualizer: None,
                                 timeline: None,
+                                vars: None,
                             })),
                             cx,
                         );
@@ -1218,6 +1226,12 @@ impl AppView {
             return;
         }
         self.ensure_live(ix, window, cx);
+        if let Some(r) = self.active_live().map(|l| l.draft.read(cx).request.clone())
+            && self.defer_send_for_capture(&r, window, cx)
+        {
+            return;
+        }
+        let capture = self.tools.inbox.read(cx).service();
         let scopes = self.scopes();
         // No collection: an empty private dir, never the process cwd.
         let root = base_dir_for(self.root(), &self.cache_dir);
@@ -1266,6 +1280,7 @@ impl AppView {
                     path: src.unwrap_or_default(),
                     run_scripts: true,
                     trust,
+                    capture,
                 }
             },
             req,
@@ -1294,6 +1309,15 @@ impl AppView {
                 };
                 if let RespState::Done(r) = &state {
                     this.cache_response(id, r.clone(), cx);
+                    if let Some(after) = &r.vars {
+                        let sets = crate::panels::extract::sets_from(&sent.extract, after);
+                        if !sets.is_empty() {
+                            let note = this.apply_var_sets(&sets, cx);
+                            if !note.is_empty() {
+                                this.toast(note, cx);
+                            }
+                        }
+                    }
                 }
                 this.after_send(sent, &state, cx);
                 if let Some(live) = this

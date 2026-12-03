@@ -811,6 +811,27 @@ pub fn apply_config(
         opts.parallel = p;
     }
     opts.environment_overrides.extend(cfg.variables.clone());
+    if cfg.seed.is_some() {
+        opts.seed = cfg.seed;
+    }
+    let hook = |file: &Option<String>| -> Result<Option<rigel_model::Script>, String> {
+        let Some(f) = file else { return Ok(None) };
+        let path = root.join(f);
+        let code = std::fs::read_to_string(&path)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let lang = if f.ends_with(".py") {
+            rigel_model::ScriptLang::Python
+        } else {
+            rigel_model::ScriptLang::Js
+        };
+        Ok(Some(rigel_model::Script { lang, code }))
+    };
+    if cfg.before_all.is_some() {
+        opts.before_all = hook(&cfg.before_all)?;
+    }
+    if cfg.after_all.is_some() {
+        opts.after_all = hook(&cfg.after_all)?;
+    }
     Ok(())
 }
 

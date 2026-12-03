@@ -57,6 +57,8 @@ pub struct Resp {
     pub visualizer: Option<Visualizer>,
     /// Phase timings, redirect target and script steps (the Timeline tab).
     pub timeline: Option<Box<crate::panels::response::timeline::Timeline>>,
+    /// Variable scopes after extraction rules and scripts ran.
+    pub vars: Option<Box<VariableScopes>>,
 }
 
 /// Where a request is in its life.
@@ -95,6 +97,8 @@ pub struct Env {
     pub run_scripts: bool,
     /// Workspace trust level (restricted skips scripts and risky settings).
     pub trust: rigel_engine::Trust,
+    /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
+    pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
 }
 
 /// The shared script engines.
@@ -125,6 +129,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         run_scripts: env.run_scripts,
         trust: env.trust,
         tokens: Some(env.tokens.clone()),
+        capture: env.capture.clone(),
         ..SendOptions::default()
     };
     let out = send_one(
@@ -197,6 +202,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         tests: out.result.tests,
         console,
         visualizer: out.visualizer,
+        vars: Some(Box::new(out.variables)),
     })
 }
 

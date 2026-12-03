@@ -85,6 +85,14 @@ impl InboxView {
         self.capture.is_some()
     }
 
+    /// The script-facing handle (`pm.mail` / `pm.webhook` / `pm.sms`) while the
+    /// servers are up.
+    pub fn service(&self) -> Option<Arc<dyn rigel_script::CaptureService>> {
+        self.capture
+            .as_ref()
+            .map(|c| c.handler(None) as Arc<dyn rigel_script::CaptureService>)
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.items = self
             .store

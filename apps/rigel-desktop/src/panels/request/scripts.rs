@@ -19,7 +19,10 @@ use crate::ui::label;
 use crate::widgets::editor::{CodeEditor, Edited};
 
 pub mod api;
+pub mod assertions;
+pub mod side;
 pub mod snippets;
+pub mod vars;
 
 use snippets::Phase;
 
@@ -52,6 +55,7 @@ pub fn build_labeled(
     cx.new(|cx| {
         let mut p = ScriptsPanel::new(draft, window, cx);
         p.labels = labels;
+        p.labeled = true;
         p
     })
     .into()
@@ -96,6 +100,16 @@ pub struct ScriptsPanel {
     langs: (ScriptLang, ScriptLang),
     popup: Option<Popup>,
     snippets_open: bool,
+    /// Sidebar mode (snippets, assertion builder, helpers).
+    side: side::Side,
+    assert: side::AssertForm,
+    helpers: side::Helpers,
+    /// The Variables (extraction rules) tab is showing.
+    show_vars: bool,
+    /// Input rows of the extraction rules.
+    rows: Vec<vars::RuleRow>,
+    /// Collection/folder settings editor: no Variables tab or builders.
+    labeled: bool,
     _subs: [Subscription; 2],
 }
 
@@ -127,6 +141,8 @@ impl ScriptsPanel {
             subscribe(Which::Pre, &pre, cx),
             subscribe(Which::Post, &post, cx),
         ];
+        let assert = side::AssertForm::new(window, cx);
+        let helpers = side::Helpers::new(window, cx);
         Self {
             draft,
             which: Which::Pre,
@@ -136,6 +152,12 @@ impl ScriptsPanel {
             langs,
             popup: None,
             snippets_open: true,
+            side: side::Side::Snippets,
+            assert,
+            helpers,
+            show_vars: false,
+            rows: Vec::new(),
+            labeled: false,
             _subs: subs,
         }
     }
@@ -220,6 +242,7 @@ impl ScriptsPanel {
 
     fn set_which(&mut self, which: Which, cx: &mut Context<Self>) {
         self.which = which;
+        self.show_vars = false;
         self.popup = None;
         cx.notify();
     }
@@ -284,14 +307,14 @@ impl ScriptsPanel {
 }
 
 impl Render for ScriptsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let has = |w: Which| match w {
             Which::Pre => !self.pre.read(cx).text().trim().is_empty(),
             Which::Post => !self.post.read(cx).text().trim().is_empty(),
         };
         let tab = |id: &'static str, text: &'static str, w: Which| {
-            let on = self.which == w;
+            let on = self.which == w && !self.show_vars;
             let dot = has(w);
             div()
                 .id(id)
@@ -369,6 +392,37 @@ impl Render for ScriptsPanel {
             .gap(s(4.))
             .child(tab("script-pre", self.labels.0, Which::Pre))
             .child(tab("script-post", self.labels.1, Which::Post))
+            .children((!self.labeled).then(|| {
+                let on = self.show_vars;
+                let n = self.draft.read(cx).request.extract.len();
+                div()
+                    .id("script-vars")
+                    .h(s(26.))
+                    .px(s(10.))
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
+                    .rounded(s(6.))
+                    .cursor_pointer()
+                    .text_size(s(font::S))
+                    .border_1()
+                    .border_color(gpui::Hsla::transparent_black())
+                    .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                    .when(!on, |d| {
+                        d.text_color(p.c(p.muted))
+                            .hover(move |h| h.text_color(p.c(p.text)))
+                    })
+                    .focus(move |st| st.border_color(p.c(p.accent)))
+                    .tab_index(0)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.show_vars = true;
+                        cx.notify();
+                    }))
+                    .child("Variables")
+                    .when(n > 0, |d| {
+                        d.child(div().size(s(6.)).rounded_full().bg(p.c(p.accent)))
+                    })
+            }))
             .child(div().flex_1())
             .child(label("Language", p))
             .child(lang_pill("lang-js", "JavaScript", ScriptLang::Js))
@@ -466,11 +520,11 @@ impl Render for ScriptsPanel {
                         }))
                         .child(format!("+  {}", sn.title))
                 });
-            div()
+            let snippets_col = div()
                 .flex()
                 .flex_col()
-                .flex_none()
-                .w(s(210.))
+                .flex_1()
+                .min_h_0()
                 .gap(s(4.))
                 .child(label("Snippets", p))
                 .child(
@@ -493,9 +547,35 @@ impl Render for ScriptsPanel {
                         } else {
                             "Python runs in a sandbox (no imports of files or network); no highlighting yet."
                         }),
-                )
+                );
+            let body = match self.side {
+                side::Side::Snippets => snippets_col,
+                side::Side::Assert => self.assert_side(p, cx),
+                side::Side::Helpers => self.helpers_side(p, cx),
+            };
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(s(268.))
+                .min_h_0()
+                .gap(s(8.))
+                .child(self.side_tabs(p, cx))
+                .child(body)
         });
 
+        let main = if self.show_vars {
+            self.vars_tab(p, window, cx)
+        } else {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .gap(s(12.))
+                .child(editor)
+                .children(sidebar)
+                .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -503,15 +583,7 @@ impl Render for ScriptsPanel {
             .p(s(14.))
             .gap(s(8.))
             .child(bar)
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap(s(12.))
-                    .child(editor)
-                    .children(sidebar),
-            )
+            .child(main)
     }
 }
 
