@@ -1,0 +1,44 @@
+# A tiny "Notes" API. `rigel mock --from api.yaml` serves it locally, so the
+# tutorial needs no real server. See docs/tutorials/01-getting-started.md.
+openapi: 3.0.3
+info: {title: Notes API, version: "1.0.0"}
+paths:
+  /health:
+    get:
+      responses:
+        "200":
+          description: The service is up.
+          content:
+            application/json:
+              example: {status: ok, version: "1.0.0"}
+  /notes:
+    get:
+      parameters:
+        - {name: X-Api-Key, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: All notes.
+          content:
+            application/json:
+              example:
+                - {id: 1, title: Buy milk, done: false}
+                - {id: 2, title: Write docs, done: true}
+    post:
+      parameters:
+        - {name: X-Api-Key, in: header, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: {type: string, minLength: 1}
+                done: {type: boolean}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              example: {id: 3, title: Try Rigel, done: false}

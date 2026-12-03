@@ -109,6 +109,21 @@ Rigel · my-api · env: local
   ✓ echoes the query
 ```
 
+## Learn
+
+[Tutorials](docs/tutorials/README.md): short, hands-on guides with runnable examples against a
+local mock, for both the desktop app and the CLI.
+[Getting started](docs/tutorials/01-getting-started.md) ·
+[Templates](docs/tutorials/02-templates.md) ·
+[Fake data](docs/tutorials/03-fake-data.md) ·
+[Scripts and tests](docs/tutorials/04-scripts-and-tests.md) ·
+[Real services](docs/tutorials/05-end-to-end-services.md) ·
+[Mock servers](docs/tutorials/06-mock-servers.md) ·
+[Git](docs/tutorials/07-git.md) ·
+[Import, export, proxy, load](docs/tutorials/08-import-export-load.md).
+Reference: [testing guide](docs/testing-guide.md), [CLI](docs/cli.md),
+[templating](docs/templating.md).
+
 ## CLI
 
 ```sh

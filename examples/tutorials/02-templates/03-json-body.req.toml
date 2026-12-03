@@ -1,0 +1,46 @@
+name = "03 Build a JSON body"
+seq = 3
+method = "POST"
+url = "{{base}}/orders"
+docs = '''
+The body uses `{% for %}` and `{% if %}` blocks, arithmetic, a printf-style format,
+today's date and |tojson for a value that contains quotes.
+'''
+
+[body]
+type = "json"
+text = '''
+{
+  "customer": {{ customer|tojson }},
+  "note": {{ note|tojson }},
+  "reference": "{{ 'ORD-%05d'|format(qty * 7) }}",
+  "total_cents": {{ qty * unit_price }},
+  "priority": {{ 'true' if qty > 2 else 'false' }},
+  "items": [
+{%- for i in range(qty) %}
+    {"line": {{ loop.index }}, "sku": "SKU-{{ '%03d'|format(i + 1) }}"}{% if not loop.last %},{% endif %}
+{%- endfor %}
+  ],
+{%- if region == "eu" %}
+  "vat_included": true,
+{%- endif %}
+  "ordered_on": "{{ now()|format('%Y-%m-%d') }}"
+}
+'''
+
+[scripts.tests]
+code = '''
+const sent = JSON.parse(pm.request.body.raw);   // what Rigel actually sent
+console.log(pm.request.body.raw);               // shown with rigel run -v
+pm.test("created (201)", () => pm.response.to.have.status(201));
+pm.test("quotes are escaped by |tojson", () => pm.expect(sent.note).to.equal('She said "hi"'));
+pm.test("printf-style format", () => pm.expect(sent.reference).to.equal("ORD-00021"));
+pm.test("arithmetic on variables", () => pm.expect(sent.total_cents).to.equal(750));
+pm.test("inline if", () => pm.expect(sent.priority).to.equal(true));
+pm.test("one item per qty", () => {
+  pm.expect(sent.items).to.have.lengthOf(3);
+  pm.expect(sent.items[2]).to.eql({ line: 3, sku: "SKU-003" });
+});
+pm.test("block if", () => pm.expect(sent.vat_included).to.equal(true));
+pm.test("today's date", () => pm.expect(sent.ordered_on).to.match(/^\d{4}-\d{2}-\d{2}$/));
+'''

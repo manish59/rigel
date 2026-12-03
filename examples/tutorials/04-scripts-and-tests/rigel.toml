@@ -1,0 +1,3 @@
+name = "Tutorial 04: Scripts and tests"
+format = 1
+description = "pm.test/expect, chaining a token, data-driven runs and run history. See docs/tutorials/04-scripts-and-tests.md."

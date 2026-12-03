@@ -1,0 +1,12 @@
+name = "local"
+
+[[variables]]
+key = "base"
+value = "http://127.0.0.1:4010"
+
+# A secret: the value is never written to this file. The desktop app keeps it in
+# the OS keychain; the CLI reads it from RIGEL_SECRET_API_KEY.
+[[variables]]
+key = "api_key"
+value = ""
+secret = true

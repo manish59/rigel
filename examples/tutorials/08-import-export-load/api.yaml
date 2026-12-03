@@ -1,0 +1,34 @@
+# Products API for the import/export and load tutorial. See docs/tutorials/08-import-export-load.md.
+openapi: 3.0.3
+info: {title: Products API, version: "1.0.0"}
+servers:
+  - url: http://127.0.0.1:4010
+paths:
+  /products:
+    get:
+      summary: List products
+      responses:
+        "200":
+          description: Products.
+          content:
+            application/json:
+              example: [{id: 1, name: Lamp, price: 19.5}, {id: 2, name: Desk, price: 120}]
+    post:
+      summary: Create a product
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, price]
+              properties:
+                name: {type: string}
+                price: {type: number}
+            example: {name: Chair, price: 45}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              example: {id: 3, name: Chair, price: 45}

@@ -1,0 +1,32 @@
+# A small "Orders" API for the templates tutorial. `rigel run --mock` serves it
+# and records every request it receives, so the tests can check exactly what the
+# templates rendered. See docs/tutorials/02-templates.md.
+openapi: 3.0.3
+info: {title: Orders API, version: "1.0.0"}
+paths:
+  /search:
+    get:
+      responses:
+        "200":
+          description: Matching orders.
+          content:
+            application/json:
+              example: []
+  /orders:
+    post:
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              example: {id: 1001, status: created}
+  /orders/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: One order.
+          content:
+            application/json:
+              example: {id: 1001, status: created}

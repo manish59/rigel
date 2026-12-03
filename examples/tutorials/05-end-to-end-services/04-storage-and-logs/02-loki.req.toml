@@ -1,0 +1,30 @@
+name = "Loki: the app logged a line"
+seq = 2
+method = "POST"
+url = "{{loki_url}}/loki/api/v1/push"
+docs = "Plays an app that ships logs to Loki; the test finds the line by a unique marker."
+
+[body]
+type = "json"
+text = '''
+{"streams": [{"stream": {"app": "tutorial"},
+  "values": [["{{log_ts_ns}}", "level=info msg=\"order created\" marker={{log_marker}}"]]}]}
+'''
+
+[scripts.pre_request]
+code = '''
+pm.variables.set("log_ts_ns", String(Date.now()) + "000000");
+pm.variables.set("log_marker", "log-" + pm.run.id + "-" + pm.faker.digits(6));
+'''
+
+[scripts.tests]
+code = '''
+pm.test("Loki accepted the push", () => pm.response.to.have.status(204));
+pm.test("the line arrives", async () => {
+  const line = await pm.logs.expectLine("loki", { query: '{app="tutorial"}', contains: pm.variables.get("log_marker"), since: "5m" }, { timeout: 15000 });
+  pm.expect(line.fields.app).to.equal("tutorial");
+});
+pm.test("no error lines", async () => {
+  await pm.logs.expectNoErrors("loki", { query: '{app="tutorial"}', since: "5m" });
+});
+'''

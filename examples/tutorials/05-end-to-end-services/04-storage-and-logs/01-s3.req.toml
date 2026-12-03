@@ -1,0 +1,18 @@
+name = "S3: the app stored a file"
+seq = 1
+method = "GET"
+url = "{{s3_url}}/rigel-test?list-type=2"
+docs = "An unsigned request must be refused; pm.storage signs with the keys from the environment."
+
+[scripts.tests]
+code = '''
+pm.test("anonymous access is refused", () => pm.response.to.have.status(403));
+pm.test("pm.storage: put, waitFor, get, delete", async () => {
+  const key = "tutorial/" + pm.run.id + "-" + pm.faker.digits(6) + ".json";
+  await pm.storage.put("s3", "rigel-test", key, { invoice: 42 });
+  const obj = await pm.storage.waitFor("s3", "rigel-test", key, { timeout: 5000 });
+  pm.expect(obj.json().invoice).to.equal(42);
+  await pm.storage.delete("s3", "rigel-test", key);
+  pm.expect(await pm.storage.exists("s3", "rigel-test", key)).to.equal(false);
+});
+'''

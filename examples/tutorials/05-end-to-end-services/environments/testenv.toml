@@ -1,0 +1,32 @@
+name = "testenv"
+
+# Ports of testenv/docker-compose.yml. Every service is bound to 127.0.0.1.
+[[variables]]
+key = "pg_port"
+value = "15432"
+
+[[variables]]
+key = "s3_url"
+value = "http://127.0.0.1:19000"
+
+[[variables]]
+key = "loki_url"
+value = "http://127.0.0.1:13100"
+
+# Secrets: no value in the file. Set RIGEL_SECRET_PG_PASSWORD, RIGEL_SECRET_S3_ACCESS_KEY and
+# RIGEL_SECRET_S3_SECRET_KEY (testenv's throwaway values are in testenv/README.md), or store
+# them in the desktop app's environment editor (kept in the OS keychain).
+[[variables]]
+key = "PG_PASSWORD"
+value = ""
+secret = true
+
+[[variables]]
+key = "S3_ACCESS_KEY"
+value = ""
+secret = true
+
+[[variables]]
+key = "S3_SECRET_KEY"
+value = ""
+secret = true

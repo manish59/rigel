@@ -1,0 +1,10 @@
+name = "List teams"
+seq = 1
+method = "GET"
+url = "{{base}}/teams"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("has Platform", () => pm.expect(pm.response.json().map((t) => t.name)).to.include("Platform"));
+'''

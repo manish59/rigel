@@ -1,0 +1,10 @@
+name = "List notes"
+seq = 2
+method = "GET"
+url = "{{base}}/notes"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("two notes", () => pm.expect(pm.response.json()).to.have.lengthOf(2));
+'''

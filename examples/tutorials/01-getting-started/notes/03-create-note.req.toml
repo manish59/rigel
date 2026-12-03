@@ -1,0 +1,16 @@
+name = "Create a note"
+seq = 3
+method = "POST"
+url = "{{base}}/notes"
+
+[body]
+type = "json"
+text = '''
+{ "title": "Try Rigel", "done": false }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("created (201)", () => pm.response.to.have.status(201));
+pm.test("has an id", () => pm.expect(pm.response.json().id).to.be.a("number"));
+'''

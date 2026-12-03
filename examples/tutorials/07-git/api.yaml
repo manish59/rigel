@@ -1,0 +1,22 @@
+# Team API for the git tutorial. See docs/tutorials/07-git.md.
+openapi: 3.0.3
+info: {title: Team API, version: "1.0.0"}
+paths:
+  /teams:
+    get:
+      responses:
+        "200":
+          description: Teams.
+          content:
+            application/json:
+              example: [{id: 1, name: Platform}, {id: 2, name: Payments}]
+  /teams/{id}/members:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: Members.
+          content:
+            application/json:
+              example: [{name: Ada, role: lead}, {name: Grace, role: engineer}]

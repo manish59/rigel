@@ -1,0 +1,14 @@
+name = "03 Body generated from the schema"
+seq = 3
+method = "GET"
+url = "{{base}}/pets/1"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("matches the schema", () => pm.response.to.have.jsonSchema({
+  type: "object",
+  required: ["id", "name", "kind"],
+  properties: { id: { type: "integer" }, name: { type: "string" }, kind: { enum: ["dog", "cat", "bird"] } },
+}));
+'''

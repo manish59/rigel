@@ -1,0 +1,3 @@
+name = "smoke"
+description = "Every request once against the local mock. Stored in .rigel/runs/ for history and diffs."
+environment = "local"

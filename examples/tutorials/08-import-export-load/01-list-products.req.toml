@@ -1,0 +1,10 @@
+name = "01 List products"
+seq = 1
+method = "GET"
+url = "{{base}}/products"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("two products", () => pm.expect(pm.response.json()).to.have.lengthOf(2));
+'''

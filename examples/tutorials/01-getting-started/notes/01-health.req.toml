@@ -1,0 +1,13 @@
+name = "Health check"
+seq = 1
+method = "GET"
+url = "{{base}}/health"
+
+[auth]
+type = "none"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("service says ok", () => pm.expect(pm.response.json().status).to.equal("ok"));
+'''

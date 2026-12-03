@@ -1,0 +1,28 @@
+name = "02 Headers and auth"
+seq = 2
+method = "GET"
+url = "{{base}}/orders/{{ 1000 + 1 }}"
+docs = "Expressions work in the URL, header values and auth fields."
+
+[[headers]]
+key = "X-Request-Id"
+value = "{{ 'req-' ~ random.string(8)|lower }}"
+
+[[headers]]
+key = "X-Customer"
+value = "{{ customer|lower|replace(' ', '.') }}"
+
+[auth]
+type = "bearer"
+token = "{{ 'tok-' ~ ('demo:' ~ region)|base64 }}"
+
+[scripts.tests]
+code = '''
+pm.test("math in the URL", () => pm.expect(pm.request.url.toString()).to.match(/\/orders\/1001$/));
+pm.test("request id is generated", () =>
+  pm.expect(pm.request.headers.get("X-Request-Id")).to.match(/^req-[a-z0-9]{8}$/));
+pm.test("header filters chain", () =>
+  pm.expect(pm.request.headers.get("X-Customer")).to.equal("ada.lovelace"));
+pm.test("bearer token is built by a template", () =>
+  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer tok-ZGVtbzpldQ=="));
+'''

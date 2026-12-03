@@ -1,0 +1,25 @@
+name = "Webhook capture: what the app sends out"
+seq = 1
+method = "POST"
+url = "{{rigel_http_base}}/hooks/run-{{rigel_run_id}}/signup"
+docs = '''
+Run with --capture. Rigel starts local SMTP and webhook catchers and sets {{rigel_http_base}},
+{{rigel_smtp_host}} and {{rigel_smtp_port}}. Point your app's webhook URL and SMTP server at
+them; here this request plays the app and posts the webhook itself.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "event": "user.signed_up", "email": "run-{{rigel_run_id}}+ada@example.test" }
+'''
+
+[scripts.tests]
+code = '''
+const runId = pm.variables.get("rigel_run_id");
+pm.test("the webhook was delivered", async () => {
+  const hook = await pm.webhook.waitFor({ path: `/hooks/run-${runId}/signup`, method: "POST" }, { timeout: 4000 });
+  pm.expect(hook.json.event).to.equal("user.signed_up");
+  pm.expect(hook.json.email).to.equal(`run-${runId}+ada@example.test`);
+});
+'''

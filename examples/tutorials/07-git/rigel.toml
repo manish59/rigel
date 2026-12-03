@@ -1,0 +1,3 @@
+name = "Tutorial 07: Team API"
+format = 1
+description = "A collection to put in git: one file per request, reviewed in pull requests. See docs/tutorials/07-git.md."

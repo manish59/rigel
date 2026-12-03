@@ -1,0 +1,3 @@
+name = "Tutorial 08: Products"
+format = 1
+description = "Import, export and load-test against the local Products mock. See docs/tutorials/08-import-export-load.md."

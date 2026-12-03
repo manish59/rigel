@@ -1,0 +1,56 @@
+# A pet shop spec for the mock servers tutorial. See docs/tutorials/06-mock-servers.md.
+openapi: 3.0.3
+info: {title: Pet shop, version: "1.0.0"}
+paths:
+  /pets:
+    get:
+      parameters:
+        - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 50}}
+      responses:
+        "200":
+          description: Some pets.
+          content:
+            application/json:
+              examples:
+                two:
+                  value: [{id: 1, name: Rex, kind: dog}, {id: 2, name: Tom, kind: cat}]
+                empty:
+                  value: []
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, kind]
+              properties:
+                name: {type: string, minLength: 1}
+                kind: {type: string, enum: [dog, cat, bird]}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              example: {id: 3, name: Polly, kind: bird}
+  /pets/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: One pet. No example here, so the body is generated from the schema.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, kind]
+                properties:
+                  id: {type: integer}
+                  name: {type: string}
+                  kind: {type: string, enum: [dog, cat, bird]}
+        "404":
+          description: Not found.
+          content:
+            application/json:
+              example: {error: not found}

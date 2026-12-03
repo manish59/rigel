@@ -1,0 +1,30 @@
+name = "02 Use the token"
+seq = 2
+method = "GET"
+url = "{{base}}/me"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+# No-code alternative to a script: copy a response field into a variable.
+[[extract]]
+name = "plan"
+from = "json"
+path = "$.plan"
+
+[scripts.tests]
+code = '''
+pm.test("sent the saved token", () =>
+  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer tok-3f9a2c"));
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("same user as the login", () =>
+  pm.expect(String(pm.response.json().id)).to.equal(pm.environment.get("user_id")));
+pm.test("response time under 1 s", () => pm.expect(pm.response.responseTime).to.be.below(1000));
+pm.test("JSON content type", () => pm.response.to.have.header("Content-Type"));
+pm.test("matches the schema", () => pm.response.to.have.jsonSchema({
+  type: "object",
+  required: ["id", "name", "plan"],
+  properties: { id: { type: "integer" }, name: { type: "string" }, plan: { enum: ["free", "pro"] } },
+}));
+'''

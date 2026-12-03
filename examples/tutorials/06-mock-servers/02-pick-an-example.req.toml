@@ -1,0 +1,13 @@
+name = "02 Pick a named example with Prefer"
+seq = 2
+method = "GET"
+url = "{{base}}/pets?limit=10"
+
+[[headers]]
+key = "Prefer"
+value = "example=200 empty"
+
+[scripts.tests]
+code = '''
+pm.test("the 'empty' example", () => pm.expect(pm.response.json()).to.eql([]));
+'''

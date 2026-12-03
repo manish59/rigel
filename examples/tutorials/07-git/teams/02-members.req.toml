@@ -1,0 +1,14 @@
+name = "Team members"
+seq = 2
+method = "GET"
+url = "{{base}}/teams/1/members"
+
+[[headers]]
+key = "Accept"
+value = "application/json"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("has a lead", () => pm.expect(pm.response.json().some((m) => m.role === "lead")).to.equal(true));
+'''
