@@ -23,6 +23,7 @@ mod cmd_send;
 mod cmd_spec;
 mod cmd_test;
 mod cmd_trust;
+mod cmd_update;
 mod cmd_ws;
 mod e2e_db;
 mod e2e_messages;
@@ -168,6 +169,8 @@ enum Command {
     Plugin(cmd_plugin::PluginArgs),
     /// Git: request-level diff, merge with per-field conflicts, pull request review.
     Git(cmd_git::GitArgs),
+    /// Check for and install signed updates of this binary (`check`, `apply`).
+    Update(cmd_update::UpdateArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1375,6 +1378,7 @@ async fn main() -> ExitCode {
         Command::Db(a) => cmd_db::run(a, json).await,
         Command::Plugin(a) => cmd_plugin::run(a, json).await,
         Command::Git(a) => cmd_git::run(a, json).await,
+        Command::Update(a) => return cmd_update::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -1430,5 +1434,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Db(_) => "db",
         Command::Plugin(_) => "plugin",
         Command::Git(_) => "git",
+        Command::Update(_) => "update",
     }
 }

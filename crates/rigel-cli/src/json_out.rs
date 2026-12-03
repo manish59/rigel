@@ -88,6 +88,19 @@ pub fn emit<T: Serialize>(command: &str, ok: bool, data: &T, warnings: &[String]
     });
 }
 
+/// Print a result envelope with an explicit exit code (e.g. 10 from `update check`).
+pub fn emit_code<T: Serialize>(command: &str, ok: bool, code: u8, data: &T, warnings: &[String]) {
+    print_envelope(&Envelope {
+        schema: SCHEMA_VERSION,
+        command,
+        ok,
+        exit_code: code,
+        data: Some(data),
+        warnings,
+        error: None,
+    });
+}
+
 /// Print an error envelope and return the matching exit code.
 pub fn emit_error(command: &str, err: &anyhow::Error) -> ExitCode {
     let kind = classify(err);
