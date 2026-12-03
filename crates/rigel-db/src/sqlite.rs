@@ -23,7 +23,8 @@ pub struct SqliteDriver;
 
 type Q<'q> = Query<'q, Sqlite, SqliteArguments>;
 
-fn bind<'q>(q: Q<'q>, v: &DbValue) -> DbResult<Q<'q>> {
+/// Bind one parameter (SQLite is dynamically typed; the declared type is not needed).
+fn bind<'q>(q: Q<'q>, v: &DbValue, _ty: Option<&sqlx::sqlite::SqliteTypeInfo>) -> DbResult<Q<'q>> {
     Ok(match v {
         DbValue::Null => q.bind(None::<i64>),
         DbValue::Bool(b) => q.bind(*b),

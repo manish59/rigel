@@ -58,3 +58,70 @@ async fn mssql_live() {
     )
     .await;
 }
+
+/// Bound parameters whose placeholder type the server infers (`g = $1` is `int4`, `x > $1` is
+/// `numeric`), sent as numbers, text and floats through the same cached statement.
+async fn params(kind: &str, var: &str, eq_sql: &str, gt_sql: &str) {
+    let Ok(url) = std::env::var(var) else {
+        eprintln!("skipped: {var} not set");
+        return;
+    };
+    let mut spec = ConnectionSpec::new(kind);
+    spec.url = Some(url);
+    spec.timeout_ms = 10_000;
+    let db = Database::open(&Registry::with_builtin(), &spec, WritePolicy::default())
+        .await
+        .unwrap();
+    for p in [
+        DbValue::Int(7),
+        DbValue::Text("7".into()),
+        DbValue::Float(7.0),
+        DbValue::Int(7),
+    ] {
+        let r = db.query(eq_sql, &[p.clone()], None).await.unwrap();
+        assert_eq!(r.rows.len(), 1, "{kind} {p:?}");
+        assert_eq!(r.rows[0][0].as_i64(), Some(7), "{kind} {p:?}");
+    }
+    for p in [
+        DbValue::Int(5),
+        DbValue::Text("5".into()),
+        DbValue::Float(5.0),
+        DbValue::Decimal("5.00".into()),
+    ] {
+        let r = db.query(gt_sql, &[p.clone()], None).await.unwrap();
+        assert_eq!(r.rows.len(), 2, "{kind} {p:?}: {:?}", r.rows);
+    }
+}
+
+#[tokio::test]
+async fn postgres_live_params() {
+    params(
+        "postgres",
+        "RIGEL_TEST_PG_URL",
+        "SELECT g FROM generate_series(1, 10) g WHERE g = $1",
+        "SELECT x FROM (VALUES (1.50::numeric), (7.25), (12.00)) v(x) WHERE x > $1",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn mysql_live_params() {
+    params(
+        "mysql",
+        "RIGEL_TEST_MYSQL_URL",
+        "WITH RECURSIVE n(g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM n WHERE g < 10) SELECT g FROM n WHERE g = ?",
+        "SELECT x FROM (SELECT CAST(1.50 AS DECIMAL(10,2)) AS x UNION ALL SELECT 7.25 UNION ALL SELECT 12.00) v WHERE x > ?",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn mssql_live_params() {
+    params(
+        "mssql",
+        "RIGEL_TEST_MSSQL_URL",
+        "WITH n(g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM n WHERE g < 10) SELECT g FROM n WHERE g = @P1",
+        "SELECT x FROM (VALUES (CAST(1.50 AS DECIMAL(10,2))), (7.25), (12.00)) v(x) WHERE x > @P1",
+    )
+    .await;
+}

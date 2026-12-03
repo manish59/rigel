@@ -77,7 +77,8 @@ pub fn build_options(spec: &ConnectionSpec) -> DbResult<MySqlConnectOptions> {
     Ok(o)
 }
 
-fn bind<'q>(q: Q<'q>, v: &DbValue) -> DbResult<Q<'q>> {
+/// Bind one parameter. MySQL sends each value with its own type, so the statement's type is not needed.
+fn bind<'q>(q: Q<'q>, v: &DbValue, _ty: Option<&sqlx::mysql::MySqlTypeInfo>) -> DbResult<Q<'q>> {
     let bad = |what: &str, s: &str| DbError::Query(format!("invalid {what} parameter `{s}`"));
     Ok(match v {
         DbValue::Null => q.bind(None::<String>),
