@@ -130,8 +130,8 @@ pub struct ConsumeArgs {
     /// Stop after this many matching messages.
     #[arg(short = 'n', long)]
     pub max_messages: Option<u64>,
-    /// Stop after this many seconds.
-    #[arg(long)]
+    /// Stop after this long: `30`, `30s`, `500ms`, `2m`.
+    #[arg(long, value_parser = crate::cmd_messaging::seconds)]
     pub duration: Option<f64>,
     /// Stop when the end of every partition (as of start) is reached.
     #[arg(long)]

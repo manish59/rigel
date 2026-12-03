@@ -95,8 +95,8 @@ pub struct RecvArgs {
     /// Stop after this many matching messages.
     #[arg(long, default_value_t = 1)]
     pub count: usize,
-    /// Give up after this many seconds (exit code 1).
-    #[arg(long, default_value_t = 10.0)]
+    /// Give up after this long (exit code 1): `10`, `10s`, `500ms`, `2m`.
+    #[arg(long, default_value_t = 10.0, value_parser = crate::cmd_messaging::seconds)]
     pub timeout: f64,
     #[command(flatten)]
     pub matching: MatchArgs,

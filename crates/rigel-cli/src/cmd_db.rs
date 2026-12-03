@@ -335,8 +335,20 @@ async fn run_statement(args: &QueryArgs, sql: String, json: bool) -> Result<bool
     }
     let mut results = Vec::with_capacity(statements.len());
     let mut failure = None;
+    let sql_driver = nosql_kind(&config.kind).is_none();
     for (n, stmt) in statements.iter().enumerate() {
-        match db.query(stmt, &params, Some(opts)).await {
+        let outcome = if sql_driver && reports_affected(stmt) {
+            let started = std::time::Instant::now();
+            db.execute(stmt, &params)
+                .await
+                .map(|affected| Outcome::Affected {
+                    affected,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                })
+        } else {
+            db.query(stmt, &params, Some(opts)).await.map(Outcome::Rows)
+        };
+        match outcome {
             Ok(r) => results.push(r),
             Err(e) => {
                 failure = Some(if statements.len() > 1 {
@@ -354,21 +366,71 @@ async fn run_statement(args: &QueryArgs, sql: String, json: bool) -> Result<bool
     }
     if args.all_results && results.len() > 1 {
         if json {
-            let all: Vec<_> = results.iter().map(result_json).collect();
+            let all: Vec<_> = results.iter().map(outcome_json).collect();
             crate::json_out::emit("db", true, &all, &[]);
         } else {
             for r in &results {
-                print_result(r, args.common.format)?;
+                print_outcome(r, args.common.format)?;
             }
         }
     } else if let Some(result) = results.last() {
         if json {
-            crate::json_out::emit("db", true, &result_json(result), &[]);
+            crate::json_out::emit("db", true, &outcome_json(result), &[]);
         } else {
-            print_result(result, args.common.format)?;
+            print_outcome(result, args.common.format)?;
         }
     }
     Ok(true)
+}
+
+/// What one statement produced: rows, or a count of rows written.
+enum Outcome {
+    Rows(QueryResult),
+    Affected { affected: u64, elapsed_ms: u64 },
+}
+
+/// DML/DDL that returns no rows: run it with `execute` so the affected count is reported.
+/// Statements with `RETURNING`/`OUTPUT` (or anything else) keep the row path.
+fn reports_affected(stmt: &str) -> bool {
+    let upper = stmt.to_ascii_uppercase();
+    let mut words = upper
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|w| !w.is_empty());
+    let first = words.next().unwrap_or("");
+    const DML: [&str; 9] = [
+        "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "DROP", "ALTER", "TRUNCATE", "REPLACE",
+    ];
+    DML.contains(&first) && !words.any(|w| w == "RETURNING" || w == "OUTPUT")
+}
+
+fn outcome_json(o: &Outcome) -> serde_json::Value {
+    match o {
+        Outcome::Rows(r) => result_json(r),
+        Outcome::Affected {
+            affected,
+            elapsed_ms,
+        } => json!({ "affected": affected, "elapsed_ms": elapsed_ms }),
+    }
+}
+
+fn print_outcome(o: &Outcome, format: Format) -> Result<()> {
+    match o {
+        Outcome::Rows(r) => print_result(r, format),
+        Outcome::Affected {
+            affected,
+            elapsed_ms,
+        } => {
+            if format == Format::Json {
+                println!("{}", serde_json::to_string_pretty(&outcome_json(o))?);
+            } else {
+                eprintln!(
+                    "({affected} row{} affected, {elapsed_ms} ms)",
+                    if *affected == 1 { "" } else { "s" }
+                );
+            }
+            Ok(())
+        }
+    }
 }
 
 fn result_json(r: &QueryResult) -> serde_json::Value {
@@ -525,6 +587,32 @@ fn render_schema(s: &SchemaInfo) -> String {
 mod tests {
     use super::*;
     use rigel_db::Column;
+
+    #[test]
+    fn writes_without_returning_report_affected_rows() {
+        for sql in [
+            "INSERT INTO t VALUES (1)",
+            "  update t set a = 1",
+            "DELETE FROM t",
+            "create table x(a int)",
+            "DROP TABLE x",
+            "TRUNCATE t",
+        ] {
+            assert!(reports_affected(sql), "{sql}");
+        }
+        for sql in [
+            "SELECT 1",
+            "INSERT INTO t VALUES (1) RETURNING id",
+            "DELETE FROM t OUTPUT deleted.id",
+            "WITH x AS (SELECT 1) SELECT * FROM x",
+            "SELECT {\"op\":\"get\"}",
+            "",
+        ] {
+            assert!(!reports_affected(sql), "{sql}");
+        }
+        // A column merely named like the keyword does not count.
+        assert!(reports_affected("UPDATE t SET returning_customer = true"));
+    }
 
     #[test]
     fn params_are_typed() {

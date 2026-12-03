@@ -32,8 +32,39 @@ impl RowStream for ChanStream {
     }
 }
 
-pub(crate) fn query_err(e: impl std::fmt::Display) -> DbError {
-    DbError::Query(e.to_string())
+pub(crate) fn query_err(e: sqlx::Error) -> DbError {
+    DbError::Query(describe_sqlx(&e))
+}
+
+/// A user-facing message for a driver error. sqlx's Postgres `Display` appends the
+/// server's *C source* line ("at line 1449"), which means nothing to the user; use the
+/// message with the SQLSTATE, the position in the statement, detail and hint instead.
+pub(crate) fn describe_sqlx(e: &sqlx::Error) -> String {
+    let Some(db) = e.as_database_error() else {
+        return e.to_string();
+    };
+    let mut out = db.message().to_owned();
+    let mut extra = String::new();
+    if let Some(pg) = db.try_downcast_ref::<sqlx::postgres::PgDatabaseError>() {
+        if let sqlx::postgres::PgErrorPosition::Original(pos) = pg
+            .position()
+            .unwrap_or(sqlx::postgres::PgErrorPosition::Original(0))
+            && pos > 0
+        {
+            out.push_str(&format!(" (at character {pos})"));
+        }
+        if let Some(d) = pg.detail() {
+            extra.push_str(&format!("\ndetail: {d}"));
+        }
+        if let Some(h) = pg.hint() {
+            extra.push_str(&format!("\nhint: {h}"));
+        }
+    }
+    if let Some(code) = db.code() {
+        out.push_str(&format!(" [{code}]"));
+    }
+    out.push_str(&extra);
+    out
 }
 
 /// Drain a stream into memory (schema introspection helpers).

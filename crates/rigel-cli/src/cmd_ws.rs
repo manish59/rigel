@@ -41,8 +41,8 @@ pub struct CommonArgs {
     /// Stop after receiving this many messages.
     #[arg(short = 'n', long)]
     pub count: Option<usize>,
-    /// Stop after this many seconds.
-    #[arg(long)]
+    /// Stop after this long: `30`, `30s`, `500ms`, `2m`.
+    #[arg(long, value_parser = crate::cmd_messaging::seconds)]
     pub duration: Option<f64>,
     /// Print one JSON object per line.
     #[arg(long)]

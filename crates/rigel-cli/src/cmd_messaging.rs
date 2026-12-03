@@ -49,14 +49,19 @@ pub struct CommonOpts {
     pub insecure: bool,
 }
 
+/// Clap parser for a time limit in seconds: a bare number, or `500ms`, `30s`, `2m`, `1h`.
+pub(crate) fn seconds(s: &str) -> Result<f64, String> {
+    rigel_model::load::parse_duration(s).map(|d| d.as_secs_f64())
+}
+
 /// Receive limits for `sub`.
 #[derive(clap::Args)]
 pub struct RecvOpts {
     /// Stop after this many messages.
     #[arg(short = 'n', long)]
     pub count: Option<usize>,
-    /// Stop after this many seconds.
-    #[arg(long)]
+    /// Stop after this long: `30`, `30s`, `500ms`, `2m`.
+    #[arg(long, value_parser = seconds)]
     pub duration: Option<f64>,
 }
 
