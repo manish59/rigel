@@ -5,6 +5,11 @@
 #   ./scripts/install.sh --deps       also install missing system packages (asks for sudo on Linux)
 #   ./scripts/install.sh --no-python  build without the Python script engine (smaller, no LGPL parts)
 #   ./scripts/install.sh --uninstall  remove what this script installed
+#   ./scripts/install.sh --check      set up and check prerequisites only, don't build
+#
+# Rust: if the installed Rust is missing or older than the workspace needs, a private toolchain
+# is downloaded into ~/.local/share/rigel/rust (RIGEL_RUST_DIR) and used only for this build.
+# Your own Rust setup (rustup default, ~/.cargo, shell profile) is never changed.
 #
 # macOS: Rigel.app goes to ~/Applications, `rigel` to ~/.local/bin.
 # Linux: binaries to ~/.local/bin, a menu entry and icons under ~/.local/share.
@@ -15,14 +20,15 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 bin_dir="${RIGEL_BIN_DIR:-$HOME/.local/bin}"
 app_dir="${RIGEL_APP_DIR:-$HOME/Applications}"
 share="${XDG_DATA_HOME:-$HOME/.local/share}"
-deps=0 python=1 uninstall=0
+deps=0 python=1 uninstall=0 check=0
 
 for a in "$@"; do
   case "$a" in
     --deps) deps=1 ;;
     --no-python) python=0 ;;
     --uninstall) uninstall=1 ;;
-    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    --check) check=1 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown option: $a (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -36,21 +42,43 @@ if [ "$uninstall" = 1 ]; then
   rm -rf "$app_dir/Rigel.app"
   rm -f "$share/applications/dev.rigel.Rigel.desktop"
   find "$share/icons/hicolor" -name 'dev.rigel.Rigel.png' -delete 2>/dev/null || true
+  rm -rf "${RIGEL_RUST_DIR:-$share/rigel/rust}"
   say "Removed Rigel. Your collections and settings were left in place."
   exit 0
 fi
 
 # ---------------------------------------------------------------- prerequisites
+need_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
+rust_ok() { # $1 = rustc binary; true when it is at least $need_rust
+  local have
+  have=$("$1" --version 2>/dev/null | awk '{print $2}') || return 1
+  [ -n "$have" ] || return 1
+  [ -z "$need_rust" ] || [ "$(printf '%s\n%s\n' "$need_rust" "$have" | sort -V | head -1)" = "$need_rust" ]
+}
+
 if ! command -v cargo >/dev/null 2>&1; then
   [ -x "$HOME/.cargo/bin/cargo" ] && export PATH="$HOME/.cargo/bin:$PATH"
 fi
-command -v cargo >/dev/null 2>&1 || die "Rust is not installed. Install it from https://rustup.rs, then re-run:
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
-
-need_rust=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
-have_rust=$(rustc --version | awk '{print $2}')
-if [ -n "$need_rust" ] && [ "$(printf '%s\n%s\n' "$need_rust" "$have_rust" | sort -V | head -1)" != "$need_rust" ]; then
-  die "Rust $need_rust or newer is required (found $have_rust). Run: rustup update stable"
+if command -v cargo >/dev/null 2>&1 && rust_ok rustc; then
+  say "Using installed Rust $(rustc --version | awk '{print $2}')"
+else
+  # Private toolchain: isolated from the user's own Rust, reused by later installs.
+  rust_dir="${RIGEL_RUST_DIR:-$share/rigel/rust}"
+  export RUSTUP_HOME="$rust_dir/rustup" CARGO_HOME="$rust_dir/cargo"
+  export PATH="$CARGO_HOME/bin:$PATH"
+  if [ -x "$CARGO_HOME/bin/rustup" ]; then
+    say "Updating Rigel's private Rust toolchain in $rust_dir"
+    "$CARGO_HOME/bin/rustup" update stable --no-self-update >/dev/null
+  else
+    found=$( (command -v rustc >/dev/null && rustc --version | awk '{print $2}') || echo none)
+    say "Rust $need_rust+ is needed (found: $found). Installing a private toolchain in $rust_dir"
+    say "(your own Rust setup is not changed)"
+    command -v curl >/dev/null 2>&1 || die "curl is required to download Rust"
+    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+      | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable >/dev/null
+  fi
+  rust_ok "$CARGO_HOME/bin/rustc" || die "could not set up Rust $need_rust+ in $rust_dir"
+  say "Using Rust $("$CARGO_HOME/bin/rustc" --version | awk '{print $2}') from $rust_dir"
 fi
 
 case "$os" in
@@ -83,6 +111,8 @@ Run: sudo apt-get install $missing   (or re-run with --deps)"
     ;;
   *) die "unsupported OS $os (on Windows use scripts/install.ps1)" ;;
 esac
+
+[ "$check" = 1 ] && { say "Prerequisites OK"; exit 0; }
 
 # ------------------------------------------------------------------------ build
 features=()

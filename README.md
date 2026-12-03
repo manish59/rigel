@@ -71,7 +71,9 @@ git clone https://github.com/manish59/rigel && cd rigel
 This builds a release, installs the `rigel` CLI to `~/.local/bin`, and installs the desktop app
 (`~/Applications/Rigel.app` on macOS; an app-menu entry on Linux). `--deps` installs missing
 system packages (Homebrew `cmake` on macOS; the `apt` packages below on Linux, with `sudo`).
-Update with `git pull && ./scripts/install.sh`; remove with `./scripts/install.sh --uninstall`.
+If your Rust is missing or too old, the script downloads a private toolchain into
+`~/.local/share/rigel/rust` and leaves your own Rust setup unchanged; `--check` only sets up and
+checks prerequisites. Update with `git pull && ./scripts/install.sh`; remove with `./scripts/install.sh --uninstall`.
 On Windows run `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` (needs Visual
 Studio Build Tools, CMake, Perl and NASM; not yet verified on real Windows hardware).
 
