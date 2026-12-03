@@ -1,0 +1,26 @@
+name = "04 Literal braces and unknown names"
+seq = 4
+method = "POST"
+url = "{{base}}/orders"
+docs = '''
+An unknown name stays as written ({{not_defined}}), so a typo is easy to spot in the
+request that was sent. In a body with blocks, wrap literal braces in {% raw %}.
+'''
+
+[body]
+type = "raw"
+text = '''
+{% if true %}kept: {% raw %}{{ handlebars }}{% endraw %}{% endif %}
+'''
+
+[[headers]]
+key = "X-Unknown"
+value = "{{not_defined}}"
+
+[scripts.tests]
+code = '''
+pm.test("an unknown variable is sent as written", () =>
+  pm.expect(pm.request.headers.get("X-Unknown")).to.equal("{{not_defined}}"));
+pm.test("{% raw %} keeps braces", () =>
+  pm.expect(pm.request.body.raw.trim()).to.equal("kept: {{ handlebars }}"));
+'''

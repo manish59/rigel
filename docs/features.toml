@@ -38,7 +38,7 @@ features = [
   { id = "http.proxy", area = "Request engine", name = "Proxy (HTTP/SOCKS/PAC/system)", status = "done", verify = ["unit", "mock", "review"], task = "net" },
   { id = "http.timing", area = "Request engine", name = "Timing breakdown (DNS/TCP/TLS/TTFB)", status = "partial", verify = ["review"], task = "lead" },
   { id = "vars.scopes", area = "Request engine", name = "Variable scopes + precedence", status = "done", verify = ["unit", "mock", "review"], task = "lead" },
-  { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "partial", verify = ["unit", "review"], task = "lead" },
+  { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "vars.extract", area = "Request engine", name = "No-code extract rules ([[extract]]: json, header, regex, status to a variable) applied in send, runner and CLI; Set as variable in the response viewer", status = "done", verify = ["unit", "mock"], task = "ui-parity" },
   { id = "vars.secrets", area = "Request engine", name = "Secrets never written to disk", status = "done", verify = ["unit", "review"], task = "lead" },
 

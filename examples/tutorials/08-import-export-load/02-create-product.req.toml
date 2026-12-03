@@ -1,0 +1,15 @@
+name = "02 Create a product"
+seq = 2
+method = "POST"
+url = "{{base}}/products"
+
+[body]
+type = "json"
+text = '''
+{ "name": "{{$randomProductName}}", "price": {{$randomPrice}} }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("created (201)", () => pm.response.to.have.status(201));
+'''

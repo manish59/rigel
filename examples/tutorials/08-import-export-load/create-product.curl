@@ -1,0 +1,4 @@
+curl -X POST 'http://127.0.0.1:4010/products' \
+  -H 'Content-Type: application/json' \
+  -H 'X-Trace: tutorial' \
+  -d '{"name": "Chair", "price": 45}'

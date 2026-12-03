@@ -1,8 +1,11 @@
 //! `{{variable}}` interpolation and dynamic variables.
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use rigel_script::VariableScopes;
+
+mod dynamic;
+
+pub use dynamic::NAMES as DYNAMIC_NAMES;
+pub(crate) use dynamic::{Draw, generate as generate_dynamic};
 
 /// Maximum nesting depth when a variable's value contains more variables.
 const MAX_DEPTH: usize = 10;
@@ -113,11 +116,11 @@ fn random_u128() -> u128 {
     crate::template::seeded_u128().unwrap_or_else(|| uuid::Uuid::new_v4().as_u128())
 }
 
-/// Postman-style dynamic variables (`{{$guid}}` etc.).
+/// Postman-style dynamic variables (`{{$guid}}`, `{{$randomEmail}}`, ...).
+/// [`DYNAMIC_NAMES`] lists every supported name. Values come from the run's
+/// seeded stream when there is one (`--seed`), so seeded runs repeat.
 pub fn dynamic_var(name: &str) -> Option<String> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    let now_ms = crate::template::current_now_ms();
     Some(match name {
         "guid" | "randomUUID" => match crate::template::seeded_u128() {
             // Version 4, variant 1 bits set so seeded ids are valid UUIDs.
@@ -127,20 +130,19 @@ pub fn dynamic_var(name: &str) -> Option<String> {
             None => uuid::Uuid::new_v4().to_string(),
         },
         "runId" => crate::template::current_run_id()?,
-        "timestamp" => now.as_secs().to_string(),
-        "isoTimestamp" => iso8601(now.as_millis() as i64),
-        "randomInt" => (random_u128() % 1001).to_string(),
-        "randomBoolean" => random_u128().is_multiple_of(2).to_string(),
-        "randomAlphaNumeric" => {
-            const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-            (CHARS[(random_u128() % CHARS.len() as u128) as usize] as char).to_string()
+        "timestamp" => now_ms.div_euclid(1000).to_string(),
+        "isoTimestamp" => iso8601(now_ms),
+        _ if DYNAMIC_NAMES.contains(&name) => {
+            // One draw from the (possibly seeded) stream seeds this value.
+            let mut rng = dynamic::SplitMix(random_u128() as u64);
+            dynamic::generate(name, &mut rng, now_ms)?
         }
         _ => return None,
     })
 }
 
 /// Format milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
-fn iso8601(ms: i64) -> String {
+pub(crate) fn iso8601(ms: i64) -> String {
     let secs = ms.div_euclid(1000);
     let millis = ms.rem_euclid(1000);
     let days = secs.div_euclid(86_400);

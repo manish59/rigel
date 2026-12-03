@@ -12,15 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const MASK: &str = "••••••";
 
 /// Names of the dynamic (`{{$name}}`) variables the engine understands.
-pub const DYNAMIC_VARS: &[&str] = &[
-    "guid",
-    "randomUUID",
-    "timestamp",
-    "isoTimestamp",
-    "randomInt",
-    "randomBoolean",
-    "randomAlphaNumeric",
-];
+pub const DYNAMIC_VARS: &[&str] = rigel_engine::vars::DYNAMIC_NAMES;
 
 /// Where a variable value comes from. Order is the engine's precedence,
 /// highest first (`Dynamic` is looked up first, by its `$` prefix).

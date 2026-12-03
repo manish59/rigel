@@ -1,0 +1,11 @@
+name = "Tutorial 05: End-to-end with real services"
+format = 1
+description = """
+Database rows, broker messages, webhooks, stored objects and log lines, checked against the
+local Docker stack (testenv/). Needs Docker:
+
+  scripts/test-services.sh up && scripts/test-services.sh seed
+  rigel run examples/tutorials/05-end-to-end-services -e testenv --capture --trust
+
+See docs/tutorials/05-end-to-end-services.md.
+"""

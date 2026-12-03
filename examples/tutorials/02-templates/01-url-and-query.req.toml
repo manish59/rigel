@@ -1,0 +1,14 @@
+name = "01 URL and query"
+seq = 1
+method = "GET"
+url = "{{base}}/search?q={{ customer|urlencode }}&page={{ page|default(1) }}&region={{ region|upper }}"
+docs = "A plain variable, a filter, a default for a variable that does not exist, and upper-casing."
+
+[scripts.tests]
+code = '''
+const url = pm.request.url.toString();
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("customer is URL-encoded", () => pm.expect(url).to.include("q=Ada%20Lovelace"));
+pm.test("page falls back to 1", () => pm.expect(url).to.include("page=1"));
+pm.test("region is upper-cased", () => pm.expect(url).to.include("region=EU"));
+'''

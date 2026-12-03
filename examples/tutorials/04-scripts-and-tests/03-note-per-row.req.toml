@@ -1,0 +1,30 @@
+name = "03 One note per data row"
+seq = 3
+method = "GET"
+url = "{{base}}/notes/{{note_id}}"
+docs = '''
+Run with a data file and this request runs once per row:
+
+    rigel run . -e local -d data/notes.csv
+
+Without -d the pre-request script falls back to note 1.
+'''
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[scripts.pre_request]
+code = '''
+if (pm.iterationData.get("note_id") === undefined) pm.variables.set("note_id", "1");
+'''
+
+[scripts.tests]
+code = '''
+const id = pm.iterationData.get("note_id") || "1";
+pm.test(`note ${id}: status 200`, () => pm.response.to.have.status(200));
+pm.test(`note ${id}: asked for the right id`, () =>
+  pm.expect(pm.request.url.toString()).to.match(new RegExp(`/notes/${id}$`)));
+pm.test("the plan extracted by the previous request is set", () =>
+  pm.expect(pm.variables.get("plan")).to.equal("pro"));
+'''

@@ -1,0 +1,38 @@
+name = "02 Unique data per run"
+seq = 2
+method = "POST"
+url = "{{base}}/users"
+docs = '''
+Values that must never collide between runs (emails, usernames, order numbers) include
+the run id. `seq()` counts 1, 2, 3 ... within a run.
+'''
+
+[body]
+type = "json"
+text = '''
+{
+  "email": "run-{{$runId}}+{{ seq() }}@example.test",
+  "username": "{{ faker.first_name()|lower }}-{{ random.string(6)|lower }}",
+  "order_number": "{{ 'PLE' ~ random.int(1, 9) ~ random.digits(6) }}"
+}
+'''
+
+[scripts.pre_request]
+code = '''
+// Scripts have their own seeded faker and run helpers.
+pm.variables.set("script_email", pm.run.email("bob"));
+pm.variables.set("script_name", pm.faker.name());
+'''
+
+[scripts.tests]
+code = '''
+const sent = JSON.parse(pm.request.body.raw);
+pm.test("email carries the run id", () =>
+  pm.expect(sent.email).to.equal(`run-${pm.run.id}+1@example.test`));
+pm.test("username", () => pm.expect(sent.username).to.match(/^[a-z]+-[a-z0-9]{6}$/));
+pm.test("order number shape", () => pm.expect(sent.order_number).to.match(/^PLE[1-9]\d{6}$/));
+pm.test("script helpers", () => {
+  pm.expect(pm.variables.get("script_email")).to.equal(`run-${pm.run.id}+bob@test.local`);
+  pm.expect(pm.variables.get("script_name")).to.match(/^[A-Z][a-z]+ [A-Z][a-z]+$/);
+});
+'''

@@ -1,0 +1,19 @@
+name = "Kafka: produce an event"
+seq = 2
+kind = "kafka"
+docs = "In a real test this is the event that starts the app's flow (or the app produces it)."
+
+[kafka]
+topic = "tutorial-events"
+key = "{{event_key}}"
+value = '{"type": "order.created", "key": "{{event_key}}"}'
+
+[scripts.pre_request]
+code = '''
+pm.collectionVariables.set("event_key", "k-" + pm.run.id + "-" + pm.faker.digits(6));
+'''
+
+[scripts.tests]
+code = '''
+pm.test("one record written", () => pm.expect(pm.response.json().count).to.equal(1));
+'''

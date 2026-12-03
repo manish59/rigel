@@ -1,0 +1,14 @@
+name = "local"
+
+[[variables]]
+key = "base"
+value = "http://127.0.0.1:4010"
+
+[[variables]]
+key = "username"
+value = "ada"
+
+[[variables]]
+key = "password"
+value = ""
+secret = true

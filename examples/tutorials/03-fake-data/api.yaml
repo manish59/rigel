@@ -1,0 +1,20 @@
+# Sign-up API for the fake data tutorial. See docs/tutorials/03-fake-data.md.
+openapi: 3.0.3
+info: {title: Accounts API, version: "1.0.0"}
+paths:
+  /users:
+    post:
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              example: {id: 42, status: active}
+  /orders:
+    post:
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              example: {id: 7, status: paid}

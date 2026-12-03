@@ -1,0 +1,30 @@
+name = "Database: query rows and assert"
+seq = 1
+kind = "db"
+docs = '''
+A database item runs SQL on a connection from databases/ (read-only unless the connection
+says allow_writes). The test script can query too, with pm.db.
+'''
+
+[db]
+connection = "pg"
+sql = "SELECT id, sku, name FROM demo_products WHERE id = $1"
+params = ["2"]
+
+[scripts.tests]
+code = '''
+pm.test("one row", () => {
+  const r = pm.response.json();
+  pm.expect(r.count).to.equal(1);
+  pm.expect(r.rows[0].sku).to.equal("B-2");
+});
+pm.test("pm.db in a test: the app's data is consistent", async () => {
+  const row = await pm.db.one("pg", "SELECT COUNT(*) AS n FROM demo_products WHERE price > $1", [0]);
+  pm.expect(Number(row.n)).to.equal(3);
+});
+pm.test("writes are refused on a read-only connection", async () => {
+  let refused = false;
+  try { await pm.db.exec("pg", "DELETE FROM demo_products"); } catch (e) { refused = true; }
+  pm.expect(refused).to.equal(true);
+});
+'''

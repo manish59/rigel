@@ -1,0 +1,10 @@
+name = "01 List pets (spec example)"
+seq = 1
+method = "GET"
+url = "{{base}}/pets?limit=10"
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("the spec's first example", () => pm.expect(pm.response.json().map((p) => p.name)).to.eql(["Rex", "Tom"]));
+'''

@@ -1,0 +1,24 @@
+name = "Kafka: wait for the event by key"
+seq = 3
+kind = "kafka"
+docs = "Reads the topic from the beginning and stops at the first record with this run's key."
+
+[kafka]
+topic = "tutorial-events"
+
+[kafka.consume]
+from = "earliest"
+limit = 1
+timeout_ms = 15000
+
+[kafka.consume.filter]
+key = "{{event_key}}"
+
+[scripts.tests]
+code = '''
+pm.test("the event arrived", () => {
+  const m = pm.response.json().messages[0];
+  pm.expect(m.key).to.equal(pm.collectionVariables.get("event_key"));
+  pm.expect(m.json.type).to.equal("order.created");
+});
+'''

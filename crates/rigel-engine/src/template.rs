@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::Engine as _;
-use minijinja::value::{Object, Value};
+use minijinja::value::{Object, Rest, Value};
 use minijinja::{Environment, Error, ErrorKind, State, UndefinedBehavior};
 use rigel_script::VariableScopes;
 use sha2::{Digest, Sha256};
@@ -198,6 +198,12 @@ pub async fn scope_run<F: std::future::Future>(ctx: RunContext, fut: F) -> F::Ou
 /// Id of the current run, if the task is inside [`scope_run`].
 pub(crate) fn current_run_id() -> Option<String> {
     RUN.try_with(|r| r.run_id.clone()).ok()
+}
+
+/// The clock dynamic variables use: the session's or run's fixed `now_ms`, else
+/// the system clock.
+pub(crate) fn current_now_ms() -> i64 {
+    with_ctx(TemplateCtx::now)
 }
 
 /// 128 seeded random bits when a run context or session is active.
@@ -490,14 +496,101 @@ fn environment() -> &'static Environment<'static> {
         env.add_filter("sha256", |v: &Value| {
             hex::encode(Sha256::digest(v.to_string().as_bytes()))
         });
-        env.add_filter("format", |v: &Value, fmt: &str| -> Result<String, Error> {
-            let now = v.downcast_object_ref::<Now>().ok_or_else(|| {
-                Error::new(ErrorKind::InvalidOperation, "format() applies to now()")
-            })?;
-            Ok(strftime(now.0, fmt))
+        // `now()|format("%Y-%m-%d")` is strftime; anything else is Jinja's
+        // printf-style `"%s-%03d"|format(a, b)`.
+        let printf = Value::from_function(minijinja::filters::format);
+        env.add_filter(
+            "format",
+            move |state: &mut State<'_, '_>,
+                  v: &Value,
+                  args: Rest<Value>|
+                  -> Result<Value, Error> {
+                if let Some(now) = v.downcast_object_ref::<Now>() {
+                    let fmt = args.first().and_then(Value::as_str).ok_or_else(|| {
+                        bad("now()|format: expected a format string such as \"%Y-%m-%d\"")
+                    })?;
+                    return Ok(Value::from(strftime(now.0, fmt)));
+                }
+                let mut all = Vec::with_capacity(args.len() + 1);
+                all.push(v.clone());
+                all.extend(args.0);
+                printf.call(state, &all)
+            },
+        );
+        env.add_filter("tojson", |v: &Value| -> Result<String, Error> {
+            serde_json::to_string(&to_json(v, 0)?).map_err(|e| bad(format!("tojson: {e}")))
+        });
+        env.add_filter("urlencode", |v: &Value| -> String {
+            match v.as_str() {
+                Some(s) => percent_encode(s),
+                None => v
+                    .try_iter()
+                    .ok()
+                    .filter(|_| v.kind() == minijinja::value::ValueKind::Map)
+                    .map(|keys| {
+                        keys.filter_map(|k| {
+                            let val = v.get_item(&k).ok()?;
+                            Some(format!(
+                                "{}={}",
+                                percent_encode(&k.to_string()),
+                                percent_encode(&val.to_string())
+                            ))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("&")
+                    })
+                    .unwrap_or_else(|| percent_encode(&v.to_string())),
+            }
         });
         env
     })
+}
+
+/// A template value as JSON, for the `tojson` filter.
+fn to_json(v: &Value, depth: usize) -> Result<serde_json::Value, Error> {
+    use minijinja::value::ValueKind;
+    use serde_json::Value as J;
+    if depth > 64 {
+        return Err(bad("tojson: value is nested too deeply"));
+    }
+    Ok(match v.kind() {
+        ValueKind::Undefined | ValueKind::None => J::Null,
+        ValueKind::Bool => J::Bool(v.is_true()),
+        ValueKind::Number => match v.as_i64() {
+            Some(n) => J::from(n),
+            None => f64::try_from(v.clone())
+                .ok()
+                .and_then(serde_json::Number::from_f64)
+                .map_or(J::Null, J::Number),
+        },
+        ValueKind::Seq | ValueKind::Iterable => J::Array(
+            v.try_iter()?
+                .map(|x| to_json(&x, depth + 1))
+                .collect::<Result<_, _>>()?,
+        ),
+        ValueKind::Map => {
+            let mut map = serde_json::Map::new();
+            for k in v.try_iter()? {
+                let val = v.get_item(&k)?;
+                map.insert(k.to_string(), to_json(&val, depth + 1)?);
+            }
+            J::Object(map)
+        }
+        _ => J::String(v.to_string()),
+    })
+}
+
+/// Percent-encode everything but RFC 3986 unreserved characters and `/`.
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn bad(msg: impl Into<String>) -> Error {
@@ -670,11 +763,53 @@ impl Object for Faker {
                     ctx.below(10_000)
                 ),
                 "company" => format!("{} {}", pick(ctx, COMPANY_A), pick(ctx, COMPANY_B)),
-                _ => return Err(Error::from(ErrorKind::UnknownMethod)),
+                // Every `{{$randomXyz}}` is also `faker.xyz()` / `faker.xyz_abc()`.
+                other => crate::vars::generate_dynamic(
+                    &dynamic_name(other),
+                    &mut CtxDraw(ctx),
+                    ctx.now(),
+                )
+                .ok_or_else(|| Error::from(ErrorKind::UnknownMethod))?,
             })
         })?;
         record(&format!("faker.{method}"), &out, true);
         Ok(Value::from(out))
+    }
+}
+
+/// `job_title` / `jobTitle` -> `randomJobTitle`; `ip` -> `randomIP` (case is
+/// matched loosely against [`crate::vars::DYNAMIC_NAMES`]).
+fn dynamic_name(method: &str) -> String {
+    let name = camel_name(method);
+    crate::vars::DYNAMIC_NAMES
+        .iter()
+        .find(|n| n.eq_ignore_ascii_case(&name))
+        .map_or(name, |n| (*n).to_owned())
+}
+
+fn camel_name(method: &str) -> String {
+    let mut out = String::with_capacity(method.len() + 6);
+    out.push_str("random");
+    let mut upper = true;
+    for c in method.chars() {
+        if c == '_' {
+            upper = true;
+        } else if upper {
+            out.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Draws from a template context's stream.
+struct CtxDraw<'a>(&'a TemplateCtx);
+
+impl crate::vars::Draw for CtxDraw<'_> {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0.below(n)
     }
 }
 
@@ -843,6 +978,32 @@ mod tests {
     }
 
     #[test]
+    fn string_filters_and_defaults() {
+        assert_eq!(run(r#"{{ "ord-%05d"|format(id) }}"#, 1), "ord-00041");
+        assert_eq!(
+            run(r#"{{ "%s/%s"|format(name, host) }}"#, 1),
+            "Ada/api.example"
+        );
+        assert_eq!(
+            run(
+                r#"{{ dict(name=name, tags=["a", "b\"c"], n=id)|tojson }}"#,
+                1
+            ),
+            r#"{"n":41,"name":"Ada","tags":["a","b\"c"]}"#
+        );
+        assert_eq!(run(r#"{{ 'say "hi"'|tojson }}"#, 1), r#""say \"hi\"""#);
+        assert_eq!(run(r#"{{ "a b&c/d"|urlencode }}"#, 1), "a%20b%26c/d");
+        assert_eq!(
+            run(r#"{{ dict(q="x y", n=1)|urlencode }}"#, 1),
+            "n=1&q=x%20y"
+        );
+        assert_eq!(run(r#"{{ nope|default("fallback") }}"#, 1), "fallback");
+        assert_eq!(run(r#"{{ "yes" if id > 40 else "no" }}"#, 1), "yes");
+        assert_eq!(run(r#"{{ (id / 2)|round|int }}"#, 1), "20");
+        assert!(check_expression(r#"now()|format(1)"#, &vars()).is_err());
+    }
+
+    #[test]
     fn unseeded_differs() {
         let a = interpolate("{{ random.string(16) }}", &vars());
         let b = interpolate("{{ random.string(16) }}", &vars());
@@ -903,6 +1064,46 @@ mod tests {
             "company",
         ] {
             assert!(!run(&format!("{{{{ faker.{m}() }}}}"), 3).is_empty());
+        }
+    }
+
+    #[test]
+    fn faker_covers_the_dynamic_set() {
+        let a = run(
+            "{{ faker.job_title() }}|{{ faker.jobTitle() }}|{{ faker.city() }}|{{ faker.ip() }}",
+            4,
+        );
+        assert_eq!(
+            a,
+            run(
+                "{{ faker.job_title() }}|{{ faker.jobTitle() }}|{{ faker.city() }}|{{ faker.ip() }}",
+                4
+            )
+        );
+        let parts: Vec<&str> = a.split('|').collect();
+        assert_eq!(parts[0].split(' ').count(), 3, "{a}");
+        assert!(parts[3].parse::<std::net::Ipv4Addr>().is_ok(), "{a}");
+        assert!(check_expression("faker.nope()", &vars()).is_err());
+    }
+
+    #[test]
+    fn seeded_dynamic_variables_repeat() {
+        let t = "{{$randomFirstName}} {{$randomEmail}} {{$randomInt}} {{$guid}} {{$randomCity}}";
+        assert_eq!(run(t, 11), run(t, 11));
+        assert_ne!(run(t, 11), run(t, 12));
+        let ctx = TemplateCtx {
+            now_ms: Some(1_709_210_096_789),
+            ..seeded(1)
+        };
+        let (out, _) = interpolate_traced("{{$timestamp}} {{$isoTimestamp}}", &vars(), &ctx);
+        assert_eq!(out, "1709210096 2024-02-29T12:34:56.789Z");
+        // Every listed name resolves (runId needs a run).
+        for name in crate::vars::DYNAMIC_NAMES {
+            let out = run(&format!("{{{{${name}}}}}"), 3);
+            if *name == "runId" {
+                continue;
+            }
+            assert!(!out.starts_with("{{"), "{name}: {out}");
         }
     }
 

@@ -1,0 +1,22 @@
+name = "01 Log in and keep the token"
+seq = 1
+method = "POST"
+url = "{{base}}/login"
+
+[body]
+type = "json"
+text = '''
+{ "username": "{{username}}", "password": "{{password}}" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+
+const body = pm.response.json();
+pm.test("returns a token", () => pm.expect(body.token).to.be.a("string").and.not.empty);
+
+// Save it: every later request can use {{token}}.
+pm.environment.set("token", body.token);
+pm.environment.set("user_id", String(body.user.id));
+'''

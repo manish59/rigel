@@ -1,0 +1,57 @@
+name = "01 Sign up a random person"
+seq = 1
+method = "POST"
+url = "{{base}}/users"
+docs = "Every {{$random...}} variable is generated fresh for each send; `--seed N` repeats them."
+
+[body]
+type = "json"
+text = '''
+{
+  "id": "{{$randomUUID}}",
+  "first_name": "{{$randomFirstName}}",
+  "last_name": "{{$randomLastName}}",
+  "email": "{{$randomEmail}}",
+  "phone": "{{$randomPhoneNumber}}",
+  "job_title": "{{$randomJobTitle}}",
+  "company": "{{$randomCompanyName}}",
+  "address": {
+    "street": "{{$randomStreetAddress}}",
+    "city": "{{$randomCity}}",
+    "country": "{{$randomCountryCode}}"
+  },
+  "age": {{ random.int(18, 90) }},
+  "newsletter": {{$randomBoolean}},
+  "favorite_color": "{{$randomHexColor}}",
+  "last_ip": "{{$randomIP}}",
+  "user_agent": "{{$randomUserAgent}}",
+  "bio": "{{$randomLoremSentence}}",
+  "signed_up_at": "{{$isoTimestamp}}",
+  "birthday": "{{$randomDatePast}}"
+}
+'''
+
+[scripts.tests]
+code = '''
+const u = JSON.parse(pm.request.body.raw);
+// Print the person (rigel run -v). Clock-based fields left out, so seeded runs print the same line.
+console.log(JSON.stringify(Object.assign({}, u, { signed_up_at: undefined, birthday: undefined })));
+pm.test("created (201)", () => pm.response.to.have.status(201));
+pm.test("uuid", () => pm.expect(u.id).to.match(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
+pm.test("names", () => {
+  pm.expect(u.first_name).to.match(/^[A-Z][a-z]+$/);
+  pm.expect(u.last_name).to.match(/^[A-Z][a-z]+$/);
+});
+pm.test("email uses a reserved example domain", () => pm.expect(u.email).to.match(/^[a-z]+\.[a-z]+\d*@example\.(com|org|net)$/));
+pm.test("phone", () => pm.expect(u.phone).to.match(/^\d{3}-555-01\d{2}$/));
+pm.test("job title has three words", () => pm.expect(u.job_title.split(" ")).to.have.lengthOf(3));
+pm.test("country code", () => pm.expect(u.address.country).to.match(/^[A-Z]{2}$/));
+pm.test("age in range", () => pm.expect(u.age).to.be.within(18, 90));
+pm.test("boolean", () => pm.expect(u.newsletter).to.be.a("boolean"));
+pm.test("hex color", () => pm.expect(u.favorite_color).to.match(/^#[0-9a-f]{6}$/));
+pm.test("IPv4", () => pm.expect(u.last_ip).to.match(/^\d{1,3}(\.\d{1,3}){3}$/));
+pm.test("timestamps are ISO-8601", () => {
+  pm.expect(u.signed_up_at).to.match(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  pm.expect(new Date(u.birthday).getTime()).to.be.below(Date.now());
+});
+'''

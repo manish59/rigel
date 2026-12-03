@@ -1,0 +1,3 @@
+name = "Tutorial 03: Fake and dynamic data"
+format = 1
+description = "Postman-style {{$random...}} variables, faker.* helpers and seeded runs. See docs/tutorials/03-fake-data.md."

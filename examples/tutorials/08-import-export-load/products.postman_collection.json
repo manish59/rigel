@@ -1,0 +1,43 @@
+{
+  "info": {
+    "name": "Products (from Postman)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [{ "key": "base", "value": "http://127.0.0.1:4010" }],
+  "item": [
+    {
+      "name": "List products",
+      "request": { "method": "GET", "url": "{{base}}/products" },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"status is 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"two products\", () => pm.expect(pm.response.json()).to.have.lengthOf(2));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Create product",
+      "request": {
+        "method": "POST",
+        "url": "{{base}}/products",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": { "mode": "raw", "raw": "{\"name\": \"{{$randomProductName}}\", \"price\": {{$randomPrice}}}" }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": ["pm.test(\"created\", () => pm.response.to.have.status(201));"]
+          }
+        }
+      ]
+    }
+  ]
+}

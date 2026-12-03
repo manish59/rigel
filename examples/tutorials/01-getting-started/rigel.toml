@@ -1,0 +1,10 @@
+name = "Tutorial 01: Getting started"
+format = 1
+description = "Three requests against the local Notes mock. See docs/tutorials/01-getting-started.md."
+
+# Every request in the collection sends the API key header.
+[auth]
+type = "api_key"
+key = "X-Api-Key"
+value = "{{api_key}}"
+location = "header"

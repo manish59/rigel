@@ -1,0 +1,32 @@
+# Login + notes API for the scripts and tests tutorial. See docs/tutorials/04-scripts-and-tests.md.
+openapi: 3.0.3
+info: {title: Notes API with login, version: "1.0.0"}
+paths:
+  /login:
+    post:
+      responses:
+        "200":
+          description: A session token.
+          content:
+            application/json:
+              example: {token: tok-3f9a2c, user: {id: 7, name: Ada}}
+  /me:
+    get:
+      parameters:
+        - {name: Authorization, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: The signed-in user.
+          content:
+            application/json:
+              example: {id: 7, name: Ada, plan: pro}
+  /notes/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: One note.
+          content:
+            application/json:
+              example: {id: 1, title: Buy milk, done: false, owner: 7}

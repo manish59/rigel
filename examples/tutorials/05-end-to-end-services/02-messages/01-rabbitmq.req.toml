@@ -1,0 +1,26 @@
+name = "RabbitMQ: publish, then wait for the message"
+seq = 1
+kind = "message"
+docs = "Subscribe first (pm.messages.listen), publish with the item, then wait for the marker."
+
+[message]
+source = "amqp:tutorial-orders"
+
+[message.publish]
+value = '{"event": "order.created", "order_id": "{{order_id}}"}'
+
+[scripts.pre_request]
+code = '''
+pm.variables.set("order_id", "ord-" + pm.run.id + "-" + pm.faker.digits(6));
+pm.messages.listen("amqp:tutorial-orders");
+'''
+
+[scripts.tests]
+code = '''
+pm.test("the broker accepted it", () => pm.expect(pm.response.json().count).to.equal(1));
+pm.test("a consumer receives it", async () => {
+  const id = pm.variables.get("order_id");
+  const m = await pm.messages.waitFor({ source: "amqp:tutorial-orders", match: { bodyContains: id } }, { timeout: 10000 });
+  pm.expect(JSON.parse(m.body).event).to.equal("order.created");
+});
+'''

@@ -1,0 +1,3 @@
+name = "Tutorial 06: Mock servers"
+format = 1
+description = "Tests that run against `rigel mock --from api.yaml --validate`. See docs/tutorials/06-mock-servers.md."

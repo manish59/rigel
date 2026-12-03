@@ -1,0 +1,38 @@
+{
+  "info": {
+    "name": "Pet shop (Postman)",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "List pets",
+      "request": { "method": "GET", "url": "{{base}}/pets?limit=10" },
+      "response": [
+        {
+          "name": "two",
+          "code": 200,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "[{\"id\": 1, \"name\": \"Rex\", \"kind\": \"dog\"}, {\"id\": 2, \"name\": \"Tom\", \"kind\": \"cat\"}]"
+        }
+      ]
+    },
+    {
+      "name": "Get pet",
+      "request": { "method": "GET", "url": "{{base}}/pets/:id" },
+      "response": [
+        {
+          "name": "found",
+          "code": 200,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\"id\": 1, \"name\": \"Rex\", \"kind\": \"dog\"}"
+        },
+        {
+          "name": "not found",
+          "code": 404,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\"error\": \"not found\"}"
+        }
+      ]
+    }
+  ]
+}
