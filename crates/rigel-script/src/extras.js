@@ -406,6 +406,153 @@ module.exports = function (env) {
     }),
   };
 
+  // ----------------------------- pm.storage / pm.logs / pm.traces / pm.browser
+  // Integrations with the systems the app writes to. Every call is a synchronous host
+  // call; `deliver` makes the result awaitable like the other pm.* helpers.
+  const intCall = (kind, arg, opts) => {
+    const o = opts && typeof opts === "object" ? opts : {};
+    if (o.timeout !== undefined) arg.timeout_ms = Number(o.timeout);
+    return hostCall(kind, arg);
+  };
+  function b64bytes(b) {
+    const bin = atob(b || "");
+    const u = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+    return u;
+  }
+  // `get` result: `{key, size, contentType, etag, lastModified, metadata, text, truncated}` plus
+  // `json()` and `bytes()`.
+  function objectView(r) {
+    const o = Object.assign({}, r);
+    delete o.base64;
+    Object.defineProperty(o, "json", { value: () => jsonParse(o.text), enumerable: false });
+    Object.defineProperty(o, "bytes", { value: () => b64bytes(r.base64), enumerable: false });
+    return o;
+  }
+  const storageArg = (op, conn, bucket, key, extra) => Object.assign({ op: op, conn: String(conn), bucket: String(bucket), key: key === undefined ? undefined : String(key) }, extra || {});
+  const storage = {
+    get: (conn, bucket, key, opts) => deliver(() => objectView(intCall("storage", storageArg("get", conn, bucket, key, { max_bytes: opts && opts.maxBytes }), opts))),
+    head: (conn, bucket, key, opts) => deliver(() => intCall("storage", storageArg("head", conn, bucket, key), opts)),
+    exists: (conn, bucket, key, opts) => deliver(() => intCall("storage", storageArg("exists", conn, bucket, key), opts)),
+    list: (conn, bucket, opts) => deliver(() => {
+      const o = opts && typeof opts === "object" ? opts : (typeof opts === "string" ? { prefix: opts } : {});
+      return intCall("storage", storageArg("list", conn, bucket, undefined, { prefix: o.prefix, max_keys: o.maxKeys }), o);
+    }),
+    put: (conn, bucket, key, body, opts) => deliver(() => {
+      const o = opts && typeof opts === "object" ? opts : {};
+      const isBytes = body instanceof Uint8Array || body instanceof ArrayBuffer;
+      let data = body;
+      if (isBytes) { const u = body instanceof Uint8Array ? body : new Uint8Array(body); let s = ""; for (let i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); data = btoa(s); }
+      else if (body !== null && typeof body === "object") data = jsonStringify(body);
+      return intCall("storage", storageArg("put", conn, bucket, key, { body: toStr(data), base64: isBytes, content_type: o.contentType || (body !== null && typeof body === "object" && !isBytes ? "application/json" : undefined), metadata: o.metadata }), o);
+    }),
+    delete: (conn, bucket, key, opts) => deliver(() => intCall("storage", storageArg("delete", conn, bucket, key), opts)),
+    // Poll until the object exists (and `until(obj)` is truthy); resolves to the object.
+    waitFor: (conn, bucket, key, opts) => {
+      const o = opts && typeof opts === "object" ? opts : {};
+      return eventually(() => {
+        const r = objectView(hostCall("storage", storageArg("get", conn, bucket, key, { max_bytes: o.maxBytes })));
+        if (typeof o.until === "function" && !o.until(r)) throw new Error("pm.storage.waitFor: object found but `until` is not satisfied");
+        return r;
+      }, o);
+    },
+  };
+
+  const logSpec = (s) => (typeof s === "string" ? { query: s } : Object.assign({}, s || {}));
+  const lineMatcher = (s) => {
+    const rx = s.matches !== undefined ? new RegExp(s.matches) : null;
+    return (l) => {
+      const text = String(l.line);
+      if (s.contains !== undefined && text.indexOf(String(s.contains)) < 0) return false;
+      if (rx && !rx.test(text)) return false;
+      if (s.fields) for (const k of Object.keys(s.fields)) if (String((l.fields || {})[k]) !== String(s.fields[k])) return false;
+      return true;
+    };
+  };
+  const logQuery = (conn, spec, op) => {
+    const s = logSpec(spec);
+    return hostCall("logs", { op: op || "query", conn: String(conn), spec: { query: s.query, since: s.since, until: s.until, limit: s.limit, timeout_ms: s.timeout, matches: s.matches } });
+  };
+  const logs = {
+    query: (conn, spec) => deliver(() => logQuery(conn, spec)),
+    // Resolves when a log line matches `contains` / `matches` / `fields` (polls until `timeout`).
+    expectLine: (conn, spec, opts) => {
+      const s = logSpec(spec);
+      const m = lineMatcher(s);
+      return eventually(() => {
+        const hit = logQuery(conn, s).find(m);
+        if (!hit) throw new Error("pm.logs.expectLine: no matching log line for " + jsonStringify({ query: s.query, contains: s.contains, matches: s.matches }));
+        return hit;
+      }, opts);
+    },
+    // Fails when the window holds error-level lines (`level=error`, `ERROR`, `fatal`, ...).
+    expectNoErrors: (conn, spec) => deliver(() => {
+      const found = logQuery(conn, spec, "errors");
+      if (found.length) throw new Error("pm.logs.expectNoErrors: " + found.length + " error log line(s); first: " + String(found[0].line).slice(0, 300));
+      return true;
+    }),
+  };
+
+  function currentTraceId() {
+    const hs = (req && req.headers) || [];
+    for (let i = 0; i < hs.length; i++) {
+      if (String(hs[i].key).toLowerCase() === "traceparent") { const p = String(hs[i].value).split("-"); if (p.length >= 3) return p[1]; }
+    }
+    return undefined;
+  }
+  const traceSpec = (s) => {
+    const o = Object.assign({}, s || {});
+    if (o.traceId === "current" || o.traceId === true) o.traceId = currentTraceId();
+    return o;
+  };
+  const traceFind = (conn, spec) => {
+    const s = traceSpec(spec);
+    return hostCall("traces", { op: "find", conn: String(conn), spec: { service: s.service, operation: s.operation, tags: s.tags || s.attributes, trace_id: s.traceId, since: s.since, limit: s.limit, min_duration_ms: s.minDurationMs, timeout_ms: s.timeout } });
+  };
+  const spanMatches = (s) => (sp) => {
+    if (s.service !== undefined && sp.service !== s.service) return false;
+    if (s.operation !== undefined && sp.operation !== s.operation) return false;
+    if (s.error !== undefined && !!sp.error !== !!s.error) return false;
+    if (s.minDurationMs !== undefined && sp.durationMs < s.minDurationMs) return false;
+    const a = s.attributes || s.tags;
+    if (a) for (const k of Object.keys(a)) if (String((sp.tags || {})[k]) !== String(a[k])) return false;
+    return true;
+  };
+  const traces = {
+    find: (conn, spec) => deliver(() => traceFind(conn, spec)),
+    // The trace id of the current request (from the injected `traceparent`), if any.
+    currentId: currentTraceId,
+    // Resolves to the first span matching `service`, `operation`, `attributes`, `error`.
+    expectSpan: (conn, spec, opts) => {
+      const s = traceSpec(spec);
+      const m = spanMatches(s);
+      return eventually(() => {
+        const found = traceFind(conn, s);
+        for (const t of found) for (const sp of t.spans) if (m(sp)) return Object.assign({ traceId: t.traceId }, sp);
+        throw new Error("pm.traces.expectSpan: no matching span (" + found.length + " trace(s) searched) for " + jsonStringify(s));
+      }, opts);
+    },
+  };
+
+  const br = (op, extra) => hostCall("browser", Object.assign({ op: op }, extra || {}));
+  const browser = {
+    open: (url, opts) => deliver(() => br("open", Object.assign({ url: String(url) }, opts || {}))),
+    click: (selector) => deliver(() => br("click", { selector: String(selector) })),
+    fill: (selector, text) => deliver(() => br("fill", { selector: String(selector), text: toStr(text) })),
+    text: (selector) => deliver(() => br("text", { selector: String(selector) })),
+    // `waitFor("#id")`, `waitFor({selector})` or `waitFor({url: "/dashboard"})` (a URL substring).
+    waitFor: (target, opts) => deliver(() => {
+      const t = typeof target === "string" ? (/^(https?:\/\/|\/)/.test(target) ? { url: target } : { selector: target }) : Object.assign({}, target || {});
+      return br("waitFor", Object.assign(t, { timeout_ms: (opts && opts.timeout) || t.timeout }));
+    }),
+    screenshot: (opts) => deliver(() => br("screenshot", opts || {})),
+    cookies: () => deliver(() => br("cookies")),
+    localStorage: (key) => deliver(() => br("localStorage", { key: key === undefined ? undefined : String(key) })),
+    evaluate: (js) => deliver(() => br("evaluate", { js: typeof js === "function" ? "(" + js.toString() + ")()" : String(js) })),
+    url: () => deliver(() => br("url")),
+    close: () => deliver(() => br("close")),
+  };
+
   // ------------------------------------------------ infrastructure probes
   // pm.dns.resolve / pm.tcp.check / pm.tls.inspect: results are plain objects
   // for Chai (`pm.expect(cert.days_left).to.be.above(14)`).
@@ -470,5 +617,5 @@ module.exports = function (env) {
   // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
 
-  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, db, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };
