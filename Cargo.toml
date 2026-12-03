@@ -84,6 +84,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Local source installs (scripts/install.sh, install.ps1): same code, built in parallel without
+# cross-crate LTO, so a first install is much faster. Official release artifacts keep `release`.
+[profile.local]
+inherits = "release"
+lto = false
+codegen-units = 16
+
 # xattr 0.2.3 (via gpui tar support) does not compile on Linux with libc >= 0.2.19x
 # (ENOATTR was removed there). Vendored with a one-line fix; drop once gpui moves to xattr 1.x.
 [patch.crates-io]

@@ -28,15 +28,15 @@ foreach ($tool in "cargo", "cmake", "perl", "nasm") {
     }
 }
 
-$args = @("build", "--profile", "install", "--locked", "-p", "rigel-cli", "-p", "rigel-desktop")
+$args = @("build", "--profile", "local", "--locked", "-p", "rigel-cli", "-p", "rigel-desktop")
 if ($NoPython) { $args += "--no-default-features" }
-Write-Host "==> Building Rigel (install profile: optimized, built in parallel)."
+Write-Host "==> Building Rigel (local profile: optimized, built in parallel)."
 Push-Location $root
 try { & cargo @args; if ($LASTEXITCODE -ne 0) { throw "cargo build failed" } } finally { Pop-Location }
 
 New-Item -ItemType Directory -Force $dest | Out-Null
-Copy-Item (Join-Path $root "target\install\rigel.exe") $dest -Force
-Copy-Item (Join-Path $root "target\install\rigel-desktop.exe") $dest -Force
+Copy-Item (Join-Path $root "target\local\rigel.exe") $dest -Force
+Copy-Item (Join-Path $root "target\local\rigel-desktop.exe") $dest -Force
 Copy-Item (Join-Path $root "packaging\icons\rigel.ico") $dest -Force
 
 $ws = New-Object -ComObject WScript.Shell
