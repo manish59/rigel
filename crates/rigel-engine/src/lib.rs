@@ -36,7 +36,8 @@ pub use protocol::{ProtocolCall, ProtocolOutput, ProtocolService};
 pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner, Shard, shard_of};
 pub use secret_refs::{ResolveFuture, SecretResolver, is_reference};
 pub use single::{
-    FullResponse, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use, send_one,
+    FullResponse, ItemStage, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use,
+    send_item_stage, send_one,
 };
 pub use steps::Step;
 pub use vars::interpolate;

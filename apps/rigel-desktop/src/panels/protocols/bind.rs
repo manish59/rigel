@@ -31,6 +31,54 @@ fn from_rfmt(f: RFormat) -> MFormat {
     }
 }
 
+/// Standard base64 with padding.
+fn base64_std(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = (u32::from(c[0]) << 16)
+            | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*c.get(2).unwrap_or(&0));
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 {
+            T[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            T[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// The `name: value` metadata line an auth setting stands for in a gRPC call
+/// (`None` for no auth and for schemes that need a challenge or signing).
+pub fn auth_metadata_line(auth: &rigel_model::Auth) -> Option<String> {
+    use rigel_model::{ApiKeyLocation, Auth};
+    match auth {
+        Auth::Bearer { token } if !token.trim().is_empty() => {
+            Some(format!("authorization: Bearer {}", token.trim()))
+        }
+        Auth::Basic { username, password } => {
+            let raw = format!("{username}:{password}");
+            Some(format!(
+                "authorization: Basic {}",
+                base64_std(raw.as_bytes())
+            ))
+        }
+        Auth::ApiKey {
+            key,
+            value,
+            location: ApiKeyLocation::Header,
+        } if !key.trim().is_empty() => Some(format!("{}: {value}", key.trim().to_lowercase())),
+        _ => None,
+    }
+}
+
 /// A realtime request as the Realtime screen's saved-connection type.
 pub fn conn_from_request(r: &Request) -> RealtimeConnection {
     let w = r.websocket.clone().unwrap_or_default();

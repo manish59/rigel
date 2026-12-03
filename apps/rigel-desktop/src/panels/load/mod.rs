@@ -81,6 +81,20 @@ pub struct ThrRow {
     pub abort: bool,
 }
 
+/// A request or folder path the next "Load test" open should preselect
+/// (set by the Runner chip, taken by [`take_preselect`]).
+static PRESELECT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Ask the next Load test window to preselect `target` (`None` clears it).
+pub fn preselect(target: Option<String>) {
+    *PRESELECT.lock().unwrap_or_else(|e| e.into_inner()) = target;
+}
+
+/// The preselected path, once.
+pub fn take_preselect() -> Option<String> {
+    PRESELECT.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// The text inputs of the form.
 pub struct Fields {
     /// Profile name.
@@ -101,6 +115,12 @@ pub struct Fields {
     pub data: Entity<InputState>,
     /// Seed.
     pub seed: Entity<InputState>,
+    /// Worker threads (0: one per core).
+    pub workers: Entity<InputState>,
+    /// Hard cap on virtual users.
+    pub cap_vus: Entity<InputState>,
+    /// Hard cap on the arrival rate.
+    pub cap_rate: Entity<InputState>,
 }
 
 /// A non-local run waiting for the user's confirmation.
@@ -200,6 +220,9 @@ impl LoadView {
             think: input(window, cx, "none, 250ms or 100ms-1s", ""),
             data: input(window, cx, "data/users.csv (optional)", ""),
             seed: input(window, cx, "random", ""),
+            workers: input(window, cx, "0", &d.workers.to_string()),
+            cap_vus: input(window, cx, "1000", &d.cap_vus.to_string()),
+            cap_rate: input(window, cx, "1000", &num(d.cap_rate)),
         };
         Self {
             ctx: None,
@@ -344,6 +367,11 @@ impl LoadView {
                 });
             }
         }
+        p.workers = int(&f.workers, "Workers")?;
+        p.cap_vus = int(&f.cap_vus, "Max users cap")?;
+        p.cap_rate = text(&f.cap_rate, cx)
+            .parse()
+            .map_err(|_| "Max rate cap must be a number".to_owned())?;
         p.think = text(&f.think, cx);
         let data = text(&f.data, cx);
         p.data_file = (!data.is_empty()).then_some(data);
@@ -375,6 +403,9 @@ impl LoadView {
         set(&f.iterations, &p.iterations.max(1).to_string(), window, cx);
         set(&f.rate, &num(p.rate), window, cx);
         set(&f.max_vus, &p.max_vus.to_string(), window, cx);
+        set(&f.workers, &p.workers.to_string(), window, cx);
+        set(&f.cap_vus, &p.cap_vus.to_string(), window, cx);
+        set(&f.cap_rate, &num(p.cap_rate), window, cx);
         set(&f.think, &p.think, window, cx);
         set(&f.data, p.data_file.as_deref().unwrap_or(""), window, cx);
         set(

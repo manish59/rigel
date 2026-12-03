@@ -11,6 +11,7 @@ impl GrpcView {
     /// Fill the screen from a saved item.
     pub fn load_request(&mut self, req: &Request, window: &mut Window, cx: &mut Context<Self>) {
         let g = req.grpc.clone().unwrap_or_default();
+        self.auth = req.auth.clone();
         form::set_text(&self.addr, &g.target, window, cx);
         self.security = if g.insecure {
             Security::TlsInsecure

@@ -545,6 +545,20 @@ impl RunsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("{title}  history")),
                     )
+                    .child(
+                        crate::ui::button(
+                            "runs-load-test",
+                            "Load test",
+                            Some("zap"),
+                            crate::ui::BtnKind::Secondary,
+                            crate::ui::BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ToggleLoad), cx)
+                        }),
+                    )
                     .children(rate.map(|r| {
                         pill(
                             format!("{:.0}% pass", r * 100.0),

@@ -35,6 +35,7 @@ impl GrpcView {
         vec![
             SubTab::new("message", "Message"),
             SubTab::new("metadata", "Metadata"),
+            SubTab::new("auth", "Authorization"),
             SubTab::new("connection", "Connection"),
         ]
     }
@@ -121,6 +122,10 @@ impl GrpcView {
 
     pub(crate) fn tab_response(&mut self, _ix: usize, _cx: &mut Context<Self>) -> AnyElement {
         self.log.clone().into_any_element()
+    }
+
+    pub(crate) fn script_snapshot(&self, cx: &App) -> Option<(u64, serde_json::Value, String)> {
+        crate::panels::protocols::model::received_snapshot(self.log.read(cx).log())
     }
 
     pub(crate) fn tab_status(&self, cx: &App) -> Status {

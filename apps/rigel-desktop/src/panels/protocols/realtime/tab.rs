@@ -65,7 +65,7 @@ impl RealtimeView {
                 "rt-p-headers",
                 vec![self.headers_field(cx).into_any_element()],
             ),
-            "auth" => ("rt-p-auth", vec![self.auth_field(cx).into_any_element()]),
+            "auth" => return None,
             "connection" => (
                 "rt-p-connection",
                 vec![self.options_panel(cx).into_any_element()],
@@ -94,6 +94,10 @@ impl RealtimeView {
 
     pub(crate) fn tab_response(&mut self, _ix: usize, _cx: &mut Context<Self>) -> AnyElement {
         self.log.clone().into_any_element()
+    }
+
+    pub(crate) fn script_snapshot(&self, cx: &App) -> Option<(u64, serde_json::Value, String)> {
+        crate::panels::protocols::model::received_snapshot(self.log.read(cx).log())
     }
 
     pub(crate) fn tab_status(&self, cx: &App) -> Status {

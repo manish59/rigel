@@ -364,8 +364,28 @@ pub(crate) enum Flow {
     Stop,
 }
 
+/// Which part of a non-HTTP item's pipeline [`send_item_stage`] runs. Live
+/// protocol tabs own the connection, so they run the scripts around it.
+#[derive(Debug, Clone, Default)]
+pub enum ItemStage {
+    /// The whole pipeline: pre-request scripts, the call, test scripts.
+    #[default]
+    Full,
+    /// Only the collection/folder/item pre-request scripts.
+    Pre,
+    /// Only the test scripts, against a body the caller already received
+    /// (`{ "messages": [...] }`, `{ "rows": [...] }`, ...).
+    Post {
+        /// Response body as the item kind would produce it.
+        body: serde_json::Value,
+        /// One-line summary (the response status text).
+        summary: String,
+    },
+}
+
 /// Per-request knobs shared by the runner and `send_one`.
 pub(crate) struct ExecParams<'a> {
+    pub stage: ItemStage,
     pub script_limits: Limits,
     pub base_dir: &'a std::path::Path,
     pub allow_outside_files: bool,
@@ -488,6 +508,28 @@ pub async fn send_one(
     request: &Request,
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
+    send_item_stage(
+        http,
+        engines,
+        collection,
+        path,
+        request,
+        opts,
+        ItemStage::Full,
+    )
+    .await
+}
+
+/// Like [`send_one`] but runs only one stage of the item (see [`ItemStage`]).
+pub async fn send_item_stage(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    collection: &Collection,
+    path: &str,
+    request: &Request,
+    opts: &SendOptions,
+    stage: ItemStage,
+) -> anyhow::Result<SendOutcome> {
     http.set_base_dir(opts.base_dir.clone());
     let collection_net = (opts.trust == Trust::Full)
         .then_some(collection.meta.network.as_ref())
@@ -525,6 +567,7 @@ pub async fn send_one(
         .map_err(anyhow::Error::msg)?;
     }
     let params = ExecParams {
+        stage,
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,
         allow_outside_files: opts.allow_outside_files,
@@ -673,7 +716,7 @@ async fn execute_request_inner(
 
     // ---- pre-request scripts: collection -> folders -> request
     let mut view = script_view(req);
-    if p.run_scripts {
+    if p.run_scripts && !matches!(p.stage, ItemStage::Post { .. }) {
         let pre: Vec<&Script> = ancestors
             .iter()
             .filter_map(|f| f.scripts.pre_request.as_ref())
@@ -716,7 +759,7 @@ async fn execute_request_inner(
     result.method = view.method.clone();
     result.url = view.url.clone();
 
-    if result.error.is_some() || skip {
+    if result.error.is_some() || skip || matches!(p.stage, ItemStage::Pre) {
         result.skipped = skip && result.error.is_none();
         return Exec {
             result,
@@ -760,7 +803,16 @@ async fn execute_request_inner(
             result.method = req.kind.as_str().to_uppercase();
             result.url = p.log.scrub(&resolved.target());
             let started = std::time::Instant::now();
-            let fin = match crate::protocol::run(&resolved, &sv).await {
+            let ran = if let ItemStage::Post { body, summary } = &p.stage {
+                Ok(crate::protocol::Finished {
+                    body: body.clone(),
+                    summary: summary.clone(),
+                    target: result.url.clone(),
+                })
+            } else {
+                crate::protocol::run(&resolved, &sv).await
+            };
+            let fin = match ran {
                 Ok(f) => f,
                 Err(e) => {
                     result.time_ms = started.elapsed().as_millis() as u64;

@@ -45,6 +45,12 @@ pub struct ProtoLive {
     pub tests: Entity<TestsView>,
     /// Open dropdown of the request bar.
     pub menu: Option<ProtoMenu>,
+    /// Key of the last result the post-response scripts ran for.
+    pub script_key: Option<u64>,
+    /// A script run is in flight (newer results wait for it).
+    pub script_busy: bool,
+    /// Tests the pre-request scripts reported for the current run.
+    pub pre_tests: Vec<rigel_script::TestResult>,
     _subs: Vec<Subscription>,
 }
 
@@ -54,6 +60,15 @@ pub fn badge_case(m: &str) -> String {
         m.to_owned()
     } else {
         m.to_uppercase()
+    }
+}
+
+/// The badge of a messaging source scheme (`servicebus` is `SBUS`, none is `MSG`).
+pub fn scheme_badge(scheme: &str) -> String {
+    match scheme {
+        "servicebus" => "SBUS".into(),
+        "" => "MSG".into(),
+        s => s.to_uppercase(),
     }
 }
 
@@ -67,11 +82,7 @@ pub fn tab_badge(req: &Request) -> String {
                 .as_ref()
                 .and_then(|m| m.source.split_once(':').map(|(s, _)| s.to_owned()))
                 .unwrap_or_default();
-            match scheme.as_str() {
-                "servicebus" => "SBUS".into(),
-                "" => "MSG".into(),
-                s => s.to_uppercase(),
-            }
+            scheme_badge(&scheme)
         }
         k => k.badge().unwrap_or("REQ").to_owned(),
     }
@@ -132,6 +143,9 @@ impl AppView {
             resp_ix: 0,
             tests: crate::panels::response::tests::build_entity(cx),
             menu: None,
+            script_key: None,
+            script_busy: false,
+            pre_tests: Vec::new(),
             _subs: subs,
         }
     }
@@ -157,9 +171,14 @@ impl AppView {
             return;
         };
         let t = &mut self.tabs[pos];
-        let Some(pr) = t.live.as_ref().and_then(|l| l.proto.as_ref()) else {
+        let Some(pr) = t.live.as_mut().and_then(|l| l.proto.as_mut()) else {
             return;
         };
+        if let Some(g) = pr.view.take_goto(cx)
+            && let Some(ix) = pr.view.subtabs(cx).iter().position(|s| s.id == g)
+        {
+            pr.sub = ix;
+        }
         let dirty = pr.force_dirty || now != pr.saved;
         let badge = tab_badge(&now);
         let changed = t.dirty != dirty || t.method != badge;
@@ -168,7 +187,149 @@ impl AppView {
         if changed {
             self.schedule_session_save(cx);
         }
+        self.proto_poll_scripts(id, cx);
         cx.notify();
+    }
+
+    /// Start the post-response scripts when the hosted view holds a result
+    /// they have not seen (a new message, a finished query).
+    fn proto_poll_scripts(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let Some(pr) = self.tabs[pos].live.as_ref().and_then(|l| l.proto.as_ref()) else {
+            return;
+        };
+        if pr.script_busy {
+            return;
+        }
+        let Some((key, body, summary)) = pr.view.script_snapshot(cx) else {
+            return;
+        };
+        if pr.script_key == Some(key) {
+            return;
+        }
+        if let Some(pr) = self.tabs[pos].live.as_mut().and_then(|l| l.proto.as_mut()) {
+            pr.script_key = Some(key);
+        }
+        self.proto_run_scripts(id, rigel_engine::ItemStage::Post { body, summary }, cx);
+    }
+
+    /// Run one stage of the item's scripts and show the tests in the Tests tab.
+    pub(crate) fn proto_run_scripts(
+        &mut self,
+        id: u64,
+        stage: rigel_engine::ItemStage,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pos) = self.tabs.iter().position(|t| t.id == id) else {
+            return;
+        };
+        let Some(request) = self.proto_request(pos, cx) else {
+            return;
+        };
+        let safety = match self.send_safety(cx) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("Policy error, scripts not run: {e}"), cx);
+                return;
+            }
+        };
+        let (guard, secret_resolver) = (safety.guard(), safety.resolver.clone());
+        let capture = self.tools.inbox.read(cx).service();
+        let scopes = self.scopes();
+        let root = crate::model::base_dir_for(self.root(), &self.cache_dir);
+        let client = self.client.clone();
+        let tokens = self.tokens.clone();
+        let allow_outside_files = self.settings.allow_outside_files;
+        let trust = self
+            .ws
+            .as_ref()
+            .map_or(rigel_engine::Trust::Full, |w| w.trust.level());
+        let environment = self
+            .ws
+            .as_ref()
+            .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)).cloned());
+        let src = self.tabs[pos].src.clone();
+        let is_post = matches!(stage, rigel_engine::ItemStage::Post { .. });
+        let Some(pr) = self.tabs[pos].live.as_mut().and_then(|l| l.proto.as_mut()) else {
+            return;
+        };
+        pr.script_busy = true;
+        let task = crate::exec::runtime().spawn_blocking(move || {
+            if !root.exists() {
+                let _ = std::fs::create_dir_all(&root);
+            }
+            let ctxinfo = crate::exec::read_context(&root, src.as_deref());
+            let mut vars = scopes;
+            for v in ctxinfo.variables.iter().filter(|v| v.enabled) {
+                vars.collection
+                    .entry(v.key.clone())
+                    .or_insert_with(|| v.value.clone());
+            }
+            let env = crate::exec::Env {
+                client,
+                tokens,
+                vars,
+                base_dir: root,
+                inherited_auth: ctxinfo.auth,
+                allow_outside_files,
+                collection: Some(ctxinfo.collection),
+                path: src.unwrap_or_default(),
+                run_scripts: true,
+                trust,
+                environment,
+                guard,
+                secret_resolver,
+                capture,
+            };
+            tokio::runtime::Handle::current()
+                .block_on(crate::exec::run_item_stage(env, request, stage))
+        });
+        cx.spawn(async move |this, cx| {
+            let run = match task.await {
+                Ok(r) => r,
+                Err(e) => crate::exec::ItemRun {
+                    tests: Vec::new(),
+                    error: Some(e.to_string()),
+                },
+            };
+            this.update(cx, |this, cx| {
+                let Some(pr) = this
+                    .tabs
+                    .iter_mut()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.live.as_mut())
+                    .and_then(|l| l.proto.as_mut())
+                else {
+                    return;
+                };
+                pr.script_busy = false;
+                let mut shown = if is_post {
+                    pr.pre_tests.clone()
+                } else {
+                    Vec::new()
+                };
+                if !is_post {
+                    pr.pre_tests = run.tests.clone();
+                }
+                shown.extend(run.tests);
+                if let Some(e) = &run.error {
+                    shown.push(rigel_script::TestResult {
+                        name: "script error".into(),
+                        status: rigel_script::TestStatus::Failed,
+                        error: Some(e.clone()),
+                    });
+                }
+                let tests = pr.tests.clone();
+                tests.update(cx, |t, cx| t.set_results(&shown, cx));
+                // A result that arrived while the scripts ran gets its own run.
+                this.proto_poll_scripts(id, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// After a successful save: the saved baseline becomes what was written.
@@ -199,6 +360,26 @@ impl AppView {
             return true;
         }
         view.set_context(&self.proto_ctx(cx), cx);
+        if let Some(a) = self
+            .active_live()
+            .map(|l| l.draft.read(cx).request.auth.clone())
+        {
+            view.set_auth(&a, cx);
+        }
+        let starting = !view.bar(cx).busy;
+        let id = self.tabs.get(self.active).map(|t| t.id);
+        if starting && let Some(id) = id {
+            if let Some(pr) = self
+                .tabs
+                .get_mut(self.active)
+                .and_then(|t| t.live.as_mut())
+                .and_then(|l| l.proto.as_mut())
+            {
+                pr.pre_tests.clear();
+                pr.tests.update(cx, |t, cx| t.set_results(&[], cx));
+            }
+            self.proto_run_scripts(id, rigel_engine::ItemStage::Pre, cx);
+        }
         view.primary(cx);
         cx.notify();
         true

@@ -13,6 +13,8 @@ pub struct Line {
     pub color: Hsla,
     /// One value per second.
     pub values: Vec<f64>,
+    /// Drawn against its own axis on the right (a different unit or scale).
+    pub secondary: bool,
 }
 
 /// Round `v` up to a tidy axis maximum (1, 2, 5 times a power of ten).
@@ -46,12 +48,18 @@ fn axis(v: f64, unit: &str) -> String {
 /// A titled chart card of fixed height. `x_secs` is the width of the x axis
 /// in seconds (the planned run length, or what has been drawn so far).
 pub fn chart(title: &str, unit: &str, lines: Vec<Line>, x_secs: usize, p: Palette) -> Div {
-    let ymax = nice_max(
-        lines
-            .iter()
-            .flat_map(|l| l.values.iter().copied())
-            .fold(0.0, f64::max),
-    );
+    let max_of = |secondary: bool| {
+        nice_max(
+            lines
+                .iter()
+                .filter(|l| l.secondary == secondary)
+                .flat_map(|l| l.values.iter().copied())
+                .fold(0.0, f64::max),
+        )
+    };
+    let ymax = max_of(false);
+    let y2max = max_of(true);
+    let has_second = lines.iter().any(|l| l.secondary);
     let grid = p.c(p.hairline);
     let legend = lines.iter().map(|l| {
         div()
@@ -62,8 +70,10 @@ pub fn chart(title: &str, unit: &str, lines: Vec<Line>, x_secs: usize, p: Palett
             .child(l.name)
     });
     let legend: Vec<_> = legend.collect();
-    let paint_lines: Vec<(Hsla, Vec<f64>)> =
-        lines.into_iter().map(|l| (l.color, l.values)).collect();
+    let paint_lines: Vec<(Hsla, Vec<f64>, bool)> = lines
+        .into_iter()
+        .map(|l| (l.color, l.values, l.secondary))
+        .collect();
     let xmax = x_secs.max(1) as f32;
     div()
         .flex()
@@ -126,10 +136,11 @@ pub fn chart(title: &str, unit: &str, lines: Vec<Line>, x_secs: usize, p: Palett
                                     grid,
                                 ));
                             }
-                            for (color, values) in &paint_lines {
+                            for (color, values, second) in &paint_lines {
+                                let top = if *second { y2max } else { ymax };
                                 let at = |i: usize, v: f64| {
                                     let fx = (i as f32 / xmax).clamp(0.0, 1.0);
-                                    let fy = (v / ymax).clamp(0.0, 1.0) as f32;
+                                    let fy = (v / top).clamp(0.0, 1.0) as f32;
                                     point(
                                         bounds.origin.x + bounds.size.width * fx,
                                         bounds.origin.y + bounds.size.height * (1.0 - fy),
@@ -166,7 +177,23 @@ pub fn chart(title: &str, unit: &str, lines: Vec<Line>, x_secs: usize, p: Palett
                     )
                     .flex_1()
                     .h_full(),
-                ),
+                )
+                .when(has_second, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_none()
+                            .justify_between()
+                            .items_start()
+                            .w(s(34.))
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child(axis(y2max, ""))
+                            .child(axis(y2max / 2.0, ""))
+                            .child(axis(0.0, "")),
+                    )
+                }),
         )
         .child(
             div()

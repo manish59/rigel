@@ -96,7 +96,7 @@ async fn every_saved_kind_opens_a_tab_with_its_own_badge_and_sub_tabs(cx: &mut T
             RequestKind::Grpc,
             None,
             "gRPC",
-            vec!["Message", "Metadata", "Connection"],
+            vec!["Message", "Metadata", "Authorization", "Connection"],
             "Invoke",
         ),
         (
@@ -211,6 +211,57 @@ async fn websocket_tab_connects_echoes_and_closing_the_tab_disconnects(cx: &mut 
         rt.read_with(c, |v, _| matches!(v.state(), ConnState::Closed(_)))
     });
     assert!(app.read_with(vcx, |a, _| a.tabs.is_empty()));
+}
+
+#[gpui::test]
+async fn websocket_tab_runs_pre_and_post_response_scripts_into_the_tests_tab(
+    cx: &mut TestAppContext,
+) {
+    let srv = ws::ws_echo();
+    let c = Collection::new();
+    let url = srv.ws_url();
+    let path = item(&c, "scripted", RequestKind::Websocket, None, |r| {
+        r.url = url.clone();
+        r.websocket.as_mut().unwrap().url = url.clone();
+        r.scripts.pre_request = Some(rigel_model::Script {
+            lang: rigel_model::ScriptLang::Js,
+            code: "pm.test('pre on connect', () => {});".into(),
+        });
+        r.scripts.tests = Some(rigel_model::Script {
+            lang: rigel_model::ScriptLang::Js,
+            code: "pm.test('got the echo', () => pm.expect(pm.response.json().messages.length).to.be.above(0));".into(),
+        });
+    });
+    let (app, vcx) = open_app(cx, &c.dir);
+    open(&app, vcx, &path);
+    let ProtoView::Realtime(rt) = view(&app, vcx) else {
+        panic!("a realtime view")
+    };
+    press_send(&app, vcx);
+    wait_until(vcx, "connect", |c| {
+        rt.read_with(c, |v, _| *v.state() == ConnState::Connected)
+    });
+    rt.update(vcx, |v, cx| {
+        v.set_body("ping", cx);
+        v.send(cx);
+    });
+    let tests = app.read_with(vcx, |a, _| a.active_proto().unwrap().tests.clone());
+    wait_until(vcx, "post-response test", |c| {
+        tests.read_with(c, |t, _| {
+            t.results().iter().any(|r| r.name == "got the echo")
+        })
+    });
+    let names: Vec<String> = tests.read_with(vcx, |t, _| {
+        t.results().iter().map(|r| r.name.clone()).collect()
+    });
+    assert!(names.contains(&"pre on connect".to_owned()), "{names:?}");
+    assert!(
+        tests.read_with(vcx, |t, _| t
+            .results()
+            .iter()
+            .all(|r| r.status == rigel_script::TestStatus::Passed)),
+        "{names:?}"
+    );
 }
 
 #[gpui::test]

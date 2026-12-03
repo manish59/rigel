@@ -412,6 +412,7 @@ impl AppView {
             self.toast("Open a collection first", cx);
             return;
         }
+        let target = target.or_else(super::load::take_preselect);
         if self.tools.open.is_some() && self.tools.open != Some(Tool::Load) {
             self.close_tool(cx);
         }

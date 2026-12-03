@@ -279,12 +279,14 @@ async fn publish(
     value: String,
     key: String,
     headers: &[KeyValue],
+    inline: Value,
 ) -> Result<Value, String> {
     let svc = msg_service(sv)?;
     let mut arg = json!({
         "op": "publish",
         "source": source,
         "profile": profile,
+        "inline": inline,
         "value": value,
         "headers": headers_json(headers),
     });
@@ -310,6 +312,7 @@ async fn wait_n(
     filter: Value,
     limit: u32,
     total: Duration,
+    inline: Value,
 ) -> Result<Vec<Value>, String> {
     let svc = msg_service(sv)?;
     let deadline = Instant::now() + total;
@@ -323,6 +326,7 @@ async fn wait_n(
             "op": "wait",
             "source": source,
             "profile": profile,
+            "inline": inline,
             "timeout_ms": left.as_millis() as u64,
         });
         if !from.is_empty() {
@@ -363,6 +367,49 @@ fn finish_messages(kind: &str, items: Vec<Value>, target: String) -> Finished {
     }
 }
 
+/// The connection settings saved on a Kafka item, as the call's `inline` object
+/// (empty values are left out; the backend lays them over the profile).
+pub fn kafka_inline(k: &rigel_model::KafkaSpec) -> Value {
+    let mut o = Map::new();
+    for (key, v) in [
+        ("brokers", &k.brokers),
+        ("client_id", &k.client_id),
+        ("sasl_mechanism", &k.sasl_mechanism),
+        ("sasl_username", &k.sasl_username),
+        ("sasl_password", &k.sasl_password),
+    ] {
+        if !v.is_empty() {
+            o.insert(key.into(), json!(v));
+        }
+    }
+    if k.tls {
+        o.insert("tls".into(), json!(true));
+    }
+    Value::Object(o)
+}
+
+/// The connection settings saved on a message item (see [`kafka_inline`]).
+pub fn message_inline(m: &rigel_model::MessageSpec) -> Value {
+    let mut o = Map::new();
+    for (key, v) in [
+        ("address", &m.address),
+        ("user", &m.user),
+        ("secret", &m.secret),
+        ("extra", &m.extra),
+    ] {
+        if !v.is_empty() {
+            o.insert(key.into(), json!(v));
+        }
+    }
+    if m.tls {
+        o.insert("tls".into(), json!(true));
+    }
+    if m.insecure {
+        o.insert("insecure".into(), json!(true));
+    }
+    Value::Object(o)
+}
+
 async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finished, String> {
     let k = req
         .kafka
@@ -372,6 +419,7 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
         return Err("kafka item needs a topic".into());
     }
     let source = format!("kafka:{}", k.topic);
+    let inline = kafka_inline(&k);
     if let Some(c) = &k.consume {
         let items = wait_n(
             sv,
@@ -381,11 +429,12 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
             match_json(&c.filter),
             c.limit.max(1),
             ms(c.timeout_ms, DEFAULT_WAIT),
+            inline,
         )
         .await?;
         return Ok(finish_messages("kafka", items, target));
     }
-    let sent = publish(sv, source, k.profile, k.value, k.key, &k.headers).await?;
+    let sent = publish(sv, source, k.profile, k.value, k.key, &k.headers, inline).await?;
     Ok(finish_messages("kafka", vec![sent], target))
 }
 
@@ -397,8 +446,9 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
     if m.source.is_empty() {
         return Err("message item needs a source like `kafka:orders`".into());
     }
+    let inline = message_inline(&m);
     if let Some(p) = m.publish {
-        let sent = publish(sv, m.source, m.profile, p.value, p.key, &p.headers).await?;
+        let sent = publish(sv, m.source, m.profile, p.value, p.key, &p.headers, inline).await?;
         return Ok(finish_messages("message", vec![sent], target));
     }
     let w = m.wait.unwrap_or_default();
@@ -410,6 +460,7 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
         match_json(&w.filter),
         1,
         ms(w.timeout_ms, DEFAULT_WAIT),
+        inline,
     )
     .await?;
     Ok(finish_messages("message", items, target))

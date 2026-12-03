@@ -548,6 +548,7 @@ impl Runner {
             ..scope.clone()
         };
         let params = |iteration: u32, scope: &RunScope| ExecParams {
+            stage: Default::default(),
             script_limits: opts.script_limits,
             base_dir: &opts.base_dir,
             allow_outside_files: opts.allow_outside_files,

@@ -224,8 +224,72 @@ pub fn snippet(root: &Path, f: &Fixture) -> String {
     }
 }
 
+/// The path of the cleanup script that pairs with a setup script.
+pub fn cleanup_of(root: &Path, f: &Fixture) -> Option<PathBuf> {
+    (f.kind == Kind::Sql)
+        .then(|| root.join(&f.rel).with_extension("cleanup.sql"))
+        .filter(|p| p.is_file())
+}
+
+/// Run the statements of `sql` against connection `conn` of the collection at
+/// `root` and say what happened. Production-looking connections are refused.
+pub async fn run_sql(root: PathBuf, conn: String, sql: String) -> Result<String, String> {
+    use rigel_db::{Dialect, split_statements};
+    if super::super::database::conn::is_production(&conn, false) {
+        return Err(format!(
+            "{conn} looks like a production connection; fixtures never run there"
+        ));
+    }
+    let cfg = rigel_db::load_connection(&root, &conn).map_err(|e| e.to_string())?;
+    let ctx = super::super::database::conn::DbContext {
+        root,
+        ..Default::default()
+    };
+    let db = super::super::database::conn::open(
+        &ctx,
+        &cfg,
+        true,
+        false,
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    let stmts = split_statements(&sql, Dialect::for_kind(&cfg.kind));
+    let mut affected = 0u64;
+    let mut failure = None;
+    for s in &stmts {
+        match db.execute(s, &[]).await {
+            Ok(n) => affected += n,
+            Err(e) => {
+                failure = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let _ = db.close().await;
+    match failure {
+        Some(e) => Err(e),
+        None => Ok(format!(
+            "ran {} statement(s) on {conn}, {affected} row(s) affected",
+            stmts.len()
+        )),
+    }
+}
+
+/// What a pending click on a Run button would do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Armed {
+    Setup,
+    Cleanup,
+}
+
 /// The Fixtures tab entity.
 pub struct FixturesView {
+    /// Connections of `databases/`, the one fixtures run against, and a pending confirm.
+    conns: Vec<String>,
+    conn_ix: usize,
+    armed: Option<Armed>,
+    running: bool,
     root: PathBuf,
     items: Vec<Fixture>,
     selected: Option<usize>,
@@ -238,6 +302,7 @@ impl FixturesView {
     /// Fixtures of the collection at `root`.
     pub fn new(root: PathBuf) -> Self {
         let items = list(&root);
+        let v_root = root.clone();
         let mut v = Self {
             root,
             items,
@@ -245,6 +310,12 @@ impl FixturesView {
             inspect: None,
             confirm_delete: false,
             note: None,
+            conns: rigel_db::list_connections(&v_root)
+                .map(|l| l.into_iter().map(|(n, _)| n).collect())
+                .unwrap_or_default(),
+            conn_ix: 0,
+            armed: None,
+            running: false,
         };
         v.select(0, !v.items.is_empty());
         v
@@ -252,6 +323,7 @@ impl FixturesView {
 
     fn select(&mut self, ix: usize, any: bool) {
         self.confirm_delete = false;
+        self.armed = None;
         if !any {
             self.selected = None;
             self.inspect = None;
@@ -387,6 +459,7 @@ impl FixturesView {
                             .text_color(p.c(p.text))
                             .child(info.preview.clone()),
                     )
+                    .when(f.kind == Kind::Sql, |d| d.child(self.run_bar(f, p, cx)))
                     .child(label("Use in a script", p))
                     .child(
                         div()
@@ -466,6 +539,130 @@ impl FixturesView {
     }
 }
 
+impl FixturesView {
+    /// "Run setup / cleanup" for a SQL fixture, with a confirm click.
+    fn run_bar(&self, f: &Fixture, p: Palette, cx: &mut Context<Self>) -> Div {
+        let has_cleanup = cleanup_of(&self.root, f).is_some();
+        let conn = self.conns.get(self.conn_ix).cloned();
+        let label_of = |what: &str, armed: Armed| {
+            if self.armed == Some(armed) {
+                format!(
+                    "Run {what} on {}? Click again",
+                    conn.clone().unwrap_or_default()
+                )
+            } else {
+                format!("Run {what}")
+            }
+        };
+        let mut row = div().flex().flex_none().items_center().gap(s(8.));
+        match &conn {
+            None => {
+                row = row.child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child("Add a connection in databases/ to run this script."),
+                );
+            }
+            Some(c) => {
+                row = row.child(
+                    button(
+                        "fx-conn",
+                        &format!("Connection: {c}"),
+                        None,
+                        BtnKind::Ghost,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if !this.conns.is_empty() {
+                            this.conn_ix = (this.conn_ix + 1) % this.conns.len();
+                        }
+                        this.armed = None;
+                        cx.notify();
+                    })),
+                );
+                row = row.child(
+                    button(
+                        "fx-run-setup",
+                        &label_of("setup", Armed::Setup),
+                        Some("play"),
+                        BtnKind::Secondary,
+                        BtnSize::Lg,
+                        self.running,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.run(Armed::Setup, cx))),
+                );
+                if has_cleanup {
+                    row = row.child(
+                        button(
+                            "fx-run-cleanup",
+                            &label_of("cleanup", Armed::Cleanup),
+                            Some("play"),
+                            BtnKind::Secondary,
+                            BtnSize::Lg,
+                            self.running,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.run(Armed::Cleanup, cx))),
+                    );
+                }
+            }
+        }
+        row
+    }
+
+    fn run(&mut self, what: Armed, cx: &mut Context<Self>) {
+        if self.running {
+            return;
+        }
+        if self.armed != Some(what) {
+            self.armed = Some(what);
+            cx.notify();
+            return;
+        }
+        self.armed = None;
+        let (Some(f), Some(conn)) = (
+            self.selected.and_then(|i| self.items.get(i)).cloned(),
+            self.conns.get(self.conn_ix).cloned(),
+        ) else {
+            return;
+        };
+        let path = match what {
+            Armed::Setup => self.root.join(&f.rel),
+            Armed::Cleanup => match cleanup_of(&self.root, &f) {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        self.running = true;
+        self.note = None;
+        let root = self.root.clone();
+        let job = crate::exec::runtime().spawn(async move {
+            let sql = tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|e| e.to_string())?;
+            run_sql(root, conn, sql).await
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| {
+                this.running = false;
+                this.note = Some(match res {
+                    Ok(m) => m,
+                    Err(e) => e,
+                });
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
 impl Render for FixturesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
@@ -509,7 +706,7 @@ impl Render for FixturesView {
                     .children(note.map(|n| {
                         div()
                             .text_size(s(font::S))
-                            .text_color(p.c(p.err))
+                            .text_color(p.c(if n.starts_with("ran ") { p.ok } else { p.err }))
                             .child(n)
                     })),
             )
@@ -603,5 +800,59 @@ mod tests {
         let sql = snippet(&root, get("seed"));
         assert!(sql.contains("INSERT INTO t VALUES (1);"));
         assert!(sql.contains("DELETE FROM t;"));
+    }
+
+    #[test]
+    fn run_sql_executes_setup_and_cleanup_and_refuses_production() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().to_path_buf();
+        std::fs::create_dir_all(root.join("databases")).unwrap();
+        let file = root.join("t.sqlite");
+        std::fs::write(
+            root.join("databases/local.toml"),
+            format!(
+                "kind = \"sqlite\"\ndatabase = {:?}\n",
+                file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("databases/prod-main.toml"),
+            "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
+        )
+        .unwrap();
+        let rt = crate::exec::runtime();
+        let ok = rt
+            .block_on(run_sql(
+                root.clone(),
+                "local".into(),
+                "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);"
+                    .into(),
+            ))
+            .unwrap();
+        assert!(
+            ok.contains("3 statement(s)") && ok.contains("2 row(s)"),
+            "{ok}"
+        );
+        let cleaned = rt
+            .block_on(run_sql(
+                root.clone(),
+                "local".into(),
+                "DELETE FROM t;".into(),
+            ))
+            .unwrap();
+        assert!(cleaned.contains("2 row(s) affected"), "{cleaned}");
+        let err = rt
+            .block_on(run_sql(root.clone(), "prod-main".into(), "SELECT 1".into()))
+            .unwrap_err();
+        assert!(err.contains("production"), "{err}");
+        let bad = rt
+            .block_on(run_sql(
+                root,
+                "local".into(),
+                "INSERT INTO nope VALUES (1)".into(),
+            ))
+            .unwrap_err();
+        assert!(!bad.is_empty());
     }
 }
