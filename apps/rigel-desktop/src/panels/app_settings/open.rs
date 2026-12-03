@@ -9,11 +9,26 @@ use crate::panels::host::Tool;
 impl AppView {
     /// Open the app settings sheet.
     pub fn open_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Screenshot runs of the update states land on the Updates section.
+        let updates = self.ephemeral && std::env::var_os("RIGEL_DEMO_UPDATE").is_some();
+        self.open_app_settings_at(updates, window, cx);
+    }
+
+    /// Open the app settings sheet on Settings > Updates (the status-bar indicator).
+    pub fn open_app_settings_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tool(cx);
+        self.open_app_settings_at(true, window, cx);
+        cx.notify();
+    }
+
+    fn open_app_settings_at(&mut self, updates: bool, window: &mut Window, cx: &mut Context<Self>) {
         let init = AppSettingsInit {
             prefs: prefs::current(),
             theme: self.settings.theme,
             editor_px: self.settings.editor_px,
             allow_outside: self.settings.allow_outside_files,
+            updater: self.updater.clone(),
+            open_updates: updates,
         };
         let view = cx.new(|cx| AppSettingsView::new(init, window, cx));
         self.tools.sub = Some(cx.subscribe_in(

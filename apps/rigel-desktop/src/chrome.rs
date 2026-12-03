@@ -564,6 +564,7 @@ impl AppView {
                 p,
             ))
             .child(div().flex_1())
+            .children(self.update_indicator(p, cx))
             .child(
                 div()
                     .flex()
@@ -614,6 +615,50 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_ui(1, cx))),
                     ),
             )
+    }
+
+    /// The non-modal "update available / ready" status-bar item; opens Settings > Updates.
+    fn update_indicator(
+        &self,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (kind, text) = self.updater.read(cx).indicator()?;
+        let color = if kind == "ready" {
+            p.c(p.ok)
+        } else {
+            p.c(p.accent)
+        };
+        Some(
+            div()
+                .id("update-indicator")
+                .flex()
+                .items_center()
+                .gap(s(5.))
+                .h(s(20.))
+                .px(s(8.))
+                .rounded(s(10.))
+                .bg(color.opacity(0.14))
+                .text_color(color)
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .cursor_pointer()
+                .hover(move |h| h.bg(color.opacity(0.22)))
+                .tooltip(crate::ui::tip("Open Settings > Updates"))
+                .on_click(
+                    cx.listener(|this, _, window, cx| this.open_app_settings_updates(window, cx)),
+                )
+                .child(crate::ui::icon(
+                    if kind == "ready" {
+                        "refresh-cw"
+                    } else {
+                        "download"
+                    },
+                    12.0,
+                    color,
+                ))
+                .child(text)
+                .into_any_element(),
+        )
     }
 
     /// Editor/viewer font zoom (`0` resets).

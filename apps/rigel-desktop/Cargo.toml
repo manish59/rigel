@@ -46,6 +46,7 @@ rigel-plugin.workspace = true
 rigel-secretscan = { path = "../../crates/rigel-secretscan" }
 rigel-spec.workspace = true
 rigel-mock = { path = "../../crates/rigel-mock" }
+rigel-update.workspace = true
 
 anyhow.workspace = true
 regex.workspace = true
