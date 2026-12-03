@@ -248,7 +248,12 @@ impl ProtoView {
     /// The item the view currently describes, on top of `base`.
     pub fn to_request(&self, base: &Request, cx: &App) -> Request {
         match self {
-            ProtoView::Realtime(v) => v.read(cx).to_request(base, cx),
+            ProtoView::Realtime(v) => {
+                // Authorization is edited in the shared HTTP auth panel (the draft).
+                let mut r = v.read(cx).to_request(base, cx);
+                r.auth = base.auth.clone();
+                r
+            }
             ProtoView::Grpc(v) => v.read(cx).to_request(base, cx),
             ProtoView::Kafka(v) => v.read(cx).to_request(base, cx),
             ProtoView::Messaging(v) => v.read(cx).to_request(base, cx),
@@ -325,6 +330,29 @@ impl ProtoView {
             ProtoView::Messaging(v) => v.read(cx).tab_status(cx),
             ProtoView::Db(v) => v.read(cx).tab_status(cx),
         }
+    }
+
+    /// A sub-tab the view asks the tab to switch to (taken once).
+    pub fn take_goto<V: 'static>(&self, cx: &mut Context<V>) -> Option<&'static str> {
+        match self {
+            ProtoView::Db(v) => v.update(cx, |v, _| v.goto.take()),
+            _ => None,
+        }
+    }
+
+    /// Hand the view the Authorization currently set on the item.
+    pub fn set_auth<V: 'static>(&self, auth: &rigel_model::Auth, cx: &mut Context<V>) {
+        match self {
+            ProtoView::Realtime(v) => v.update(cx, |v, _| v.set_full_auth(auth)),
+            ProtoView::Grpc(v) => v.update(cx, |v, _| v.set_auth(auth)),
+            _ => {}
+        }
+    }
+
+    /// What post-response scripts run against: a key that changes with every
+    /// new message or result, the body JSON (`messages` / `rows`) and a summary.
+    pub fn script_snapshot(&self, cx: &App) -> Option<(u64, serde_json::Value, String)> {
+        each!(self, v => v.read(cx).script_snapshot(cx))
     }
 
     /// Run the primary action (Connect, Disconnect, Publish, Invoke, Run).

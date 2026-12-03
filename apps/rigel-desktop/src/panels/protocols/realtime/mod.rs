@@ -34,6 +34,8 @@ pub struct RealtimeView {
     kind: Kind,
     fmt: usize,
     auth: AuthKind,
+    /// The item's Authorization (the HTTP auth panel); wins over `auth`.
+    full_auth: Option<rigel_model::Auth>,
     insecure: bool,
     reconnect: bool,
     url: Entity<InputState>,
@@ -84,6 +86,7 @@ impl RealtimeView {
             kind: Kind::WebSocket,
             fmt: 0,
             auth: AuthKind::None,
+            full_auth: None,
             insecure: false,
             reconnect: false,
             url: form::input(window, cx, "ws://localhost:8080/socket", ""),
@@ -198,6 +201,7 @@ impl RealtimeView {
             url: form::text(&self.url, cx),
             headers: form::text(&self.headers, cx),
             auth: self.auth,
+            full_auth: self.full_auth.clone(),
             token: form::text(&self.token, cx),
             password: form::text(&self.password, cx),
             namespace: form::text(&self.namespace, cx),
@@ -403,6 +407,7 @@ impl RealtimeView {
         let f = Form::from_connection(conn);
         self.kind = f.kind;
         self.auth = f.auth;
+        self.full_auth = f.full_auth;
         self.insecure = f.insecure;
         self.reconnect = f.reconnect;
         form::set_text(&self.url, &f.url, window, cx);
@@ -466,38 +471,9 @@ impl RealtimeView {
             .child(field("Headers", boxed(&self.headers, p), p))
     }
 
-    fn auth_field(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let p = pal(cx);
-        let auth_ix = match self.auth {
-            AuthKind::None => 0,
-            AuthKind::Bearer => 1,
-            AuthKind::Basic => 2,
-        };
-        div().flex().flex_col().gap(s(8.)).child(field(
-            "Auth",
-            div()
-                .flex()
-                .flex_col()
-                .gap(s(4.))
-                .child(seg(
-                    "rt-auth",
-                    &["None", "Bearer", "Basic"],
-                    auth_ix,
-                    p,
-                    cx,
-                    |this: &mut Self, ix, cx| {
-                        this.auth = [AuthKind::None, AuthKind::Bearer, AuthKind::Basic][ix];
-                        cx.notify();
-                    },
-                ))
-                .when(self.auth != AuthKind::None, |d| {
-                    d.child(boxed(&self.token, p))
-                })
-                .when(self.auth == AuthKind::Basic, |d| {
-                    d.child(boxed(&self.password, p))
-                }),
-            p,
-        ))
+    /// Use `auth` (from the item's Authorization tab) for the next connection.
+    pub fn set_full_auth(&mut self, auth: &rigel_model::Auth) {
+        self.full_auth = Some(auth.clone());
     }
 
     fn options_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -550,7 +526,6 @@ impl RealtimeView {
             .gap(s(8.))
             .child(heading("Connection", p))
             .child(self.headers_field(cx))
-            .child(self.auth_field(cx))
             .child(self.options_panel(cx))
     }
 

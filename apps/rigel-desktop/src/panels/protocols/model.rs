@@ -456,6 +456,28 @@ pub enum Ev {
     State(ConnState),
 }
 
+/// What post-response scripts see of a live log: the received messages as
+/// `{ "messages": [...] }` (JSON bodies parsed, others `{ "data": text }`),
+/// a one-line summary and a key that changes with every new message.
+/// `None` until something was received. At most the last 1000 messages.
+pub fn received_snapshot(log: &LineLog) -> Option<(u64, serde_json::Value, String)> {
+    let recv: Vec<&Line> = log.iter().filter(|l| l.dir == Dir::Received).collect();
+    if recv.is_empty() {
+        return None;
+    }
+    let skip = recv.len().saturating_sub(1000);
+    let messages: Vec<serde_json::Value> = recv[skip..]
+        .iter()
+        .map(|l| {
+            serde_json::from_str(&l.body)
+                .unwrap_or_else(|_| serde_json::json!({ "data": &*l.body, "event": l.label }))
+        })
+        .collect();
+    let key = recv.len() as u64 + log.evicted();
+    let summary = format!("{} messages", recv.len());
+    Some((key, serde_json::json!({ "messages": messages }), summary))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

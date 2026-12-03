@@ -124,23 +124,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         c.meta.auth = env.inherited_auth.clone();
         Arc::new(c)
     });
-    let opts = SendOptions {
-        environment: env.environment.clone(),
-        environment_overrides: env.vars.environment.clone(),
-        globals: env.vars.globals.clone(),
-        collection_overrides: env.vars.collection.clone(),
-        base_dir: env.base_dir.clone(),
-        allow_outside_files: env.allow_outside_files,
-        interactive: false,
-        run_scripts: env.run_scripts,
-        trust: env.trust,
-        tokens: Some(env.tokens.clone()),
-        guard: env.guard.clone(),
-        secret_resolver: env.secret_resolver.clone(),
-        capture: env.capture.clone(),
-        contract: crate::panels::spec::logic::contract::current(&env.base_dir),
-        ..SendOptions::default()
-    };
+    let opts = send_options(&env);
     let out = send_one(
         &env.client,
         engines(),
@@ -213,6 +197,66 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         visualizer: out.visualizer,
         vars: Some(Box::new(out.variables)),
     })
+}
+
+/// The engine options of `env` (shared by sends and script-only runs).
+fn send_options(env: &Env) -> SendOptions {
+    SendOptions {
+        environment: env.environment.clone(),
+        environment_overrides: env.vars.environment.clone(),
+        globals: env.vars.globals.clone(),
+        collection_overrides: env.vars.collection.clone(),
+        base_dir: env.base_dir.clone(),
+        allow_outside_files: env.allow_outside_files,
+        interactive: false,
+        run_scripts: env.run_scripts,
+        trust: env.trust,
+        tokens: Some(env.tokens.clone()),
+        guard: env.guard.clone(),
+        secret_resolver: env.secret_resolver.clone(),
+        capture: env.capture.clone(),
+        contract: crate::panels::spec::logic::contract::current(&env.base_dir),
+        ..SendOptions::default()
+    }
+}
+
+/// Scripts of a protocol item run on their own (the tab owns the connection).
+pub struct ItemRun {
+    /// Test results (`pm.test`).
+    pub tests: Vec<TestResult>,
+    /// A failed script or setup.
+    pub error: Option<String>,
+}
+
+/// Run one stage of a protocol item's scripts (see [`rigel_engine::ItemStage`]).
+pub async fn run_item_stage(env: Env, request: Request, stage: rigel_engine::ItemStage) -> ItemRun {
+    let collection = env.collection.clone().unwrap_or_else(|| {
+        let mut c = empty_collection();
+        c.root.auth = env.inherited_auth.clone();
+        c.meta.auth = env.inherited_auth.clone();
+        Arc::new(c)
+    });
+    let opts = send_options(&env);
+    match rigel_engine::send_item_stage(
+        &env.client,
+        engines(),
+        &collection,
+        &env.path,
+        &request,
+        &opts,
+        stage,
+    )
+    .await
+    {
+        Ok(out) => ItemRun {
+            tests: out.result.tests,
+            error: out.result.error,
+        },
+        Err(e) => ItemRun {
+            tests: Vec::new(),
+            error: Some(e.to_string()),
+        },
+    }
 }
 
 fn empty_collection() -> Collection {

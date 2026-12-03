@@ -60,6 +60,8 @@ pub struct GrpcView {
     status: Option<String>,
     scopes: VariableScopes,
     root: Option<PathBuf>,
+    /// The item's Authorization (the HTTP auth panel); sent as metadata.
+    auth: rigel_model::Auth,
 }
 
 impl GrpcView {
@@ -104,6 +106,7 @@ impl GrpcView {
             status: None,
             scopes: VariableScopes::default(),
             root: None,
+            auth: rigel_model::Auth::default(),
         }
     }
 
@@ -155,7 +158,24 @@ impl GrpcView {
             source: self.source,
             protos: sub(&form::text(&self.protos, cx)),
             includes: sub(&form::text(&self.includes, cx)),
-            metadata: sub(&form::text(&self.metadata, cx)),
+            metadata: {
+                let mut m = sub(&form::text(&self.metadata, cx));
+                if let Some(line) = crate::panels::protocols::bind::auth_metadata_line(&self.auth) {
+                    let name = line.split(':').next().unwrap_or("").to_owned();
+                    let has = m.lines().any(|l| {
+                        l.trim_start()
+                            .to_lowercase()
+                            .starts_with(&format!("{name}:"))
+                    });
+                    if !has {
+                        if !m.is_empty() && !m.ends_with('\n') {
+                            m.push('\n');
+                        }
+                        m.push_str(&sub(&line));
+                    }
+                }
+                m
+            },
             timeout: form::text(&self.timeout, cx),
         }
     }
@@ -221,6 +241,11 @@ impl GrpcView {
         self.selected = Some(ix);
         self.request.update(cx, |e, cx| e.set_text(&stub, cx));
         cx.notify();
+    }
+
+    /// Use `auth` (from the item's Authorization tab) for the next calls.
+    pub fn set_auth(&mut self, auth: &rigel_model::Auth) {
+        self.auth = auth.clone();
     }
 
     /// Replace the request text.

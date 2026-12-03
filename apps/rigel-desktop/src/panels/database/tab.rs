@@ -196,6 +196,32 @@ impl DatabaseView {
         Status { text, tone, stats }
     }
 
+    /// The finished result as scripts see it: `{ "rows": [{col: value}] }`.
+    pub(crate) fn script_snapshot(&self, _cx: &App) -> Option<(u64, serde_json::Value, String)> {
+        if self.result_rev == 0 {
+            return None;
+        }
+        let names: Vec<&str> = self.grid.columns.iter().map(|c| c.name.as_str()).collect();
+        let rows: Vec<serde_json::Value> = self
+            .grid
+            .rows
+            .iter()
+            .map(|r| {
+                let mut o = serde_json::Map::new();
+                for (n, v) in names.iter().zip(r) {
+                    o.insert((*n).to_owned(), v.to_json());
+                }
+                serde_json::Value::Object(o)
+            })
+            .collect();
+        let summary = format!("{} rows", rows.len());
+        Some((
+            self.result_rev,
+            serde_json::json!({ "rows": rows }),
+            summary,
+        ))
+    }
+
     pub(crate) fn tab_primary(&mut self, cx: &mut Context<Self>) {
         if self.running.is_some() {
             self.cancel(cx);
