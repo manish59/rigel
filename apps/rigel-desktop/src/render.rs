@@ -20,6 +20,9 @@ impl AppView {
             cx.notify();
             return;
         }
+        if self.close_proto_menu(cx) {
+            return;
+        }
         if self.close_tool(cx) {
             window.focus(&self.focus);
             return;
@@ -91,11 +94,19 @@ impl AppView {
         } else {
             let vertical = self.settings.split_vertical;
             let ratio = self.settings.split_ratio;
-            let req = self.render_request_section(window, cx);
-            let resp = self
-                .active_live()
-                .map(|l| l.resp.clone().into_any_element())
-                .unwrap_or_else(|| div().into_any_element());
+            let hosted = self.active_proto().is_some();
+            let req = if hosted {
+                self.render_proto_section(window, cx)
+            } else {
+                self.render_request_section(window, cx)
+            };
+            let resp = if hosted {
+                self.render_proto_response(cx)
+            } else {
+                self.active_live()
+                    .map(|l| l.resp.clone().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element())
+            };
             let bounds = self.center_bounds.clone();
             let splitter = div()
                 .id("split-handle")
@@ -239,6 +250,7 @@ impl Render for AppView {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hook_startup(window);
         self.demo_open_tool(window, cx);
+        self.demo_open_item(window, cx);
         self.demo_hooks(window, cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
@@ -327,7 +339,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &CancelRequest, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &Save, w, cx| this.save(w, cx)))
             .on_action(cx.listener(|this, _: &FocusUrl, w, cx| {
-                this.url_input.update(cx, |s, cx| s.focus(w, cx))
+                if !this.focus_proto_target(w, cx) {
+                    this.url_input.update(cx, |s, cx| s.focus(w, cx))
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusFilter, w, cx| {
                 this.sidebar_open = true;
@@ -379,14 +393,18 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
             )
-            .on_action(
-                cx.listener(|t, _: &ToggleRealtime, w, cx| t.toggle_tool(Tool::Realtime, w, cx)),
-            )
-            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| t.toggle_tool(Tool::Grpc, w, cx)))
-            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| t.toggle_tool(Tool::Kafka, w, cx)))
-            .on_action(
-                cx.listener(|t, _: &ToggleMessaging, w, cx| t.toggle_tool(Tool::Messaging, w, cx)),
-            )
+            .on_action(cx.listener(|t, _: &ToggleRealtime, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Websocket, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Grpc, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Kafka, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleMessaging, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Message, None, w, cx)
+            }))
             .on_action(
                 cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
             )

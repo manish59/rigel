@@ -341,14 +341,14 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, _, cx| a.close_workspace(cx),
     },
     Cmd {
-        title: "Open Database",
+        title: "Database: manage connections",
         keys: "secondary-alt-D",
         run: |a, w, cx| a.toggle_tool(Tool::Database, w, cx),
     },
     Cmd {
-        title: "Realtime: open",
+        title: "New WebSocket tab",
         keys: "secondary-alt-W",
-        run: |a, w, cx| a.toggle_tool(Tool::Realtime, w, cx),
+        run: |a, w, cx| a.new_realtime(RealtimeKind::WebSocket, w, cx),
     },
     Cmd {
         title: "New WebSocket request",
@@ -373,17 +373,22 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         title: "New gRPC request",
         keys: "secondary-alt-G",
-        run: |a, w, cx| a.toggle_tool(Tool::Grpc, w, cx),
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Grpc, None, w, cx),
     },
     Cmd {
-        title: "Open Kafka",
+        title: "New Kafka request",
         keys: "secondary-alt-K",
-        run: |a, w, cx| a.toggle_tool(Tool::Kafka, w, cx),
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Kafka, None, w, cx),
     },
     Cmd {
-        title: "Open Messaging (Redis, MQTT, AMQP, NATS, SQS…)",
+        title: "New message request (Redis, MQTT, AMQP, NATS, SQS…)",
         keys: "secondary-alt-Q",
-        run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Message, None, w, cx),
+    },
+    Cmd {
+        title: "New database query",
+        keys: "",
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Db, None, w, cx),
     },
     Cmd {
         title: "Quit Rigel",

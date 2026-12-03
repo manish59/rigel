@@ -10,6 +10,7 @@ mod database;
 mod http;
 mod protocols;
 mod runner;
+mod tabs;
 mod traffic;
 
 use std::cell::RefCell;

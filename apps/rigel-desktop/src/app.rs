@@ -63,6 +63,8 @@ pub struct Live {
     pub draft: Entity<Draft>,
     /// Request panel entities, created lazily.
     pub panels: Vec<Option<AnyView>>,
+    /// Hosted protocol state (WebSocket, gRPC, Kafka, messaging, database tabs).
+    pub proto: Option<crate::proto_tab::ProtoLive>,
     /// Active request panel.
     pub panel_ix: usize,
     /// Response section.
@@ -616,6 +618,7 @@ impl AppView {
                         vars,
                         trust,
                     });
+                    this.close_all_protos(cx);
                     this.tabs.clear();
                     this.active = 0;
                     this.reval_gen += 1;
@@ -702,7 +705,7 @@ impl AppView {
                 && !t.dirty
             {
                 t.title = r.name.clone();
-                t.method = r.method.to_uppercase();
+                t.method = crate::proto_tab::badge_case(&r.method);
             }
         }
     }
@@ -816,7 +819,7 @@ impl AppView {
                                 label: r.name.clone(),
                                 path: r.path.clone(),
                                 kind: RowKind::Req {
-                                    method: r.method.to_uppercase(),
+                                    method: crate::proto_tab::badge_case(&r.method),
                                 },
                             });
                         }
@@ -840,7 +843,7 @@ impl AppView {
             } else {
                 req.name.clone()
             },
-            method: req.method.to_uppercase(),
+            method: crate::proto_tab::tab_badge(&req),
             pinned: false,
             dirty,
             pending: Some(req),
@@ -850,6 +853,10 @@ impl AppView {
         self.next_id += 1;
         self.tabs.push(t);
         self.tabs.len() - 1
+    }
+
+    pub(crate) fn push_tab_pub(&mut self, src: Option<String>, req: Request, dirty: bool) -> usize {
+        self.push_tab(src, req, dirty)
     }
 
     /// Open (or focus) the tab for a collection request.
@@ -866,9 +873,6 @@ impl AppView {
             return;
         };
         match rigel_workspace::load_request(&root.join(path)) {
-            Ok(req) if !req.kind.is_http_like() => {
-                self.open_saved_protocol(path, req, window, cx);
-            }
             Ok(req) => {
                 let ix = self.push_tab(Some(path.to_owned()), req, false);
                 self.activate(ix, window, cx);
@@ -926,6 +930,8 @@ impl AppView {
         };
         let id = t.id;
         let dirty = t.dirty;
+        let hosted = crate::panels::protocols::tab::ProtoView::hosts(req.kind);
+        let proto_req = hosted.then(|| req.clone());
         let draft = cx.new(|_| Draft::new(req, dirty));
         let resp = cx.new(|_| ResponseView::new());
         let text = draft.read(cx).url_text();
@@ -938,6 +944,14 @@ impl AppView {
                     return;
                 };
                 match ev {
+                    DraftEvent::Edited
+                        if this.tabs[pos]
+                            .live
+                            .as_ref()
+                            .is_some_and(|l| l.proto.is_some()) =>
+                    {
+                        this.proto_refresh(id, cx);
+                    }
                     DraftEvent::Edited => {
                         let d = draft.read(cx);
                         let t = &mut this.tabs[pos];
@@ -954,11 +968,13 @@ impl AppView {
                 }
             },
         );
+        let proto = proto_req.map(|r| self.make_proto(id, &r, dirty, window, cx));
         let t = &mut self.tabs[ix];
         let resp_ref = t.resp_ref.clone();
         t.live = Some(Live {
             draft,
             panels: PANELS.iter().map(|_| None).collect(),
+            proto,
             panel_ix: 0,
             resp: resp.clone(),
             inflight: Inflight::default(),
@@ -1110,6 +1126,7 @@ impl AppView {
         {
             c.cancel();
         }
+        self.close_proto(ix, cx);
         self.tabs.remove(ix);
         if self.tabs.is_empty() {
             self.active = 0;
@@ -1210,6 +1227,12 @@ impl AppView {
 
     /// Send the active tab's request.
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.get(self.active).is_some() {
+            self.ensure_live(self.active, window, cx);
+        }
+        if self.proto_primary(cx) {
+            return;
+        }
         if self.env_gate_send(cx) {
             return;
         }
@@ -1314,6 +1337,9 @@ impl AppView {
 
     /// Cancel the active tab's in-flight request.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.proto_stop(cx) {
+            return;
+        }
         if let Some(live) = self.tabs.get_mut(self.active).and_then(|t| t.live.as_mut())
             && let Some(c) = live.inflight.cancel()
         {
@@ -1364,10 +1390,6 @@ impl AppView {
     /// Save the active request to its file.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
-        // A protocol screen bound to a saved item saves that item.
-        if self.save_bound(cx) {
-            return;
-        }
         let ix = self.active;
         if ix >= self.tabs.len() {
             return;
@@ -1391,7 +1413,10 @@ impl AppView {
             .ok_or("Open a collection first")?;
         let tab = self.tabs.get(ix).ok_or("no such tab")?;
         let req = match (&tab.live, &tab.pending) {
-            (Some(l), _) => l.draft.read(cx).request.clone(),
+            (Some(l), _) => match &l.proto {
+                Some(pr) => pr.view.to_request(&l.draft.read(cx).request, cx),
+                None => l.draft.read(cx).request.clone(),
+            },
             (None, Some(p)) => p.clone(),
             _ => return Ok(()),
         };
@@ -1401,6 +1426,7 @@ impl AppView {
         };
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
         self.mark_saved(ix, path, &req.name, cx);
+        self.proto_saved(ix, &req, cx);
         Ok(())
     }
 
@@ -1612,7 +1638,11 @@ impl AppView {
                 let draft = match &t.live {
                     Some(l) => {
                         let d = l.draft.read(cx);
-                        (d.dirty || t.src.is_none()).then(|| d.request.clone())
+                        match &l.proto {
+                            Some(pr) => (t.dirty || t.src.is_none())
+                                .then(|| pr.view.to_request(&d.request, cx)),
+                            None => (d.dirty || t.src.is_none()).then(|| d.request.clone()),
+                        }
                     }
                     None => t.pending.clone().filter(|_| t.dirty || t.src.is_none()),
                 };
@@ -1651,7 +1681,7 @@ impl AppView {
     }
 
     /// Autosave after edits: at most one snapshot per 400 ms.
-    fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
         if self.session_timer || self.ephemeral {
             return;
         }
@@ -1680,12 +1710,12 @@ impl AppView {
                 Some(p) => reqs
                     .iter()
                     .find(|r| &r.path == p)
-                    .map(|r| (r.name.clone(), r.method.to_uppercase()))
+                    .map(|r| (r.name.clone(), crate::proto_tab::badge_case(&r.method)))
                     .unwrap_or_else(|| (p.clone(), "GET".into())),
                 None => ("Untitled".into(), "GET".into()),
             };
             let (title, method) = match &ts.draft {
-                Some(d) => (d.name.clone(), d.method.to_uppercase()),
+                Some(d) => (d.name.clone(), crate::proto_tab::tab_badge(d)),
                 None => (title, method),
             };
             let dirty = ts.draft.is_some();

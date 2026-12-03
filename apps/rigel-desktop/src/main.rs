@@ -23,6 +23,7 @@ mod model;
 mod ops;
 mod palette;
 mod panels;
+mod proto_tab;
 mod render;
 mod request_bar;
 mod scene;

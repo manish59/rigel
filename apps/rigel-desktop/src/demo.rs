@@ -196,5 +196,110 @@ pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
     };
     rigel_model::fs::save_collection(&dir, &c).map_err(|e| e.to_string())?;
     crate::panels::spec::demo::write(&dir);
+    write_protocol_items(&dir);
     Ok(dir)
+}
+
+/// Saved protocol items for the demo collection: one per kind, so every kind
+/// can be opened as a tab. The database item targets a seeded SQLite file.
+fn write_protocol_items(dir: &std::path::Path) {
+    use rigel_model::{DbSpec, GrpcSpec, KafkaSpec, MessageSpec, PublishSpec, RequestKind};
+    let db_file = dir.join("demo.sqlite");
+    let _ = std::fs::create_dir_all(dir.join("databases"));
+    let _ = std::fs::write(
+        dir.join("databases/demo.toml"),
+        format!("kind = \"sqlite\"\ndatabase = '{}'\n", db_file.display()),
+    );
+    seed_demo_db(dir, &db_file);
+    let mut items = Vec::new();
+    let mut ws =
+        crate::panels::protocols::bind::starter("Price stream", RequestKind::Websocket, None);
+    ws.url = "wss://stream.example.com/prices".into();
+    if let Some(w) = &mut ws.websocket {
+        w.url = ws.url.clone();
+    }
+    items.push(ws);
+    let mut sse = crate::panels::protocols::bind::starter("Order events", RequestKind::Sse, None);
+    sse.url = "{{base_url}}/events".into();
+    items.push(sse);
+    let mut grpc = crate::panels::protocols::bind::starter("Place order", RequestKind::Grpc, None);
+    grpc.grpc = Some(GrpcSpec {
+        target: "localhost:50051".into(),
+        reflection: true,
+        service: "shop.Orders".into(),
+        method: "Place".into(),
+        message: "{\n  \"sku\": \"A-1042\",\n  \"qty\": 2\n}".into(),
+        ..Default::default()
+    });
+    items.push(grpc);
+    let mut kafka =
+        crate::panels::protocols::bind::starter("Publish order", RequestKind::Kafka, None);
+    kafka.kafka = Some(KafkaSpec {
+        topic: "orders".into(),
+        key: "order-1042".into(),
+        value: "{\n  \"order\": 1042,\n  \"status\": \"paid\"\n}".into(),
+        ..Default::default()
+    });
+    items.push(kafka);
+    let mut msg =
+        crate::panels::protocols::bind::starter("Session cache", RequestKind::Message, None);
+    msg.message = Some(MessageSpec {
+        source: "redis:session:events".into(),
+        publish: Some(PublishSpec {
+            value: "{\"user\":\"ada\",\"event\":\"login\"}".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    items.push(msg);
+    let mut db = crate::panels::protocols::bind::starter("Active users", RequestKind::Db, None);
+    db.db = Some(DbSpec {
+        connection: "demo".into(),
+        sql: "SELECT id, email, plan FROM users ORDER BY id".into(),
+        params: Vec::new(),
+    });
+    items.push(db);
+    for (i, mut r) in items.into_iter().enumerate() {
+        r.seq = 900 + i as u32;
+        let file = r.name.to_lowercase().replace(' ', "-");
+        let _ = rigel_model::fs::save_request(&dir.join(format!("{file}.req.toml")), &r);
+    }
+}
+
+/// A tiny SQLite file for the demo database item.
+fn seed_demo_db(dir: &std::path::Path, db_file: &std::path::Path) {
+    let ctx = crate::panels::database::conn::DbContext {
+        root: dir.to_path_buf(),
+        ..Default::default()
+    };
+    let Ok(cfg) = rigel_db::ConnectionConfig::from_toml(&format!(
+        "kind = \"sqlite\"\ndatabase = '{}'\n",
+        db_file.display()
+    )) else {
+        return;
+    };
+    let _ = crate::exec::runtime().block_on(async {
+        let db = crate::panels::database::conn::open(
+            &ctx,
+            &cfg,
+            true,
+            false,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+        .await
+        .ok()?;
+        db.execute(
+            "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL, plan TEXT)",
+            &[],
+        )
+        .await
+        .ok()?;
+        db.execute(
+            "INSERT INTO users VALUES (1,'ada@example.com','pro'),(2,'grace@example.com','team'),(3,'linus@example.com','free'),(4,'margaret@example.com','pro')",
+            &[],
+        )
+        .await
+        .ok()?;
+        db.close().await.ok()
+    });
 }
