@@ -1,4 +1,5 @@
-//! `rigel export`: write a collection as Postman v2.1, HAR, OpenAPI 3.1 or a Postman environment.
+//! `rigel export`: write a collection as Postman v2.1, Insomnia v4, a Bruno folder, cURL commands,
+//! HAR, OpenAPI 3.1 (JSON or YAML) or a Postman environment.
 
 use std::path::PathBuf;
 
@@ -14,6 +15,14 @@ pub enum Format {
     Har,
     /// OpenAPI 3.1 (JSON).
     Openapi,
+    /// OpenAPI 3.1 (YAML).
+    OpenapiYaml,
+    /// Insomnia v4 export (JSON).
+    Insomnia,
+    /// A Bruno collection folder (needs `--output <dir>`).
+    Bruno,
+    /// One `curl` command per request (`--env` resolves `{{vars}}`).
+    Curl,
     /// A Postman environment file (use with `--env`).
     PostmanEnv,
 }
@@ -28,7 +37,7 @@ pub struct ExportArgs {
     /// Output file (stdout when omitted).
     #[arg(short, long)]
     pub output: Option<PathBuf>,
-    /// Environment to export (required for `--format postman-env`).
+    /// Environment to export (required for `postman-env`; resolves variables for `curl`).
     #[arg(long)]
     pub env: Option<String>,
 }
@@ -45,6 +54,47 @@ pub fn run(args: ExportArgs, json: bool) -> Result<()> {
         Format::Openapi => {
             let e = export::openapi_with_warnings(&collection);
             (e.text, e.warnings)
+        }
+        Format::OpenapiYaml => {
+            let e = export::openapi_yaml_with_warnings(&collection);
+            (e.text, e.warnings)
+        }
+        Format::Insomnia => {
+            let e = export::insomnia_with_warnings(&collection);
+            (e.text, e.warnings)
+        }
+        Format::Curl => {
+            let env = match &args.env {
+                Some(name) => Some(
+                    collection
+                        .environment(name)
+                        .with_context(|| format!("no environment named \"{name}\""))?,
+                ),
+                None => None,
+            };
+            let e = export::curl_with_warnings(&collection, env);
+            (e.text, e.warnings)
+        }
+        Format::Bruno => {
+            let Some(dir) = &args.output else {
+                bail!("--output <directory> is required with --format bruno");
+            };
+            let e = export::write_bruno(&collection, dir)
+                .with_context(|| format!("writing {}", dir.display()))?;
+            if json {
+                crate::json_out::emit(
+                    "export",
+                    true,
+                    &serde_json::json!({"output": dir.display().to_string(), "summary": e.text}),
+                    &e.warnings,
+                );
+            } else {
+                eprintln!("Exported {} to {}", e.text, dir.display());
+                for w in e.warnings {
+                    eprintln!("warning: {w}");
+                }
+            }
+            return Ok(());
         }
         Format::PostmanEnv => {
             let Some(name) = &args.env else {
