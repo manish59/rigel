@@ -91,3 +91,38 @@ pub fn client_config(insecure: bool) -> Result<Arc<ClientConfig>> {
         .with_no_client_auth();
     Ok(VERIFIED.get_or_init(|| Arc::new(cfg)).clone())
 }
+
+/// Client config trusting the OS store plus the given PEM CA bundles (for a corporate or
+/// private CA). Not cached: it is built per connection. With `insecure`, nothing is verified.
+pub fn client_config_with_ca(insecure: bool, ca_pem: &[Vec<u8>]) -> Result<Arc<ClientConfig>> {
+    use rustls::pki_types::pem::PemObject;
+    if ca_pem.is_empty() || insecure {
+        return client_config(insecure);
+    }
+    let mut roots = RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    let mut added = 0usize;
+    for pem in ca_pem {
+        for cert in CertificateDer::pem_slice_iter(pem) {
+            let cert =
+                cert.map_err(|e| RealtimeError::Invalid(format!("bad CA certificate: {e}")))?;
+            roots
+                .add(cert)
+                .map_err(|e| RealtimeError::Invalid(format!("bad CA certificate: {e}")))?;
+            added += 1;
+        }
+    }
+    if added == 0 {
+        return Err(RealtimeError::Invalid(
+            "CA bundle contains no certificates".to_owned(),
+        ));
+    }
+    let cfg = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| RealtimeError::Transport(format!("tls config: {e}")))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(cfg))
+}
