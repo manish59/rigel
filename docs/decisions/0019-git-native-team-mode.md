@@ -29,8 +29,9 @@ The product rule "integrate, don't rebuild" points the other way.
   managers, 1Password, keychain) resolved on each machine. Commits are checked by the secret
   scanner before they are made.
 - **The desktop app hides git for people who don't use it.** "Propose change" creates a branch,
-  commits, pushes and opens a pull request in one action. Reviewers see the per-field request
-  diff and can approve, comment or request changes inside Rigel.
+  commits, pushes and opens a pull request in one action. Review, comments, approval and merge
+  happen on the git host: the app does not rebuild those screens and links to the pull request
+  instead (owner decision 2026-12-03; see `docs/tasks/git-propose-change.md`).
 - **Failures become tickets in one click, through a request in the collection.** Rigel builds no
   tracker integrations. A collection names one of its own requests as its ticket request in
   `rigel.toml`:
@@ -62,8 +63,8 @@ The product rule "integrate, don't rebuild" points the other way.
 
 ## Consequences
 
-- The near-term "team" backlog becomes: Propose change (one click), PR review actions in the
-  app, CODEOWNERS view, pre-commit secret check, Create issue (a ticket request plus templates),
+- The near-term "team" backlog becomes: Propose change (one click; see
+  `docs/tasks/git-propose-change.md`), pre-commit secret check, Create issue (a ticket request plus templates),
   the Rigel GitHub Action. Server and enterprise rows (`srv.*`, `ent.*`, `gui.team-client`,
   `gui.server-account`, `gui.remote-runs`) leave the 1.0 scope.
 - Real-time co-editing is out of scope; pull requests are the collaboration model.
