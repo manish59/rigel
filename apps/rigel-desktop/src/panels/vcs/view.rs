@@ -788,9 +788,9 @@ impl VcsView {
                             .child(f.clone()),
                     )
                     .child(badge(format!("{n}"), p.c(p.warn)))
-                    .on_click(cx.listener(move |t, _, window, cx| {
-                        t.select_conflict_file(name.clone(), window, cx)
-                    }))
+                    .on_click(
+                        cx.listener(move |t, _, _, cx| t.select_conflict_file(name.clone(), cx)),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -1497,6 +1497,7 @@ impl VcsView {
 impl Render for VcsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
+        self.sync_raw_editor(window, cx);
         let body: AnyElement = if self.root.is_none() {
             empty_state_i(
                 "git-branch",

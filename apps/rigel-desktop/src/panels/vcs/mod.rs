@@ -508,16 +508,27 @@ impl VcsView {
         );
     }
 
-    fn select_conflict_file(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let text = model::read_file(&root, &file);
-        self.raw_edit
-            .update(cx, |e, cx| e.set_value(text, window, cx));
+    fn select_conflict_file(&mut self, file: String, cx: &mut Context<Self>) {
+        // The raw editor reloads the file on the next render.
         self.raw_edit_file = None;
         self.merge_sel = Some(file);
         cx.notify();
+    }
+
+    /// Fill the raw editor with the selected conflicted file when it changed.
+    fn sync_raw_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(root), Some(file)) = (self.root.clone(), self.merge_sel.clone()) else {
+            return;
+        };
+        if self.tab != Tab::Merge || self.raw_edit_file.as_ref() == Some(&file) {
+            return;
+        }
+        self.raw_edit_file = Some(file.clone());
+        let text = model::read_file(&root, &file);
+        let editor = self.raw_edit.clone();
+        cx.defer_in(window, move |_, window, cx| {
+            editor.update(cx, |e, cx| e.set_value(text, window, cx));
+        });
     }
 
     fn save_raw(&mut self, cx: &mut Context<Self>) {
@@ -632,6 +643,11 @@ impl VcsView {
                 },
             );
         });
+    }
+
+    /// Screenshot runs only: open pull request `n`.
+    pub fn demo_open_pr(&mut self, n: u64, cx: &mut Context<Self>) {
+        self.open_pr(n, cx);
     }
 
     fn open_pr(&mut self, number: u64, cx: &mut Context<Self>) {

@@ -44,7 +44,7 @@ fn clip(text: &str) -> String {
 
 fn value_box(text: Option<&str>, tint: Hsla, empty: &str, p: Palette) -> Div {
     let (body, color) = match text {
-        Some(t) if t.is_empty() => ("(empty)".to_owned(), p.c(p.faint)),
+        Some("") => ("(empty)".to_owned(), p.c(p.faint)),
         Some(t) => (clip(t), p.c(p.text)),
         None => (empty.to_owned(), p.c(p.faint)),
     };
@@ -93,7 +93,11 @@ pub fn field_row(f: &FieldChange, p: Palette) -> Div {
                         .text_size(s(font::S))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(p.c(p.text))
-                        .child(f.path.clone()),
+                        .child(if f.path == f.group {
+                            String::new()
+                        } else {
+                            f.path.clone()
+                        }),
                 )
                 .child(
                     div()
