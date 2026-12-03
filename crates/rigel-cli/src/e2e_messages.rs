@@ -518,6 +518,13 @@ pub(crate) fn amqp_config(t: &toml::Table) -> Result<rigel_messaging::amqp::Amqp
             ..Default::default()
         },
     };
+    // Fields saved on the item (or in the profile) win over the URL's userinfo.
+    if let Some(u) = s(t, "username") {
+        cfg.username = u;
+    }
+    if let Some(v) = s(t, "vhost") {
+        cfg.vhost = v;
+    }
     if let Some(p) = secret(t, "password")? {
         cfg.password = Some(p);
     }
@@ -839,5 +846,29 @@ mod inline_tests {
         )
         .unwrap();
         assert_eq!(redis_config(&r).unwrap().url, "redis://cache:6380");
+    }
+
+    #[test]
+    fn amqp_item_user_wins_over_the_url_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let arg = json!({"inline": {
+            "address": "amqp://127.0.0.1:15672", "user": "rigel",
+            "secret": "pw-from-variable", "extra": "orders"
+        }});
+        let t = table_for(dir.path(), "amqp", "amqp", &arg).unwrap();
+        let cfg = amqp_config(&t).unwrap();
+        assert_eq!(cfg.username, "rigel");
+        assert_eq!(cfg.password.as_deref(), Some("pw-from-variable"));
+        assert_eq!(cfg.vhost, "orders");
+        assert_eq!(cfg.port, 15672);
+    }
+
+    #[test]
+    fn amqp_url_userinfo_is_kept_without_item_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let arg = json!({"inline": {"address": "amqp://alice:pw@mq:5672/%2F"}});
+        let t = table_for(dir.path(), "amqp", "amqp", &arg).unwrap();
+        let cfg = amqp_config(&t).unwrap();
+        assert_eq!(cfg.username, "alice");
     }
 }

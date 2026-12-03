@@ -358,8 +358,8 @@ pub fn build_integrations(
     ))
 }
 
-/// The `pm.db` and `pm.messages` backends, when the collection has `databases/` or
-/// `messaging/` folders. Call inside a tokio runtime.
+/// The `pm.db` backend (when the collection has a `databases/` folder) and the
+/// `pm.messages` backend (always: items may carry their own connection). Call inside a tokio runtime.
 pub fn build_hubs(
     i: &HubInputs<'_>,
 ) -> (
@@ -382,15 +382,14 @@ pub fn build_hubs(
                 i.e2e.allow_prod_writes,
             )
         });
-    let msg = root
-        .join(crate::e2e_messages::MESSAGING_DIR)
-        .is_dir()
-        .then(|| {
-            let h = crate::e2e_messages::MessageHub::new(root.clone());
-            if let Some(g) = &i.guard {
-                h.set_guard(g.clone());
-            }
-            h
-        });
+    // Always available: items can carry their own connection (address, brokers, ...)
+    // without a `messaging/` profile; connections open lazily on first use.
+    let msg = {
+        let h = crate::e2e_messages::MessageHub::new(root.clone());
+        if let Some(g) = &i.guard {
+            h.set_guard(g.clone());
+        }
+        Some(h)
+    };
     (db, msg)
 }
