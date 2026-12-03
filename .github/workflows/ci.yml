@@ -16,6 +16,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # Runners have no git identity; tests that commit or merge need one.
+  GIT_AUTHOR_NAME: Rigel CI
+  GIT_AUTHOR_EMAIL: ci@rigel.invalid
+  GIT_COMMITTER_NAME: Rigel CI
+  GIT_COMMITTER_EMAIL: ci@rigel.invalid
 
 jobs:
   fmt:
