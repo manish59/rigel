@@ -1,0 +1,23 @@
+name = "Redis: GET and a hash"
+seq = 2
+kind = "db"
+docs = "The seed step sets `rigel:demo:greeting` and the hash `rigel:demo:product:B-2`."
+
+[db]
+connection = "redis"
+sql = 'SELECT {"op": "get", "target": "rigel:demo:greeting"}'
+
+[scripts.tests]
+code = '''
+pm.test("GET returns the seeded value", () => {
+  pm.expect(JSON.stringify(pm.response.json().rows)).to.include("hello from testenv");
+});
+pm.test("pm.db.get reads a string key", async () => {
+  pm.expect(JSON.stringify(await pm.db.get("redis", "rigel:demo:greeting"))).to.include("hello from testenv");
+});
+// pm.db.get is Redis GET; other types go through a raw command (HGETALL, LRANGE, ...).
+pm.test("HGETALL on a hash through pm.db.query", async () => {
+  const rows = await pm.db.query("redis", 'SELECT {"op": "hgetall", "target": "rigel:demo:product:B-2"}');
+  pm.expect(JSON.stringify(rows)).to.include("Banana");
+});
+'''

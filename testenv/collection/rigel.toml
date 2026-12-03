@@ -1,0 +1,12 @@
+name = "Rigel testenv"
+format = 1
+description = """
+One item per service of testenv/docker-compose.yml: SQL (Postgres, MySQL, SQL Server), NoSQL
+(MongoDB, Redis, DynamoDB Local), messaging (Kafka, RabbitMQ, MQTT, NATS, Redis pub/sub),
+object storage (S3 API), logs (Loki) and traces (Jaeger). Run it against the live stack:
+
+  scripts/test-services.sh up && scripts/test-services.sh seed
+  rigel run testenv/collection -e testenv --correlate --trust
+
+See testenv/README.md.
+"""

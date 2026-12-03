@@ -1,0 +1,2 @@
+kind = "loki"
+url = "{{loki_url}}"

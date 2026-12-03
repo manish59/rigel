@@ -1,0 +1,25 @@
+name = "MongoDB: find, aggregate"
+seq = 1
+kind = "db"
+docs = "The seed step inserts three documents into `rigel.products` (rigel db query --op insert)."
+
+[db]
+connection = "mongo"
+sql = 'SELECT {"op": "find", "target": "products", "args": {"filter": {"sku": "B-2"}}}'
+
+[scripts.tests]
+code = '''
+pm.test("find by sku", () => {
+  const r = pm.response.json();
+  pm.expect(r.count).to.equal(1);
+  pm.expect(r.rows[0].name).to.equal("Banana");
+});
+pm.test("pm.db.find with an operator filter", async () => {
+  const rows = await pm.db.find("mongo", "products", { price: { $gt: 5 } }, { sort: { price: 1 } });
+  pm.expect(rows.map((d) => d.sku)).to.eql(["B-2", "C-3"]);
+});
+pm.test("pm.db.aggregate", async () => {
+  const rows = await pm.db.aggregate("mongo", "products", [{ $group: { _id: null, n: { $sum: 1 } } }]);
+  pm.expect(rows[0].n).to.equal(3);
+});
+'''

@@ -1,0 +1,27 @@
+name = "DynamoDB Local: GetItem"
+seq = 3
+kind = "db"
+docs = "The seed step creates the `demo_products` table and puts three items (rigel db query --op put_item)."
+
+[db]
+connection = "dynamo"
+sql = 'SELECT {"op": "get_item", "target": "demo_products", "args": {"key": {"sku": "B-2"}}}'
+
+[scripts.tests]
+code = '''
+pm.test("GetItem by key", () => {
+  const r = pm.response.json();
+  pm.expect(r.count).to.equal(1);
+  pm.expect(r.rows[0].name).to.equal("Banana");
+  pm.expect(r.rows[0].price).to.equal(7.25);
+});
+pm.test("pm.db.get returns the item", async () => {
+  const item = await pm.db.get("dynamo", "demo_products", { sku: "C-3" });
+  pm.expect(item.name).to.equal("Cherry");
+  pm.expect(await pm.db.get("dynamo", "demo_products", { sku: "Z-9" })).to.equal(null);
+});
+pm.test("pm.db.find scans with a filter", async () => {
+  const rows = await pm.db.find("dynamo", "demo_products", { filter: "price > :p", values: { ":p": 5 } });
+  pm.expect(rows.map((r) => r.sku).sort()).to.eql(["B-2", "C-3"]);
+});
+'''

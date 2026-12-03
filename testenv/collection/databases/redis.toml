@@ -1,0 +1,4 @@
+# testenv Redis, as a data store (GET/SET/HGETALL ...).
+kind = "redis"
+host = "127.0.0.1"
+port = "{{redis_port}}"

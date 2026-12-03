@@ -1,5 +1,5 @@
-//! Real-service end-to-end tests: Kafka, Postgres, MySQL, Redis, NATS, RabbitMQ (AMQP) and
-//! MQTT in Docker. Opt-in: every test prints a note and returns unless `RIGEL_TEST_SERVICES=1`.
+//! Real-service end-to-end tests: Kafka, Postgres, MySQL, SQL Server, Redis, NATS, RabbitMQ
+//! (AMQP) and MQTT in Docker. Opt-in: every test prints a note and returns unless `RIGEL_TEST_SERVICES=1`.
 //! Start the stack and run the suite with `scripts/test-services.sh test`.
 //!
 //! Each behaviour is a `_passes` / `_fails_correctly` pair like `e2e_negative.rs`: the failing
@@ -343,6 +343,13 @@ const PG: Sql = Sql {
     password_env: ("PG_PASSWORD", "rigel"),
     create: "CREATE TABLE {t} (id INT PRIMARY KEY, n VARCHAR(50))",
 };
+const MSSQL: Sql = Sql {
+    name: "ms",
+    // `tempdb` exists on every server; the container's certificate is self-signed.
+    conn: "kind = \"mssql\"\nhost = \"127.0.0.1\"\nport = 11433\ndatabase = \"tempdb\"\nuser = \"sa\"\npassword_var = \"MSSQL_PASSWORD\"\n[tls]\nverify = \"none\"\n",
+    password_env: ("MSSQL_PASSWORD", "Rigel_pass1"),
+    create: "CREATE TABLE {t} (id INT PRIMARY KEY, n VARCHAR(50))",
+};
 const MYSQL: Sql = Sql {
     name: "my",
     conn: "kind = \"mysql\"\nhost = \"127.0.0.1\"\nport = 13306\ndatabase = \"rigel\"\nuser = \"rigel\"\npassword_var = \"MYSQL_PASSWORD\"\n",
@@ -551,6 +558,31 @@ fn mysql_real_read_only_guard_fails_correctly() {
     }
 }
 
+#[test]
+fn mssql_real_query_passes() {
+    if enabled() {
+        MSSQL.query_passes();
+    }
+}
+#[test]
+fn mssql_real_row_mismatch_fails_correctly() {
+    if enabled() {
+        MSSQL.row_mismatch_fails();
+    }
+}
+#[test]
+fn mssql_real_read_only_guard_passes() {
+    if enabled() {
+        MSSQL.read_only_guard_passes();
+    }
+}
+#[test]
+fn mssql_real_read_only_guard_fails_correctly() {
+    if enabled() {
+        MSSQL.read_only_guard_fails();
+    }
+}
+
 // ------------------------------------------------------------------ saved protocol items
 
 /// A saved item file body (`kind` plus its section) with a `check` test.
@@ -681,7 +713,7 @@ fn saved_db_items_pass() {
     if !enabled() {
         return;
     }
-    for d in [&PG, &MYSQL] {
+    for d in [&PG, &MYSQL, &MSSQL] {
         let (seeded, table) = d.collection();
         let c = items_collection(Some(d));
         // Reuse the seeded table: same server, a fresh collection directory.
@@ -708,7 +740,7 @@ fn saved_db_item_wrong_row_fails_correctly() {
     if !enabled() {
         return;
     }
-    for d in [&PG, &MYSQL] {
+    for d in [&PG, &MYSQL, &MSSQL] {
         let (seeded, table) = d.collection();
         let c = items_collection(Some(d));
         c.req(

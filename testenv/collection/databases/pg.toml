@@ -1,0 +1,7 @@
+# testenv Postgres. Read-only (the default): `scripts/test-services.sh seed` writes with --allow-writes.
+kind = "postgres"
+host = "127.0.0.1"
+port = "{{pg_port}}"
+database = "rigel"
+user = "rigel"
+password_var = "PG_PASSWORD"
