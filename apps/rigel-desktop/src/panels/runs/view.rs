@@ -131,18 +131,33 @@ fn header_bar(p: Palette) -> Div {
         .border_color(p.c(p.border))
 }
 
-fn spark(bars: &[model::Bar], p: Palette) -> Div {
+/// Height of the "Last runs" chart.
+const SPARK_H: f32 = 40.0;
+
+fn spark(bars: &[model::Bar], tz_offset_min: i32, p: Palette) -> Div {
+    let now = run_store::now_ms();
     div()
         .flex()
         .items_end()
-        .gap(s(2.))
-        .h(s(22.))
-        .children(bars.iter().map(|b| {
+        .gap(s(4.))
+        .h(s(SPARK_H))
+        .children(bars.iter().enumerate().map(|(i, b)| {
+            let color = p.c(if b.ok { p.ok } else { p.err });
             div()
-                .w(s(4.))
-                .h(s(22.) * b.height)
-                .rounded(s(1.))
-                .bg(p.c(if b.ok { p.ok } else { p.err }))
+                .id(("runs-spark", i))
+                .flex()
+                .items_end()
+                .h_full()
+                .w(s(10.))
+                .tooltip(crate::ui::tip(model::bar_tip(b, now, tz_offset_min)))
+                .child(
+                    div()
+                        .w_full()
+                        .h(s(SPARK_H) * b.height)
+                        .rounded_t(s(2.))
+                        .bg(color.opacity(0.85))
+                        .hover(move |st| st.bg(color)),
+                )
         }))
 }
 
@@ -264,6 +279,8 @@ impl RunsView {
                             )
                             .children((!c.description.is_empty()).then(|| {
                                 div()
+                                    .id(("runs-cfg-desc", i))
+                                    .tooltip(crate::ui::tip(c.description.clone()))
                                     .text_size(s(font::XS))
                                     .text_color(p.c(p.faint))
                                     .truncate()
@@ -477,10 +494,15 @@ impl RunsView {
             .child(
                 icon_btn(
                     ("runs-cmp", ix),
-                    if picked { "A" } else { "vs" },
-                    "Compare with another run",
+                    if picked { "@check Picked" } else { "Compare" },
+                    if picked {
+                        "Picked for compare: pick a second run, or click again to cancel"
+                    } else {
+                        "Compare this run with another one"
+                    },
                     p,
                 )
+                .flex_none()
                 .when(picked, |d| d.text_color(p.c(p.accent)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -491,9 +513,9 @@ impl RunsView {
 
     fn middle(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let hist: Vec<RunMeta> = self.history().into_iter().cloned().collect();
-        let title = match self.selected_config() {
-            Some((_, c)) => c.name.clone(),
-            None => "All runs".to_owned(),
+        let (title, is_config) = match self.selected_config() {
+            Some((_, c)) => (c.name.clone(), true),
+            None => ("All runs".to_owned(), false),
         };
         let bars = model::sparkline(&hist, 24);
         let rate = model::pass_rate(&hist.iter().take(24).cloned().collect::<Vec<_>>());
@@ -538,12 +560,21 @@ impl RunsView {
                 header_bar(p)
                     .child(
                         div()
+                            .flex()
+                            .items_center()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
+                            .gap(s(6.))
                             .text_size(s(font::M))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{title}  history")),
+                            .child(div().min_w_0().truncate().child(title))
+                            .children(is_config.then(|| {
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(p.c(p.muted))
+                                    .child("· History")
+                            })),
                     )
                     .child(
                         crate::ui::button(
@@ -586,8 +617,9 @@ impl RunsView {
                             .flex()
                             .flex_col()
                             .gap(s(2.))
+                            .gap(s(6.))
                             .child(label("Last runs (bar height is duration)", p))
-                            .child(spark(&bars, p)),
+                            .child(spark(&bars, self.tz_offset_min, p)),
                     )
             }))
             .child(body)

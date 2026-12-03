@@ -22,6 +22,13 @@ pub fn status_color(status: &str, p: Palette) -> Hsla {
     })
 }
 
+/// The item badge where the method goes: HTTP method or kind (`KAFKA`, `gRPC`, ...),
+/// cased, shortened and coloured as the sidebar draws it.
+pub fn item_badge(m: &str, p: Palette, w: f32) -> Div {
+    let m = crate::proto_tab::badge_case(m);
+    crate::ui::method_label(crate::model::short_method(&m), p, w)
+}
+
 /// Badge such as `modified`.
 pub fn status_badge(status: &str, p: Palette) -> Div {
     badge(status.to_owned(), status_color(status, p))

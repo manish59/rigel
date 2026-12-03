@@ -56,6 +56,20 @@ pub struct Bar {
     pub height: f32,
     /// The run passed.
     pub ok: bool,
+    /// Run start, ms since the epoch (for the tooltip).
+    pub started_ms: u64,
+    /// Run duration in ms (for the tooltip).
+    pub duration_ms: u64,
+}
+
+/// Tooltip of one sparkline bar: when, how long, and the verdict.
+pub fn bar_tip(b: &Bar, now_ms: u64, tz_offset_min: i32) -> String {
+    format!(
+        "{} · {} · {}",
+        fmt_when(b.started_ms, now_ms, tz_offset_min),
+        fmt_duration(b.duration_ms),
+        if b.ok { "passed" } else { "failed" }
+    )
 }
 
 /// Sparkline of the newest `n` runs, oldest first. `metas` is newest first.
@@ -67,6 +81,8 @@ pub fn sparkline(metas: &[RunMeta], n: usize) -> Vec<Bar> {
         .map(|m| Bar {
             height: (m.duration_ms as f32 / max).clamp(0.15, 1.0),
             ok: m.success,
+            started_ms: m.started_ms,
+            duration_ms: m.duration_ms,
         })
         .collect()
 }
@@ -283,6 +299,10 @@ mod tests {
         assert_eq!(bars[0].height, 0.5);
         assert!(!bars[1].ok);
         assert_eq!(bars[1].height, 1.0);
+        assert_eq!(bars[1].duration_ms, 400);
+        let tip = bar_tip(&bars[1], bars[1].started_ms, 0);
+        assert!(tip.ends_with("400 ms · failed"), "{tip}");
+        assert!(tip.starts_with("Today "), "{tip}");
         assert_eq!(pass_rate(&metas), Some(2.0 / 3.0));
         assert_eq!(pass_rate(&[]), None);
     }

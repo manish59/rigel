@@ -215,13 +215,21 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .is_ok_and(|s| s.success());
+        let run = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        // A repo-local identity: the code under test commits with the repo's config.
+        let ok = run(args)
+            && (args.first() != Some(&"init")
+                || args.contains(&"--bare")
+                || (run(&["config", "user.name", "t"]) && run(&["config", "user.email", "t@t"])));
         assert!(ok, "git {args:?} failed");
     }
 

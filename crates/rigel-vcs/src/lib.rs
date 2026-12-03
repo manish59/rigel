@@ -61,6 +61,13 @@ pub enum VcsError {
     /// Nothing to commit.
     #[error("nothing to commit")]
     NothingToCommit,
+    /// git does not know the commit author (`user.name` / `user.email` unset).
+    #[error(
+        "git needs your name and email for commits. Set them with: \
+         git config user.name \"Your Name\" && git config user.email \"you@example.com\" \
+         (add --global to use them in every repository)"
+    )]
+    IdentityUnknown,
     /// Rebase or merge hit conflicts and was aborted.
     #[error("{strategy} hit conflicts and was aborted; resolve manually")]
     Conflict { strategy: &'static str },
@@ -81,6 +88,17 @@ pub enum VcsError {
         /// What went wrong (never contains credentials).
         message: String,
     },
+}
+
+/// True when `msg` (an error's text) says git needs the commit author's name and email.
+pub fn is_identity_error(msg: &str) -> bool {
+    const MARKS: [&str; 4] = [
+        "git needs your name and email",
+        "Author identity unknown",
+        "Please tell me who you are",
+        "empty ident name",
+    ];
+    MARKS.iter().any(|m| msg.contains(m))
 }
 
 /// Convenience result alias.

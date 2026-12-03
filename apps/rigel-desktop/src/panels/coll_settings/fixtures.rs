@@ -365,6 +365,22 @@ impl FixturesView {
     }
 
     fn body(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        if self.items.is_empty() {
+            // No list column: the empty state is centred in the whole pane and wraps.
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .px(s(24.))
+                .pb(s(40.))
+                .child(empty_state(
+                    "No fixtures",
+                    "Add JSON, CSV or SQL files, or create an empty JSON fixture.",
+                    p,
+                ));
+        }
         let rows = self.items.iter().enumerate().map(|(i, f)| {
             let on = self.selected == Some(i);
             div()
@@ -523,11 +539,16 @@ impl FixturesView {
                             ),
                     )
             }
-            _ => div().flex_1().child(empty_state(
-                "No fixtures",
-                "Add JSON, CSV or SQL files, or create an empty JSON fixture.",
-                p,
-            )),
+            _ => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .child(empty_state(
+                    "Select a fixture",
+                    "Pick a file on the left to see its contents and the snippet that loads it.",
+                    p,
+                )),
         };
         div()
             .flex()

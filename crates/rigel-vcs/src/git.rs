@@ -207,6 +207,9 @@ fn check_output(args: &[&str], out: Output) -> Result<Output> {
     } else {
         stderr.into_owned()
     };
+    if crate::is_identity_error(&msg) {
+        return Err(VcsError::IdentityUnknown);
+    }
     Err(VcsError::Git {
         command: args.first().copied().unwrap_or("").to_owned(),
         stderr: redact(msg.trim()),
@@ -646,6 +649,25 @@ impl Repo {
         self.rev("HEAD")
     }
 
+    /// Set the commit author (`user.name`, `user.email`) for this repository,
+    /// or for every repository of the user when `global`.
+    pub fn set_identity(&self, name: &str, email: &str, global: bool) -> Result<()> {
+        let name = name.trim();
+        let email = email.trim();
+        no_dash("name", name)?;
+        no_dash("email", email)?;
+        if !email.contains('@') {
+            return Err(VcsError::Invalid {
+                what: "email",
+                reason: "must contain '@'".into(),
+            });
+        }
+        let scope = if global { "--global" } else { "--local" };
+        self.run(&["config", scope, "user.name", name])?;
+        self.run(&["config", scope, "user.email", email])?;
+        Ok(())
+    }
+
     /// Push the current branch; `set_upstream` also records it as upstream.
     pub fn push(&self, set_upstream: bool) -> Result<PushResult> {
         let branch = self.current_branch().ok_or_else(|| VcsError::Invalid {
@@ -813,6 +835,47 @@ impl Repo {
 #[cfg(test)]
 mod tests {
     use super::{redact, validate_url};
+
+    #[cfg(unix)]
+    #[test]
+    fn unknown_identity_becomes_a_clear_error() {
+        use std::os::unix::process::ExitStatusExt;
+        let out = std::process::Output {
+            status: std::process::ExitStatus::from_raw(128 << 8),
+            stdout: Vec::new(),
+            stderr: b"Author identity unknown\n\n*** Please tell me who you are.\n".to_vec(),
+        };
+        let e = super::check_output(&["commit"], out).unwrap_err();
+        assert!(matches!(e, crate::VcsError::IdentityUnknown));
+        let msg = e.to_string();
+        assert!(msg.contains("git config user.name") && msg.contains("--global"));
+        assert!(crate::is_identity_error(&msg));
+        assert!(!crate::is_identity_error("git push failed: rejected"));
+    }
+
+    #[test]
+    fn set_identity_writes_repo_config_and_rejects_bad_input() {
+        let d = tempfile::tempdir().unwrap();
+        let ok = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(d.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            return; // no git on this machine
+        }
+        let r = super::Repo::open(d.path()).unwrap();
+        r.set_identity(" Ann ", "ann@example.com", false).unwrap();
+        assert_eq!(r.text(&["config", "--local", "user.name"]).unwrap(), "Ann");
+        assert_eq!(
+            r.text(&["config", "--local", "user.email"]).unwrap(),
+            "ann@example.com"
+        );
+        assert!(r.set_identity("", "a@b", false).is_err());
+        assert!(r.set_identity("Ann", "nope", false).is_err());
+        assert!(r.set_identity("--evil", "a@b", false).is_err());
+    }
 
     #[test]
     fn redact_handles_odd_passwords() {

@@ -35,7 +35,8 @@ pub enum DiffSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FieldChange {
     /// `name`, `method`, `url`, `params`, `headers`, `body`, `auth`, `scripts`, `settings`,
-    /// `docs` or `other`.
+    /// `docs`, a protocol section (`kind`, `websocket`, `grpc`, `kafka`, `message`, `db`)
+    /// or `other`.
     pub group: &'static str,
     /// Path of the field, e.g. `headers[Accept].value` or `body.text`.
     pub path: String,
@@ -58,7 +59,8 @@ pub struct FileDiff {
     pub kind: &'static str,
     /// Request name (or file name) for display.
     pub title: String,
-    /// HTTP method, for requests.
+    /// Badge for requests: the HTTP method, or the kind badge (`KAFKA`, `gRPC`, ...)
+    /// for non-HTTP items, as the sidebar shows it.
     pub method: Option<String>,
     /// Field-level changes (empty for non-TOML files).
     pub fields: Vec<FieldChange>,
@@ -85,10 +87,27 @@ fn group_of(path: &[Seg]) -> &'static str {
             "scripts" | "extract" => "scripts",
             "settings" => "settings",
             "docs" => "docs",
+            "kind" => "kind",
+            "websocket" => "websocket",
+            "grpc" => "grpc",
+            "kafka" => "kafka",
+            "message" => "message",
+            "db" => "db",
             _ => "other",
         },
         _ => "other",
     }
+}
+
+/// The badge a request file shows where the method goes: its kind badge
+/// (`KAFKA`, `MSG`, `gRPC`, ...) for non-HTTP kinds, else its HTTP method.
+fn item_badge(doc: &Value, method: Option<String>) -> Option<String> {
+    let kind = doc
+        .get("kind")
+        .cloned()
+        .and_then(|k| k.try_into::<rigel_model::RequestKind>().ok())
+        .unwrap_or_default();
+    kind.badge().map(str::to_owned).or(method)
 }
 
 fn show(v: &Value) -> String {
@@ -284,7 +303,7 @@ impl Repo {
                     .and_then(|t| toml::from_str::<Value>(t).ok())
                     .map(|v| {
                         let g = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_owned);
-                        (g("name"), g("method"))
+                        (g("name"), item_badge(&v, g("method")))
                     })
             };
             let (nm, mm) = meta(&new_text)
@@ -400,6 +419,60 @@ code = "a"
         assert!(
             ch.iter()
                 .any(|c| c.group == "scripts" && c.path == "scripts.tests.code")
+        );
+    }
+
+    #[test]
+    fn protocol_sections_get_their_own_group() {
+        let old = "kind = \"kafka\"\n[kafka]\nkey = \"a\"\n[db]\nsql = \"x\"\n";
+        let new = "kind = \"kafka\"\n[kafka]\nkey = \"b\"\n[db]\nsql = \"y\"\n";
+        let ch = field_changes(Some(old), Some(new));
+        let group = |p: &str| ch.iter().find(|c| c.path == p).map(|c| c.group);
+        assert_eq!(group("kafka.key"), Some("kafka"));
+        assert_eq!(group("db.sql"), Some("db"));
+        let ch = field_changes(Some("x = 1"), Some("x = 2"));
+        assert_eq!(ch[0].group, "other");
+    }
+
+    #[test]
+    fn non_http_items_show_their_kind_badge() {
+        let doc = |t: &str| toml::from_str::<Value>(t).unwrap();
+        let get = Some("GET".to_owned());
+        assert_eq!(
+            item_badge(&doc("kind = \"kafka\"\nmethod = \"GET\""), get.clone()).as_deref(),
+            Some("KAFKA")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"message\""), None).as_deref(),
+            Some("MSG")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"grpc\""), None).as_deref(),
+            Some("gRPC")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"db\""), None).as_deref(),
+            Some("DB")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"sse\""), None).as_deref(),
+            Some("SSE")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"websocket\""), None).as_deref(),
+            Some("WS")
+        );
+        assert_eq!(
+            item_badge(&doc("method = \"GET\""), get.clone()).as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"graphql\""), get.clone()).as_deref(),
+            Some("GET")
+        );
+        assert_eq!(
+            item_badge(&doc("kind = \"bogus\""), get).as_deref(),
+            Some("GET")
         );
     }
 

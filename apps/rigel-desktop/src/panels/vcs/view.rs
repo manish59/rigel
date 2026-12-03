@@ -12,8 +12,7 @@ use super::diff::{self, status_badge};
 use super::{Src, Tab, VcsView, model};
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{
-    BtnKind, BtnSize, badge, button, empty_state_i, icon, icon_btn, label, method_label, pill, tab,
-    vscroll,
+    BtnKind, BtnSize, badge, button, empty_state_i, icon, icon_btn, label, pill, tab, vscroll,
 };
 
 /// A 32px bordered text field filling its row.
@@ -113,16 +112,17 @@ impl VcsView {
                 )
                 .on_click(cx.listener(|t, _, _, cx| t.set_tab(Tab::Merge, cx))),
             )
-            .child(
-                tab(
-                    "vcs-tab-pulls",
-                    "Pull requests",
-                    self.tab == Tab::Pulls,
-                    self.prs.as_ref().map(Vec::len),
+            // Pull requests live on GitHub: link there instead of an in-app list.
+            .children(self.ov.pulls_url.clone().map(|url| {
+                icon_btn(
+                    "vcs-open-pulls",
+                    "@external-link Pull requests",
+                    "Open this repository's pull requests on GitHub",
                     p,
                 )
-                .on_click(cx.listener(|t, _, _, cx| t.set_tab(Tab::Pulls, cx))),
-            );
+                .ml(s(6.))
+                .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url)))
+            }));
         div()
             .flex()
             .items_center()
@@ -156,6 +156,80 @@ impl VcsView {
                     },
                 )),
             )
+    }
+
+    /// Inline prompt shown when git needs the commit author's name and email.
+    fn identity_bar(&self, cx: &mut Context<Self>, p: Palette) -> Option<Div> {
+        self.identity.as_ref()?;
+        let col = p.c(p.warn);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(s(8.))
+                .px(s(14.))
+                .py(s(10.))
+                .bg(col.opacity(0.08))
+                .border_b_1()
+                .border_color(col.opacity(0.35))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(icon("user", 14.0, col))
+                        .child(
+                            div()
+                                .text_size(s(font::M))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Set your name and email for commits"),
+                        ),
+                )
+                .child(muted(
+                    "git records them as the author of every commit. Saved in this repository's git config.",
+                    p,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(fld(&self.id_name, p))
+                        .child(fld(&self.id_email, p))
+                        .child(
+                            button(
+                                "vcs-id-save",
+                                "Save and retry",
+                                Some("check"),
+                                BtnKind::Primary,
+                                BtnSize::Lg,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|t, _, _, cx| t.save_identity(false, cx))),
+                        )
+                        .child(
+                            button(
+                                "vcs-id-global",
+                                "Save for all repositories",
+                                None,
+                                BtnKind::Secondary,
+                                BtnSize::Lg,
+                                false,
+                                p,
+                            )
+                            .tooltip(crate::ui::tip(
+                                "Writes git config --global user.name / user.email",
+                            ))
+                            .on_click(cx.listener(|t, _, _, cx| t.save_identity(true, cx))),
+                        )
+                        .child(
+                            icon_btn("vcs-id-cancel", "@x", "Cancel", p)
+                                .on_click(cx.listener(|t, _, _, cx| t.cancel_identity(cx))),
+                        ),
+                ),
+        )
     }
 
     fn notice_bar(&self, p: Palette) -> Option<Div> {
@@ -224,12 +298,17 @@ impl VcsView {
             .when(on, |d| d.bg(p.c(p.selection).opacity(0.35)))
             .hover(move |h| h.bg(p.c(p.raised)))
             .children(toggle.map(|(ic, tip, stage)| {
-                icon_btn(("vcs-stage", i), format!("@{ic}"), tip, p).on_click(cx.listener(
-                    move |t, _, _, cx| {
+                icon_btn(("vcs-stage", i), format!("@{ic}"), tip, p)
+                    .flex_none()
+                    .min_w(s(24.))
+                    .w(s(24.))
+                    .h(s(24.))
+                    .px_0()
+                    .border_color(p.c(p.border))
+                    .on_click(cx.listener(move |t, _, _, cx| {
                         cx.stop_propagation();
                         t.stage(vec![p2.clone()], stage, cx);
-                    },
-                ))
+                    }))
             }))
             .child(
                 div()
@@ -242,11 +321,7 @@ impl VcsView {
                             .flex()
                             .items_center()
                             .gap(s(6.))
-                            .children(
-                                f.method
-                                    .as_deref()
-                                    .map(|m| method_label(m, p, 40.).flex_none()),
-                            )
+                            .children(f.method.as_deref().map(|m| diff::item_badge(m, p, 40.)))
                             .child(
                                 div()
                                     .flex_1()
@@ -459,11 +534,7 @@ impl VcsView {
             .px(s(14.))
             .border_b_1()
             .border_color(p.c(p.hairline))
-            .children(
-                f.method
-                    .as_deref()
-                    .map(|m| method_label(m, p, 44.).flex_none()),
-            )
+            .children(f.method.as_deref().map(|m| diff::item_badge(m, p, 44.)))
             .child(
                 div()
                     .flex()
@@ -767,6 +838,7 @@ impl VcsView {
                 let name = f.clone();
                 div()
                     .id(("vcs-cfile", i))
+                    .w_full()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -811,38 +883,42 @@ impl VcsView {
                     .into_any_element()
             })
             .collect();
-        let left =
-            div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(s(320.))
-                .h_full()
-                .min_h_0()
-                .border_r_1()
-                .border_color(p.c(p.hairline))
-                .child(
-                    div()
-                        .flex_none()
-                        .px(s(10.))
-                        .py(s(8.))
-                        .child(label(&format!("Conflicted files ({})", files.len()), p)),
-                )
-                .child(div().flex_1().min_h_0().child(vscroll(
+        let left = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(s(320.))
+            .h_full()
+            .min_h_0()
+            .border_r_1()
+            .border_color(p.c(p.hairline))
+            .child(
+                div()
+                    .flex_none()
+                    .px(s(10.))
+                    .py(s(8.))
+                    .child(label(&format!("Conflicted files ({})", files.len()), p)),
+            )
+            .child(
+                div().flex_1().min_h_0().child(vscroll(
                     "vcs-cfiles",
                     window,
                     cx,
-                    div().flex().flex_col().children(left_rows).children(
-                        (!settled.is_empty()).then(|| {
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .children(left_rows)
+                        .children((!settled.is_empty()).then(|| {
                             div()
                                 .flex()
                                 .flex_col()
                                 .pt(s(10.))
                                 .child(div().px(s(10.)).pb(s(4.)).child(label("Settled", p)))
                                 .children(settled)
-                        }),
-                    ),
-                )));
+                        })),
+                )),
+            );
         let sel = self.merge_sel.clone();
         let cards: Vec<AnyElement> = self
             .ov
@@ -859,7 +935,11 @@ impl VcsView {
                     "Edit the file yourself. Saving marks the whole file resolved.",
                     p,
                 ))
-                .child(area(&self.raw_edit, 220.0, p))
+                .child(
+                    area(&self.raw_edit, 220.0, p)
+                        .font_family(font::MONO)
+                        .text_size(s(font::S)),
+                )
                 .child(
                     div().flex().child(
                         button(
@@ -905,8 +985,8 @@ impl VcsView {
                 )
                 .on_click(cx.listener(|t, _, _, cx| t.merge_abort(cx))),
             )
-            .child(
-                button(
+            .child({
+                let b = button(
                     "vcs-continue",
                     "Continue merge",
                     Some("check"),
@@ -918,9 +998,16 @@ impl VcsView {
                     BtnSize::Lg,
                     false,
                     p,
-                )
-                .on_click(cx.listener(|t, _, _, cx| t.merge_continue(cx))),
-            );
+                );
+                if ready {
+                    b.on_click(cx.listener(|t, _, _, cx| t.merge_continue(cx)))
+                } else {
+                    // Not clickable until every conflict is settled.
+                    b.opacity(0.5)
+                        .cursor_default()
+                        .tooltip(crate::ui::tip("Resolve every conflict first"))
+                }
+            });
         let right_body: AnyElement = if sel.is_none() {
             empty_state_i(
                 "circle-check",
@@ -952,7 +1039,7 @@ impl VcsView {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(div().flex_1().min_h_0().child(right_body))
+                .child(div().flex().flex_col().flex_1().min_h_0().child(right_body))
                 .child(footer),
         )
     }
@@ -1327,11 +1414,7 @@ impl VcsView {
                             .flex()
                             .items_center()
                             .gap(s(8.))
-                            .children(
-                                f.method
-                                    .as_deref()
-                                    .map(|m| method_label(m, p, 44.).flex_none()),
-                            )
+                            .children(f.method.as_deref().map(|m| diff::item_badge(m, p, 44.)))
                             .child(
                                 div()
                                     .flex()
@@ -1511,7 +1594,7 @@ impl Render for VcsView {
             empty_state_i(
                 "git-branch",
                 "Not a git repository",
-                "Put the collection under git (git init) to review changes, merge and open pull requests.",
+                "Put the collection under git (git init) to review changes and merge branches.",
                 None,
                 p,
             )
@@ -1547,6 +1630,7 @@ impl Render for VcsView {
             .bg(p.c(p.bg))
             .child(self.header(cx, p))
             .children(self.notice_bar(p))
+            .children(self.identity_bar(cx, p))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }
 }
