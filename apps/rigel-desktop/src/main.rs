@@ -95,6 +95,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("gRPC", ToggleGrpc),
                 MenuItem::action("Kafka", ToggleKafka),
                 MenuItem::action("Messaging (Redis, MQTT…)", ToggleMessaging),
+                MenuItem::action("Safety (policy, secrets, plugins…)", ToggleSafety),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),

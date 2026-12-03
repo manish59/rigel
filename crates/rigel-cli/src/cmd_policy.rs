@@ -8,10 +8,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
-use rigel_model::{Collection, Environment, Folder, Item, ProxyMode, RequestItem};
-use rigel_policy::{
-    Finding, Level, Location, Policy, PolicyGuard, RequestFacts, RunContext, Severity,
-};
+use rigel_policy::{Finding, Level, Location, Policy, PolicyGuard, RunContext, Severity};
 use serde::Serialize;
 
 use crate::json_out;
@@ -113,110 +110,7 @@ pub fn load(opts: &PolicyOpts, collection_dir: &Path) -> Result<Option<Policy>> 
     Ok((!files.is_empty() || !merged.is_empty()).then_some(merged))
 }
 
-fn substitute(text: &str, vars: &BTreeMap<String, String>) -> String {
-    let mut out = text.to_owned();
-    for _ in 0..5 {
-        if !out.contains("{{") {
-            break;
-        }
-        let mut next = String::with_capacity(out.len());
-        let mut rest = out.as_str();
-        while let Some(i) = rest.find("{{") {
-            next.push_str(&rest[..i]);
-            let tail = &rest[i + 2..];
-            match tail.find("}}") {
-                Some(j) => {
-                    let key = tail[..j].trim();
-                    match vars.get(key) {
-                        Some(v) => next.push_str(v),
-                        None => {
-                            next.push_str("{{");
-                            next.push_str(&tail[..j]);
-                            next.push_str("}}");
-                        }
-                    }
-                    rest = &tail[j + 2..];
-                }
-                None => {
-                    next.push_str(&rest[i..]);
-                    rest = "";
-                }
-            }
-        }
-        next.push_str(rest);
-        if next == out {
-            break;
-        }
-        out = next;
-    }
-    out
-}
-
-fn collect<'a>(
-    folder: &'a Folder,
-    stack: &mut Vec<&'a Folder>,
-    out: &mut Vec<(Vec<&'a Folder>, &'a RequestItem)>,
-) {
-    stack.push(folder);
-    for item in &folder.items {
-        match item {
-            Item::Folder(f) => collect(f, stack, out),
-            Item::Request(r) => out.push((stack.clone(), r)),
-        }
-    }
-    stack.pop();
-}
-
-/// What a run of `collection` would send, with `{{variables}}` resolved where
-/// the collection, the environment and `overrides` define them.
-pub fn run_facts(
-    collection: &Collection,
-    env: Option<&Environment>,
-    overrides: &BTreeMap<String, String>,
-) -> Vec<RequestFacts> {
-    let mut vars = BTreeMap::new();
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.enabled && !v.secret)
-    {
-        vars.insert(v.key.clone(), v.value.clone());
-    }
-    if let Some(e) = env {
-        for v in e.variables.iter().filter(|v| v.enabled && !v.secret) {
-            vars.insert(v.key.clone(), v.value.clone());
-        }
-    }
-    vars.extend(overrides.iter().map(|(k, v)| (k.clone(), v.clone())));
-    let collection_proxy = collection
-        .meta
-        .network
-        .as_ref()
-        .is_some_and(|n| n.proxy.mode == ProxyMode::Custom);
-    let mut items = Vec::new();
-    collect(&collection.root, &mut Vec::new(), &mut items);
-    items
-        .into_iter()
-        .map(|(ancestors, item)| {
-            let r = &item.request;
-            let auth = Collection::effective_auth(&ancestors, r);
-            RequestFacts {
-                name: item.path.clone(),
-                method: r.method.clone(),
-                url: substitute(&r.url, &vars),
-                timeout_ms: r.settings.timeout_ms,
-                verify_tls: r.settings.verify_tls,
-                request_proxy: collection_proxy
-                    || r.settings
-                        .network
-                        .as_ref()
-                        .is_some_and(|n| n.proxy.mode == ProxyMode::Custom),
-                has_auth: !matches!(auth, rigel_model::Auth::None | rigel_model::Auth::Inherit),
-            }
-        })
-        .collect()
-}
+pub use rigel_policy::run_facts;
 
 fn describe(f: &Finding) -> String {
     let what = match f.severity {

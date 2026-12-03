@@ -1228,6 +1228,20 @@ impl AppView {
             .ws
             .as_ref()
             .map_or(rigel_engine::Trust::Full, |w| w.trust.level());
+        // The policy must load before anything is sent: a broken one blocks the send.
+        let safety = match self.send_safety(cx) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast(format!("Policy error, request not sent: {e}"), cx);
+                return;
+            }
+        };
+        let (guard, secret_resolver) = (safety.guard(), safety.resolver.clone());
+        let policy_guard = safety.policy;
+        let environment = self
+            .ws
+            .as_ref()
+            .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)).cloned());
         let tab = &mut self.tabs[ix];
         let id = tab.id;
         let src = tab.src.clone();
@@ -1266,6 +1280,9 @@ impl AppView {
                     path: src.unwrap_or_default(),
                     run_scripts: true,
                     trust,
+                    environment,
+                    guard,
+                    secret_resolver,
                 }
             },
             req,
@@ -1294,6 +1311,9 @@ impl AppView {
                 };
                 if let RespState::Done(r) = &state {
                     this.cache_response(id, r.clone(), cx);
+                }
+                if let Some(g) = &policy_guard {
+                    this.after_policy_send(g, cx);
                 }
                 this.after_send(sent, &state, cx);
                 if let Some(live) = this

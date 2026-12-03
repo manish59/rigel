@@ -23,6 +23,7 @@ use super::inbox::InboxView;
 use super::protocols::Protocols;
 use super::runner::RunnerView;
 use super::runs::{RunsContext, RunsView};
+use super::safety::{SafetyEvent, SafetyView};
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
 use crate::theme::{font, pal, radius, s};
@@ -66,6 +67,8 @@ pub enum Tool {
     Kafka,
     /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
     Messaging,
+    /// Safety: policy, trusted folders, secrets, secret scan, plugins, OAuth tokens (sheet).
+    Safety,
 }
 
 impl Tool {
@@ -87,6 +90,7 @@ impl Tool {
             Tool::Grpc => "gRPC",
             Tool::Kafka => "Kafka",
             Tool::Messaging => "Messaging",
+            Tool::Safety => "Safety",
         }
     }
 
@@ -111,6 +115,7 @@ impl Tool {
             Tool::AppSettings => (720.0, Some(0.86)),
             Tool::Database => (1240.0, Some(0.9)),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
+            Tool::Safety => (1100.0, Some(0.88)),
         }
     }
 }
@@ -135,6 +140,9 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
+    /// Safety window; lives for the whole session so a blocked send can leave its prompt.
+    pub safety: Entity<SafetyView>,
+    _safety_sub: Subscription,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
     pub(crate) sub: Option<Subscription>,
@@ -145,6 +153,14 @@ pub struct Tools {
 impl Tools {
     /// Create the host state (and the session console).
     pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        let safety = cx.new(|cx| SafetyView::new(window, cx));
+        let _safety_sub = cx.subscribe_in(
+            &safety,
+            window,
+            |this: &mut AppView, _, ev: &SafetyEvent, window, cx| {
+                this.on_safety_event(ev, window, cx)
+            },
+        );
         Self {
             open: None,
             console: cx.new(|cx| ConsoleView::new(window, cx)),
@@ -159,6 +175,8 @@ impl Tools {
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
             runs: cx.new(|cx| RunsView::new(window, cx)),
+            safety,
+            _safety_sub,
             protocols: Protocols::default(),
             sub: None,
             loading: false,
@@ -209,6 +227,7 @@ impl AppView {
         self.tools.coll_settings = None;
         self.tools.app_settings = None;
         self.tools.sub = None;
+        self.tools.safety.update(cx, |v, _| v.forget());
         if was {
             cx.notify();
         }
@@ -254,6 +273,7 @@ impl AppView {
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
             Tool::AppSettings => self.open_app_settings(window, cx),
+            Tool::Safety => self.open_safety(super::safety::Section::Policy, window, cx),
             Tool::Database => self.open_database(cx),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.open_protocol(tool, window, cx)
@@ -669,6 +689,7 @@ impl AppView {
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
             Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
             Tool::Database => self.tools.database.clone().into_any_element(),
+            Tool::Safety => self.tools.safety.clone().into_any_element(),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.protocol_body(tool)?
             }
@@ -676,7 +697,12 @@ impl AppView {
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
             tool,
-            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings | Tool::AppSettings
+            Tool::Import
+                | Tool::Export
+                | Tool::Codegen
+                | Tool::Settings
+                | Tool::AppSettings
+                | Tool::Safety
         );
         // A screen bound to a saved item shows its name and a dirty dot.
         let title: gpui::SharedString = match &self.tools.protocols.bound {

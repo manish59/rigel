@@ -10,6 +10,7 @@ mod database;
 mod http;
 mod protocols;
 mod runner;
+mod safety;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
