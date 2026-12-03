@@ -175,6 +175,7 @@ mod tests {
             status: Some(200),
             status_text: String::new(),
             time_ms: ms,
+            time_us: 0,
             size: 0,
             tests: vec![TestResult {
                 name: "t".into(),
