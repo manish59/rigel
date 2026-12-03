@@ -31,6 +31,7 @@ enum Act {
     Settings(Option<String>),
     Tool(crate::panels::host::Tool),
     LoadTest(String),
+    ShowChanges(String),
 }
 
 /// Icon for a context-menu action.
@@ -49,6 +50,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::Settings(_) => "settings",
         Act::Tool(_) => "import",
         Act::LoadTest(_) => "zap",
+        Act::ShowChanges(_) => "git-branch",
     }
 }
 
@@ -108,6 +110,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
                 false,
             ),
             ("Load test…".into(), Act::LoadTest(path.clone()), false),
+            ("Show changes".into(), Act::ShowChanges(path.clone()), false),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -722,6 +725,9 @@ impl AppView {
             Act::Open(path) => self.open_request(&path, window, cx),
             Act::Tool(t) => self.toggle_tool(t, window, cx),
             Act::LoadTest(path) => self.open_load(Some(path), window, cx),
+            Act::ShowChanges(path) => {
+                self.open_vcs(crate::panels::vcs::Tab::Changes, Some(path), cx)
+            }
             Act::Settings(folder) => {
                 use crate::panels::coll_settings::model::Target;
                 let t = folder.map_or(Target::Collection, Target::Folder);

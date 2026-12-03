@@ -48,7 +48,7 @@ pub struct PrReview {
     pub warnings: Vec<String>,
 }
 
-fn kind_of(path: &str) -> &'static str {
+pub(crate) fn kind_of(path: &str) -> &'static str {
     let name = path.rsplit('/').next().unwrap_or(path);
     if name.ends_with(".req.toml") {
         "request"

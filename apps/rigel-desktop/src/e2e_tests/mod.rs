@@ -13,6 +13,7 @@ mod runner;
 mod safety;
 mod tabs;
 mod traffic;
+mod vcs;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

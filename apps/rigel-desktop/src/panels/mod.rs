@@ -28,3 +28,4 @@ pub mod runs;
 pub mod safety;
 pub mod spec;
 pub mod traffic;
+pub mod vcs;

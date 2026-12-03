@@ -16,6 +16,14 @@ use super::model::{
 use crate::exec::runtime;
 use crate::theme::{Palette, font, pal, radius, s};
 
+/// Requests the Git panel makes of the app.
+pub enum GitEvent {
+    /// Open the Version control window (semantic diff, merge, pull requests).
+    OpenReview,
+}
+
+impl gpui::EventEmitter<GitEvent> for GitPanel {}
+
 /// Git panel state.
 pub struct GitPanel {
     root: PathBuf,
@@ -339,9 +347,20 @@ impl Render for GitPanel {
                     .child("Git"),
             )
             .child(
-                btn("git-refresh", "Refresh", p, false).on_click(cx.listener(|this, _, _, cx| {
-                    this.refresh(cx);
-                })),
+                div()
+                    .flex()
+                    .gap(s(6.))
+                    .child(
+                        btn("git-review", "Review changes", p, true)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(GitEvent::OpenReview))),
+                    )
+                    .child(
+                        btn("git-refresh", "Refresh", p, false).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.refresh(cx);
+                            },
+                        )),
+                    ),
             );
 
         if snap.not_a_repo {
@@ -578,7 +597,12 @@ impl crate::app::AppView {
             cx.notify();
             return;
         };
-        self.git_panel = Some(cx.new(|cx| GitPanel::new(root, window, cx)));
+        let panel = cx.new(|cx| GitPanel::new(root, window, cx));
+        cx.subscribe(&panel, |this: &mut Self, _, ev: &GitEvent, cx| match ev {
+            GitEvent::OpenReview => this.open_vcs(crate::panels::vcs::Tab::Changes, None, cx),
+        })
+        .detach();
+        self.git_panel = Some(panel);
         cx.notify();
     }
 

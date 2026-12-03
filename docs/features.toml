@@ -235,9 +235,9 @@ features = [
   { id = "gui.secret-scan", area = "Desktop GUI", name = "Scan a collection for committed secrets with findings list and fixes", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.plugins", area = "Desktop GUI", name = "Plugin manager: install, manifest, capability grants, revoke, remove", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.agents", area = "Desktop GUI", name = "AI agents settings: start/stop MCP server, token, exposed collections, call log", status = "todo", task = "ui-parity" },
-  { id = "gui.merge", area = "Desktop GUI", name = "Git merge with per-field conflict resolver, continue/abort", status = "todo", task = "ui-parity" },
-  { id = "gui.git-diff", area = "Desktop GUI", name = "Request-level diff between any two revisions", status = "todo", task = "ui-parity" },
-  { id = "gui.pr-review", area = "Desktop GUI", name = "Pull request list, review and open (GitHub, GitLab, Azure DevOps, Bitbucket)", status = "todo", task = "ui-parity" },
+  { id = "gui.merge", area = "Desktop GUI", name = "Git merge with per-field conflict resolver, continue/abort", status = "done", verify = ["unit"], task = "ui-parity" },
+  { id = "gui.git-diff", area = "Desktop GUI", name = "Request-level diff between any two revisions", status = "done", verify = ["unit"], task = "ui-parity" },
+  { id = "gui.pr-review", area = "Desktop GUI", name = "Pull request list, review and open (GitHub, GitLab, Azure DevOps, Bitbucket)", status = "partial", verify = ["unit", "mock"], task = "ui-parity" },
   { id = "gui.spec-editor", area = "Desktop GUI", name = "OpenAPI spec editor tab: diagnostics, outline, form editor, create requests from spec", status = "partial", verify = ["unit"], task = "api-design" },
   { id = "gui.spec-lint", area = "Desktop GUI", name = "Spec lint problems panel and rule config, SARIF export", status = "done", verify = ["unit"], task = "api-design" },
   { id = "gui.spec-diff", area = "Desktop GUI", name = "Spec diff and breaking-change view", status = "done", verify = ["unit"], task = "api-design" },
@@ -304,7 +304,7 @@ features = [
   { id = "vcs.diff", area = "Version control", name = "Semantic request-level diff", status = "done", verify = ["unit"], task = "wave6-vcs-panel" },
   { id = "vcs.merge", area = "Version control", name = "Merge + conflict resolution UI", status = "done" },
   { id = "vcs.providers", area = "Version control", name = "GitHub / GitLab / Bitbucket / Azure DevOps", status = "done" },
-  { id = "vcs.pr", area = "Version control", name = "Pull request review view", status = "partial" },
+  { id = "vcs.pr", area = "Version control", name = "Pull request review view", status = "partial", verify = ["unit", "mock"] },
 
   # ---- Server & web
   { id = "srv.core", area = "Server & web", name = "Self-hosted server (axum + Postgres, Docker)", status = "done", verify = ["unit", "mock", "live", "review"], defects = 1, task = "server-foundation" },

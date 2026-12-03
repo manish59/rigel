@@ -612,6 +612,30 @@ impl AppView {
             "mock" => Tool::Mock,
             "proxy" => Tool::Proxy,
             "netcheck" => Tool::NetCheck,
+            "vcs" | "vcs-changes" => Tool::Vcs,
+            "vcs-merge" | "vcs-prs" => {
+                let tab = if name == "vcs-merge" {
+                    crate::panels::vcs::Tab::Merge
+                } else {
+                    crate::panels::vcs::Tab::Pulls
+                };
+                self.open_vcs(tab, None, cx);
+                // Screenshot runs: `RIGEL_DEMO_PR=<n>` opens that pull request.
+                if let Some(n) = std::env::var("RIGEL_DEMO_PR")
+                    .ok()
+                    .and_then(|v| v.parse::<u64>().ok())
+                {
+                    let vcs = self.tools.vcs.clone();
+                    cx.spawn(async move |_, cx| {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(2500))
+                            .await;
+                        vcs.update(cx, |v, cx| v.demo_open_pr(n, cx)).ok();
+                    })
+                    .detach();
+                }
+                return;
+            }
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
             "app-settings" => Tool::AppSettings,

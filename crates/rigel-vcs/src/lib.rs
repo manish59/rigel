@@ -7,6 +7,7 @@
 
 mod diff;
 mod discover;
+mod fielddiff;
 mod git;
 pub mod github;
 pub mod github_auth;
@@ -15,14 +16,17 @@ pub mod provider;
 pub mod publish;
 pub mod review;
 mod semantic;
+mod stage;
 
 pub use diff::{ChangeSummary, CollectionChanges, Modified, RenamedRequest, RequestRef};
 pub use discover::{CollectionKind, FoundCollection, discover};
+pub use fielddiff::{DiffSource, FieldChange, FileDiff, field_changes};
 pub use git::{
     ChangeKind, CloneOpts, CollectionStatus, FileChange, PullOpts, PullResult, PushResult, Repo,
     Status, Strategy, clone, expand_repo_url,
 };
 pub use merge::{Conflict, MergeOutcome, Resolution, ResolveOutcome};
+pub use stage::{Hunk, WorkChange};
 
 use std::path::PathBuf;
 use thiserror::Error;
