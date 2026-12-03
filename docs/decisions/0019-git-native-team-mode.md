@@ -32,8 +32,14 @@ The product rule "integrate, don't rebuild" points the other way.
   commits, pushes and opens a pull request in one action. Review, comments, approval and merge
   happen on the git host: the app does not rebuild those screens and links to the pull request
   instead (owner decision 2026-12-03; see `docs/tasks/git-propose-change.md`).
-- **Failures become tickets in one click, through a request in the collection.** Rigel builds no
-  tracker integrations. A collection names one of its own requests as its ticket request in
+- **Failures become tickets in one click.** The user sees a built-in **Create issue** dialog:
+  on first use it asks for the tracker (Jira or GitHub), site URL, project and an API token
+  (stored in the OS keychain); afterwards it opens pre-filled (title, description, type,
+  priority, labels) and the user edits and clicks Create. The result shows the ticket key and
+  link. Under the dialog, the ticket is created by an ordinary request in the collection, so
+  teams can see and extend the exact call ("Advanced") and any other tracker with a REST API
+  works by editing that request. Owner decision 2026-12-03: the polished dialog is the primary
+  experience; the request is the mechanism. The collection names its ticket request in
   `rigel.toml`:
 
   ```toml
