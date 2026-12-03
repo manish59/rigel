@@ -23,9 +23,16 @@ impl Importer for HarImporter {
 
     fn detect(&self, input: &str) -> bool {
         let head: String = input.chars().take(8192).collect();
-        head.trim_start().starts_with('{')
+        let t = head.trim_start();
+        // A full HAR log, or a single HAR entry / request object (as browsers
+        // and other tools copy them).
+        (t.starts_with('{')
             && head.contains("\"log\"")
-            && (head.contains("\"entries\"") || head.contains("\"creator\""))
+            && (head.contains("\"entries\"") || head.contains("\"creator\"")))
+            || ((t.starts_with('{') || t.starts_with('['))
+                && head.contains("\"httpVersion\"")
+                && head.contains("\"method\"")
+                && head.contains("\"url\""))
     }
 
     fn import(&self, input: &str) -> Result<Imported, ImportError> {
@@ -92,13 +99,39 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 /// Import HAR `input` with explicit options.
-pub fn import_with(input: &str, opts: HarOptions) -> Result<Imported, ImportError> {
-    let doc: Value = serde_json::from_str(input).map_err(|e| invalid(e.to_string()))?;
-    let entries = doc
+/// The entries of a HAR log, or a single entry, request or list of them wrapped as entries.
+fn har_entries(doc: &Value) -> Result<Vec<Value>, ImportError> {
+    let as_entry = |v: &Value| -> Option<Value> {
+        if v.get("request").is_some() {
+            Some(v.clone())
+        } else if v.get("method").is_some() && v.get("url").is_some() {
+            Some(serde_json::json!({ "request": v }))
+        } else {
+            None
+        }
+    };
+    if let Some(e) = doc
         .get("log")
         .and_then(|l| l.get("entries"))
         .and_then(Value::as_array)
-        .ok_or_else(|| invalid("missing `log.entries` array"))?;
+    {
+        return Ok(e.clone());
+    }
+    if let Some(list) = doc.as_array() {
+        let out: Vec<Value> = list.iter().filter_map(as_entry).collect();
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
+    as_entry(doc)
+        .map(|e| vec![e])
+        .ok_or_else(|| invalid("missing `log.entries` array"))
+}
+
+pub fn import_with(input: &str, opts: HarOptions) -> Result<Imported, ImportError> {
+    let doc: Value = serde_json::from_str(input).map_err(|e| invalid(e.to_string()))?;
+    let entries = har_entries(&doc)?;
+    let entries = &entries;
 
     let mut warnings = Vec::new();
     let mut dropped_static = 0usize;

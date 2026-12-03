@@ -576,3 +576,49 @@ fn auto_detect_new_formats() {
     );
     assert!(rigel_import::import(HAR, None).is_ok());
 }
+
+// ---- Real-world shapes (Stripe's official collection, DevTools copies, old Insomnia)
+
+#[test]
+fn postman_detected_when_info_is_last() {
+    // Stripe's official collection puts `info` (with the schema URL) at the end.
+    let pad = "x".repeat(6000);
+    let input = format!(
+        r#"{{"item":[{{"name":"Get","request":{{"method":"GET","url":"https://api.example.com/{pad}"}}}}],
+            "info":{{"name":"Late","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}}}}"#
+    );
+    let got = rigel_import::import(&input, None).unwrap();
+    assert_eq!(got.collection.meta.name, "Late");
+    // A JSON file that merely mentions the URL without items is not Postman.
+    assert!(
+        rigel_import::import(
+            r#"{"note":"schema.getpostman.com/json/collection"}"#,
+            Some("postman")
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn har_single_request_object_imports() {
+    let one = r#"{"method":"POST","httpVersion":"HTTP/1.1","url":"https://api.example.com/a","headers":[{"name":"X-K","value":"1"}]}"#;
+    let got = rigel_import::import(one, None).unwrap();
+    let r = req(&got.collection, "POST /a");
+    assert_eq!(r.method, "POST");
+    // An entry with neither log nor method/url still fails.
+    assert!(HarImporter.import(r#"{"foo":1}"#).is_err());
+}
+
+#[test]
+fn insomnia_v2_without_workspace_and_v1_message() {
+    let v2 = r#"{"_type":"export","__export_format":2,"resources":[
+        {"_id":"fld_1","parentId":"wrk_missing","_type":"request_group","name":"Users"},
+        {"_id":"req_1","parentId":"fld_1","_type":"request","name":"List","method":"GET","url":"https://x.test/u"}]}"#;
+    let got = InsomniaImporter.import(v2).unwrap();
+    let f = folder(&got.collection.root, "Users");
+    assert_eq!(f.items.len(), 1);
+
+    let v1 = r#"{"_type":"export","__export_format":1,"items":[]}"#;
+    let err = InsomniaImporter.import(v1).unwrap_err().to_string();
+    assert!(err.contains("export again"), "{err}");
+}

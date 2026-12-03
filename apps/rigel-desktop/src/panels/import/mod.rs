@@ -19,6 +19,8 @@ use crate::theme::{font, pal, radius, s};
 use crate::ui::pill;
 
 pub mod logic;
+#[cfg(test)]
+mod tests;
 
 use logic::{Loaded, Plan, Source};
 
@@ -39,6 +41,10 @@ pub struct ImportView {
     target: PathBuf,
     clone_dir: PathBuf,
     status: Option<String>,
+    /// The status line is an error (shown in red with an icon).
+    status_err: bool,
+    /// Format forced by the user after auto-detection failed.
+    format: Option<&'static str>,
     busy: bool,
     generation: u64,
     _sub: gpui::Subscription,
@@ -78,6 +84,8 @@ impl ImportView {
             target,
             clone_dir,
             status: None,
+            status_err: false,
+            format: None,
             busy: false,
             generation: 0,
             _sub: sub,
@@ -90,28 +98,44 @@ impl ImportView {
         self.plan = None;
         self.existing = None;
         self.status = None;
+        self.status_err = false;
         self.busy = false;
         cx.notify();
     }
 
     /// Resolve `source` off the UI thread and build the preview.
     pub fn set_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.format = None;
+        self.load_source(source, cx);
+    }
+
+    /// Re-read the current source as `format` (when auto-detection failed).
+    fn retry_as(&mut self, format: &'static str, cx: &mut Context<Self>) {
+        if let Some(src) = self.source.clone() {
+            self.format = Some(format);
+            self.load_source(src, cx);
+        }
+    }
+
+    fn load_source(&mut self, source: Source, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         self.source = Some(source.clone());
         self.plan = None;
         self.existing = None;
         self.busy = true;
+        self.status_err = false;
         self.status = Some(match &source {
             Source::Github(u) => format!("Cloning {u}…"),
             _ => "Reading…".into(),
         });
         cx.notify();
         let clone_dir = self.clone_dir.clone();
+        let format = self.format;
         let job = runtime().spawn_blocking(move || {
             match logic::load(&source, &clone_dir)? {
                 Loaded::Rigel(p) => Ok(Err(p)),
-                Loaded::Text(t) => logic::plan(&t, None).map(Ok),
+                Loaded::Text(t) => logic::plan(&t, format).map(Ok),
             }
             .map_err(|e: String| e)
         });
@@ -131,7 +155,10 @@ impl ImportView {
                         this.status = Some("Already a Rigel collection: it will be opened".into());
                         this.existing = Some(root);
                     }
-                    Err(e) => this.status = Some(e),
+                    Err(e) => {
+                        this.status_err = true;
+                        this.status = Some(e);
+                    }
                 }
                 cx.notify();
             })
@@ -198,6 +225,8 @@ impl ImportView {
         };
         let target = self.target.clone();
         self.busy = true;
+        self.status_err = false;
+        self.status = Some(format!("Importing {} request(s)…", c.flatten().len()));
         cx.notify();
         let job = runtime().spawn_blocking(move || logic::write_collection(&target, &c));
         cx.spawn(async move |this, cx| {
@@ -206,7 +235,10 @@ impl ImportView {
                 this.busy = false;
                 match res {
                     Ok(root) => cx.emit(ImportEvent::Done(root)),
-                    Err(e) => this.status = Some(format!("Import failed: {e}")),
+                    Err(e) => {
+                        this.status_err = true;
+                        this.status = Some(format!("Import failed: {e}"));
+                    }
                 }
                 cx.notify();
             })
@@ -493,14 +525,90 @@ impl Render for ImportView {
             .child(or_paste)
             .child(Input::new(&self.input))
             .children(self.status.clone().map(|m| {
+                let err = self.status_err;
+                let color = if err { p.c(p.err) } else { p.c(p.muted) };
                 div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .child(m)
+                    .flex()
+                    .flex_none()
+                    .items_start()
+                    .gap(s(8.))
+                    .px(s(10.))
+                    .py(s(8.))
+                    .rounded(s(radius::M))
+                    .when(err, |d| {
+                        d.bg(p.c(p.err).opacity(0.08))
+                            .border_1()
+                            .border_color(p.c(p.err).opacity(0.35))
+                    })
+                    .child(crate::ui::icon(
+                        if err {
+                            "circle-alert"
+                        } else if self.busy {
+                            "loader-circle"
+                        } else {
+                            "info"
+                        },
+                        15.0,
+                        color,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(s(font::S))
+                            .text_color(color)
+                            .child(m),
+                    )
             }))
+            .children(self.retry_chips(cx))
             .child(preview)
             .child(target)
             .child(footer)
+    }
+}
+
+impl ImportView {
+    /// "Import as …" buttons when the format could not be detected.
+    fn retry_chips(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let m = self.status.as_deref()?;
+        if !self.status_err || !m.contains("unrecognized input format") {
+            return None;
+        }
+        let p = pal(cx);
+        const FORMATS: [(&str, &str); 5] = [
+            ("postman", "Postman"),
+            ("openapi", "OpenAPI"),
+            ("insomnia", "Insomnia"),
+            ("har", "HAR"),
+            ("curl", "cURL"),
+        ];
+        let mut row = div()
+            .flex()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(s(6.))
+            .child(
+                div()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child("Import as:"),
+            );
+        for (i, (id, label)) in FORMATS.into_iter().enumerate() {
+            row = row.child(
+                crate::ui::button(
+                    ("imp-as", i),
+                    label,
+                    None,
+                    crate::ui::BtnKind::Secondary,
+                    crate::ui::BtnSize::Md,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.retry_as(id, cx))),
+            );
+        }
+        Some(row.into_any_element())
     }
 }
 
