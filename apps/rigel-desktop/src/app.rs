@@ -300,6 +300,8 @@ pub struct AppView {
     pub env_panel: crate::panels::env::EnvHost,
     /// Tool windows (runner, history, console, import, export, codegen).
     pub tools: crate::panels::host::Tools,
+    /// Update checks, downloads and installs (Settings > Updates, status bar).
+    pub updater: Entity<crate::updater::Updater>,
     /// Sent-request history (in memory, this session).
     pub history: rigel_app_core::state::history::History,
     /// Background session writer (debounced, off the UI thread).
@@ -389,6 +391,19 @@ impl AppView {
 
         let cache_dir = crate::paths::cache_dir();
         let cache = ResponseCache::new(cache_dir.join("responses"), 512 * 1024 * 1024);
+        let upd_user = settings.updates.clone();
+        let updater = cx.new(|cx| crate::updater::Updater::new(upd_user, ephemeral, cx));
+        subs.push(cx.subscribe(
+            &updater,
+            |this: &mut Self, _, ev: &crate::updater::UpdaterEvent, cx| match ev {
+                crate::updater::UpdaterEvent::Persist(u) => {
+                    this.settings.updates = u.clone();
+                    this.save_settings();
+                    cx.notify();
+                }
+            },
+        ));
+        subs.push(cx.observe(&updater, |_, _, cx| cx.notify()));
         let focus = cx.focus_handle();
         window.focus(&focus);
 
@@ -440,6 +455,7 @@ impl AppView {
             var_pop: None,
             env_panel: Default::default(),
             tools: crate::panels::host::Tools::new(window, cx),
+            updater,
             history: crate::panels::host::new_history(),
             writer: SessionWriter::new(std::time::Duration::from_millis(250)),
             session_timer: false,

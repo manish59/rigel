@@ -261,13 +261,60 @@ jobs:
       PUBLISH: ${{ needs.meta.outputs.publish }}
       HAS_APPLE_NOTARY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_ID != '' }}
       HAS_WIN_CERT: ${{ secrets.WINDOWS_CERTIFICATE != '' }}
+      HAS_UPDATE_KEY: ${{ secrets.RIGEL_UPDATE_SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-assemble
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*
           path: dist
           merge-multiple: true
+      - name: SBOM (CycloneDX)
+        # One SBOM per shipped binary, from Cargo.lock (all platforms' dependencies).
+        run: |
+          cargo cyclonedx --format json
+          sbom() { find "$1" -maxdepth 1 \( -name '*.cdx.json' -o -name 'bom.json' \) | head -1; }
+          cp "$(sbom crates/rigel-cli)" "dist/rigel-$VERSION.cdx.json"
+          cp "$(sbom apps/rigel-desktop)" "dist/rigel-desktop-$VERSION.cdx.json"
+          ls -l dist/*.cdx.json
+      - name: Release notes
+        run: |
+          mac="unsigned (ad-hoc signed, not notarized)"
+          [ "$HAS_APPLE_NOTARY" = true ] && mac="signed and notarized"
+          win="not Authenticode-signed"
+          [ "$HAS_WIN_CERT" = true ] && win="Authenticode-signed"
+          export SIGNING_NOTE="macOS: $mac. Windows: $win. Linux packages are unsigned; verify with SHA256SUMS or the attestations."
+          packaging/scripts/release-notes.sh "$VERSION" > notes.md
+          cat notes.md
+      - name: Signed update manifests
+        # ADR 0018: latest-<channel>.json lists every updatable artifact with its SHA-256
+        # and size; the .sig is Ed25519 over the exact bytes. A pre-release feeds beta only.
+        if: env.HAS_UPDATE_KEY == 'true'
+        env:
+          RIGEL_UPDATE_SIGNING_KEY: ${{ secrets.RIGEL_UPDATE_SIGNING_KEY }}
+        run: |
+          cargo build --release --locked -p rigel-update --bin rigel-release-sign
+          sign=target/release/rigel-release-sign
+          awk '/^---$/ { exit } { print }' notes.md > app-notes.md
+          channels="beta"
+          case "$VERSION" in *-*) ;; *) channels="stable beta" ;; esac
+          for ch in $channels; do
+            "$sign" manifest --version "$VERSION" --channel "$ch" --dist dist \
+              --notes app-notes.md --out "latest-$ch.json"
+            "$sign" sign "latest-$ch.json"
+            mv "latest-$ch.json" "latest-$ch.json.sig" dist/
+          done
+          cat dist/latest-*.json
+      - name: No update signing key
+        if: env.HAS_UPDATE_KEY != 'true'
+        run: echo "::warning::RIGEL_UPDATE_SIGNING_KEY is not set; this release has no signed update manifest, so installed apps will not see it."
       - name: Checksums and package-manager manifests
         run: |
           mkdir sums
@@ -278,20 +325,23 @@ jobs:
           (cd dist && sha256sum ./* | sed 's# \./# #' > ../SHA256SUMS)
           mv SHA256SUMS dist/SHA256SUMS
           cat dist/SHA256SUMS
-      - name: Release notes
-        run: |
-          mac="unsigned (ad-hoc signed, not notarized)"
-          [ "$HAS_APPLE_NOTARY" = true ] && mac="signed and notarized"
-          win="not Authenticode-signed"
-          [ "$HAS_WIN_CERT" = true ] && win="Authenticode-signed"
-          export SIGNING_NOTE="macOS: $mac. Windows: $win. Linux packages are unsigned; verify with SHA256SUMS or the attestations."
-          packaging/scripts/release-notes.sh "$VERSION" > notes.md
-          cat notes.md
       - name: Attest build provenance
         if: env.PUBLISH == 'true'
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*
+      - name: Attest CLI SBOM
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: dist/rigel-${{ env.VERSION }}-*
+          sbom-path: dist/rigel-${{ env.VERSION }}.cdx.json
+      - name: Attest desktop SBOM
+        if: env.PUBLISH == 'true'
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: dist/rigel-desktop-${{ env.VERSION }}-*
+          sbom-path: dist/rigel-desktop-${{ env.VERSION }}.cdx.json
       - name: Keep dry-run output
         if: env.PUBLISH != 'true'
         uses: actions/upload-artifact@v4
@@ -311,3 +361,17 @@ jobs:
           files: dist/*
           prerelease: ${{ contains(env.VERSION, '-') }}
           fail_on_unmatched_files: true
+      - name: Point the beta channel at this pre-release
+        # Apps read releases/latest/download/latest-beta.json, and "latest" is the newest
+        # stable release, so a pre-release's beta manifest is copied there.
+        if: env.PUBLISH == 'true' && contains(env.VERSION, '-') && env.HAS_UPDATE_KEY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
+          if [ -n "$latest" ]; then
+            gh release upload "$latest" dist/latest-beta.json dist/latest-beta.json.sig \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            echo "::warning::No stable release yet; beta users see this pre-release once one exists."
+          fi

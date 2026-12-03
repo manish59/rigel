@@ -258,7 +258,7 @@ features = [
   { id = "gui.script-helpers", area = "Desktop GUI", name = "Scripts helpers: faker catalog with preview, TOTP generator, auto-start capture for pm.mail/webhook/sms", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.oauth-tokens", area = "Desktop GUI", name = "OAuth token manager: list, refresh, clear tokens", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.server-account", area = "Desktop GUI", name = "Team server account: server URL, sign in, org and workspace picker", status = "todo", task = "ui-parity" },
-  { id = "gui.updates", area = "Desktop GUI", name = "Settings > Updates and managed (MDM) configuration", status = "todo", task = "ui-parity" },
+  { id = "gui.updates", area = "Desktop GUI", name = "Settings > Updates and managed (MDM) configuration", status = "done", verify = ["unit", "manual"], task = "ui-parity" },
   { id = "gui.params-table", area = "Desktop GUI", name = "Params table: enable toggles, bulk edit, two-way sync with URL", status = "done", verify = ["unit"], task = "app-core-state" },
   { id = "gui.headers-editor", area = "Desktop GUI", name = "Headers editor: auto-generated headers visible, presets, bulk edit", status = "done", verify = ["unit"], task = "wave6-panels" },
   { id = "gui.body-modes", area = "Desktop GUI", name = "Body mode selector: none, form-data, urlencoded, raw (JSON/XML/Text/HTML/JS), binary, GraphQL", status = "done", verify = ["unit"], task = "wave6-body" },
@@ -301,8 +301,12 @@ features = [
   { id = "dist.macos", area = "Desktop GUI", name = "macOS: signed + notarized .dmg (universal), Homebrew cask", status = "partial", task = "wave6-packaging" },
   { id = "dist.windows", area = "Desktop GUI", name = "Windows: signed MSI + winget + portable zip", status = "partial", task = "wave6-packaging" },
   { id = "dist.cli", area = "Desktop GUI", name = "CLI packages: Homebrew, apt/rpm repos, cargo install, static musl tarball, Docker image", status = "partial", task = "wave6-packaging" },
-  { id = "dist.update", area = "Desktop GUI", name = "Auto-update with signature verification; enterprise can disable/pin via policy", status = "todo" },
-  { id = "dist.sbom", area = "Desktop GUI", name = "SBOM, signed release artifacts and build provenance", status = "todo" },
+  # dist.update: ADR 0018, crates/rigel-update, `rigel update`. Partial until the owner generates the
+  # release key (keys.rs is empty, so builds refuse every manifest) and a release has run end to end.
+  { id = "dist.update", area = "Desktop GUI", name = "Auto-update with signature verification; enterprise can disable/pin via policy", status = "partial", verify = ["unit", "mock", "vectors"] },
+  # dist.sbom: CycloneDX SBOMs, SHA256SUMS, provenance + SBOM attestations, signed update manifests in
+  # release.yml. Partial: the release workflow has never run; OS code signing needs certificates.
+  { id = "dist.sbom", area = "Desktop GUI", name = "SBOM, signed release artifacts and build provenance", status = "partial" },
 
   # ---- Version control
   { id = "vcs.format", area = "Version control", name = "Git-native file format", status = "done", verify = ["unit", "review"], task = "lead" },

@@ -41,6 +41,7 @@ rigel-db.workspace = true
 rigel-integrations.workspace = true
 rigel-db-nosql = { path = "../rigel-db-nosql" }
 rigel-plugin.workspace = true
+rigel-update.workspace = true
 toml.workspace = true
 rigel-secrets.workspace = true
 anyhow.workspace = true

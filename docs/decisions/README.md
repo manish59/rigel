@@ -25,4 +25,5 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0015](0015-browser-step-over-cdp.md) | Browser step: an installed Chrome/Edge driven over the DevTools Protocol | accepted |
 | [0016](0016-ai-features-in-release-2.md) | AI and MCP features move to release 2.0 | accepted |
 | [0017](0017-testenv-real-service-stack.md) | One local Docker stack for the live suites; RustFS stands in for MinIO | accepted |
+| [0018](0018-auto-update.md) | Auto-update with an Ed25519-signed manifest, independent of OS code signing | accepted |
 | [0019](0019-git-native-team-mode.md) | Git-native team mode: collaboration through the git host, tickets via a collection request, server paused | accepted |

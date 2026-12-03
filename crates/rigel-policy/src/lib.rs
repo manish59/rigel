@@ -27,7 +27,7 @@ pub use matching::{
 };
 pub use model::{
     DiscoverySpec, ExecutionSpec, Level, POLICY_VERSION, PluginsSpec, Policy, PolicyError,
-    PolicyFile, Rule, RuleSpec,
+    PolicyFile, Rule, RuleSpec, UpdateValue,
 };
 
 use std::path::Path;

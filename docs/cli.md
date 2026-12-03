@@ -9,6 +9,7 @@
 | 2 | Usage error (bad flags or arguments) |
 | 3 | Network or file I/O failure |
 | 4 | Configuration error (invalid collection, environment or import input) |
+| 10 | `rigel update check` only: a newer release is available |
 
 These apply with or without `--json`.
 
@@ -57,6 +58,23 @@ line. The remaining subcommands (`codegen`, `grpc`, `kafka`, `mcp`, `clone`,
 `pull`, `status`, `push`, `repos`) accept `--json` and report failures as an
 error envelope with the exit codes above, but their successful output is still
 their own format.
+
+## Updates: `rigel update`
+
+```sh
+rigel update check [--channel stable|beta]   # exit 0 up to date, 10 update available
+rigel update apply [--channel stable|beta]   # download, verify, replace this binary
+```
+
+Both verify the Ed25519-signed release manifest, then (for `apply`) the download's size and
+SHA-256, before anything is replaced (ADR 0018). Homebrew, winget, `.deb`/`.rpm` and
+`cargo install` copies are never replaced; `check` prints the package manager's command and
+`apply` exits 4 with it. A managed policy (`/etc/rigel/policy.toml` and friends, see
+[install-verify.md](install-verify.md#for-administrators-managed-updates)) can pin the
+version, force the channel or turn updates off (exit 4). `--json` payload: `current`,
+`latest`, `channel`, `update_available`, `required`, `pub_date`, `notes`, `install`,
+`command`, `note`, `managed`, `installed`; `ok` is true with `exit_code` 10 when an update
+is available.
 
 ## Workspace trust
 

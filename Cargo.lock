@@ -8771,6 +8771,7 @@ dependencies = [
  "rigel-spec",
  "rigel-stream",
  "rigel-testkit",
+ "rigel-update",
  "rigel-vcs",
  "rigel-workspace",
  "serde",
@@ -8874,6 +8875,7 @@ dependencies = [
  "rigel-spec",
  "rigel-stream",
  "rigel-testkit",
+ "rigel-update",
  "rigel-vcs",
  "rigel-workspace",
  "serde",
@@ -9346,6 +9348,25 @@ dependencies = [
  "tokio-tungstenite",
  "tonic-reflection",
  "url",
+]
+
+[[package]]
+name = "rigel-update"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ed25519-dalek 3.0.0",
+ "getrandom 0.4.3",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

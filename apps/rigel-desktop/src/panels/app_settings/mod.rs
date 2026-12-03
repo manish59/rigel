@@ -1,5 +1,5 @@
 //! App settings window: appearance, proxy, TLS and client certificates,
-//! default timeout and redirects, outside-file opt-in, scripting info.
+//! default timeout and redirects, outside-file opt-in, scripting info, updates.
 //!
 //! The view edits a [`prefs::NetPrefs`] copy and emits events; `AppView`
 //! persists them and applies them to sends (see `host.rs`).
@@ -24,6 +24,8 @@ pub mod open;
 pub mod prefs;
 #[cfg(test)]
 mod tests;
+pub mod update_demo;
+mod updates;
 
 use prefs::{CertPref, NetPrefs, validate_proxy_url};
 
@@ -53,6 +55,10 @@ pub struct AppSettingsInit {
     pub editor_px: f32,
     /// Files outside the collection allowed.
     pub allow_outside: bool,
+    /// The app's update controller (Settings > Updates).
+    pub updater: Entity<crate::updater::Updater>,
+    /// Open on the Updates section.
+    pub open_updates: bool,
 }
 
 /// Which text input a field is.
@@ -83,6 +89,12 @@ pub struct AppSettingsView {
     timeout_err: Option<String>,
     section: Section,
     menu: Option<&'static str>,
+    updater: Entity<crate::updater::Updater>,
+    /// The package-manager command was copied.
+    copied: bool,
+    /// The error details are expanded.
+    show_details: bool,
+    _upd_sub: Subscription,
 }
 
 impl EventEmitter<AppSettingsEvent> for AppSettingsView {}
@@ -90,6 +102,7 @@ impl EventEmitter<AppSettingsEvent> for AppSettingsView {}
 impl AppSettingsView {
     /// Create the window state.
     pub fn new(init: AppSettingsInit, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let upd_sub = cx.observe(&init.updater, |_, _, cx| cx.notify());
         let mut me = Self {
             prefs: init.prefs,
             theme: init.theme,
@@ -98,8 +111,16 @@ impl AppSettingsView {
             inputs: Vec::new(),
             proxy_err: None,
             timeout_err: None,
-            section: Section::Appearance,
+            section: if init.open_updates {
+                Section::Updates
+            } else {
+                Section::Appearance
+            },
             menu: None,
+            updater: init.updater,
+            copied: false,
+            show_details: false,
+            _upd_sub: upd_sub,
         };
         me.rebuild_inputs(window, cx);
         me
@@ -252,15 +273,17 @@ enum Section {
     Security,
     Requests,
     Scripting,
+    Updates,
 }
 
 impl Section {
-    const ALL: [Section; 5] = [
+    const ALL: [Section; 6] = [
         Section::Appearance,
         Section::Network,
         Section::Security,
         Section::Requests,
         Section::Scripting,
+        Section::Updates,
     ];
 
     fn title(self) -> &'static str {
@@ -270,6 +293,7 @@ impl Section {
             Section::Security => "TLS and certificates",
             Section::Requests => "Requests",
             Section::Scripting => "Scripting",
+            Section::Updates => "Updates",
         }
     }
 
@@ -280,6 +304,7 @@ impl Section {
             Section::Security => "shield-check",
             Section::Requests => "sliders-horizontal",
             Section::Scripting => "terminal",
+            Section::Updates => "download",
         }
     }
 }
@@ -289,6 +314,7 @@ fn menu_options(key: &str) -> &'static [&'static str] {
     match key {
         "theme" => &["System", "Light", "Dark"],
         "proxy" => &["System", "No proxy", "Custom"],
+        "channel" => &["Stable", "Beta"],
         _ => &["Default (1.2)", "1.2", "1.3"],
     }
 }
@@ -306,6 +332,7 @@ impl AppSettingsView {
                 [ProxyMode::System, ProxyMode::None, ProxyMode::Custom][ix],
                 cx,
             ),
+            "channel" => self.choose_channel(ix, cx),
             _ => {
                 self.prefs.min_tls = [None, Some(TlsVersion::V1_2), Some(TlsVersion::V1_3)][ix];
                 self.commit(cx);
@@ -914,6 +941,7 @@ impl Render for AppSettingsView {
             Section::Network => self.proxy_group(p, cx).into_any_element(),
             Section::Security => self.tls_group(p, cx).into_any_element(),
             Section::Requests => self.requests_group(p, cx).into_any_element(),
+            Section::Updates => self.updates_section(p, cx).into_any_element(),
             Section::Scripting => {
                 settings_group("Scripting", "Script languages available in this build.", p)
                     .child(settings_card(p).child(settings_row(

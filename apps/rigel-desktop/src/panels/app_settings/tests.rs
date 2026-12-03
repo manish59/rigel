@@ -3,19 +3,23 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 use rigel_model::ProxyMode;
 
 use super::prefs::NetPrefs;
 use super::{AppSettingsEvent, AppSettingsInit, AppSettingsView, Field};
 use crate::model::ThemeMode;
 
-fn init() -> AppSettingsInit {
+fn init(cx: &mut gpui::App) -> AppSettingsInit {
     AppSettingsInit {
         prefs: NetPrefs::default(),
         theme: ThemeMode::System,
         editor_px: 13.0,
         allow_outside: false,
+        updater: cx.new(|cx| {
+            crate::updater::Updater::new(rigel_update::UserSettings::default(), true, cx)
+        }),
+        open_updates: false,
     }
 }
 
@@ -25,7 +29,7 @@ async fn edits_emit_events_and_invalid_input_is_held_back(cx: &mut TestAppContex
         gpui_component::init(cx);
         crate::theme::set_dark(cx, false);
     });
-    let (view, vcx) = cx.add_window_view(|window, cx| AppSettingsView::new(init(), window, cx));
+    let (view, vcx) = cx.add_window_view(|window, cx| AppSettingsView::new(init(cx), window, cx));
     let seen: Rc<RefCell<Vec<AppSettingsEvent>>> = Rc::default();
     let s2 = seen.clone();
     let _sub = vcx.update(|_, cx| {
@@ -72,4 +76,81 @@ async fn edits_emit_events_and_invalid_input_is_held_back(cx: &mut TestAppContex
     ));
     // Rendering the window does not panic.
     vcx.run_until_parked();
+}
+
+#[gpui::test]
+async fn updates_section_renders_every_state_and_honors_locks(cx: &mut TestAppContext) {
+    use crate::updater::{Phase, UpdaterEvent};
+    use rigel_update::Channel;
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::set_dark(cx, true);
+    });
+    let (view, vcx) = cx.add_window_view(|window, cx| {
+        let mut init = init(cx);
+        init.open_updates = true;
+        AppSettingsView::new(init, window, cx)
+    });
+    let updater = view.read_with(vcx, |v, _| v.updater.clone());
+    let persisted: Rc<RefCell<Vec<rigel_update::UserSettings>>> = Rc::default();
+    let p2 = persisted.clone();
+    let _sub = vcx.update(|_, cx| {
+        cx.subscribe(&updater, move |_, ev: &UpdaterEvent, _| match ev {
+            UpdaterEvent::Persist(u) => p2.borrow_mut().push(u.clone()),
+        })
+    });
+
+    // Every screen state renders.
+    for state in [
+        "uptodate",
+        "checking",
+        "available",
+        "downloading",
+        "ready",
+        "error",
+        "managed",
+        "disabled",
+        "package",
+    ] {
+        updater.update(vcx, |u, cx| {
+            super::update_demo::apply(u, state);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    }
+
+    // Managed: the channel is locked and changes are ignored.
+    updater.update(vcx, |u, cx| {
+        super::update_demo::apply(u, "managed");
+        u.set_channel(Channel::Beta, cx);
+        assert_eq!(u.eff.channel, Channel::Stable);
+    });
+    // Disabled by policy: checks never start.
+    updater.update(vcx, |u, cx| {
+        super::update_demo::apply(u, "disabled");
+        u.demo = false;
+        u.phase = Phase::Idle;
+        u.check_now(cx);
+        assert!(matches!(u.phase, Phase::Idle));
+    });
+
+    // Unmanaged: switching the channel persists the choice.
+    updater.update(vcx, |u, cx| {
+        super::update_demo::apply(u, "uptodate");
+        u.demo = false;
+        u.managed = Default::default();
+        u.eff = rigel_update::policy::effective(&u.user, &u.managed);
+        u.set_channel(Channel::Beta, cx);
+        u.set_auto_download(true, cx);
+    });
+    vcx.run_until_parked();
+    let last = persisted.borrow().last().cloned().unwrap();
+    assert_eq!(last.channel, Channel::Beta);
+    assert!(last.auto_download);
+    // Test builds trust no key, so the check that followed fails closed.
+    updater.read_with(vcx, |u, _| match &u.phase {
+        Phase::Error { message, .. } => assert!(message.contains("not configured"), "{message}"),
+        _ => panic!("expected the no-key error"),
+    });
 }

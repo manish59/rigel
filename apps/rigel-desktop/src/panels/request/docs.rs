@@ -8,7 +8,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 
-mod markdown;
+pub(crate) mod markdown;
 
 use markdown::{Block, Span};
 
@@ -280,7 +280,8 @@ fn rich(id: (&'static str, usize), spans: &[Span], p: Palette) -> AnyElement {
     }
 }
 
-fn render_block(i: usize, block: &Block, p: Palette) -> AnyElement {
+/// Render one Markdown block (also used for release notes in Settings > Updates).
+pub(crate) fn render_block(i: usize, block: &Block, p: Palette) -> AnyElement {
     match block {
         Block::Heading(level, spans) => {
             let size = match level {

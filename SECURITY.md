@@ -161,9 +161,13 @@ Known weaknesses, roughly by priority. Several match open review defects in
    checked whether Rigel's layouts can reach the vulnerable code path.
 9. **Ignored advisories.** `chrono` (RUSTSEC-2026-0543) and `rsa` (RUSTSEC-2023-0071) are
    ignored in `deny.toml`. Both come from the server.
-10. **No supply-chain attestations yet.** There is no SBOM, no artifact signing and no
-    signature check on updates (`dist.sbom` and `dist.update` are todo). The release
-    workflow has never run.
+10. **Supply chain: built, not yet exercised.** The release workflow publishes `SHA256SUMS`,
+    CycloneDX SBOMs, build-provenance and SBOM attestations, and Ed25519-signed update
+    manifests; the app and CLI verify the signature, size and SHA-256 before installing
+    (ADR 0018, `crates/rigel-update`, `docs/install-verify.md`). Gaps: the workflow has never
+    run; no release key exists yet (`RELEASE_KEYS` is empty, so builds refuse every manifest);
+    macOS and Windows artifacts are not OS code-signed; the manifest has no expiry, so a
+    stale signed manifest can be replayed (bounded by the downgrade check).
 11. **Rules only, not built yet.** Database connections (read-only by default, confirmation
     before production writes, credentials only in the keychain), plugins (WASM, declared
     capabilities, signed packages) and the interceptor (never installs its CA by itself)

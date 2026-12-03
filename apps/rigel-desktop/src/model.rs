@@ -73,6 +73,8 @@ pub struct Settings {
     pub theme: ThemeMode,
     /// Allow file parts outside the collection folder (engine opt-in).
     pub allow_outside_files: bool,
+    /// Update preferences (channel, automatic check and download, last check).
+    pub updates: rigel_update::UserSettings,
 }
 
 impl Default for Settings {
@@ -86,6 +88,7 @@ impl Default for Settings {
             recent: Vec::new(),
             theme: ThemeMode::System,
             allow_outside_files: false,
+            updates: rigel_update::UserSettings::default(),
         }
     }
 }
