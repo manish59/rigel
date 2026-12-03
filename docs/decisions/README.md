@@ -23,3 +23,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0013](0013-saved-runs-and-run-history.md) | Saved run configurations and local run history | accepted |
 | [0014](0014-proxy-interceptor-without-mitm.md) | Proxy and interceptor: plain HTTP and tunnels, no man-in-the-middle | accepted |
 | [0015](0015-browser-step-over-cdp.md) | Browser step: an installed Chrome/Edge driven over the DevTools Protocol | accepted |
+| [0016](0016-ai-features-in-release-2.md) | AI and MCP features move to release 2.0 | accepted |

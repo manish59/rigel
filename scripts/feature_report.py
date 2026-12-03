@@ -20,7 +20,10 @@ def is_verified(f):
 
 def main():
     data = tomllib.loads((ROOT / "docs/features.toml").read_text())
-    feats, tasks = data["features"], data["tasks"]
+    all_feats, tasks = data["features"], data["tasks"]
+    # Rows tagged release = "2.0" (AI/MCP, deferred by the owner on 2026-12-03) are out of 1.0.
+    later = [f for f in all_feats if f.get("release", "1.0") != "1.0"]
+    feats = [f for f in all_feats if f.get("release", "1.0") == "1.0"]
 
     n = len(feats)
     done = sum(f["status"] == "done" for f in feats)
@@ -33,13 +36,14 @@ def main():
 
     print("## Rigel scorecard\n")
     print("| Features | Count | Share |\n|---|---|---|")
-    print(f"| Total in catalog (Postman parity + enterprise) | {n} | 100% |")
+    print(f"| Release 1.0 scope (Postman parity + e2e + server + enterprise) | {n} | 100% |")
     print(f"| Implemented (done) | {done} | {pct(done)} |")
     print(f"| Partially implemented | {partial} | {pct(partial)} |")
     print(f"| Left to build | {todo} | {pct(todo)} |")
     print(f"| Tested (automated tests) | {tested} | {pct(tested)} |")
     print(f"| Verified (tests + independent review, 0 open defects) | {verified} | {pct(verified)} |")
     print(f"| Open review defects | {defects} | |")
+    print(f"| Release 2.0 (AI/MCP, not counted above) | {len(later)} | |")
 
     areas = OrderedDict()
     for f in feats:
@@ -55,7 +59,7 @@ def main():
     print("\n| Build task | Model | Features | Tokens | Tests | Minutes |\n|---|---|---|---|---|---|")
     total_tokens = 0
     for name, t in tasks.items():
-        count = sum(f.get("task") == name for f in feats)
+        count = sum(f.get("task") == name for f in all_feats)
         tok = t.get("tokens")
         total_tokens += tok or 0
         tok_s = f"{tok:,}" if tok else "not metered"
