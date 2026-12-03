@@ -84,6 +84,69 @@ pub fn field(caption: &str, control: impl IntoElement, p: Palette) -> gpui::Div 
         .child(control)
 }
 
+/// Height of a single-line control in a form grid (a bordered input).
+pub const CTRL_H: f32 = 34.0;
+
+/// A grid cell: a one-line caption above a control of the standard height,
+/// `w` wide (`None`: an equal share of the row). Cells of one row share
+/// their caption and control baselines whatever the control is.
+pub fn cell(caption: &str, w: Option<f32>, control: impl IntoElement, p: Palette) -> gpui::Div {
+    let c = div()
+        .flex()
+        .flex_col()
+        .gap(s(4.))
+        .min_w_0()
+        .child(
+            div()
+                .h(s(14.))
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_size(s(font::XS))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.c(p.faint))
+                .child(caption.to_uppercase()),
+        )
+        .child(
+            div()
+                .h(s(CTRL_H))
+                .flex()
+                .flex_col()
+                .justify_center()
+                .child(control),
+        );
+    match w {
+        Some(w) => c.w(s(w)).flex_none(),
+        None => c.flex_1().flex_basis(gpui::px(0.)),
+    }
+}
+
+/// A bordered text box with a unit after the text (`600 s`).
+pub fn with_suffix(e: &Entity<InputState>, suffix: &str, p: Palette) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .min_w_0()
+        .rounded(s(radius::S))
+        .border_1()
+        .border_color(p.c(p.border))
+        .bg(p.c(p.panel))
+        .pl(s(4.))
+        .pr(s(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Input::new(e).appearance(false).bordered(false)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_size(s(font::S))
+                .text_color(p.c(p.faint))
+                .child(suffix.to_owned()),
+        )
+}
+
 /// A text button; `primary` fills it with the accent.
 pub fn button(
     id: impl Into<gpui::ElementId>,
@@ -123,6 +186,20 @@ pub fn seg<V: 'static>(
     cx: &mut Context<V>,
     on: fn(&mut V, usize, &mut Context<V>),
 ) -> gpui::Div {
+    seg_sized(id, items, active, 24.0, p, cx, on)
+}
+
+/// A segmented control whose segments are `h` tall (use `CTRL_H - 2.0` to
+/// line up with bordered inputs in a form grid).
+pub fn seg_sized<V: 'static>(
+    id: &'static str,
+    items: &[&str],
+    active: usize,
+    h: f32,
+    p: Palette,
+    cx: &mut Context<V>,
+    on: fn(&mut V, usize, &mut Context<V>),
+) -> gpui::Div {
     let mut row = div()
         .flex()
         .items_center()
@@ -136,10 +213,12 @@ pub fn seg<V: 'static>(
         row = row.child(
             div()
                 .id((SharedString::from(id), ix))
-                .px(s(9.))
-                .h(s(24.))
+                .px(s(if h > 24.0 { 11. } else { 9. }))
+                .h(s(h))
                 .flex()
                 .items_center()
+                // In a form grid the segments share the cell's width.
+                .when(h > 24.0, |d| d.flex_1().justify_center())
                 .cursor_pointer()
                 .text_size(s(font::S))
                 .text_color(if sel { p.c(p.on_accent) } else { p.c(p.muted) })
@@ -185,6 +264,33 @@ pub fn toggle<V: 'static>(
                 .child(if on { "✓" } else { "" }),
         )
         .child(caption.to_owned())
+}
+
+/// A toggle that cannot be used right now, with the reason after it.
+pub fn toggle_disabled(
+    id: &'static str,
+    caption: &str,
+    why: &str,
+    p: Palette,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(s(6.))
+        .text_size(s(font::S))
+        .text_color(p.c(p.faint))
+        .tooltip(crate::ui::tip(why.to_owned()))
+        .child(
+            div()
+                .size(s(14.))
+                .rounded(s(3.))
+                .border_1()
+                .border_color(p.c(p.border))
+                .bg(p.c(p.raised)),
+        )
+        .child(caption.to_owned())
+        .child(div().text_color(p.c(p.faint)).child(format!("({why})")))
 }
 
 /// The connection-state pill.

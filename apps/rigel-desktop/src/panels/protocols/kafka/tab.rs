@@ -3,22 +3,24 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Window, div};
 
-use super::KafkaView;
+use super::{KafkaView, Then};
 use crate::panels::protocols::form;
-use crate::panels::protocols::model::ConnState;
+use crate::panels::protocols::model::{ConnState, Dir, Primary, kafka_primary};
 use crate::panels::protocols::tab::{Bar, Status, SubTab, Tone, Watch, page, tone_of};
 use crate::theme::s;
 
 impl KafkaView {
+    /// The primary action on the active sub-tab.
+    fn primary_action(&self) -> Primary {
+        kafka_primary(
+            self.sub,
+            self.consuming,
+            self.state == ConnState::Connecting,
+        )
+    }
+
     pub(crate) fn tab_bar(&self, cx: &App) -> Bar {
-        let connecting = self.state == ConnState::Connecting;
-        let action = if self.consuming {
-            "Stop"
-        } else if connecting {
-            "Connecting…"
-        } else {
-            "Produce"
-        };
+        let action = self.primary_action();
         Bar {
             badge: "KAFKA".into(),
             target: Some(self.topic.clone()),
@@ -27,14 +29,15 @@ impl KafkaView {
             kinds: Vec::new(),
             kind_ix: 0,
             choices: Vec::new(),
-            action: action.into(),
-            busy: self.consuming,
-            icon: if self.consuming {
-                "circle-stop"
-            } else {
-                "send"
-            },
+            action: action.label().into(),
+            busy: action.busy(),
+            icon: action.icon(),
         }
+    }
+
+    /// A problem to show under the request bar.
+    pub(crate) fn notice(&self) -> Option<String> {
+        self.status.clone()
     }
 
     pub(crate) fn tab_subtabs(&self) -> Vec<SubTab> {
@@ -114,30 +117,37 @@ impl KafkaView {
         } else {
             (self.state.label(), tone_of(&self.state))
         };
-        Status {
-            text,
-            tone,
-            stats: vec![
-                ("Produced", self.produced.read(cx).log().len().to_string()),
-                ("Consumed", self.log.read(cx).log().len().to_string()),
-            ],
+        let (produced, consumed) = (self.produced.read(cx).log(), self.log.read(cx).log());
+        let errors = produced.count(Dir::Error) + consumed.count(Dir::Error);
+        let mut stats = vec![
+            ("Produced", produced.count(Dir::Sent).to_string()),
+            ("Consumed", consumed.count(Dir::Received).to_string()),
+        ];
+        if errors > 0 {
+            stats.push(("Errors", errors.to_string()));
         }
+        Status { text, tone, stats }
     }
 
-    /// Produce (connecting first when needed), or stop a running consume.
+    /// The primary action of the active sub-tab: Produce on Message,
+    /// Consume / Stop on Consume, Refresh on Topics, Load groups on Groups,
+    /// Connect on Connection. Connects first when needed.
     pub(crate) fn tab_primary(&mut self, cx: &mut Context<Self>) {
-        if self.consuming {
-            self.stop_consume(cx);
-        } else if self.client.is_none() {
-            self.then_produce = true;
-            self.connect(cx);
-        } else if self.state != ConnState::Connecting {
-            self.produce(cx);
+        match self.primary_action() {
+            Primary::Stop => self.stop_consume(cx),
+            Primary::Connecting => {}
+            Primary::Consume => self.with_client(Then::Consume, cx),
+            Primary::LoadGroups => self.with_client(Then::Groups, cx),
+            Primary::Refresh | Primary::Connect => {
+                self.client = None;
+                self.connect(cx);
+            }
+            _ => self.with_client(Then::Produce, cx),
         }
     }
 
     pub(crate) fn tab_stop(&mut self, cx: &mut Context<Self>) {
-        self.then_produce = false;
+        self.then = None;
         if self.consuming {
             self.stop_consume(cx);
         }

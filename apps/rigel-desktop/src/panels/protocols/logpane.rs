@@ -31,6 +31,9 @@ pub struct LogPane {
     follow: bool,
     tz: i32,
     hint: (String, String),
+    /// The pane holds one direction only (a Produced or Received list):
+    /// the filter chips are All / Messages / Errors instead of directions.
+    one_way: bool,
     scroll: UniformListScrollHandle,
     search: Entity<InputState>,
     _sub: Subscription,
@@ -64,10 +67,17 @@ impl LogPane {
             follow: true,
             tz: tz_offset_min,
             hint: (hint.0.to_owned(), hint.1.to_owned()),
+            one_way: false,
             scroll: UniformListScrollHandle::new(),
             search,
             _sub: sub,
         }
+    }
+
+    /// The pane lists one direction (sent or received) plus notices: show
+    /// All / Messages / Errors chips rather than Sent / Received.
+    pub fn set_one_way(&mut self) {
+        self.one_way = true;
     }
 
     /// The underlying log.
@@ -110,8 +120,9 @@ impl LogPane {
         cx.notify();
     }
 
-    fn set_dir(&mut self, d: Option<Dir>, cx: &mut Context<Self>) {
+    fn set_dir(&mut self, d: Option<Dir>, messages: bool, cx: &mut Context<Self>) {
         self.filter.dir = d;
+        self.filter.messages = messages;
         self.refresh(cx);
     }
 
@@ -152,16 +163,29 @@ impl LogPane {
 
     fn toolbar(&self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let id = self.id;
-        let chips = [
-            ("All", None),
-            ("Sent", Some(Dir::Sent)),
-            ("Received", Some(Dir::Received)),
-            ("Errors", Some(Dir::Error)),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, (name, d))| {
-            let on = self.filter.dir == d;
+        let errors = self.log.count(Dir::Error);
+        let error_chip = if errors > 0 {
+            format!("Errors {errors}")
+        } else {
+            "Errors".to_owned()
+        };
+        let chips: Vec<(String, Option<Dir>, bool)> = if self.one_way {
+            vec![
+                ("All".into(), None, false),
+                ("Messages".into(), None, true),
+                (error_chip, Some(Dir::Error), false),
+            ]
+        } else {
+            vec![
+                ("All".into(), None, false),
+                ("Sent".into(), Some(Dir::Sent), false),
+                ("Received".into(), Some(Dir::Received), false),
+                (error_chip, Some(Dir::Error), false),
+            ]
+        };
+        let chips = chips.into_iter().enumerate().map(|(ix, (name, d, msgs))| {
+            let on = self.filter.dir == d && self.filter.messages == msgs;
+            let is_err = d == Some(Dir::Error) && errors > 0;
             div()
                 .id((SharedString::from(format!("{id}-dir")), ix))
                 .px(s(8.))
@@ -171,17 +195,24 @@ impl LogPane {
                 .rounded(s(11.))
                 .cursor_pointer()
                 .text_size(s(font::S))
-                .text_color(if on { p.c(p.accent) } else { p.c(p.muted) })
+                .text_color(if on {
+                    p.c(p.accent)
+                } else if is_err {
+                    p.c(p.err)
+                } else {
+                    p.c(p.muted)
+                })
                 .when(on, |x| x.bg(p.c(p.accent).opacity(0.15)))
                 .hover(move |st| st.bg(p.c(p.raised)))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_dir(d, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_dir(d, msgs, cx)))
                 .child(name)
         });
         let paused = self.log.paused();
+        let messages = self.log.count(Dir::Sent) + self.log.count(Dir::Received);
         let count = if self.shown.len() == self.log.len() {
-            format!("{}", self.log.len())
+            format!("{messages} message{}", if messages == 1 { "" } else { "s" })
         } else {
-            format!("{} of {}", self.shown.len(), self.log.len())
+            format!("{} of {} lines", self.shown.len(), self.log.len())
         };
         let mut note = String::new();
         if paused {

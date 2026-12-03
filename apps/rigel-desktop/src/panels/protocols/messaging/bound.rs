@@ -21,6 +21,8 @@ impl MessagingView {
         self.tls = m.tls;
         self.insecure = m.insecure;
         form::set_text(&self.target, target, window, cx);
+        // Wait / Subscribe listens where the item publishes by default.
+        form::set_text(&self.sub, target, window, cx);
         let p = m.publish.unwrap_or_default();
         self.set_payload(&p.value, window, cx);
         form::set_text(

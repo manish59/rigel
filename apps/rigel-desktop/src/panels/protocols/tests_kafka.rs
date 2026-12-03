@@ -72,6 +72,35 @@ fn saved_item_keeps_brokers_and_resolves_variables_at_connect(cx: &mut gpui::Tes
     assert_eq!(p.sasl.unwrap().username.as_deref(), Some("svc"));
 }
 
+#[gpui::test]
+fn unresolved_broker_variable_is_an_error_not_a_connect(cx: &mut gpui::TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| KafkaView::new(0, w, cx));
+    let req = saved_kafka();
+    view.update_in(vcx, |v, w, cx| v.load_request(&req, w, cx));
+    view.update(vcx, |v, cx| v.tab_primary(cx));
+    vcx.run_until_parked();
+    assert!(!view.read_with(vcx, |v, _| v.state().active()));
+    let n = view.read_with(vcx, |v, _| v.notice()).unwrap();
+    assert!(n.contains("kafka_brokers"), "{n}");
+}
+
+#[gpui::test]
+fn kafka_primary_follows_the_sub_tab(cx: &mut gpui::TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| KafkaView::new(0, w, cx));
+    let action =
+        |vcx: &mut gpui::VisualTestContext| view.read_with(vcx, |v, cx| v.tab_bar(cx).action);
+    assert_eq!(action(vcx), "Produce");
+    for (sub, want) in [
+        ("consume", "Consume"),
+        ("groups", "Load groups"),
+        ("topics", "Refresh"),
+        ("message", "Produce"),
+    ] {
+        view.update(vcx, |v, _| v.sub = sub);
+        assert_eq!(action(vcx), want, "{sub}");
+    }
+}
+
 #[test]
 fn literal_passwords_are_flagged_on_save() {
     let mut r = saved_kafka();
