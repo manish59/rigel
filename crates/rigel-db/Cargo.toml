@@ -21,7 +21,7 @@ tiberius.workspace = true
 tokio = { workspace = true, features = ["sync", "net", "process", "io-util", "time", "rt"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 futures-util.workspace = true
-libsqlite3-sys = { version = "0.30", default-features = false }
+libsqlite3-sys = { version = "0.40", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

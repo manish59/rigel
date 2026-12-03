@@ -43,7 +43,7 @@ pub fn to_json(vm: &VirtualMachine, o: &PyObjectRef) -> PyResult<Value> {
 
 fn walk(vm: &VirtualMachine, o: &PyObjectRef, depth: usize) -> PyResult<Value> {
     if depth > MAX_DEPTH {
-        return Err(vm.new_value_error("value is nested too deeply to convert".into()));
+        return Err(vm.new_value_error("value is nested too deeply to convert"));
     }
     if vm.is_none(o) {
         return Ok(Value::Null);
@@ -52,7 +52,7 @@ fn walk(vm: &VirtualMachine, o: &PyObjectRef, depth: usize) -> PyResult<Value> {
         let b = o.clone().try_to_bool(vm)?;
         return Ok(Value::Bool(b));
     }
-    if let Some(i) = o.payload::<PyInt>() {
+    if let Some(i) = o.downcast_ref::<PyInt>() {
         let big = i.as_bigint();
         return Ok(match i64::try_from(big) {
             Ok(n) => Value::from(n),
@@ -64,14 +64,14 @@ fn walk(vm: &VirtualMachine, o: &PyObjectRef, depth: usize) -> PyResult<Value> {
             },
         });
     }
-    if let Some(f) = o.payload::<PyFloat>() {
+    if let Some(f) = o.downcast_ref::<PyFloat>() {
         let x = f.to_f64();
         return Ok(serde_json::Number::from_f64(x).map_or(Value::Null, Value::Number));
     }
-    if let Some(s) = o.payload::<PyStr>() {
-        return Ok(Value::String(s.as_str().to_owned()));
+    if let Some(s) = o.downcast_ref::<PyStr>() {
+        return Ok(Value::String(s.to_string_lossy().into_owned()));
     }
-    if let Some(l) = o.payload::<PyList>() {
+    if let Some(l) = o.downcast_ref::<PyList>() {
         let items: Vec<PyObjectRef> = l.borrow_vec().to_vec();
         return items
             .iter()
@@ -79,7 +79,7 @@ fn walk(vm: &VirtualMachine, o: &PyObjectRef, depth: usize) -> PyResult<Value> {
             .collect::<PyResult<Vec<_>>>()
             .map(Value::Array);
     }
-    if let Some(t) = o.payload::<PyTuple>() {
+    if let Some(t) = o.downcast_ref::<PyTuple>() {
         return t
             .as_slice()
             .iter()
@@ -87,14 +87,14 @@ fn walk(vm: &VirtualMachine, o: &PyObjectRef, depth: usize) -> PyResult<Value> {
             .collect::<PyResult<Vec<_>>>()
             .map(Value::Array);
     }
-    if o.payload::<PyDict>().is_some() {
+    if o.downcast_ref::<PyDict>().is_some() {
         let items = vm.call_method(o, "items", ())?;
         let list = vm.ctx.new_list(vec![]);
         vm.call_method(list.as_object(), "extend", (items,))?;
         let pairs: Vec<PyObjectRef> = list.borrow_vec().to_vec();
         let mut map = serde_json::Map::new();
         for p in pairs {
-            let Some(t) = p.payload::<PyTuple>() else {
+            let Some(t) = p.downcast_ref::<PyTuple>() else {
                 continue;
             };
             let s = t.as_slice();
