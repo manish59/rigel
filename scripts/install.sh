@@ -117,21 +117,21 @@ esac
 # ------------------------------------------------------------------------ build
 features=()
 [ "$python" = 0 ] && features=(--no-default-features)
-say "Building Rigel (release). The first build takes 10-20 minutes."
-(cd "$root" && cargo build --release --locked -p rigel-cli -p rigel-desktop ${features[@]+"${features[@]}"})
+say "Building Rigel (install profile: optimized, built in parallel)."
+(cd "$root" && cargo build --profile install --locked -p rigel-cli -p rigel-desktop ${features[@]+"${features[@]}"})
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)
 mkdir -p "$bin_dir"
-install -m 0755 "$root/target/release/rigel" "$bin_dir/rigel"
+install -m 0755 "$root/target/install/rigel" "$bin_dir/rigel"
 
 case "$os" in
   Darwin)
     mkdir -p "$app_dir"
-    app=$("$root/packaging/scripts/build-macos-app.sh" "$version" "$root/target/release/rigel-desktop" "$app_dir")
+    app=$("$root/packaging/scripts/build-macos-app.sh" "$version" "$root/target/install/rigel-desktop" "$app_dir")
     say "Installed $app (open it from Launchpad, Spotlight or ~/Applications)"
     ;;
   Linux)
-    install -m 0755 "$root/target/release/rigel-desktop" "$bin_dir/rigel-desktop"
+    install -m 0755 "$root/target/install/rigel-desktop" "$bin_dir/rigel-desktop"
     mkdir -p "$share/applications"
     sed "s|^Exec=rigel-desktop|Exec=$bin_dir/rigel-desktop|" \
       "$root/packaging/linux/dev.rigel.Rigel.desktop" > "$share/applications/dev.rigel.Rigel.desktop"
