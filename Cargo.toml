@@ -88,6 +88,13 @@ strip = true
 [patch.crates-io]
 xattr = { path = "third_party/xattr" }
 
+# Debug builds: line tables for our crates (backtraces keep file:line), no debug info for
+# dependencies. Full debug info made target/debug grow past 200 GB with parallel worktrees.
+[profile.dev]
+debug = "line-tables-only"
+[profile.dev.package."*"]
+debug = false
+
 # Compiling plugin components in debug builds is painfully slow without this.
 [profile.dev.package.cranelift-codegen]
 opt-level = 2
