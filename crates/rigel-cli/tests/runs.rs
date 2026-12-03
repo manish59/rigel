@@ -205,3 +205,152 @@ async fn save_results_is_opt_in_and_masks_secrets() {
         );
     }
 }
+
+const KEY: &str = "SUPERSECRET-API-KEY-424242";
+
+async fn mount_users(s: &MockServer, name: &str, stamp: &str) {
+    s.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/users"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("X-Echo-Key", KEY)
+                .insert_header("Date", stamp)
+                .set_body_json(serde_json::json!({
+                    "updatedAt": stamp,
+                    "token": KEY,
+                    "users": [{"id": 7, "name": name}],
+                })),
+        )
+        .mount(s)
+        .await;
+}
+
+async fn run_smoke(dir: &Path, extra: &[&str]) -> Output {
+    let mut args = vec![
+        "run",
+        "--config",
+        "runs/smoke.run.toml",
+        "--no-interactive",
+        "--json",
+        "--env-var",
+        "api_key=SUPERSECRET-API-KEY-424242",
+    ];
+    args.extend_from_slice(extra);
+    rigel(dir, &args).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runs_diff_baseline_and_against_baseline_exit_codes() {
+    let s = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    collection(root, &s.uri());
+    // Only the users request, which sends the secret API key.
+    for f in ["alpha.req.toml", "beta.req.toml"] {
+        std::fs::remove_file(root.join(f)).unwrap();
+    }
+    let mut r = Request::new("users", "GET", format!("{}/users", s.uri()));
+    r.headers = vec![rigel_model::KeyValue::new("X-Api-Key", "{{api_key}}")];
+    save_request(&root.join("users.req.toml"), &r).unwrap();
+    save_run_config(root, &RunConfig::named("Smoke")).unwrap();
+    std::fs::write(root.join("runs/diff.toml"), "ignore = [\"$.updatedAt\"]\n").unwrap();
+
+    // No baseline yet: a configuration error (exit 4) before anything runs.
+    let out = run_smoke(root, &["--against-baseline"]).await;
+    assert_eq!(
+        out.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+
+    mount_users(&s, "ada", "t1").await;
+    let out = run_smoke(root, &[]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let a = json(&out)["data"]["record"].as_str().unwrap().to_owned();
+
+    // Pin it; an upstream where only ignored and volatile fields move passes.
+    let out = rigel(root, &["runs", "baseline", &a, "--json"]).await;
+    assert!(out.status.success());
+    assert_eq!(json(&out)["data"]["config"], "Smoke");
+    mount_users(&s, "ada", "t2").await;
+    let out = run_smoke(root, &["--against-baseline"]).await;
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(json(&out)["data"]["baseline"]["differing"], 0);
+
+    // The upstream changes a field: the run fails against the baseline.
+    mount_users(&s, "grace", "t3").await;
+    let out = run_smoke(root, &["--against-baseline"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["data"]["baseline"]["run"], a.as_str());
+    assert_eq!(v["data"]["baseline"]["differing"], 1);
+    let b = v["data"]["record"].as_str().unwrap().to_owned();
+
+    // `runs diff` shows the changed path only (ignored path and Date hidden).
+    let out = rigel(root, &["runs", "diff", &a, &b, "--json"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let v = json(&out);
+    assert_eq!(v["data"]["differing"], 1);
+    let req = &v["data"]["requests"][0];
+    assert_eq!(req["key"]["path"], "users.req.toml");
+    assert_eq!(req["body"].as_array().unwrap().len(), 1, "{req}");
+    assert_eq!(req["body"][0]["path"], "$.users[id=7].name");
+    assert_eq!(req["body"][0]["old"], "ada");
+    assert_eq!(req["body"][0]["new"], "grace");
+    assert!(req.get("headers").is_none(), "{req}");
+
+    // `baseline` resolves to the pin; human output.
+    let out = rigel(root, &["runs", "diff", "baseline", "latest"]).await;
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("~ $.users[id=7].name: \"ada\" -> \"grace\""),
+        "{text}"
+    );
+    let out = rigel(root, &["runs", "diff", &a, &a]).await;
+    assert!(out.status.success());
+
+    // The API key (request header, echoed in a header and the body) is never on disk.
+    for id in [&a, &b] {
+        for e in std::fs::read_dir(root.join(".rigel/runs").join(id)).unwrap() {
+            let p = e.unwrap().path();
+            let raw = std::fs::read(&p).unwrap();
+            assert!(
+                !raw.windows(KEY.len()).any(|w| w == KEY.as_bytes()),
+                "{} leaked the key",
+                p.display()
+            );
+        }
+        let stored = rigel_engine::run_store::responses::load_responses(root, id).unwrap();
+        let all = serde_json::to_string(&stored).unwrap();
+        assert!(!all.contains(KEY), "{all}");
+        assert!(all.contains("***"));
+    }
+
+    // Listing and clearing pins.
+    let out = rigel(root, &["runs", "baseline", "--json"]).await;
+    assert_eq!(json(&out)["data"]["baselines"]["Smoke"]["run"], a.as_str());
+    let out = rigel(
+        root,
+        &["runs", "baseline", "--clear", "--config", "Smoke", "--json"],
+    )
+    .await;
+    assert_eq!(json(&out)["data"]["cleared"], true);
+
+    // Responses off: nothing to diff.
+    let out = run_smoke(root, &["--save-responses", "off"]).await;
+    let off = json(&out)["data"]["record"].as_str().unwrap().to_owned();
+    let out = rigel(root, &["runs", "diff", &a, &off]).await;
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no stored responses"));
+}

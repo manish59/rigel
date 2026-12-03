@@ -277,6 +277,12 @@ impl RuntimeLog {
         }
     }
 
+    /// Secret values noted so far (for masking stored responses mid-run).
+    pub(crate) fn secret_values(&self) -> Vec<String> {
+        let secrets = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+        secrets.iter().cloned().collect()
+    }
+
     pub(crate) fn finish(&self) -> RunRuntime {
         RunRuntime {
             secrets: self

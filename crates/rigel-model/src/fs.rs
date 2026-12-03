@@ -173,9 +173,9 @@ fn sorted_entries(dir: &Path) -> Result<Vec<PathBuf>, FsError> {
 fn has_run_configs(dir: &Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|rd| {
         rd.filter_map(|e| e.ok()).any(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .ends_with(crate::run_config::RUN_EXT)
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with(crate::run_config::RUN_EXT) || name == crate::diff_rules::DIFF_RULES_FILE
         })
     })
 }

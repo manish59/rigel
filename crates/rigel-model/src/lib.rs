@@ -5,6 +5,7 @@
 //! async or network dependencies, so UIs, the server and the CLI can all
 //! depend on it cheaply.
 
+pub mod diff_rules;
 pub mod fs;
 pub mod load;
 pub mod run_config;

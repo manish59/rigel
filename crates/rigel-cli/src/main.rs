@@ -334,8 +334,17 @@ struct RunArgs {
     #[arg(long)]
     save_results: bool,
     /// With `--config`, do not store the run.
-    #[arg(long, conflicts_with = "save_results")]
+    #[arg(long, conflicts_with_all = ["save_results", "against_baseline"])]
     no_save_results: bool,
+    /// Which responses a stored run keeps (status, headers, masked bodies):
+    /// off, failures or all. Default: the collection's setting (all).
+    #[arg(long, value_name = "MODE", value_parser = parse_response_mode)]
+    save_responses: Option<rigel_engine::run_store::responses::ResponseMode>,
+    /// Diff this run's responses against the pinned baseline of its
+    /// configuration (`rigel runs baseline <run>`) and exit 1 when they differ
+    /// beyond the ignore rules in `runs/diff.toml`. Implies --save-results.
+    #[arg(long)]
+    against_baseline: bool,
     /// From the saved configuration: ordered folder/request selection.
     #[arg(skip)]
     selection: Vec<String>,
@@ -364,6 +373,13 @@ fn load_hook(path: &Option<PathBuf>) -> Result<Option<rigel_model::Script>> {
             })
         })
         .transpose()
+}
+
+fn parse_response_mode(
+    s: &str,
+) -> Result<rigel_engine::run_store::responses::ResponseMode, String> {
+    rigel_engine::run_store::responses::ResponseMode::parse(s)
+        .ok_or_else(|| format!("{s:?} is not off, failures or all"))
 }
 
 fn parse_kv(items: &[String]) -> Result<VarMap> {
@@ -593,6 +609,12 @@ async fn run(mut args: RunArgs, json: bool) -> Result<bool> {
     }
     if args.remote.remote.is_some() {
         return cmd_remote::run(&args, json).await;
+    }
+    if args.against_baseline {
+        if args.save_responses == Some(rigel_engine::run_store::responses::ResponseMode::Off) {
+            bail!("--against-baseline needs stored responses; drop --save-responses off");
+        }
+        args.save_results = true;
     }
     let multi = args.collection.len() > 1;
     if multi && (args.capture || args.export_environment.is_some()) {
@@ -832,7 +854,17 @@ async fn run_collection_once(
     );
 
     check_folder_exists(&collection, args.folder.as_deref())?;
-    let opts = RunOptions {
+    let config_name = args.saved.as_ref().map(|(c, _)| c.name.clone());
+    if args.against_baseline
+        && rigel_engine::run_store::baseline::baseline_for(dir, config_name.as_deref()).is_none()
+    {
+        bail!(
+            "no baseline pinned for {} in {}; pin a good run with `rigel runs baseline <run>`",
+            rigel_engine::run_store::baseline::config_key(config_name.as_deref()),
+            dir.display()
+        );
+    }
+    let mut opts = RunOptions {
         integrations: integ_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>),
@@ -951,6 +983,13 @@ async fn run_collection_once(
     } else {
         None
     };
+    if let Some(w) = writer.as_mut() {
+        let mut settings = rigel_engine::run_store::responses::load_settings(dir);
+        if let Some(mode) = args.save_responses {
+            settings.mode = mode;
+        }
+        opts.responses = w.response_sink(settings);
+    }
     let combos = if args.matrix.is_empty() {
         vec![vec![]]
     } else {
@@ -1022,6 +1061,7 @@ async fn run_collection_once(
     }
 
     let mut record: Option<String> = None;
+    let mut baseline_ok = true;
     if let Some(w) = writer.take() {
         let info = rigel_engine::run_store::RunInfo {
             config: args.saved.as_ref().map(|(c, _)| c.clone()),
@@ -1047,12 +1087,45 @@ async fn run_collection_once(
                 )
                 .collect(),
         };
-        match w.finish(&summary, &info) {
-            Ok(meta) => {
+        match w.finish_full(&summary, &info) {
+            Ok((meta, check)) => {
                 if !json {
                     eprintln!("saved run {} (rigel runs show {})", meta.id, meta.id);
                 }
+                match check {
+                    Some(Ok(d)) => {
+                        let differing = d.differing();
+                        if !json {
+                            cmd_runs::print_baseline(&d);
+                        }
+                        if args.against_baseline && differing > 0 {
+                            baseline_ok = false;
+                        }
+                        if let Some(o) = summary_json.as_object_mut() {
+                            o.insert(
+                                "baseline".into(),
+                                serde_json::json!({
+                                    "run": d.baseline,
+                                    "differing": differing,
+                                    "changes": d.diff.change_count(),
+                                    "requests": d.diff.changed().collect::<Vec<_>>(),
+                                }),
+                            );
+                        }
+                    }
+                    Some(Err(e)) if args.against_baseline => {
+                        return Err(anyhow::anyhow!(e).context("diff against the baseline"));
+                    }
+                    Some(Err(e)) => eprintln!("warning: could not diff against the baseline: {e}"),
+                    None if args.against_baseline => {
+                        bail!("this run kept no responses to diff against the baseline");
+                    }
+                    None => {}
+                }
                 record = Some(meta.id);
+            }
+            Err(e) if args.against_baseline => {
+                return Err(anyhow::anyhow!(e).context("storing the run"));
             }
             Err(e) => eprintln!("warning: could not store the run: {e}"),
         }
@@ -1135,7 +1208,7 @@ async fn run_collection_once(
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
-    let mut ok = summary.success();
+    let mut ok = summary.success() && baseline_ok;
     if let Some(g) = &policy_guard {
         let denied = g.denials();
         if !denied.is_empty() {

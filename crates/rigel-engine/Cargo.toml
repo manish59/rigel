@@ -44,6 +44,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc
 quick-xml.workspace = true
 quick-junit.workspace = true
 regex.workspace = true
+zstd.workspace = true
+rigel-secretscan = { path = "../rigel-secretscan" }
 
 [dev-dependencies]
 rcgen = "0.14"

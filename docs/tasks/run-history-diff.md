@@ -1,6 +1,6 @@
 # Run history: saved responses, run-to-run diff, baselines
 
-Status: queued 2026-12-03. Starts after the desktop polish lane (Runs window R1-R4) merges.
+Status: phase 1 (engine storage, diff, baselines, CLI) done 2026-12-03; phase 2 (desktop Compare view, baseline UI, stored response in run detail) starts after the desktop polish lane (Runs window R1-R4) merges.
 
 ## Goal
 

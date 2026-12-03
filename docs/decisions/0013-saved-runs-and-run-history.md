@@ -30,6 +30,32 @@ look back at earlier results.
 
 ## Consequences
 
-`RunSummary` and its parts now implement `Deserialize`. Stored response bodies are not part of
-a record (the engine's `RequestResult` does not carry them): a failing request keeps its URL,
-status, timing, error, failed assertions, console and steps.
+`RunSummary` and its parts now implement `Deserialize`. The summary does not carry response
+bodies (the engine's `RequestResult` has none): a failing request keeps its URL, status, timing,
+error, failed assertions, console and steps. Responses are stored beside it since the amendment
+below.
+
+## Amendment (2026-12-03): stored responses, run diff, baselines
+
+- **Responses are part of a record.** The runner hands each request's final response to an
+  optional `RunOptions::responses` sink (`RunWriter::response_sink`), which streams one JSON line
+  per execution into `responses.ndjson.zst` (zstd level 3). `RequestResult` stays body-free, so
+  the summary, reports and the existing history readers are unchanged. Bodies are capped at
+  1 MiB per request and 50 MiB per run (later bodies keep hash and size); binary bodies keep a
+  SHA-256 and size. The mode is off, failures or all (default all), per collection in
+  `.rigel/runs/responses.json`, overridden by `rigel run --save-responses`.
+- **Masking happens before a byte is written:** the run's secret values as known at that moment
+  (raw, JSON-escaped, percent-encoded), credential headers, `Set-Cookie` values and
+  `rigel-secretscan` detections. Secrets reported only when the run ends are masked by rewriting
+  the file before `meta.json` marks the record complete; if that fails the file is deleted.
+- **The diff is semantic and local** (`run_store::diff`): JSON paths with old and new values,
+  arrays by `id` when every element has a unique one, volatile headers skipped, status and
+  timing deltas. Ignore rules are a committed file, `runs/diff.toml` (`rigel_model::diff_rules`),
+  using a small JSONPath subset; no JSONPath dependency was added.
+- **Baselines are local pins**, one per run configuration, in `.rigel/runs/baseline.json`. A
+  pinned run is exempt from retention. Each finished record with responses is diffed against its
+  baseline and the counts land in `baseline-check.json` (not in `meta.json`, so the history list
+  format is unchanged). `rigel run --against-baseline` exits 1 on differences and 4 when no
+  baseline is pinned.
+- `zstd` became a direct dependency of `rigel-engine` (it was already in the tree through
+  reqwest), and `rigel-engine` now depends on `rigel-secretscan`.

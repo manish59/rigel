@@ -117,6 +117,9 @@ pub struct RunOptions {
     pub shard: Option<Shard>,
     /// Checks every exchange against an API contract (OpenAPI).
     pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
+    /// Keeps each request's response (status, headers, body) for run history;
+    /// see [`crate::run_store::RunWriter::response_sink`].
+    pub responses: Option<Arc<dyn crate::run_store::responses::ResponseSink>>,
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -205,6 +208,7 @@ impl Default for RunOptions {
             correlate: false,
             protocols: None,
             contract: None,
+            responses: None,
         }
     }
 }
@@ -445,11 +449,18 @@ impl Runner {
             }
             break exec;
         };
-        let (mut result, flow) = (exec.result, exec.flow);
+        let crate::single::Exec {
+            mut result,
+            flow,
+            response,
+        } = exec;
         let failed = result.failed();
         result.attempts = attempt;
         result.flaky = !failed && attempt > 1;
         result.quarantined = quarantine && failed;
+        if let Some(sink) = &opts.responses {
+            sink.record(&result, response.as_ref(), &p.log.secret_values());
+        }
         (result, flow)
     }
 
