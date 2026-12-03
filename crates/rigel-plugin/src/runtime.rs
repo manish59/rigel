@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{
-    Config, Engine, Store, StoreContextMut, StoreLimits, StoreLimitsBuilder, UpdateDeadline,
+    Config, Engine, Store, StoreHookState, StoreLimits, StoreLimitsBuilder, UpdateDeadline,
 };
 use wasmtime_wasi::clocks::HostWallClock;
-use wasmtime_wasi::{DirPerms, FilePerms, WasiCtx, WasiCtxView, WasiView};
+use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
 
 use crate::error::PluginError;
 use crate::manifest::Capabilities;
@@ -339,12 +339,12 @@ fn build_store(
     if let Some(fs) = &caps.filesystem
         && let Some(dir) = &fs.dir
     {
-        let (d, f) = if fs.write {
-            (DirPerms::all(), FilePerms::all())
+        let perms = if fs.write {
+            FsPerms::ReadWrite
         } else {
-            (DirPerms::READ, FilePerms::READ)
+            FsPerms::ReadOnly
         };
-        b.preopened_dir(dir, ".", d, f)
+        b.preopened_dir(dir, ".", perms)
             .map_err(|e| PluginError::Load {
                 id: id.into(),
                 message: format!("cannot open granted directory {}: {e}", dir.display()),
@@ -372,7 +372,7 @@ fn build_store(
     };
     let mut store = Store::new(rt.engine(), state);
     store.limiter(|s| &mut s.limits);
-    store.epoch_deadline_callback(|ctx: StoreContextMut<'_, HostState>| {
+    store.epoch_deadline_callback(|ctx: StoreHookState<'_, HostState>| {
         let s = ctx.data();
         if s.cancel.load(Ordering::Relaxed) {
             return Err(wasmtime::Error::msg("cancelled"));

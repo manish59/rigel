@@ -932,6 +932,17 @@ impl RunsView {
                     cx.notify();
                 })),
             )
+            .child(
+                chip("tab-trends", "Trends", tab == DetailTab::Trends, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.detail_tab = DetailTab::Trends;
+                        if this.trends.is_none() {
+                            this.load_trends(cx);
+                        }
+                        cx.notify();
+                    },
+                )),
+            )
             .child(div().flex_1())
             .children((tab == DetailTab::Results).then(|| {
                 chip("only-failed", "Failures only", self.only_failed, p).on_click(cx.listener(
@@ -946,6 +957,7 @@ impl RunsView {
             DetailTab::Results => self.results_tab(p, window, cx),
             DetailTab::Timeline => self.timeline_tab(p, cx),
             DetailTab::Snapshot => self.snapshot_tab(p, window, cx),
+            DetailTab::Trends => self.trends_tab(p, window, cx),
         };
         div()
             .flex()
@@ -1205,6 +1217,36 @@ impl RunsView {
                     .child(e.clone()),
             );
         }
+        if !r.tests.is_empty() {
+            let passed = r
+                .tests
+                .iter()
+                .filter(|t| t.status == TestStatus::Passed)
+                .count();
+            body = body.child(label(
+                &format!("Assertions  {passed}/{} passed", r.tests.len()),
+                p,
+            ));
+        }
+        for t in r.tests.iter().filter(|t| t.status != TestStatus::Failed) {
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .text_size(s(font::S))
+                    .child(dot(p.c(if t.status == TestStatus::Passed {
+                        p.ok
+                    } else {
+                        p.faint
+                    })))
+                    .child(div().text_color(p.c(p.muted)).child(t.name.clone()))
+                    .children(
+                        (t.status == TestStatus::Skipped)
+                            .then(|| div().text_color(p.c(p.faint)).child("skipped")),
+                    ),
+            );
+        }
         for t in r.tests.iter().filter(|t| t.status == TestStatus::Failed) {
             body = body.child(
                 div()
@@ -1253,16 +1295,24 @@ impl RunsView {
                         .child(dot(p.c(if st.ok { p.ok } else { p.err })))
                         .child(
                             div()
+                                .w(s(104.))
+                                .flex_none()
                                 .text_color(p.c(p.muted))
                                 .child(format!("{} {}", st.kind, st.name)),
                         )
-                        .child(div().flex_1().truncate().child(st.target.clone()))
+                        .child(div().flex_1().min_w_0().child(st.target.clone()))
                         .child(
                             div()
+                                .flex_none()
                                 .text_color(p.c(p.faint))
-                                .child(format!("{} ms", st.duration_ms)),
+                                .child(format!("+{} ms  {} ms", st.at_ms, st.duration_ms)),
                         )
-                        .child(div().text_color(p.c(p.muted)).child(st.outcome.clone())),
+                        .child(
+                            div()
+                                .max_w(s(260.))
+                                .text_color(p.c(if st.ok { p.muted } else { p.err }))
+                                .child(st.outcome.clone()),
+                        ),
                 );
             }
         }
@@ -1273,6 +1323,117 @@ impl RunsView {
             .border_color(p.c(p.border))
             .bg(p.c(p.panel))
             .child(vscroll("runs-inspector", window, cx, body))
+            .into_any_element()
+    }
+
+    fn trends_tab(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(list) = &self.trends else {
+            return empty_state("Loading trends...", "Reading the saved runs.", p)
+                .into_any_element();
+        };
+        if list.is_empty() {
+            return empty_state(
+                "No history yet",
+                "Trends appear after a few saved runs of this configuration.",
+                p,
+            )
+            .into_any_element();
+        }
+        let runs = list.iter().map(|t| t.runs).max().unwrap_or(0);
+        let col = |w: f32, t: String, c: Hsla| {
+            div()
+                .w(s(w))
+                .flex_none()
+                .text_size(s(font::S))
+                .text_color(c)
+                .child(t)
+        };
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(s(10.))
+            .h(s(24.))
+            .px(s(14.))
+            .border_b_1()
+            .border_color(p.c(p.border))
+            .child(col(60., "Status".into(), p.c(p.faint)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(format!("Request  (last {runs} runs)")),
+            )
+            .child(col(110., "Pass rate".into(), p.c(p.faint)))
+            .child(col(64., "p50".into(), p.c(p.faint)))
+            .child(col(64., "p95".into(), p.c(p.faint)))
+            .child(col(170., "Recent runs".into(), p.c(p.faint)));
+        let rows = list.iter().take(300).enumerate().map(|(i, t)| {
+            let (word, color) = if t.flaky {
+                ("flaky", p.warn)
+            } else if t.passed == 0 {
+                ("failing", p.err)
+            } else if t.passed < t.runs {
+                ("failed", p.err)
+            } else {
+                ("stable", p.ok)
+            };
+            div()
+                .id(("trend-row", i))
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(s(10.))
+                .h(s(30.))
+                .px(s(14.))
+                .hover(move |h| h.bg(p.c(p.raised)))
+                .child(div().w(s(60.)).flex_none().child(pill(word, p.c(color))))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(s(font::S + 0.5))
+                        .text_color(p.c(p.text))
+                        .child(t.name.clone()),
+                )
+                .child(col(
+                    110.,
+                    format!("{}/{}  {:.0}%", t.passed, t.runs, t.pass_rate() * 100.0),
+                    p.c(p.muted),
+                ))
+                .child(col(64., model::fmt_duration(t.p50_ms), p.c(p.muted)))
+                .child(col(64., model::fmt_duration(t.p95_ms), p.c(p.muted)))
+                .child(div().w(s(170.)).flex_none().flex().gap(s(2.)).children(
+                    t.outcomes.iter().rev().take(20).rev().map(|ok| {
+                        div().w(s(6.)).h(s(14.)).rounded(s(2.)).bg(p.c(if *ok {
+                            p.ok
+                        } else {
+                            p.err
+                        }))
+                    }),
+                ))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .border_t_1()
+            .border_color(p.c(p.border))
+            .child(head)
+            .child(vscroll(
+                "runs-trends",
+                window,
+                cx,
+                div().flex().flex_col().children(rows),
+            ))
             .into_any_element()
     }
 

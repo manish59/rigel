@@ -27,6 +27,9 @@ pub struct SendArgs {
     /// Add a header: `Name: value` (repeatable).
     #[arg(short = 'H', long = "header", value_name = "NAME:VALUE")]
     headers: Vec<String>,
+    /// Check the exchange against an OpenAPI/Swagger spec (adds a `contract:` test).
+    #[arg(long, value_name = "SPEC")]
+    contract: Option<PathBuf>,
     /// Request body: text, `@file` or `-` for stdin. JSON text is sent as JSON.
     #[arg(short = 'd', long = "data", value_name = "BODY")]
     data: Option<String>,
@@ -749,6 +752,11 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         messages: msg_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
+        contract: args
+            .contract
+            .as_deref()
+            .map(crate::cmd_spec::load_contract)
+            .transpose()?,
     };
     let out = send_one(
         &http,

@@ -740,9 +740,9 @@ fn job_from_row(r: &sqlx::postgres::PgRow) -> Result<JobOut, sqlx::Error> {
 }
 
 async fn fetch_job(st: &Shared, org: Uuid, ws: Uuid, id: Uuid) -> ApiResult<JobOut> {
-    let r = sqlx::query(&format!(
+    let r = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {JOB_COLS} FROM jobs WHERE id = $1 AND org_id = $2 AND workspace_id = $3"
-    ))
+    )))
     .bind(id)
     .bind(org)
     .bind(ws)
@@ -932,10 +932,10 @@ pub async fn list_jobs(
         &ResourceRef::workspace(org, ws),
     )
     .await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {JOB_COLS} FROM jobs WHERE org_id = $1 AND workspace_id = $2
          AND ($3::text IS NULL OR state = $3) ORDER BY created_at DESC LIMIT $4"
-    ))
+    )))
     .bind(org)
     .bind(ws)
     .bind(&q.state)

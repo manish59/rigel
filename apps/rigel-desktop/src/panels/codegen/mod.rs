@@ -227,7 +227,7 @@ impl Render for CodegenView {
                             .flex()
                             .flex_col()
                             .flex_none()
-                            .w(s(190.))
+                            .w(s(230.))
                             .overflow_y_scroll()
                             .child(label("Language", p))
                             .children(langs),

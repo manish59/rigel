@@ -923,6 +923,49 @@ pub struct Request {
     /// `[db]` section.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub db: Option<DbSpec>,
+    /// No-code extraction rules (`[[extract]]`): values pulled from the
+    /// response into variables after each send, before the tests script runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extract: Vec<Extract>,
+}
+
+/// Where an [`Extract`] rule reads its value from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtractFrom {
+    /// A JSON path in the response body (`data.token`, `items[0].id`).
+    #[default]
+    Json,
+    /// A response header by name (case-insensitive).
+    Header,
+    /// First capture group (or whole match) of a regex over the body.
+    Regex,
+    /// The numeric status code.
+    Status,
+}
+
+/// Which variable scope an [`Extract`] rule writes to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExtractScope {
+    #[default]
+    Environment,
+    Collection,
+    Global,
+}
+
+/// One declarative extraction rule: response value -> variable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Extract {
+    /// Variable name to set.
+    pub name: String,
+    #[serde(default)]
+    pub from: ExtractFrom,
+    /// JSON path, header name or regex (unused for `status`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
+    #[serde(default)]
+    pub scope: ExtractScope,
 }
 
 impl Default for Request {
@@ -1000,6 +1043,7 @@ impl Request {
             kafka: None,
             message: None,
             db: None,
+            extract: vec![],
         }
     }
 

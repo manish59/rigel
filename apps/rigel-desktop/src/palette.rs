@@ -10,6 +10,7 @@ use crate::app::AppView;
 use crate::model::fuzzy;
 use crate::panels::host::Tool;
 use crate::panels::protocols::realtime::model::Kind as RealtimeKind;
+use crate::panels::safety::Section;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::kbd;
 
@@ -107,6 +108,21 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Inbox, w, cx),
     },
     Cmd {
+        title: "Mock: open servers",
+        keys: "secondary-alt-S",
+        run: |a, w, cx| a.toggle_tool(Tool::Mock, w, cx),
+    },
+    Cmd {
+        title: "Proxy: open interceptor",
+        keys: "secondary-alt-P",
+        run: |a, w, cx| a.toggle_tool(Tool::Proxy, w, cx),
+    },
+    Cmd {
+        title: "Network: open checks",
+        keys: "secondary-alt-N",
+        run: |a, w, cx| a.toggle_tool(Tool::NetCheck, w, cx),
+    },
+    Cmd {
         title: "Examples: show saved examples",
         keys: "",
         run: |a, w, cx| a.toggle_tool(Tool::Examples, w, cx),
@@ -125,6 +141,36 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Generate code for this request…",
         keys: "secondary-shift-C",
         run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
+    },
+    Cmd {
+        title: "API: edit an OpenAPI spec…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Editor, w, cx),
+    },
+    Cmd {
+        title: "API: lint problems and rules",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Problems, w, cx),
+    },
+    Cmd {
+        title: "API: compare spec versions (breaking changes)",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Diff, w, cx),
+    },
+    Cmd {
+        title: "API: generate tests from a spec…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Tests, w, cx),
+    },
+    Cmd {
+        title: "API: generate documentation site…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Docs, w, cx),
+    },
+    Cmd {
+        title: "API: contract testing",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Contract, w, cx),
     },
     Cmd {
         title: "Settings…",
@@ -301,14 +347,44 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, _, cx| a.close_workspace(cx),
     },
     Cmd {
-        title: "Open Database",
+        title: "Safety: policy, explain a run, approvals",
+        keys: "secondary-alt-Y",
+        run: |a, w, cx| a.open_safety(Section::Policy, w, cx),
+    },
+    Cmd {
+        title: "Safety: trusted folders",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Trust, w, cx),
+    },
+    Cmd {
+        title: "Safety: secret references",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Secrets, w, cx),
+    },
+    Cmd {
+        title: "Safety: scan for committed secrets",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Scan, w, cx),
+    },
+    Cmd {
+        title: "Safety: plugins",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Plugins, w, cx),
+    },
+    Cmd {
+        title: "Safety: OAuth tokens",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Tokens, w, cx),
+    },
+    Cmd {
+        title: "Database: manage connections",
         keys: "secondary-alt-D",
         run: |a, w, cx| a.toggle_tool(Tool::Database, w, cx),
     },
     Cmd {
-        title: "Realtime: open",
+        title: "New WebSocket tab",
         keys: "secondary-alt-W",
-        run: |a, w, cx| a.toggle_tool(Tool::Realtime, w, cx),
+        run: |a, w, cx| a.new_realtime(RealtimeKind::WebSocket, w, cx),
     },
     Cmd {
         title: "New WebSocket request",
@@ -333,17 +409,27 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         title: "New gRPC request",
         keys: "secondary-alt-G",
-        run: |a, w, cx| a.toggle_tool(Tool::Grpc, w, cx),
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Grpc, None, w, cx),
     },
     Cmd {
-        title: "Open Kafka",
+        title: "New Kafka request",
         keys: "secondary-alt-K",
-        run: |a, w, cx| a.toggle_tool(Tool::Kafka, w, cx),
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Kafka, None, w, cx),
     },
     Cmd {
-        title: "Open Messaging (Redis, MQTT, AMQP, NATS, SQS…)",
+        title: "New message request (Redis, MQTT, AMQP, NATS, SQS…)",
         keys: "secondary-alt-Q",
-        run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Message, None, w, cx),
+    },
+    Cmd {
+        title: "New database query",
+        keys: "",
+        run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Db, None, w, cx),
+    },
+    Cmd {
+        title: "Quit Rigel",
+        keys: "secondary-Q",
+        run: |a, _, cx| a.request_quit(cx),
     },
 ];
 
@@ -669,14 +755,12 @@ fn shortcut_chips(keys: &str, p: crate::theme::Palette) -> Vec<gpui::Div> {
         .map(|k| {
             let t = match k.as_str() {
                 "secondary" => crate::ui::mod_key().trim_end_matches('+').to_owned(),
-                "shift" => "⇧".into(),
-                "ctrl" => "⌃".into(),
-                "alt" => if cfg!(target_os = "macos") {
-                    "⌥"
-                } else {
-                    "Alt"
-                }
-                .into(),
+                "shift" if cfg!(target_os = "macos") => "⇧".into(),
+                "shift" => "Shift".into(),
+                "alt" if cfg!(target_os = "macos") => "⌥".into(),
+                "alt" => "Alt".into(),
+                "ctrl" if cfg!(target_os = "macos") => "⌃".into(),
+                "ctrl" => "Ctrl".into(),
                 "Enter" => "↵".into(),
                 o => o.to_owned(),
             };

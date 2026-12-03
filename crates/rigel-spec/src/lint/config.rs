@@ -120,6 +120,41 @@ impl LintConfig {
         self.rules.insert(id.to_owned(), setting);
     }
 
+    /// Serialize the overrides as `.rigel-lint.toml` text (parses back to an equal config).
+    pub fn to_toml(&self) -> String {
+        let mut out = String::from("[rules]\n");
+        let mut detail = String::new();
+        for (id, s) in &self.rules {
+            let sev = |v: Severity| match v {
+                Severity::Warning => "warn",
+                other => other.as_str(),
+            };
+            if s.style.is_some() {
+                detail.push_str(&format!("\n[rules.{id}]\n"));
+                if let Some(e) = s.enabled {
+                    detail.push_str(&format!("enabled = {e}\n"));
+                }
+                if let Some(v) = s.severity {
+                    detail.push_str(&format!("severity = \"{}\"\n", sev(v)));
+                }
+                if let Some(st) = &s.style {
+                    detail.push_str(&format!("style = \"{st}\"\n"));
+                }
+            } else if s.enabled == Some(false) {
+                out.push_str(&format!("{id} = \"off\"\n"));
+            } else if let Some(v) = s.severity {
+                out.push_str(&format!("{id} = \"{}\"\n", sev(v)));
+            }
+        }
+        out.push_str(&detail);
+        out
+    }
+
+    /// The raw override recorded for a rule.
+    pub fn setting(&self, id: &str) -> Option<&RuleSetting> {
+        self.rules.get(id)
+    }
+
     /// The severity a rule reports at, or `None` when it is disabled.
     pub fn effective(&self, id: &str) -> Option<Severity> {
         let info = rule(id)?;
@@ -158,6 +193,16 @@ pub fn discover_config(start: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn to_toml_round_trips() {
+        let c = LintConfig::parse(
+            "[rules]\noperation-summary = \"off\"\ninfo-contact = \"error\"\n[rules.path-case]\nseverity = \"warn\"\nstyle = \"snake\"\n",
+        )
+        .unwrap();
+        let text = c.to_toml();
+        assert_eq!(LintConfig::parse(&text).unwrap(), c, "{text}");
+    }
 
     #[test]
     fn shorthand_and_detail_forms() {

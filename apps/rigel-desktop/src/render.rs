@@ -20,6 +20,9 @@ impl AppView {
             cx.notify();
             return;
         }
+        if self.close_proto_menu(cx) {
+            return;
+        }
         if self.close_tool(cx) {
             window.focus(&self.focus);
             return;
@@ -91,11 +94,19 @@ impl AppView {
         } else {
             let vertical = self.settings.split_vertical;
             let ratio = self.settings.split_ratio;
-            let req = self.render_request_section(window, cx);
-            let resp = self
-                .active_live()
-                .map(|l| l.resp.clone().into_any_element())
-                .unwrap_or_else(|| div().into_any_element());
+            let hosted = self.active_proto().is_some();
+            let req = if hosted {
+                self.render_proto_section(window, cx)
+            } else {
+                self.render_request_section(window, cx)
+            };
+            let resp = if hosted {
+                self.render_proto_response(cx)
+            } else {
+                self.active_live()
+                    .map(|l| l.resp.clone().into_any_element())
+                    .unwrap_or_else(|| div().into_any_element())
+            };
             let bounds = self.center_bounds.clone();
             let splitter = div()
                 .id("split-handle")
@@ -239,6 +250,7 @@ impl Render for AppView {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hook_startup(window);
         self.demo_open_tool(window, cx);
+        self.demo_open_item(window, cx);
         self.demo_hooks(window, cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
@@ -250,7 +262,7 @@ impl Render for AppView {
             self.start_rename(&path, window, cx);
         }
         let p = pal(cx);
-        let titlebar = self.render_titlebar(cx).into_any_element();
+        let titlebar = self.render_titlebar(window, cx).into_any_element();
         let status = self.render_statusbar(cx).into_any_element();
 
         let main = if self.ws.is_none() {
@@ -327,7 +339,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &CancelRequest, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &Save, w, cx| this.save(w, cx)))
             .on_action(cx.listener(|this, _: &FocusUrl, w, cx| {
-                this.url_input.update(cx, |s, cx| s.focus(w, cx))
+                if !this.focus_proto_target(w, cx) {
+                    this.url_input.update(cx, |s, cx| s.focus(w, cx))
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusFilter, w, cx| {
                 this.sidebar_open = true;
@@ -372,17 +386,27 @@ impl Render for AppView {
                 cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
             )
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleMock, w, cx| t.toggle_tool(Tool::Mock, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleProxy, w, cx| t.toggle_tool(Tool::Proxy, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleNetCheck, w, cx| t.toggle_tool(Tool::NetCheck, w, cx)),
+            )
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
             )
-            .on_action(
-                cx.listener(|t, _: &ToggleRealtime, w, cx| t.toggle_tool(Tool::Realtime, w, cx)),
-            )
-            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| t.toggle_tool(Tool::Grpc, w, cx)))
-            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| t.toggle_tool(Tool::Kafka, w, cx)))
-            .on_action(
-                cx.listener(|t, _: &ToggleMessaging, w, cx| t.toggle_tool(Tool::Messaging, w, cx)),
-            )
+            .on_action(cx.listener(|t, _: &ToggleRealtime, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Websocket, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Grpc, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Kafka, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleMessaging, w, cx| {
+                t.new_scratch_kind(rigel_model::RequestKind::Message, None, w, cx)
+            }))
+            .on_action(cx.listener(|t, _: &ToggleSafety, w, cx| t.toggle_tool(Tool::Safety, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
             )
@@ -547,6 +571,35 @@ impl AppView {
             .detach();
             return;
         }
+        // `spec`, `spec-problems`, `spec-diff`, `spec-tests`, `spec-docs`, `spec-contract`.
+        if let Some(rest) = name.strip_prefix("spec") {
+            let tab = crate::panels::spec::Tab::from_name(rest.trim_start_matches('-'))
+                .unwrap_or(crate::panels::spec::Tab::Editor);
+            self.open_spec(tab, window, cx);
+            // Demo state: a baseline for the diff, the spec as contract.
+            if let (Some(view), Some(root)) = (
+                self.tools.spec.clone(),
+                self.ws.as_ref().map(|w| w.root.clone()),
+            ) {
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1500))
+                        .await;
+                    cx.update(|cx| {
+                        view.update(cx, |v, cx| match tab {
+                            crate::panels::spec::Tab::Diff => {
+                                v.set_base(root.join("openapi-1.0.yaml"), cx)
+                            }
+                            crate::panels::spec::Tab::Contract => v.use_as_contract(cx),
+                            _ => {}
+                        })
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            return;
+        }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
             "runs" => Tool::Runs,
@@ -556,6 +609,9 @@ impl AppView {
             "import" => Tool::Import,
             "export" => Tool::Export,
             "inbox" => Tool::Inbox,
+            "mock" => Tool::Mock,
+            "proxy" => Tool::Proxy,
+            "netcheck" => Tool::NetCheck,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
             "app-settings" => Tool::AppSettings,
@@ -564,11 +620,18 @@ impl AppView {
             "grpc" => Tool::Grpc,
             "kafka" => Tool::Kafka,
             "messaging" => Tool::Messaging,
-            _ => Tool::Codegen,
+            other => {
+                if let Some(section) = crate::panels::safety::Section::from_name(other) {
+                    self.open_safety(section, window, cx);
+                    return;
+                }
+                Tool::Codegen
+            }
         };
         // Open right away: a window hidden behind others stops drawing, so a
         // delayed open may never reach the screen in a screenshot run.
         self.toggle_tool(tool, window, cx);
+        crate::panels::traffic::demo::seed(tool, window, self, cx);
     }
 }
 

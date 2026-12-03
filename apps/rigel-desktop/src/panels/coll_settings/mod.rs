@@ -5,6 +5,7 @@
 //! as they are: they edit a throwaway [`Draft`], and [`model`] folds it back
 //! into `rigel.toml` / `folder.toml` on save.
 
+pub mod fixtures;
 pub mod model;
 
 use std::path::PathBuf;
@@ -17,7 +18,6 @@ use super::request::{PanelCtx, auth, scripts, settings};
 use crate::exec::runtime;
 use crate::model::Draft;
 use crate::theme::{font, pal, radius, s};
-use crate::ui::label;
 use model::{Settings, Target};
 
 /// What the sheet tells its host.
@@ -37,6 +37,7 @@ enum Tab {
     Variables,
     Scripts,
     Hooks,
+    Fixtures,
     Network,
 }
 
@@ -48,7 +49,20 @@ impl Tab {
             Tab::Variables => "Variables",
             Tab::Scripts => "Scripts",
             Tab::Hooks => "Setup / teardown",
+            Tab::Fixtures => "Fixtures",
             Tab::Network => "Network",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Tab::Overview => "info",
+            Tab::Auth => "key",
+            Tab::Variables => "layers",
+            Tab::Scripts => "terminal",
+            Tab::Hooks => "repeat",
+            Tab::Network => "network",
+            Tab::Fixtures => "package",
         }
     }
 }
@@ -66,6 +80,7 @@ pub struct CollSettingsView {
     scripts: AnyView,
     hook_scripts: AnyView,
     network: AnyView,
+    fixtures: Entity<fixtures::FixturesView>,
     tab: Tab,
     status: Option<String>,
     saving: bool,
@@ -94,6 +109,7 @@ impl CollSettingsView {
         let scripts = (scripts::DEF.build)(&ctx(&main), window, cx);
         let hook_scripts = scripts::build_labeled(&ctx(&hooks), ("Setup", "Teardown"), window, cx);
         let network = (settings::DEF.build)(&ctx(&main), window, cx);
+        let fixtures = cx.new(|_| fixtures::FixturesView::new(root.clone()));
         let name_text = settings.name.clone();
         let desc_text = settings.description.clone();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text));
@@ -102,6 +118,7 @@ impl CollSettingsView {
                 .placeholder("What this collection is for")
                 .default_value(desc_text)
         });
+        let is_collection = target == Target::Collection;
         Self {
             root,
             target,
@@ -114,7 +131,14 @@ impl CollSettingsView {
             scripts,
             hook_scripts,
             network,
-            tab: Tab::Overview,
+            fixtures,
+            tab: if std::env::var("RIGEL_DEMO_SETTINGS").is_ok_and(|v| v == "fixtures")
+                && is_collection
+            {
+                Tab::Fixtures
+            } else {
+                Tab::Overview
+            },
             status: None,
             saving: false,
         }
@@ -128,6 +152,7 @@ impl CollSettingsView {
                 Tab::Variables,
                 Tab::Scripts,
                 Tab::Hooks,
+                Tab::Fixtures,
                 Tab::Network,
             ],
             Target::Folder(_) => vec![Tab::Overview, Tab::Auth, Tab::Scripts, Tab::Hooks],
@@ -177,35 +202,48 @@ impl CollSettingsView {
     }
 
     fn overview(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        use crate::ui::{field_box, settings_card, settings_group, settings_row};
         let p = pal(cx);
         let boxed = |input: &Entity<InputState>| {
-            div()
-                .rounded(s(radius::S))
-                .border_1()
-                .border_color(p.c(p.border))
-                .px(s(6.))
-                .child(Input::new(input).appearance(false).bordered(false))
+            field_box(p).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(input).appearance(false).bordered(false)),
+            )
         };
-        let mut col = div()
+        let mut card = settings_card(p).child(settings_row(
+            "Name",
+            Some("Shown in the sidebar."),
+            true,
+            boxed(&self.name),
+            p,
+        ));
+        if self.target == Target::Collection {
+            card = card.child(settings_row(
+                "Description",
+                Some("What this collection is for."),
+                false,
+                boxed(&self.description),
+                p,
+            ));
+        }
+        let (title, desc) = if self.target == Target::Collection {
+            ("General", "Name and description of the collection.")
+        } else {
+            (
+                "General",
+                "Auth and scripts set here apply to every request in this folder.",
+            )
+        };
+        div()
             .flex()
             .flex_col()
-            .gap(s(8.))
-            .p(s(14.))
-            .child(label("Name", p))
-            .child(boxed(&self.name));
-        if self.target == Target::Collection {
-            col = col
-                .child(label("Description", p))
-                .child(boxed(&self.description));
-        } else {
-            col = col.child(
-                div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .child("Auth and scripts set here apply to every request in this folder."),
-            );
-        }
-        col.into_any_element()
+            .max_w(s(820.))
+            .p(s(24.))
+            .child(settings_group(title, desc, p))
+            .child(card)
+            .into_any_element()
     }
 
     fn variables(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -221,20 +259,18 @@ impl CollSettingsView {
                          values stay in the keychain and are never written to the file.",
             ))
             .child(
-                div()
-                    .id("coll-vars")
-                    .flex()
-                    .items_center()
-                    .w(s(180.))
-                    .h(s(28.))
-                    .px(s(12.))
-                    .rounded(s(radius::M))
-                    .cursor_pointer()
-                    .bg(p.c(p.accent))
-                    .text_color(p.c(p.on_accent))
-                    .text_size(s(font::S))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CollSettingsEvent::EditVariables)))
-                    .child("Edit variables…"),
+                div().flex().child(
+                    crate::ui::button(
+                        "coll-vars",
+                        "Edit variables...",
+                        Some("pencil"),
+                        crate::ui::BtnKind::Primary,
+                        crate::ui::BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CollSettingsEvent::EditVariables))),
+                ),
             )
             .into_any_element()
     }
@@ -245,37 +281,46 @@ impl Render for CollSettingsView {
         let p = pal(cx);
         let mut bar = div()
             .flex()
-            .items_center()
-            .gap(s(4.))
-            .px(s(10.))
-            .h(s(34.))
+            .flex_col()
             .flex_none()
-            .border_b_1()
-            .border_color(p.c(p.border));
+            .w(s(210.))
+            .h_full()
+            .gap(s(2.))
+            .p(s(12.))
+            .border_r_1()
+            .border_color(p.c(p.border))
+            .bg(p.c(p.raised).opacity(0.5));
         for (ix, t) in self.tabs().into_iter().enumerate() {
             let on = self.tab == t;
             bar = bar.child(
                 div()
                     .id(("coll-tab", ix))
-                    .px(s(10.))
-                    .h(s(26.))
                     .flex()
                     .items_center()
+                    .gap(s(10.))
+                    .h(s(32.))
+                    .px(s(10.))
                     .rounded(s(radius::M))
                     .cursor_pointer()
-                    .text_size(s(font::S))
-                    .font_weight(if on {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::NORMAL
+                    .text_size(s(font::M))
+                    .when(on, |d| {
+                        d.bg(p.c(p.panel))
+                            .text_color(p.c(p.text))
+                            .font_weight(FontWeight::MEDIUM)
                     })
-                    .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
-                    .when(on, |d| d.bg(p.c(p.raised)))
-                    .hover(move |st| st.bg(p.c(p.raised)))
+                    .when(!on, |d| {
+                        d.text_color(p.c(p.muted))
+                            .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = t;
                         cx.notify();
                     }))
+                    .child(crate::ui::icon(
+                        t.icon(),
+                        15.0,
+                        if on { p.c(p.accent) } else { p.c(p.muted) },
+                    ))
                     .child(t.title()),
             );
         }
@@ -303,6 +348,10 @@ impl Render for CollSettingsView {
                              even when they fail.",
                 ))
                 .child(div().flex_1().min_h_0().child(self.hook_scripts.clone()))
+                .into_any_element(),
+            Tab::Fixtures => div()
+                .size_full()
+                .child(self.fixtures.clone())
                 .into_any_element(),
             Tab::Network => div()
                 .flex()
@@ -334,43 +383,44 @@ impl Render for CollSettingsView {
                     .child(self.status.clone().unwrap_or_default()),
             )
             .child(
-                div()
-                    .id("coll-close")
-                    .px(s(12.))
-                    .h(s(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(s(radius::M))
-                    .cursor_pointer()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .hover(move |st| st.bg(p.c(p.raised)))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CollSettingsEvent::Close)))
-                    .child("Close"),
+                crate::ui::button(
+                    "coll-close",
+                    "Close",
+                    None,
+                    crate::ui::BtnKind::Secondary,
+                    crate::ui::BtnSize::Md,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(CollSettingsEvent::Close))),
             )
             .child(
-                div()
-                    .id("coll-save")
-                    .px(s(14.))
-                    .h(s(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(s(radius::M))
-                    .cursor_pointer()
-                    .bg(p.c(p.accent))
-                    .text_color(p.c(p.on_accent))
-                    .text_size(s(font::S))
-                    .font_weight(FontWeight::MEDIUM)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-                    .child("Save"),
+                crate::ui::button(
+                    "coll-save",
+                    "Save",
+                    None,
+                    crate::ui::BtnKind::Primary,
+                    crate::ui::BtnSize::Md,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
             );
         div()
             .flex()
             .flex_col()
             .size_full()
             .bg(p.c(p.bg))
-            .child(bar)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+            .child(
+                div().flex().flex_1().min_h_0().child(bar).child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(body),
+                ),
+            )
             .child(footer)
     }
 }

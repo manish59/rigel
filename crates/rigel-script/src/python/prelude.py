@@ -970,6 +970,9 @@ class _ResponseTo:
         return self._check(err is None, "expected response body to satisfy the JSON schema: %s" % err,
                            "expected response body to not satisfy the JSON schema")
 
+    def match_schema(self, schema):
+        return self.json_schema(schema)
+
     def response_time_below(self, ms):
         t = self._r.response_time
         return self._check(t < ms, "expected response time %sms to be below %sms" % (t, ms),
@@ -1279,6 +1282,37 @@ class _Capture:
 
     def clear(self, filter=None):
         self._call("clear", filter, None)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _Mock:
+    def _call(self, op, spec=None):
+        return _host("capture", {"op": op, "channel": "mock", "spec": spec})
+
+    def verify(self, spec=None, **kw):
+        self._call("verify", dict(spec or {}, **kw))
+        return True
+
+    def verify_in_order(self, specs):
+        self._call("verifyOrder", specs)
+        return True
+
+    def calls(self, spec=None, **kw):
+        return self._call("calls", dict(spec or {}, **kw))
+
+    def clear(self):
+        self._call("clear")
+
+    def fault(self, spec=None, **kw):
+        self._call("fault", spec if isinstance(spec, str) else dict(spec or {}, **kw))
+
+    def clear_faults(self):
+        self._call("clearFaults")
 
     def __getattr__(self, name):
         snake = _snake(name)
@@ -1613,6 +1647,160 @@ class _Rigel:
         return self._api("get_var", {"key": str(key)})
 
 
+# ------------------------------------------------------------------ pm.faker
+# Same algorithm, word lists and seeding as JS `pm.faker` (extras.js makeFaker),
+# so a seeded run produces the same values in both languages.
+_M32 = 0xFFFFFFFF
+
+
+def _imul(a, b):
+    return (a * b) & _M32
+
+
+def _hash_seed(text):
+    h = (1779033703 ^ len(text)) & _M32
+    for ch in text:
+        h = _imul(h ^ ord(ch), 3432918353)
+        h = ((h << 13) & _M32) | (h >> 19)
+    h = _imul(h ^ (h >> 16), 2246822507)
+    h = _imul(h ^ (h >> 13), 3266489909)
+    return (h ^ (h >> 16)) & _M32
+
+
+_FK_FIRST = ["Ava", "Liam", "Noah", "Emma", "Olivia", "Mason", "Sophia", "Lucas", "Mia", "Ethan", "Amelia", "Aarav", "Priya", "Chen", "Yuki", "Omar", "Sofia", "Mateo", "Zara", "Ivan"]
+_FK_LAST = ["Smith", "Johnson", "Brown", "Garcia", "Miller", "Davis", "Patel", "Kim", "Nguyen", "Rossi", "Tanaka", "Silva", "Khan", "Novak", "Larsen", "Ortiz", "Cohen", "Murphy", "Weber", "Ito"]
+_FK_WORDS = ["alpha", "bravo", "cedar", "delta", "ember", "falcon", "garnet", "harbor", "indigo", "juniper", "kepler", "lumen", "meadow", "nimbus", "onyx", "prairie", "quartz", "rapids", "summit", "tundra"]
+_FK_CITIES = ["Springfield", "Riverton", "Fairview", "Georgetown", "Madison", "Clinton", "Salem", "Ashland"]
+_FK_CO_A = ["Acme", "Globex", "Initech", "Umbrella", "Hooli", "Stark", "Wayne", "Vandelay"]
+_FK_CO_B = ["Systems", "Labs", "Industries", "Group", "Holdings", "Works", "Partners"]
+_FK_ALNUM = "abcdefghijklmnopqrstuvwxyz0123456789"
+
+
+def _civil_from_days(z):
+    z += 719468
+    era = z // 146097
+    doe = z - era * 146097
+    yoe = (doe - doe // 1460 + doe // 36524 - doe // 146096) // 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe // 4 - yoe // 100)
+    mp = (5 * doy + 2) // 153
+    d = doy - (153 * mp + 2) // 5 + 1
+    m = mp + 3 if mp < 10 else mp - 9
+    return (y + 1 if m <= 2 else y), m, d
+
+
+class _Faker:
+    def __init__(self):
+        seed = _info.get("seed")
+        text = ("r" + str(_now_ms()) + str(id(self))) if seed is None else str(seed)
+        self._a = _hash_seed(text + ":" + str(_info.get("stream") or 0))
+
+    def _next(self):
+        self._a = (self._a + 0x6D2B79F5) & _M32
+        a = self._a
+        t = _imul(a ^ (a >> 15), 1 | a)
+        t = ((t + _imul(t ^ (t >> 7), 61 | t)) & _M32) ^ t
+        return ((t ^ (t >> 14)) & _M32) / 4294967296
+
+    def int(self, lo, hi):
+        lo = -int(-lo // 1)
+        hi = int(hi // 1)
+        if not lo <= hi:
+            raise Exception("pm.faker.int: min is greater than max")
+        return lo + int(self._next() * (hi - lo + 1))
+
+    def float(self, lo=0, hi=1):
+        return lo + self._next() * (hi - lo)
+
+    def bool(self):
+        return self._next() < 0.5
+
+    def choice(self, items):
+        if not isinstance(items, (list, tuple)) or len(items) == 0:
+            raise Exception("pm.faker.choice: expected a non-empty array")
+        return items[self.int(0, len(items) - 1)]
+
+    def _hex(self, n):
+        return "".join("0123456789abcdef"[self.int(0, 15)] for _ in range(n))
+
+    def digits(self, n):
+        return "".join(str(self.int(0, 9)) for _ in range(n))
+
+    def string(self, n=8):
+        return "".join(_FK_ALNUM[self.int(0, len(_FK_ALNUM) - 1)] for _ in range(n))
+
+    def uuid(self):
+        a = self._hex(8)
+        b = self._hex(4)
+        c = "4" + self._hex(3)
+        d = "89ab"[self.int(0, 3)] + self._hex(3)
+        return a + "-" + b + "-" + c + "-" + d + "-" + self._hex(12)
+
+    def first_name(self):
+        return self.choice(_FK_FIRST)
+
+    def last_name(self):
+        return self.choice(_FK_LAST)
+
+    def name(self):
+        f = self.choice(_FK_FIRST)
+        return f + " " + self.choice(_FK_LAST)
+
+    def username(self):
+        f = self.choice(_FK_FIRST)
+        l = self.choice(_FK_LAST)
+        return (f + "." + l).lower() + str(self.int(0, 99))
+
+    def email(self, domain=None):
+        f = self.choice(_FK_FIRST)
+        l = self.choice(_FK_LAST)
+        return (f + "." + l).lower() + str(self.int(0, 99)) + "@" + (domain or "example.com")
+
+    def phone(self):
+        a = self.int(200, 999)
+        b = self.int(200, 999)
+        return "+1-" + str(a) + "-" + str(b) + "-" + self.digits(4)
+
+    def company(self):
+        a = self.choice(_FK_CO_A)
+        return a + " " + self.choice(_FK_CO_B)
+
+    def city(self):
+        return self.choice(_FK_CITIES)
+
+    def address(self):
+        n = self.int(1, 9999)
+        w = self.choice(_FK_WORDS)
+        return str(n) + " " + w + " St, " + self.choice(_FK_CITIES)
+
+    def word(self):
+        return self.choice(_FK_WORDS)
+
+    def words(self, n=3):
+        return " ".join(self.word() for _ in range(n))
+
+    def sentence(self):
+        n = self.int(4, 9)
+        t = " ".join(self.word() for _ in range(n))
+        return t[0].upper() + t[1:] + "."
+
+    def ip(self):
+        a = self.int(1, 254)
+        b = self.int(0, 255)
+        c = self.int(0, 255)
+        return str(a) + "." + str(b) + "." + str(c) + "." + str(self.int(1, 254))
+
+    def date(self):
+        y, m, d = _civil_from_days(10957 + self.int(0, 30 * 365))
+        return "%04d-%02d-%02d" % (y, m, d)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError("pm.faker has no function " + repr(name))
+
+
 class _PM:
     def __init__(self):
         self.environment = _Scope("environment")
@@ -1630,11 +1818,13 @@ class _PM:
         self.mail = _Capture("mail")
         self.webhook = _Capture("webhook")
         self.sms = _Capture("sms")
+        self.mock = _Mock()
         self.dns = _Dns()
         self.tcp = _Tcp()
         self.tls = _Tls()
         self.jwt = _Jwt()
         self.otp = _Otp()
+        self._faker = None
         self.db = _Db()
         self.messages = _Messages()
         self.fixtures = _Fixtures()
@@ -1644,6 +1834,12 @@ class _PM:
         self.eventually = _eventually
         self.send_request = _send_request
         self.rigel = _Rigel()
+
+    @property
+    def faker(self):
+        if self._faker is None:
+            self._faker = _Faker()
+        return self._faker
 
     def __getattr__(self, name):
         snake = _snake(name)

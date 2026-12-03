@@ -19,7 +19,7 @@ use crate::ui::kbd;
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
 /// Names of `{{variables}}` used in `text` that no scope defines.
-fn unresolved_in(sc: &rigel_script::VariableScopes, text: &str) -> Vec<String> {
+pub(crate) fn unresolved_in(sc: &rigel_script::VariableScopes, text: &str) -> Vec<String> {
     {
         let mut out: Vec<String> = Vec::new();
         for seg in var_segments(text) {

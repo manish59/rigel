@@ -269,6 +269,7 @@ impl Runner {
             protocols: opts.protocols.clone(),
             trust: opts.trust,
             secret_resolver: opts.secret_resolver.clone(),
+            contract: opts.contract.clone(),
         };
         let handle = tokio::runtime::Handle::current();
         let jobs: Vec<BoxFut<'_, RequestResult>> = files

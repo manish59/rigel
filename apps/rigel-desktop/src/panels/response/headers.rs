@@ -1,12 +1,17 @@
 //! Response Headers view: a two-column table.
 
 use gpui::prelude::*;
-use gpui::{FontWeight, IntoElement, div};
+use gpui::{App, FontWeight, IntoElement, Window, div};
 
 use crate::theme::{Palette, font, s};
 
 /// Render the headers table.
-pub fn view(headers: &[(String, String)], p: Palette) -> impl IntoElement {
+pub fn view(
+    headers: &[(String, String)],
+    p: Palette,
+    on_set: impl Fn(String, String, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let on_set = std::rc::Rc::new(on_set);
     div()
         .id("resp-headers")
         .flex()
@@ -17,6 +22,7 @@ pub fn view(headers: &[(String, String)], p: Palette) -> impl IntoElement {
         .py(s(6.))
         .children(headers.iter().enumerate().map(|(ix, (k, v))| {
             let copy_text = format!("{k}: {v}");
+            let (set_name, set_value, cb) = (k.clone(), v.clone(), on_set.clone());
             div()
                 .id(("hdr-row", ix))
                 .group("hdr-row")
@@ -42,6 +48,26 @@ pub fn view(headers: &[(String, String)], p: Palette) -> impl IntoElement {
                         .font_family(font::MONO)
                         .text_color(p.c(p.text))
                         .child(v.clone()),
+                )
+                .child(
+                    div()
+                        .id(("hdr-set", ix))
+                        .flex_none()
+                        .px(s(6.))
+                        .h(s(18.))
+                        .flex()
+                        .items_center()
+                        .rounded(s(4.))
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.muted))
+                        .bg(p.c(p.raised))
+                        .cursor_pointer()
+                        .invisible()
+                        .group_hover("hdr-row", |g| g.visible())
+                        .on_click(move |_, window, cx| {
+                            cb(set_name.clone(), set_value.clone(), window, cx)
+                        })
+                        .child("Set variable"),
                 )
                 .child(
                     div()

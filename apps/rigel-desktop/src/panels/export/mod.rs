@@ -93,19 +93,54 @@ impl Render for ExportView {
                 }))
                 .child(f.label())
         });
+        use crate::ui::{BtnKind, BtnSize, button, icon};
+        let accent = p.c(p.accent);
         div()
             .id("export-dialog")
             .flex()
             .flex_col()
-            .gap(s(10.))
+            .gap(s(12.))
             .size_full()
-            .p(s(16.))
+            .p(s(20.))
             .child(
                 div()
-                    .text_size(s(font::L))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.c(p.text))
-                    .child(format!("Export {}", self.collection.meta.name)),
+                    .flex()
+                    .items_center()
+                    .gap(s(12.))
+                    .child(
+                        div()
+                            .size(s(36.))
+                            .flex_none()
+                            .rounded(s(radius::L))
+                            .bg(accent.opacity(0.12))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon("download", 18.0, accent)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(s(2.))
+                            .child(
+                                div()
+                                    .text_size(s(font::L))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.c(p.text))
+                                    .child("Export"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(s(font::S))
+                                    .text_color(p.c(p.muted))
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(self.collection.meta.name.clone()),
+                            ),
+                    ),
             )
             .child(label("Format", p))
             .child(div().flex().gap(s(8.)).children(formats))
@@ -121,35 +156,28 @@ impl Render for ExportView {
                     .justify_end()
                     .gap(s(8.))
                     .child(
-                        div()
-                            .id("exp-close")
-                            .h(s(28.))
-                            .px(s(12.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.muted))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Close)))
-                            .child("Close"),
+                        button(
+                            "exp-close",
+                            "Close",
+                            None,
+                            BtnKind::Secondary,
+                            BtnSize::Lg,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ExportEvent::Close))),
                     )
                     .child(
-                        div()
-                            .id("exp-save")
-                            .h(s(28.))
-                            .px(s(12.))
-                            .flex()
-                            .items_center()
-                            .rounded(s(radius::M))
-                            .cursor_pointer()
-                            .text_size(s(font::S))
-                            .bg(p.c(p.accent))
-                            .text_color(p.c(p.bg))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .focus(move |st| st.border_color(p.c(p.text)))
-                            .tab_index(0)
-                            .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-                            .child("Save…"),
+                        button(
+                            "exp-save",
+                            "Save...",
+                            Some("download"),
+                            BtnKind::Primary,
+                            BtnSize::Lg,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                     ),
             )
     }

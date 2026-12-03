@@ -57,7 +57,7 @@ impl HistoryView {
     /// Create an empty view. `tz_offset_min` is the local UTC offset in minutes.
     pub fn new(tz_offset_min: i32, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search: login method:post status:4xx")
+            InputState::new(window, cx).placeholder("Search history (try method:post status:4xx)")
         });
         let sub = cx.subscribe(&search, |this: &mut Self, input, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -122,13 +122,22 @@ impl Render for HistoryView {
             .border_b_1()
             .border_color(p.c(p.border))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.search)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .cleanable(true),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(s(30.))
+                    .px(s(8.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .bg(p.c(p.panel))
+                    .child(
+                        Input::new(&self.search)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .cleanable(true),
+                    ),
             )
             .child(
                 icon_btn("history-clear", "Clear", "Clear all history", p)

@@ -6,6 +6,7 @@ mod bound;
 pub mod demo;
 pub mod model;
 pub mod session;
+mod tab;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -52,6 +53,8 @@ pub struct GrpcView {
     items: Vec<Item>,
     selected: Option<usize>,
     loading: bool,
+    /// Call the selected method as soon as the schema has loaded (Invoke).
+    auto_call: bool,
     calling: bool,
     abort: Option<AbortHandle>,
     status: Option<String>,
@@ -95,6 +98,7 @@ impl GrpcView {
             items: Vec::new(),
             selected: None,
             loading: false,
+            auto_call: false,
             calling: false,
             abort: None,
             status: None,
@@ -190,8 +194,12 @@ impl GrpcView {
                             t.want = None;
                         }
                         t.loaded = Some(l);
+                        if std::mem::take(&mut t.auto_call) && t.selected.is_some() {
+                            t.call(cx);
+                        }
                     }
                     Err(e) => {
+                        t.auto_call = false;
                         t.status = Some(e.clone());
                         t.log.update(cx, |p, cx| p.push(Line::error(e), cx));
                     }

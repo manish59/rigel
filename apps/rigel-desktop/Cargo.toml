@@ -40,6 +40,11 @@ rigel-grpc.workspace = true
 rigel-stream.workspace = true
 rigel-queues.workspace = true
 rigel-messaging.workspace = true
+rigel-policy.workspace = true
+rigel-plugin.workspace = true
+rigel-secretscan = { path = "../../crates/rigel-secretscan" }
+rigel-spec.workspace = true
+rigel-mock = { path = "../../crates/rigel-mock" }
 
 anyhow.workspace = true
 regex.workspace = true
