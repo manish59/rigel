@@ -22,9 +22,12 @@ use rigel_stream::kafka::{ClusterInfo, GroupLag, GroupSummary, KafkaClient, Topi
 use tokio::sync::mpsc::unbounded_channel;
 
 use self::model::{ConsumeForm, Form, ProduceForm, Sasl, Start};
-use super::form::{self, boxed, button, field, heading, payload_box, seg, state_pill, toggle};
+use super::form::{
+    self, boxed, button, cell, heading, payload_box, seg, seg_sized, state_pill, toggle,
+    toggle_disabled, with_suffix,
+};
 use super::logpane::LogPane;
-use super::model::{ConnState, Ev, Line, now_ms};
+use super::model::{ConnState, Ev, Line, leftover_vars, now_ms, unresolved_error};
 use super::pump::pump;
 use crate::theme::{font, pal, radius, s};
 use crate::widgets::editor::CodeEditor;
@@ -99,8 +102,20 @@ pub struct KafkaView {
     produced: Entity<LogPane>,
     /// Shown in an editor tab: the topic lives in the request bar.
     hosted: bool,
-    /// Produce as soon as the connection is up (the bar's Produce button).
-    then_produce: bool,
+    /// What to run as soon as the connection is up (the bar's primary button).
+    then: Option<Then>,
+    /// Active sub-tab id when hosted in a tab (the primary action follows it).
+    pub(in crate::panels::protocols) sub: &'static str,
+    /// Response view the hosting tab should switch to (taken once).
+    pub(in crate::panels::protocols) resp_goto: Option<&'static str>,
+}
+
+/// An action waiting for the connection.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Then {
+    Produce,
+    Consume,
+    Groups,
 }
 
 impl KafkaView {
@@ -127,6 +142,8 @@ impl KafkaView {
                 cx,
             )
         });
+        log.update(cx, |l, _| l.set_one_way());
+        produced.update(cx, |l, _| l.set_one_way());
         KafkaView {
             tab: Tab::Topics,
             profiles: Vec::new(),
@@ -154,11 +171,11 @@ impl KafkaView {
             from_value: form::input(window, cx, "offset or 2024-05-01T12:00:00Z", ""),
             partitions: form::input(window, cx, "all", ""),
             group: form::input(window, cx, "throwaway", ""),
-            key_filter: form::input(window, cx, "key equals", ""),
-            header_filter: form::input(window, cx, "header: value", ""),
+            key_filter: form::input(window, cx, "any key", ""),
+            header_filter: form::input(window, cx, "name: value", ""),
             jsonpath: form::input(window, cx, "$.order.id", ""),
-            jsonpath_eq: form::input(window, cx, "equals", ""),
-            contains: form::input(window, cx, "value contains", ""),
+            jsonpath_eq: form::input(window, cx, "any value", ""),
+            contains: form::input(window, cx, "any text", ""),
             duration: form::input(window, cx, "600", ""),
             decode: true,
             consuming: false,
@@ -174,7 +191,9 @@ impl KafkaView {
             log,
             produced,
             hosted: false,
-            then_produce: false,
+            then: None,
+            sub: "message",
+            resp_goto: None,
         }
     }
 
@@ -334,6 +353,24 @@ impl KafkaView {
         if self.state == ConnState::Connecting {
             return;
         }
+        if self.profile.is_none() {
+            let f = self.adhoc(cx);
+            let topic = self.resolved_topic(cx);
+            let left = leftover_vars(&[
+                &f.brokers,
+                &f.username,
+                &f.secret,
+                &f.ca,
+                &f.registry,
+                &topic,
+            ]);
+            if let Some(e) = unresolved_error(&left) {
+                self.then = None;
+                self.status = Some(e);
+                cx.notify();
+                return;
+            }
+        }
         let (profile, secrets) = match self.profile(cx) {
             Ok(p) => p,
             Err(e) => {
@@ -360,17 +397,45 @@ impl KafkaView {
             Ok(c) => {
                 t.state = ConnState::Connected;
                 t.cluster = Some(c);
-                if std::mem::take(&mut t.then_produce) {
-                    t.produce(cx);
+                if let Some(next) = t.then.take() {
+                    t.run_then(next, cx);
                 }
             }
             Err(e) => {
-                t.then_produce = false;
+                t.then = None;
                 t.state = ConnState::Failed(e);
                 t.client = None;
             }
         });
         cx.notify();
+    }
+
+    /// Run `next` now when connected, otherwise connect first.
+    fn with_client(&mut self, next: Then, cx: &mut Context<Self>) {
+        if self.client.is_some() && self.state == ConnState::Connected {
+            self.run_then(next, cx);
+        } else if self.state != ConnState::Connecting {
+            self.then = Some(next);
+            self.connect(cx);
+        }
+    }
+
+    fn run_then(&mut self, next: Then, cx: &mut Context<Self>) {
+        match next {
+            Then::Produce => self.produce(cx),
+            Then::Consume => self.start_consume(cx),
+            Then::Groups => self.load_groups(cx),
+        }
+    }
+
+    /// The topic with variables resolved.
+    fn resolved_topic(&self, cx: &gpui::App) -> String {
+        rigel_engine::interpolate(&form::text(&self.topic, cx), &self.scopes)
+    }
+
+    /// A Schema Registry is configured (a profile may name one).
+    fn has_registry(&self, cx: &gpui::App) -> bool {
+        self.profile.is_some() || !form::text(&self.registry, cx).trim().is_empty()
     }
 
     /// Choose a topic and load its partitions.
@@ -409,7 +474,7 @@ impl KafkaView {
 
     fn consume_form(&self, cx: &Context<Self>) -> ConsumeForm {
         ConsumeForm {
-            topic: form::text(&self.topic, cx),
+            topic: self.resolved_topic(cx),
             from: self.from,
             from_value: form::text(&self.from_value, cx),
             partitions: form::text(&self.partitions, cx),
@@ -420,7 +485,7 @@ impl KafkaView {
             jsonpath_eq: form::text(&self.jsonpath_eq, cx),
             contains: form::text(&self.contains, cx),
             duration: form::text(&self.duration, cx),
-            decode: self.decode,
+            decode: self.decode && self.has_registry(cx),
         }
     }
 
@@ -445,24 +510,36 @@ impl KafkaView {
         self.status = None;
         self.stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = unbounded_channel();
+        let note = format!(
+            "consuming {} from {}",
+            plan.spec.destination,
+            self.from.name().to_lowercase()
+        );
         session::start_consume(client, plan, tx, self.stop.clone());
         self.consuming = true;
+        self.resp_goto = Some("Consumed");
+        self.log.update(cx, |l, cx| l.push(Line::info(note), cx));
         pump(cx, rx, |t: &mut Self, evs, cx| t.apply(evs, cx));
         cx.notify();
     }
 
-    /// Ask the consume to stop (it ends at the next record or its duration).
+    /// Stop the consume: the view stops listening now; the broker session
+    /// ends at its next record or when its duration passes.
     pub fn stop_consume(&mut self, cx: &mut Context<Self>) {
         self.stop.store(true, Ordering::Relaxed);
-        self.log.update(cx, |l, cx| {
-            l.push(
-                Line::info("stopping at the next record or when the duration ends"),
-                cx,
-            )
-        });
+        if self.consuming {
+            self.consuming = false;
+            self.log
+                .update(cx, |l, cx| l.push(Line::info("consume stopped"), cx));
+        }
+        cx.notify();
     }
 
     fn apply(&mut self, evs: Vec<Ev>, cx: &mut Context<Self>) -> bool {
+        if !self.consuming {
+            // Stopped: drop late records and end this session's pump.
+            return false;
+        }
         let mut lines = Vec::new();
         for ev in evs {
             match ev {
@@ -494,7 +571,7 @@ impl KafkaView {
             return;
         };
         let f = ProduceForm {
-            topic: form::text(&self.topic, cx),
+            topic: self.resolved_topic(cx),
             key: form::text(&self.p_key, cx),
             value: self.p_value.read(cx).text(),
             headers: form::text(&self.p_headers, cx),
@@ -517,6 +594,7 @@ impl KafkaView {
             f.value.clone(),
         );
         self.produced.update(cx, |l, cx| l.push(sent, cx));
+        self.resp_goto = Some("Produced");
         let job = session::produce(client, plan);
         self.fetch(job, cx, |t, r, cx| {
             let line = match r {
@@ -793,118 +871,158 @@ impl KafkaView {
 
     fn consume_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
+        let hosted = self.hosted;
         let from_ix = Start::ALL.iter().position(|f| *f == self.from).unwrap_or(1);
+        // Two rows on one grid: a fixed first column (the start position /
+        // the key filter) and four equal columns.
+        const FIRST: f32 = 236.;
+        let from_value = match self.from {
+            Start::Offset => Some(("Offset", "offset")),
+            Start::Time => Some(("Since (UTC)", "time")),
+            _ => None,
+        };
+        let start_row = div()
+            .flex()
+            .gap(s(12.))
+            .when(!hosted, |d| {
+                d.child(cell("Topic", Some(180.), boxed(&self.topic, p), p))
+            })
+            .child(cell(
+                "From",
+                Some(FIRST),
+                seg_sized(
+                    "kafka-from",
+                    &Start::ALL.map(Start::name),
+                    from_ix,
+                    form::CTRL_H - 2.0,
+                    p,
+                    cx,
+                    |t: &mut Self, ix, cx| {
+                        t.from = Start::ALL[ix];
+                        cx.notify();
+                    },
+                ),
+                p,
+            ))
+            .child(cell("Partitions", None, boxed(&self.partitions, p), p))
+            .child(cell("Consumer group", None, boxed(&self.group, p), p))
+            .child(cell(
+                "Stop after",
+                None,
+                with_suffix(&self.duration, "seconds", p),
+                p,
+            ))
+            .child(match from_value {
+                Some((caption, _)) => cell(caption, None, boxed(&self.from_value, p), p),
+                None => div().flex_1().flex_basis(gpui::px(0.)),
+            });
+        let filter_row = div()
+            .flex()
+            .gap(s(12.))
+            .when(!hosted, |d| d.child(div().w(s(180.)).flex_none()))
+            .child(cell(
+                "Key equals",
+                Some(FIRST),
+                boxed(&self.key_filter, p),
+                p,
+            ))
+            .child(cell("Header", None, boxed(&self.header_filter, p), p))
+            .child(cell("JSONPath", None, boxed(&self.jsonpath, p), p))
+            .child(cell("Equals", None, boxed(&self.jsonpath_eq, p), p))
+            .child(cell("Value contains", None, boxed(&self.contains, p), p));
+        let decode = if self.has_registry(cx) {
+            toggle(
+                "kafka-decode",
+                "Decode with Schema Registry",
+                self.decode,
+                p,
+                cx,
+                |t: &mut Self, cx| {
+                    t.decode = !t.decode;
+                    cx.notify();
+                },
+            )
+        } else {
+            toggle_disabled(
+                "kafka-decode",
+                "Decode with Schema Registry",
+                "no registry set in Connection",
+                p,
+            )
+        };
+        let section = |title: &str, note: &str| {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(s(8.))
+                .child(heading(title, p))
+                .child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.faint))
+                        .child(note.to_owned()),
+                )
+        };
+        let hint = if self.consuming {
+            format!(
+                "Listening on {}. Records appear in Consumed below; press Stop ({}↵) to end.",
+                form::text(&self.topic, cx),
+                crate::ui::mod_key()
+            )
+        } else {
+            format!(
+                "Press Consume ({}↵) to start listening. Records appear in Consumed below.",
+                crate::ui::mod_key()
+            )
+        };
         div()
             .flex()
             .flex_col()
-            .gap(s(8.))
-            .p(s(12.))
-            .border_b_1()
-            .border_color(p.c(p.border))
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(s(8.))
-                    .when(!self.hosted, |d| {
-                        d.child(
-                            div()
-                                .w(s(180.))
-                                .child(field("Topic", boxed(&self.topic, p), p)),
-                        )
-                    })
-                    .child(field(
-                        "From",
-                        seg(
-                            "kafka-from",
-                            &Start::ALL.map(Start::name),
-                            from_ix,
-                            p,
-                            cx,
-                            |t: &mut Self, ix, cx| {
-                                t.from = Start::ALL[ix];
-                                cx.notify();
-                            },
-                        ),
-                        p,
-                    ))
-                    .when(matches!(self.from, Start::Offset | Start::Time), |d| {
-                        d.child(div().w(s(200.)).child(boxed(&self.from_value, p)))
-                    })
-                    .child(div().w(s(80.)).child(field(
-                        "Partitions",
-                        boxed(&self.partitions, p),
-                        p,
-                    )))
-                    .child(
-                        div()
-                            .w(s(110.))
-                            .child(field("Group", boxed(&self.group, p), p)),
-                    )
-                    .child(div().w(s(70.)).child(field(
-                        "Stop after s",
-                        boxed(&self.duration, p),
-                        p,
-                    ))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_end()
-                    .gap(s(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("Key", boxed(&self.key_filter, p), p)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("Header", boxed(&self.header_filter, p), p)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("JSONPath", boxed(&self.jsonpath, p), p)),
-                    )
-                    .child(
-                        div()
-                            .w(s(90.))
-                            .child(field("= value", boxed(&self.jsonpath_eq, p), p)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("Text", boxed(&self.contains, p), p)),
-                    ),
-            )
+            .gap(s(12.))
+            .p(s(if hosted { 4. } else { 12. }))
+            .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
+            .child(section(
+                "Start position",
+                "Offsets are never committed; a throwaway group is used unless one is set.",
+            ))
+            .child(start_row)
+            .child(section(
+                "Filters",
+                "Only matching records are shown. Empty fields match everything.",
+            ))
+            .child(filter_row)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(s(10.))
-                    .child(if self.consuming {
-                        button("kafka-stop", "Stop", false, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.stop_consume(cx)))
-                    } else {
-                        button("kafka-start", "Start", true, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.start_consume(cx)))
+                    .gap(s(12.))
+                    .when(!hosted, |d| {
+                        d.child(if self.consuming {
+                            button("kafka-stop", "Stop", false, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.stop_consume(cx)))
+                        } else {
+                            button("kafka-start", "Start", true, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.start_consume(cx)))
+                        })
                     })
-                    .child(toggle(
-                        "kafka-decode",
-                        "Decode with Schema Registry",
-                        self.decode,
-                        p,
-                        cx,
-                        |t: &mut Self, cx| {
-                            t.decode = !t.decode;
-                            cx.notify();
-                        },
-                    ))
-                    .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
-                        "Never commits offsets; a throwaway group is used unless one is set.",
-                    )),
+                    .child(decode),
             )
+            .when(hosted, |d| {
+                d.child(
+                    div()
+                        .mt(s(4.))
+                        .pt(s(10.))
+                        .border_t_1()
+                        .border_color(p.c(p.hairline))
+                        .text_size(s(font::S))
+                        .text_color(if self.consuming {
+                            p.c(p.ok)
+                        } else {
+                            p.c(p.muted)
+                        })
+                        .child(hint),
+                )
+            })
     }
 
     fn produce_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -919,37 +1037,24 @@ impl KafkaView {
 
     fn produce_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
+        let hosted = self.hosted;
         div().flex().flex_col().child(
             div()
                 .flex()
                 .flex_col()
-                .gap(s(8.))
-                .p(s(12.))
-                .border_b_1()
-                .border_color(p.c(p.border))
+                .gap(s(10.))
+                .p(s(if hosted { 4. } else { 12. }))
+                .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
                 .child(
                     div()
                         .flex()
-                        .items_end()
-                        .gap(s(8.))
-                        .when(!self.hosted, |d| {
-                            d.child(div().w(s(180.)).child(field(
-                                "Topic",
-                                boxed(&self.topic, p),
-                                p,
-                            )))
+                        .gap(s(12.))
+                        .when(!hosted, |d| {
+                            d.child(cell("Topic", Some(180.), boxed(&self.topic, p), p))
                         })
-                        .child(div().flex_1().child(field("Key", boxed(&self.p_key, p), p)))
-                        .child(div().w(s(70.)).child(field(
-                            "Partition",
-                            boxed(&self.p_partition, p),
-                            p,
-                        )))
-                        .child(
-                            div()
-                                .w(s(60.))
-                                .child(field("Count", boxed(&self.p_count, p), p)),
-                        ),
+                        .child(cell("Key", None, boxed(&self.p_key, p), p))
+                        .child(cell("Partition", Some(96.), boxed(&self.p_partition, p), p))
+                        .child(cell("Count", Some(80.), boxed(&self.p_count, p), p)),
                 )
                 .child(payload_box(
                     "kafka-value",
@@ -964,21 +1069,15 @@ impl KafkaView {
                     div()
                         .flex()
                         .items_end()
-                        .gap(s(8.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(field("Headers", boxed(&self.p_headers, p), p)),
-                        )
-                        .child(div().flex_1().child(field(
-                            "Schema subject",
-                            boxed(&self.p_subject, p),
-                            p,
-                        )))
-                        .child(
-                            button("kafka-produce", "Produce", true, p)
-                                .on_click(cx.listener(|this, _, _, cx| this.produce(cx))),
-                        ),
+                        .gap(s(12.))
+                        .child(cell("Headers", None, boxed(&self.p_headers, p), p))
+                        .child(cell("Schema subject", None, boxed(&self.p_subject, p), p))
+                        .when(!hosted, |d| {
+                            d.child(
+                                button("kafka-produce", "Produce", true, p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.produce(cx))),
+                            )
+                        }),
                 ),
         )
     }

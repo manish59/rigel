@@ -7,10 +7,17 @@ use super::model::Source;
 use super::{MessagingView, Tab};
 use crate::panels::protocols::bind;
 use crate::panels::protocols::form;
-use crate::panels::protocols::tab::{Bar, Status, SubTab, Watch, page, tone_of};
+use crate::panels::protocols::model::{ConnState, Dir, Primary, messaging_primary};
+use crate::panels::protocols::tab::{Bar, Status, SubTab, Tone, Watch, page, tone_of};
 
 impl MessagingView {
+    /// The primary action on the active sub-tab.
+    fn primary_action(&self) -> Primary {
+        messaging_primary(self.sub_tab, self.subscribing)
+    }
+
     pub(crate) fn tab_bar(&self, cx: &App) -> Bar {
+        let action = self.primary_action();
         Bar {
             badge: crate::proto_tab::scheme_badge(bind::scheme(self.source)),
             target: Some(self.target.clone()),
@@ -22,13 +29,9 @@ impl MessagingView {
                 .position(|s| *s == self.source)
                 .unwrap_or(0),
             choices: Vec::new(),
-            action: if self.subscribing { "Stop" } else { "Publish" }.into(),
-            busy: self.subscribing,
-            icon: if self.subscribing {
-                "circle-stop"
-            } else {
-                "send"
-            },
+            action: action.label().into(),
+            busy: action.busy(),
+            icon: action.icon(),
         }
     }
 
@@ -108,21 +111,41 @@ impl MessagingView {
     }
 
     pub(crate) fn tab_status(&self, cx: &App) -> Status {
-        Status {
-            text: self.state.label(),
-            tone: tone_of(&self.state),
-            stats: vec![
-                ("Sent", self.sent.read(cx).log().len().to_string()),
-                ("Received", self.log.read(cx).log().len().to_string()),
-            ],
+        // A one-shot publish opens and closes its own connection: while not
+        // listening, the pill shows how the last publish went.
+        let (text, tone) = match (&self.state, self.outcome()) {
+            (ConnState::Connecting | ConnState::Connected, _) if self.subscribing => {
+                if self.state == ConnState::Connected {
+                    ("Listening".to_owned(), Tone::Ok)
+                } else {
+                    (self.state.label(), Tone::Warn)
+                }
+            }
+            (ConnState::Failed(_), _) => (self.state.label(), tone_of(&self.state)),
+            (_, Some((t, tone))) => (t.clone(), *tone),
+            (ConnState::Idle, None) => ("Ready".to_owned(), Tone::Faint),
+            (st, None) => (st.label(), tone_of(st)),
+        };
+        let (sent, recv) = (self.sent.read(cx).log(), self.log.read(cx).log());
+        let errors = sent.count(Dir::Error) + recv.count(Dir::Error);
+        let mut stats = vec![("Sent", sent.count(Dir::Sent).to_string())];
+        if self.source.can_subscribe() {
+            stats.push(("Received", recv.count(Dir::Received).to_string()));
         }
+        if errors > 0 {
+            stats.push(("Errors", errors.to_string()));
+        }
+        Status { text, tone, stats }
     }
 
+    /// The primary action of the active sub-tab: Publish on Message,
+    /// Subscribe / Stop on Wait / Subscribe, Run on the Redis console.
     pub(crate) fn tab_primary(&mut self, cx: &mut Context<Self>) {
-        if self.subscribing {
-            self.stop(cx);
-        } else {
-            self.publish(cx);
+        match self.primary_action() {
+            Primary::Stop => self.stop(cx),
+            Primary::Subscribe => self.start(cx),
+            Primary::Run => self.run_console(cx),
+            _ => self.publish(cx),
         }
     }
 

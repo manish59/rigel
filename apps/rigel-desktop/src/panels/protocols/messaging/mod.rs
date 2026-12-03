@@ -18,10 +18,13 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::task::AbortHandle;
 
 use self::model::{Form, Source};
-use super::form::{self, boxed, button, field, payload_box, seg, state_pill, toggle};
+use super::form::{
+    self, boxed, button, cell, field, payload_box, seg, seg_sized, state_pill, toggle,
+};
 use super::logpane::LogPane;
-use super::model::{ConnState, Dir, Ev, Line};
+use super::model::{ConnState, Dir, Ev, Line, leftover_vars, unresolved_error};
 use super::pump::pump;
+use super::tab::Tone;
 use crate::exec::runtime;
 use crate::theme::{font, pal, radius, s};
 use crate::widgets::editor::CodeEditor;
@@ -83,6 +86,12 @@ pub struct MessagingView {
     _enter: Subscription,
     /// Shown in an editor tab: the target lives in the request bar.
     hosted: bool,
+    /// Active sub-tab id when hosted (the primary action follows it).
+    pub(in crate::panels::protocols) sub_tab: &'static str,
+    /// Response view the hosting tab should switch to (taken once).
+    pub(in crate::panels::protocols) resp_goto: Option<&'static str>,
+    /// Result of the last one-shot publish, shown while not subscribed.
+    outcome: Option<(String, Tone)>,
 }
 
 impl MessagingView {
@@ -115,6 +124,8 @@ impl MessagingView {
             window,
             cx,
         );
+        log.update(cx, |l, _| l.set_one_way());
+        sent.update(cx, |l, _| l.set_one_way());
         let console = form::input(window, cx, "GET key", "");
         let enter = cx.subscribe(&console, |this: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -150,9 +161,49 @@ impl MessagingView {
             out,
             _enter: enter,
             hosted: false,
+            sub_tab: "message",
+            resp_goto: None,
+            outcome: None,
         };
         v.relabel(window, cx);
         v
+    }
+
+    /// The hosting tab switched to sub-tab `id`.
+    pub(in crate::panels::protocols) fn set_sub_tab(&mut self, id: &'static str) {
+        self.sub_tab = id;
+        match id {
+            "message" => self.tab = Tab::Publish,
+            "subscribe" => self.tab = Tab::Subscribe,
+            "console" => self.tab = Tab::Console,
+            _ => {}
+        }
+    }
+
+    /// A problem to show under the request bar.
+    pub(in crate::panels::protocols) fn notice(&self) -> Option<String> {
+        self.status.clone()
+    }
+
+    /// Result of the last publish (`None` before the first one).
+    pub(in crate::panels::protocols) fn outcome(&self) -> Option<&(String, Tone)> {
+        self.outcome.as_ref()
+    }
+
+    /// Stop with an error instead of sending when a `{{variable}}` of the
+    /// resolved form is not set. `true` when it is safe to go on.
+    fn check_vars(&mut self, f: &model::Form, cx: &mut Context<Self>) -> bool {
+        let left = leftover_vars(&[
+            &f.addr, &f.user, &f.secret, &f.extra, &f.target, &f.sub, &f.headers,
+        ]);
+        match unresolved_error(&left) {
+            Some(e) => {
+                self.status = Some(e);
+                cx.notify();
+                false
+            }
+            None => true,
+        }
     }
 
     /// Variables of the active environment, applied to every field.
@@ -247,6 +298,10 @@ impl MessagingView {
         f.insecure = self.insecure;
         f.target = form::text(&self.target, cx);
         f.sub = form::text(&self.sub, cx);
+        if f.sub.trim().is_empty() {
+            // Listen where the item publishes unless told otherwise.
+            f.sub = f.target.clone();
+        }
         f.payload = self.payload.read(cx).text();
         f.headers = form::text(&self.headers, cx);
         f.format = FORMATS[self.format].1;
@@ -276,11 +331,17 @@ impl MessagingView {
             cx.notify();
             return;
         }
+        if !self.check_vars(&f, cx) {
+            return;
+        }
         self.status = None;
         let (tx, rx) = unbounded_channel();
+        let note = format!("listening on {}", f.sub.trim());
         self.abort = Some(session::start_subscribe(f, tx));
         self.subscribing = true;
         self.state = ConnState::Connecting;
+        self.resp_goto = Some("Received");
+        self.log.update(cx, |l, cx| l.push(Line::info(note), cx));
         pump(cx, rx, |t: &mut Self, evs, cx| t.apply(evs, cx));
         cx.notify();
     }
@@ -321,7 +382,12 @@ impl MessagingView {
     pub fn publish(&mut self, cx: &mut Context<Self>) {
         let f = self.form(cx);
         self.arm_secrets(&f, cx);
+        if !self.check_vars(&f, cx) {
+            return;
+        }
         self.status = None;
+        self.outcome = Some(("Publishing…".into(), Tone::Warn));
+        self.resp_goto = Some("Sent");
         let sent = Line::new(Dir::Sent, f.target.clone(), f.payload.clone());
         self.sent.update(cx, |l, cx| l.push(sent, cx));
         let job = session::publish_job(f);
@@ -329,10 +395,17 @@ impl MessagingView {
             let r = job.await.unwrap_or_else(|e| Err(e.to_string()));
             this.update(cx, |t, cx| {
                 let line = match r {
-                    Ok(m) => Line::info(m),
-                    Err(e) => Line::error(e),
+                    Ok(m) => {
+                        t.outcome = Some(("Published".into(), Tone::Ok));
+                        Line::info(m)
+                    }
+                    Err(e) => {
+                        t.outcome = Some(("Publish failed".into(), Tone::Err));
+                        Line::error(e)
+                    }
                 };
                 t.sent.update(cx, |l, cx| l.push(line, cx));
+                cx.notify();
             })
             .ok();
         })
@@ -493,21 +566,19 @@ impl MessagingView {
         let hosted = self.hosted;
         let mut top = div()
             .flex()
-            .items_end()
-            .gap(s(8.))
+            .flex_none()
+            .gap(s(12.))
             .when(!hosted, |d| {
-                d.child(
-                    div()
-                        .flex_1()
-                        .child(field("Publish to", boxed(&self.target, p), p)),
-                )
+                d.child(cell("Publish to", None, boxed(&self.target, p), p))
             })
-            .child(field(
+            .child(cell(
                 "Format",
-                seg(
+                Some(220.),
+                seg_sized(
                     "msg-format",
                     &fmt,
                     self.format,
+                    form::CTRL_H - 2.0,
                     p,
                     cx,
                     |t: &mut Self, ix, cx| {
@@ -518,12 +589,14 @@ impl MessagingView {
                 p,
             ));
         if self.source == Source::Mqtt {
-            top = top.child(field(
+            top = top.child(cell(
                 "QoS",
-                seg(
+                Some(120.),
+                seg_sized(
                     "msg-qos",
                     &["0", "1", "2"],
                     self.qos,
+                    form::CTRL_H - 2.0,
                     p,
                     cx,
                     |t: &mut Self, ix, cx| {
@@ -537,13 +610,14 @@ impl MessagingView {
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .when(!hosted, |d| d.size_full())
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(s(8.))
-                    .p(s(12.))
+                    .flex_none()
+                    .gap(s(10.))
+                    .p(s(if hosted { 4. } else { 12. }))
                     .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
                     .child(top)
                     .child(field(
@@ -560,12 +634,14 @@ impl MessagingView {
                         p,
                     ))
                     .child(field("Headers", boxed(&self.headers, p), p))
-                    .child(
-                        div().flex().child(
-                            button("msg-publish", "Publish", true, p)
-                                .on_click(cx.listener(|this, _, _, cx| this.publish(cx))),
-                        ),
-                    ),
+                    .when(!hosted, |d| {
+                        d.child(
+                            div().flex().child(
+                                button("msg-publish", "Publish", true, p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.publish(cx))),
+                            ),
+                        )
+                    }),
             )
             .when(!hosted, |d| {
                 d.child(div().flex_1().min_h_0().child(self.sent.clone()))
@@ -574,32 +650,59 @@ impl MessagingView {
 
     fn subscribe_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
+        let hosted = self.hosted;
+        let hint = if self.subscribing {
+            format!(
+                "Listening. Messages appear in Received below; press Stop ({}↵) to end.",
+                crate::ui::mod_key()
+            )
+        } else {
+            format!(
+                "Press Subscribe ({}↵) to start listening. Messages are read without being acknowledged or deleted.",
+                crate::ui::mod_key()
+            )
+        };
         div()
             .flex()
             .flex_col()
-            .size_full()
+            .when(!hosted, |d| d.size_full())
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_end()
-                    .gap(s(8.))
-                    .p(s(12.))
-                    .border_b_1()
-                    .border_color(p.c(p.border))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("Listen on", boxed(&self.sub, p), p)),
-                    )
-                    .child(if self.subscribing {
-                        button("msg-stop", "Stop", false, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                    } else {
-                        button("msg-start", "Start", true, p)
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    .gap(s(12.))
+                    .p(s(if hosted { 4. } else { 12. }))
+                    .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
+                    .child(cell("Listen on", None, boxed(&self.sub, p), p))
+                    .when(!hosted, |d| {
+                        d.child(if self.subscribing {
+                            button("msg-stop", "Stop", false, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                        } else {
+                            button("msg-start", "Start", true, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                        })
                     }),
             )
-            .when(!self.hosted, |d| {
+            .when(hosted, |d| {
+                d.child(
+                    div()
+                        .mt(s(10.))
+                        .mx(s(4.))
+                        .pt(s(10.))
+                        .border_t_1()
+                        .border_color(p.c(p.hairline))
+                        .text_size(s(font::S))
+                        .text_color(if self.subscribing {
+                            p.c(p.ok)
+                        } else {
+                            p.c(p.muted)
+                        })
+                        .child(hint),
+                )
+            })
+            .when(!hosted, |d| {
                 d.child(div().flex_1().min_h_0().child(self.log.clone()))
             })
     }

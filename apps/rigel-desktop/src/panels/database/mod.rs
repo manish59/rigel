@@ -580,7 +580,10 @@ impl DatabaseView {
                         Msg::Rows(r) => {
                             this.grid.push_batch(r);
                             this.set_status(
-                                format!("Running… {} rows", this.grid.rows.len()),
+                                format!(
+                                    "Running… {}",
+                                    crate::model::count_noun(this.grid.rows.len(), "row", "rows")
+                                ),
                                 Level::Info,
                             );
                         }
@@ -588,12 +591,15 @@ impl DatabaseView {
                             this.grid.truncated = truncated;
                             this.grid.elapsed_ms = ms;
                             last_ms = ms;
-                            summary = format!("{} rows", this.grid.rows.len());
+                            summary = crate::model::count_noun(this.grid.rows.len(), "row", "rows");
                         }
                         Msg::Affected { rows, ms } => {
                             this.grid = Grid::default();
                             last_ms = ms;
-                            summary = format!("{rows} rows affected");
+                            summary = format!(
+                                "{} affected",
+                                crate::model::count_noun(rows as usize, "row", "rows")
+                            );
                         }
                         Msg::Error(e) => error = Some(e),
                     }
@@ -1445,8 +1451,8 @@ impl DatabaseView {
             String::new()
         } else {
             format!(
-                "{} rows{} · {} ms",
-                g.rows.len(),
+                "{}{} · {} ms",
+                crate::model::count_noun(g.rows.len(), "row", "rows"),
                 if g.truncated { "+" } else { "" },
                 g.elapsed_ms
             )

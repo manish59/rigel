@@ -340,6 +340,38 @@ impl ProtoView {
         }
     }
 
+    /// A response view (by name) the view asks the tab to show, e.g. the
+    /// received messages once listening starts (taken once).
+    pub fn take_resp_goto<V: 'static>(&self, cx: &mut Context<V>) -> Option<&'static str> {
+        match self {
+            ProtoView::Kafka(v) => v.update(cx, |v, _| v.resp_goto.take()),
+            ProtoView::Messaging(v) => v.update(cx, |v, _| v.resp_goto.take()),
+            _ => None,
+        }
+    }
+
+    /// Tell the view which of its sub-tabs is active: the primary action of
+    /// message tabs follows it (Message sends, Consume / Subscribe listens).
+    pub fn set_sub<V: 'static>(&self, id: &'static str, cx: &mut Context<V>) {
+        match self {
+            ProtoView::Kafka(v) if v.read(cx).sub != id => v.update(cx, |v, _| v.sub = id),
+            ProtoView::Messaging(v) if v.read(cx).sub_tab != id => {
+                v.update(cx, |v, _| v.set_sub_tab(id))
+            }
+            _ => {}
+        }
+    }
+
+    /// A problem to show under the request bar (a variable that is not set,
+    /// a form error), or `None`.
+    pub fn notice(&self, cx: &App) -> Option<String> {
+        match self {
+            ProtoView::Kafka(v) => v.read(cx).notice(),
+            ProtoView::Messaging(v) => v.read(cx).notice(),
+            _ => None,
+        }
+    }
+
     /// Hand the view the Authorization currently set on the item.
     pub fn set_auth<V: 'static>(&self, auth: &rigel_model::Auth, cx: &mut Context<V>) {
         match self {
@@ -355,7 +387,7 @@ impl ProtoView {
         each!(self, v => v.read(cx).script_snapshot(cx))
     }
 
-    /// Run the primary action (Connect, Disconnect, Publish, Invoke, Run).
+    /// Run the primary action (Connect, Disconnect, Publish, Consume, Invoke, Run).
     pub fn primary<V: 'static>(&self, cx: &mut Context<V>) {
         each!(self, v => v.update(cx, |v, cx| v.tab_primary(cx)))
     }

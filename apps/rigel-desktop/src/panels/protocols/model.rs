@@ -25,6 +25,16 @@ pub enum Dir {
 }
 
 impl Dir {
+    /// Index into per-direction counters.
+    fn ix(self) -> usize {
+        match self {
+            Dir::Sent => 0,
+            Dir::Received => 1,
+            Dir::Info => 2,
+            Dir::Error => 3,
+        }
+    }
+
     /// Arrow shown in the row.
     pub fn glyph(self) -> &'static str {
         match self {
@@ -138,6 +148,8 @@ pub struct LineLog {
     paused: bool,
     secrets: Vec<String>,
     rev: u64,
+    /// Stored lines per direction (`Dir::ix`).
+    counts: [usize; 4],
 }
 
 impl LineLog {
@@ -152,6 +164,7 @@ impl LineLog {
             paused: false,
             secrets: Vec::new(),
             rev: 0,
+            counts: [0; 4],
         }
     }
 
@@ -184,9 +197,12 @@ impl LineLog {
     fn store(&mut self, mut line: Line) {
         line.seq = self.next_seq;
         self.next_seq += 1;
+        self.counts[line.dir.ix()] += 1;
         self.lines.push_back(line);
         while self.lines.len() > self.cap {
-            self.lines.pop_front();
+            if let Some(old) = self.lines.pop_front() {
+                self.counts[old.dir.ix()] -= 1;
+            }
             self.evicted += 1;
         }
         self.rev += 1;
@@ -219,7 +235,14 @@ impl LineLog {
     pub fn clear(&mut self) {
         self.lines.clear();
         self.held.clear();
+        self.counts = [0; 4];
         self.rev += 1;
+    }
+
+    /// Stored lines of direction `d` (messages only: `Sent`/`Received`;
+    /// notices and errors are counted apart).
+    pub fn count(&self, d: Dir) -> usize {
+        self.counts[d.ix()]
     }
 
     /// Lines stored.
@@ -266,6 +289,8 @@ pub struct LineFilter {
     pub query: String,
     /// Only this direction (all when `None`).
     pub dir: Option<Dir>,
+    /// Only messages (sent or received), no notices or errors.
+    pub messages: bool,
 }
 
 /// ASCII case-insensitive substring test; `needle_lower` is already lowercase.
@@ -285,6 +310,9 @@ impl LineFilter {
     /// True when `l` passes.
     pub fn accepts(&self, l: &Line, query_lower: &str) -> bool {
         if self.dir.is_some_and(|d| d != l.dir) {
+            return false;
+        }
+        if self.messages && !matches!(l.dir, Dir::Sent | Dir::Received) {
             return false;
         }
         query_lower.is_empty()
@@ -456,6 +484,135 @@ pub enum Ev {
     State(ConnState),
 }
 
+/// Names of `{{variables}}` still present in already-resolved `texts`: what
+/// the active environment did not define. Only identifier-like names count
+/// (`{{ a.b-c }}`), so JSON such as `{{"a":1}}` is not mistaken for one.
+pub fn leftover_vars(texts: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in texts {
+        for seg in crate::model::var_segments(t) {
+            if let crate::model::Segment::Var(_, name) = seg
+                && is_var_name(&name)
+                && !out.contains(&name)
+            {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
+fn is_var_name(n: &str) -> bool {
+    let mut cs = n.chars();
+    matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && cs.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'))
+}
+
+/// The error shown instead of connecting when variables are not set, or
+/// `None` when every variable resolved.
+pub fn unresolved_error(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(format!(
+            "Variable {one} is not set. Select an environment or define it."
+        )),
+        many => Some(format!(
+            "Variables {} are not set. Select an environment or define them.",
+            many.join(", ")
+        )),
+    }
+}
+
+/// The primary (request-bar) action of a message tab, which follows the
+/// active sub-tab: the Message tab sends, the Consume / Subscribe tab listens.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Primary {
+    /// Kafka: produce the message.
+    Produce,
+    /// Messaging: publish the message.
+    Publish,
+    /// Kafka: start consuming.
+    Consume,
+    /// Messaging: start listening.
+    Subscribe,
+    /// Stop the running consume / subscription.
+    Stop,
+    /// Kafka: connect and list topics again.
+    Refresh,
+    /// Kafka: load consumer groups.
+    LoadGroups,
+    /// Kafka: connect.
+    Connect,
+    /// Redis: run the console command.
+    Run,
+    /// A connection is being opened (no action).
+    Connecting,
+}
+
+const ICON_STOP: &str = "circle-stop";
+const ICON_PLAY: &str = "play";
+const ICON_REFRESH: &str = "refresh-cw";
+const ICON_CONNECT: &str = "plug";
+const ICON_SEND: &str = "send";
+
+impl Primary {
+    /// Button caption.
+    pub fn label(self) -> &'static str {
+        match self {
+            Primary::Produce => "Produce",
+            Primary::Publish => "Publish",
+            Primary::Consume => "Consume",
+            Primary::Subscribe => "Subscribe",
+            Primary::Stop => "Stop",
+            Primary::Refresh => "Refresh",
+            Primary::LoadGroups => "Load groups",
+            Primary::Connect => "Connect",
+            Primary::Run => "Run",
+            Primary::Connecting => "Connecting…",
+        }
+    }
+
+    /// Button icon.
+    pub fn icon(self) -> &'static str {
+        match self {
+            Primary::Stop => ICON_STOP,
+            Primary::Consume | Primary::Subscribe | Primary::Run => ICON_PLAY,
+            Primary::Refresh | Primary::LoadGroups => ICON_REFRESH,
+            Primary::Connecting => "loader-circle",
+            Primary::Connect => ICON_CONNECT,
+            Primary::Produce | Primary::Publish => ICON_SEND,
+        }
+    }
+
+    /// The button stops something (drawn as a stop button).
+    pub fn busy(self) -> bool {
+        self == Primary::Stop
+    }
+}
+
+/// Kafka's primary action on sub-tab `sub`.
+pub fn kafka_primary(sub: &str, consuming: bool, connecting: bool) -> Primary {
+    match sub {
+        "consume" if consuming => Primary::Stop,
+        _ if connecting => Primary::Connecting,
+        "consume" => Primary::Consume,
+        "topics" => Primary::Refresh,
+        "groups" => Primary::LoadGroups,
+        "connection" => Primary::Connect,
+        _ => Primary::Produce,
+    }
+}
+
+/// A message source's primary action on sub-tab `sub`.
+pub fn messaging_primary(sub: &str, subscribing: bool) -> Primary {
+    match sub {
+        "subscribe" if subscribing => Primary::Stop,
+        "subscribe" => Primary::Subscribe,
+        "console" => Primary::Run,
+        _ => Primary::Publish,
+    }
+}
+
 /// What post-response scripts see of a live log: the received messages as
 /// `{ "messages": [...] }` (JSON bodies parsed, others `{ "data": text }`),
 /// a one-line summary and a key that changes with every new message.
@@ -546,12 +703,19 @@ mod tests {
         let mut f = LineFilter {
             query: "HELLO".into(),
             dir: None,
+            messages: false,
         };
         assert_eq!(f.shown(&log), vec![0, 1]);
         f.dir = Some(Dir::Received);
         assert_eq!(f.shown(&log), vec![1]);
         f.query = "event".into(); // matches the label
         assert_eq!(f.shown(&log), vec![2]);
+        log.push(Line::info("connected"));
+        let m = LineFilter {
+            messages: true,
+            ..Default::default()
+        };
+        assert_eq!(m.shown(&log), vec![0, 1, 2], "notices are not messages");
     }
 
     #[test]
@@ -578,6 +742,63 @@ mod tests {
         assert!(s.contains(&"Bearer abcd1234".to_owned()));
         assert!(s.contains(&"abcd1234".to_owned()));
         assert!(!s.contains(&"1".to_owned()));
+    }
+
+    #[test]
+    fn counts_only_real_messages_per_direction() {
+        let mut log = LineLog::new(3);
+        log.push(Line::new(Dir::Sent, "t", "{}"));
+        log.push(Line::info("delivered 1 message(s)"));
+        assert_eq!(
+            log.count(Dir::Sent),
+            1,
+            "the delivery notice is not a message"
+        );
+        assert_eq!(log.count(Dir::Error), 0, "a notice is not an error");
+        log.push(Line::error("boom"));
+        log.push(Line::new(Dir::Received, "t", "x"));
+        // Capped at 3: the oldest (sent) line was evicted and uncounted.
+        assert_eq!(log.count(Dir::Sent), 0);
+        assert_eq!(log.count(Dir::Received), 1);
+        assert_eq!(log.count(Dir::Error), 1);
+        log.clear();
+        assert_eq!(log.count(Dir::Info), 0);
+    }
+
+    #[test]
+    fn leftover_variables_are_reported() {
+        assert!(leftover_vars(&["amqp://h:5672", "rigel"]).is_empty());
+        let v = leftover_vars(&["{{mq_pw}}", "x{{ host }}y", "{{mq_pw}}"]);
+        assert_eq!(v, vec!["mq_pw".to_owned(), "host".to_owned()]);
+        // JSON payloads with braces are not variables.
+        assert!(leftover_vars(&[r#"{{"a":1}}"#, "{}"]).is_empty());
+        assert!(unresolved_error(&[]).is_none());
+        let e = unresolved_error(&["mq_pw".into()]).unwrap();
+        assert!(e.contains("mq_pw is not set"), "{e}");
+        assert!(
+            unresolved_error(&["a".into(), "b".into()])
+                .unwrap()
+                .contains("a, b")
+        );
+    }
+
+    #[test]
+    fn primary_action_follows_the_sub_tab() {
+        assert_eq!(kafka_primary("message", false, false), Primary::Produce);
+        assert_eq!(kafka_primary("consume", false, false), Primary::Consume);
+        assert_eq!(kafka_primary("consume", true, false), Primary::Stop);
+        // Producing while a consume runs stays possible from the Message tab.
+        assert_eq!(kafka_primary("message", true, false), Primary::Produce);
+        assert_eq!(kafka_primary("topics", false, false), Primary::Refresh);
+        assert_eq!(kafka_primary("groups", false, false), Primary::LoadGroups);
+        assert_eq!(kafka_primary("message", false, true), Primary::Connecting);
+        assert_eq!(kafka_primary("scripts", false, false), Primary::Produce);
+        assert_eq!(messaging_primary("message", true), Primary::Publish);
+        assert_eq!(messaging_primary("subscribe", false), Primary::Subscribe);
+        assert_eq!(messaging_primary("subscribe", true), Primary::Stop);
+        assert_eq!(messaging_primary("console", false), Primary::Run);
+        assert!(Primary::Stop.busy() && !Primary::Consume.busy());
+        assert_eq!(Primary::Consume.label(), "Consume");
     }
 
     #[test]

@@ -179,6 +179,11 @@ impl AppView {
         {
             pr.sub = ix;
         }
+        if let Some(name) = pr.view.take_resp_goto(cx)
+            && let Some(ix) = pr.view.resp_tabs(cx).iter().position(|n| *n == name)
+        {
+            pr.resp_ix = ix;
+        }
         let dirty = pr.force_dirty || now != pr.saved;
         let badge = tab_badge(&now);
         let changed = t.dirty != dirty || t.method != badge;
@@ -359,6 +364,7 @@ impl AppView {
         if self.env_gate_send(cx) {
             return true;
         }
+        self.sync_proto_sub(&view, cx);
         view.set_context(&self.proto_ctx(cx), cx);
         if let Some(a) = self
             .active_live()
@@ -431,6 +437,7 @@ impl AppView {
 
     /// Switch the sub-tab of the active hosted tab.
     pub fn set_proto_sub(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let mut view = None;
         if let Some(pr) = self
             .tabs
             .get_mut(self.active)
@@ -439,8 +446,24 @@ impl AppView {
         {
             pr.sub = ix;
             pr.menu = None;
+            view = Some(pr.view.clone());
+        }
+        if let Some(v) = view {
+            self.sync_proto_sub(&v, cx);
         }
         cx.notify();
+    }
+
+    /// Tell the hosted view of the active tab which sub-tab is shown (its
+    /// primary action follows it).
+    fn sync_proto_sub(&self, view: &ProtoView, cx: &mut Context<Self>) {
+        let Some(sub) = self.active_proto().map(|p| p.sub) else {
+            return;
+        };
+        let subs = self.proto_subtab_list(view, cx);
+        if let Some(t) = subs.get(sub.min(subs.len().saturating_sub(1))) {
+            view.set_sub(t.id, cx);
+        }
     }
 
     fn proto_menu_toggle(&mut self, m: ProtoMenu, cx: &mut Context<Self>) {
@@ -571,7 +594,9 @@ impl AppView {
         else {
             return div().into_any_element();
         };
+        self.sync_proto_sub(&view, cx);
         let bar: Bar = view.bar(cx);
+        let notice = view.notice(cx);
         let subs = self.proto_subtab_list(&view, cx);
         let sub = sub.min(subs.len().saturating_sub(1));
         let panel = match subs.get(sub) {
@@ -808,6 +833,18 @@ impl AppView {
                     }),
             );
 
+        let notice_el = notice.map(|n| {
+            div()
+                .flex()
+                .items_center()
+                .gap(s(6.))
+                .px(s(16.))
+                .pb(s(6.))
+                .text_size(s(font::S))
+                .text_color(p.c(p.err))
+                .child(crate::ui::icon("circle-alert", 13.0, p.c(p.err)))
+                .child(div().min_w_0().truncate().child(n))
+        });
         let warn = (!unresolved.is_empty()).then(|| {
             div()
                 .px(s(16.))
@@ -873,6 +910,7 @@ impl AppView {
             .min_h_0()
             .child(bar_el)
             .children(warn)
+            .children(notice_el)
             .children(var_bar)
             .child(
                 div()

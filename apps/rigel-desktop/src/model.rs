@@ -335,6 +335,32 @@ pub fn short_method(m: &str) -> &str {
     }
 }
 
+/// `1 row`, `2 rows`: a count with its noun in the right number.
+pub fn count_noun(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Top-level directories that hold collection configuration (database and
+/// broker connections, fixtures, load and run plans, ...), not requests.
+pub const CONFIG_DIRS: [&str; 10] = [
+    "databases",
+    "kafka",
+    "messaging",
+    "fixtures",
+    "runs",
+    "load",
+    "storage",
+    "observability",
+    "files",
+    "mocks",
+];
+
+/// A sidebar folder that is really a configuration directory: at the top
+/// level, named like one and holding no requests. Hidden from the tree.
+pub fn is_config_dir(depth: usize, name: &str, requests: usize) -> bool {
+    depth == 0 && requests == 0 && CONFIG_DIRS.contains(&name)
+}
+
 // ---- tab bookkeeping ---------------------------------------------------------
 
 /// Rewrite a tab's collection path after `from` (a request or folder) moved
@@ -675,6 +701,25 @@ mod tests {
         assert!(fuzzy("env", "Zoom in (editor and viewer)").is_none());
         assert_eq!(fuzzy("req", "New request"), Some(14));
         assert_eq!(fuzzy("", "x"), Some(0));
+    }
+
+    #[test]
+    fn counts_use_the_singular_for_one() {
+        assert_eq!(count_noun(1, "row", "rows"), "1 row");
+        assert_eq!(count_noun(0, "row", "rows"), "0 rows");
+        assert_eq!(count_noun(12, "row", "rows"), "12 rows");
+    }
+
+    #[test]
+    fn config_dirs_are_hidden_only_when_they_hold_no_requests() {
+        assert!(is_config_dir(0, "databases", 0));
+        assert!(is_config_dir(0, "kafka", 0));
+        assert!(is_config_dir(0, "messaging", 0));
+        // A user folder that happens to share the name but holds requests stays.
+        assert!(!is_config_dir(0, "databases", 2));
+        // Nested folders are the user's own.
+        assert!(!is_config_dir(1, "databases", 0));
+        assert!(!is_config_dir(0, "examples", 0));
     }
 
     #[test]

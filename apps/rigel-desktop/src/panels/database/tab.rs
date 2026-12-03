@@ -214,7 +214,7 @@ impl DatabaseView {
                 serde_json::Value::Object(o)
             })
             .collect();
-        let summary = format!("{} rows", rows.len());
+        let summary = crate::model::count_noun(rows.len(), "row", "rows");
         Some((
             self.result_rev,
             serde_json::json!({ "rows": rows }),

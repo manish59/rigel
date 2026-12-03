@@ -787,10 +787,22 @@ impl AppView {
             q: &str,
             out: &mut Vec<Row>,
         ) {
+            fn requests(f: &IndexFolder) -> usize {
+                f.items
+                    .iter()
+                    .map(|i| match i {
+                        IndexItem::Request(_) => 1,
+                        IndexItem::Folder(sub) => requests(sub),
+                    })
+                    .sum()
+            }
             for it in &f.items {
                 match it {
                     IndexItem::Folder(sub) => {
                         if !q.is_empty() && !has_match(q, sub) {
+                            continue;
+                        }
+                        if crate::model::is_config_dir(depth, &sub.name, requests(sub)) {
                             continue;
                         }
                         let is_open = !q.is_empty() || open.contains(&sub.path);

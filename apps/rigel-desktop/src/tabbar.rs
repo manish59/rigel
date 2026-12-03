@@ -113,9 +113,23 @@ pub(crate) fn tab_width(title: &str, pinned: bool) -> f32 {
     if pinned {
         return PINNED_W;
     }
-    // About 7 px per glyph at the tab's text size, plus badge, close, padding.
-    let text = title.chars().count() as f32 * 7.0;
-    (text + 34.0 + 18.0 + 7.0 * 2.0 + 18.0).clamp(TAB_MIN_W, TAB_MAX_W)
+    // Estimated text width plus badge, close, padding.
+    (text_w(title) + 34.0 + 18.0 + 7.0 * 2.0 + 18.0).clamp(TAB_MIN_W, TAB_MAX_W)
+}
+
+/// Estimated width of one glyph at the tab's text size: capitals and wide
+/// letters take more room than the 7 px average ("MQTT temp" must fit).
+fn glyph_w(c: char) -> f32 {
+    if c.is_uppercase() || matches!(c, 'm' | 'w' | '@' | '%') {
+        9.0
+    } else {
+        7.0
+    }
+}
+
+/// Estimated width of a text at the tab's text size.
+fn text_w(text: &str) -> f32 {
+    text.chars().map(glyph_w).sum()
 }
 
 /// The title cut to what fits a tab of unscaled width `tab_w`, ending in "…".
@@ -124,13 +138,19 @@ pub(crate) fn tab_width(title: &str, pinned: bool) -> f32 {
 /// the tab (`tab_width`).
 pub(crate) fn fit_title(title: &str, tab_w: f32) -> String {
     let room = (tab_w - (34.0 + 18.0 + 7.0 * 2.0 + 18.0)).max(0.0);
-    let fit = (room / 7.0).floor() as usize;
-    let n = title.chars().count();
-    if n <= fit.max(1) {
+    if text_w(title) <= room {
         return title.to_owned();
     }
-    let keep = fit.saturating_sub(1).max(1);
-    let mut out: String = title.chars().take(keep).collect();
+    // Keep whole glyphs while they and the ellipsis fit.
+    let mut used = 7.0;
+    let mut out = String::new();
+    for c in title.chars() {
+        used += glyph_w(c);
+        if used > room && !out.is_empty() {
+            break;
+        }
+        out.push(c);
+    }
     out.push('…');
     out
 }
@@ -640,6 +660,22 @@ mod tests {
         // A squeezed tab shortens further.
         let squeezed = fit_title("Create order", 110.0);
         assert!(squeezed.ends_with('…'), "{squeezed}");
+    }
+
+    #[test]
+    fn capitals_get_room_so_short_titles_are_not_cut() {
+        // "MQTT temp" was drawn as "MQTT tem": capitals are wider than average.
+        for t in [
+            "MQTT temp",
+            "NATS orders",
+            "RabbitMQ jobs",
+            "Kafka publish order",
+        ] {
+            let w = tab_width(t, false);
+            assert_eq!(fit_title(t, w), t);
+            assert!(w >= text_w(t) + 84.0 || w == TAB_MAX_W, "{t}: {w}");
+        }
+        assert!(tab_width("MQTT temp", false) > tab_width("mqtt temp", false));
     }
 
     #[test]
