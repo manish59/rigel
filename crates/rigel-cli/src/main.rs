@@ -126,7 +126,8 @@ enum Command {
     Policy(cmd_policy::PolicyArgs),
     /// Scan a directory for committed secrets (`rigel scan secrets <dir>`).
     Scan(cmd_scan::ScanArgs),
-    /// Serve a collection's saved examples as a mock HTTP server.
+    /// Serve a collection's saved examples (or an OpenAPI spec) as a mock HTTP server;
+    /// `rigel mock record` saves real responses as examples.
     Mock(cmd_mock::MockArgs),
     /// Lint an OpenAPI/Swagger spec (human, --json or SARIF output).
     Lint(cmd_spec::LintArgs),
@@ -1354,7 +1355,7 @@ async fn main() -> ExitCode {
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Policy(a) => cmd_policy::run(a, json),
         Command::Scan(a) => cmd_scan::run(a, json),
-        Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
+        Command::Mock(a) => cmd_mock::run(a, json).await,
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
         Command::Spec(a) => cmd_spec::spec(a, json),

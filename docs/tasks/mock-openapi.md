@@ -31,10 +31,12 @@ environment and reloads the routes.
 - `crates/rigel-import/src/openapi.rs`, `crates/rigel-import/tests/openapi_examples.rs`
 - `crates/rigel-mock/**` (new modules `validate.rs`, `record.rs`; `Cargo.toml` adds the
   workspace crates `rigel-engine` and `rigel-secretscan`, no external deps)
-- `crates/rigel-cli/src/cmd_mock.rs`, `crates/rigel-cli/tests/e2e_mock.rs` (and the
-  `Mock` dispatch line in `main.rs` if the signature changes)
-- `apps/rigel-desktop/src/panels/traffic/mock.rs`
-- `docs/features.toml` (the two rows), `docs/PROJECT_AUDIT.md`, `docs/cli.md` mock section
+- `crates/rigel-cli/src/cmd_mock.rs`, `crates/rigel-cli/tests/e2e_mock_spec.rs` (new), and
+  the `Mock` doc comment + dispatch line in `main.rs` (`run` now takes `json`, returns `bool`)
+- `apps/rigel-desktop/src/panels/traffic/mock.rs`, mock tests in
+  `apps/rigel-desktop/src/e2e_tests/traffic.rs`
+- `docs/features.toml` (the two rows), `docs/PROJECT_AUDIT.md` (crate row),
+  `docs/testing-guide.md` (section 12)
 
 ## Contracts used, not changed
 

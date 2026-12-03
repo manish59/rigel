@@ -1,17 +1,33 @@
-//! `rigel mock`: serve a collection's saved examples over HTTP.
+//! `rigel mock`: serve a collection's saved examples (or an OpenAPI spec's
+//! examples) over HTTP; `rigel mock record` fills a collection with examples
+//! recorded from the real API.
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use clap::Args;
-use rigel_model::fs::load_collection;
+use anyhow::{Context, Result, bail};
+use clap::{Args, Subcommand};
+use rigel_model::fs::{load_collection, load_environment, save_request};
+use rigel_model::{Collection, Environment};
 
 /// Arguments of `rigel mock`.
 #[derive(Args)]
+#[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
 pub struct MockArgs {
-    /// Collection directory.
-    collection: PathBuf,
+    #[command(subcommand)]
+    command: Option<MockCommand>,
+    /// Collection directory (omit it to serve `--spec` directly).
+    #[arg(required_unless_present = "spec")]
+    collection: Option<PathBuf>,
+    /// OpenAPI 3.x / Swagger 2.0 file. Without a collection, serve its response examples
+    /// (or bodies generated from the schemas) at the spec's paths.
+    #[arg(long, value_name = "FILE")]
+    spec: Option<PathBuf>,
+    /// Check every request against `--spec` (parameters, required body, JSON body
+    /// schema); mismatches get `400 application/problem+json`.
+    #[arg(long, requires = "spec")]
+    validate: bool,
     /// Port to listen on (0 picks a free one).
     #[arg(long, default_value_t = 3000)]
     port: u16,
@@ -109,12 +125,69 @@ impl rigel_script::CaptureService for Composite {
     }
 }
 
-/// Run the mock server until interrupted.
-pub async fn run(args: MockArgs) -> Result<()> {
-    let collection = load_collection(&args.collection)?;
-    let mock = rigel_mock::Mock::new(&collection, &args.collection);
+/// `rigel mock` subcommands.
+#[derive(Subcommand)]
+enum MockCommand {
+    /// Send a collection once against the real API and save each response as an
+    /// example on its request (credentials and detected secrets are redacted).
+    Record(RecordArgs),
+}
+
+/// Arguments of `rigel mock record`.
+#[derive(Args)]
+struct RecordArgs {
+    /// Collection directory.
+    collection: PathBuf,
+    /// Environment name or file. Secret values come from `RIGEL_SECRET_<KEY>`.
+    #[arg(short = 'e', long = "environment")]
+    environment: Option<String>,
+    /// Override an environment variable (`KEY=VALUE`, repeatable).
+    #[arg(long = "env-var", value_name = "KEY=VALUE")]
+    env_vars: Vec<String>,
+    /// Record only this folder or request.
+    #[arg(long)]
+    folder: Option<String>,
+    /// Show what would be recorded without writing any file.
+    #[arg(long)]
+    dry_run: bool,
+    #[command(flatten)]
+    policy: crate::cmd_policy::PolicyOpts,
+}
+
+/// Load what `rigel mock` serves: the collection, else the imported spec.
+fn load_source(args: &MockArgs) -> Result<(Collection, PathBuf)> {
+    if let Some(dir) = &args.collection {
+        return Ok((load_collection(dir)?, dir.clone()));
+    }
+    let Some(spec) = &args.spec else {
+        bail!("give a collection directory or --spec <file>");
+    };
+    let imported = rigel_import::openapi::OpenApiImporter
+        .import_file(spec)
+        .with_context(|| format!("reading {}", spec.display()))?;
+    for w in &imported.warnings {
+        eprintln!("warning: {w}");
+    }
+    let root = spec.parent().unwrap_or(Path::new(".")).to_path_buf();
+    Ok((imported.collection, root))
+}
+
+/// Run the mock server until interrupted, or record examples.
+pub async fn run(args: MockArgs, json: bool) -> Result<bool> {
+    if let Some(MockCommand::Record(r)) = args.command {
+        return record(r, json).await;
+    }
+    let (collection, root) = load_source(&args)?;
+    let mut mock = rigel_mock::Mock::new(&collection, &root);
     if mock.is_empty() {
-        eprintln!("warning: no saved examples in this collection; every request will 404");
+        eprintln!("warning: no saved examples to serve; every request will 404");
+    }
+    if args.validate
+        && let Some(spec) = &args.spec
+    {
+        let checker = crate::cmd_spec::load_contract(spec)?;
+        mock = mock.with_validator(rigel_mock::RequestValidator::new(checker));
+        eprintln!("validating requests against {}", spec.display());
     }
     let n = mock.len();
     let traffic = mock.traffic();
@@ -143,5 +216,129 @@ pub async fn run(args: MockArgs) -> Result<()> {
         eprintln!("mocking {n} example(s) on http://{addr}");
     })
     .await
-    .context("mock server failed")
+    .context("mock server failed")?;
+    Ok(true)
+}
+
+/// The environment named `sel` in `collection`, or the file at `sel`.
+fn pick_environment(collection: &Collection, sel: &str) -> Result<Environment> {
+    let as_path = Path::new(sel);
+    if as_path.is_file() {
+        return Ok(load_environment(as_path)?);
+    }
+    match collection.environment(sel) {
+        Some(e) => Ok(e.clone()),
+        None => {
+            let names: Vec<&str> = collection
+                .environments
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect();
+            bail!(
+                "no environment named {sel:?} (available: {})",
+                names.join(", ")
+            )
+        }
+    }
+}
+
+/// `rigel mock record`: run once, save the responses as examples.
+async fn record(args: RecordArgs, json: bool) -> Result<bool> {
+    let dir = &args.collection;
+    let mut collection = load_collection(dir)?;
+    crate::check_folder_exists(&collection, args.folder.as_deref())?;
+    let environment = args
+        .environment
+        .as_deref()
+        .map(|sel| pick_environment(&collection, sel))
+        .transpose()?;
+    // Secrets never live in files: take them from RIGEL_SECRET_<KEY>, as `rigel run` does.
+    let mut overrides = rigel_script::VarMap::new();
+    if let Some(env) = &environment {
+        for v in env
+            .variables
+            .iter()
+            .filter(|v| v.secret && v.value.is_empty())
+        {
+            if let Ok(val) = std::env::var(crate::secret_env_name(&v.key)) {
+                overrides.insert(v.key.clone(), val);
+            }
+        }
+    }
+    let mut collection_overrides = rigel_script::VarMap::new();
+    for v in collection
+        .meta
+        .variables
+        .iter()
+        .filter(|v| v.secret && v.value.is_empty())
+    {
+        if let Ok(val) = std::env::var(crate::secret_env_name(&v.key)) {
+            collection_overrides.insert(v.key.clone(), val);
+        }
+    }
+    overrides.extend(crate::parse_kv(&args.env_vars)?);
+    let secret_resolver = crate::cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    let trust = crate::cmd_trust::decide(dir, false);
+    if trust == rigel_engine::Trust::Restricted && !json {
+        eprintln!("warning: {}", crate::cmd_trust::notice(dir));
+    }
+    let policy = crate::cmd_policy::load(&args.policy, dir)?.map(Arc::new);
+    let guard = policy.as_ref().map(|p| {
+        crate::cmd_policy::guard(
+            p,
+            environment.as_ref().map(|e| e.name.as_str()),
+            &collection.meta.name,
+            args.policy.policy_approve,
+        ) as Arc<dyn rigel_engine::single::SendGuard>
+    });
+    let opts = rigel_engine::RunOptions {
+        environment,
+        environment_overrides: overrides,
+        collection_overrides,
+        only: args.folder.clone(),
+        base_dir: dir.clone(),
+        secret_resolver: secret_resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),
+        trust,
+        guard,
+        ..Default::default()
+    };
+    let runner = rigel_engine::Runner::default();
+    let out = rigel_mock::record::record(&runner, &collection, opts).await;
+    let changed = rigel_mock::record::apply(&mut collection, &out.recorded);
+    if !args.dry_run {
+        for (_, item) in collection.flatten() {
+            if changed.contains(&item.path) {
+                save_request(&dir.join(&item.path), &item.request)?;
+            }
+        }
+    }
+    let complete = out.warnings.is_empty() && !out.recorded.is_empty();
+    if json {
+        let v = serde_json::json!({
+            "recorded": out.recorded.iter().map(|r| serde_json::json!({
+                "path": r.path,
+                "request": r.request,
+                "example": r.example.name,
+                "status": r.example.status,
+            })).collect::<Vec<_>>(),
+            "warnings": out.warnings,
+            "written": !args.dry_run,
+        });
+        println!("{v}");
+        return Ok(complete);
+    }
+    for r in &out.recorded {
+        println!("recorded  {} -> {}", r.request, r.example.status);
+    }
+    for w in &out.warnings {
+        eprintln!("warning: {w}");
+    }
+    let verb = if args.dry_run { "would save" } else { "saved" };
+    println!(
+        "{verb} {} example(s) in {} request file(s); serve them with `rigel mock {}`",
+        out.recorded.len(),
+        changed.len(),
+        dir.display()
+    );
+    Ok(complete)
 }
