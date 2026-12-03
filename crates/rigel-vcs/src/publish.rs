@@ -351,9 +351,13 @@ fn run(mut c: Command, what: &str) -> Result<String> {
         }
     })?;
     if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if crate::is_identity_error(&stderr) {
+            return Err(VcsError::IdentityUnknown);
+        }
         return Err(VcsError::Git {
             command: what.to_owned(),
-            stderr: redact(String::from_utf8_lossy(&out.stderr).trim()),
+            stderr: redact(stderr.trim()),
         });
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())

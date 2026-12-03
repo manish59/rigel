@@ -22,6 +22,17 @@ use serde_json::Value as Json;
 use crate::exec::runtime;
 use model::{Overview, Remote, ReviewData};
 
+/// An operation that stopped because git needs the author identity; retried after saving it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Retry {
+    /// Commit the staged changes with this message.
+    Commit(String),
+    /// Merge this branch (or the upstream).
+    Merge(Option<String>),
+    /// Commit the resolved merge.
+    Continue,
+}
+
 /// Which part of the window is showing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -80,6 +91,10 @@ pub struct VcsView {
     review: Option<ReviewData>,
     creating: bool,
     pr_draft: bool,
+    /// Set while git needs the author's name and email; the op to retry after saving.
+    pub(super) identity: Option<Retry>,
+    id_name: Entity<InputState>,
+    id_email: Entity<InputState>,
     review_body: Entity<InputState>,
     comment_body: Entity<InputState>,
     comment_line: Entity<InputState>,
@@ -118,6 +133,8 @@ impl VcsView {
         let comment_line = input(window, cx, "Line (optional)", false);
         let pr_title = input(window, cx, "Title", false);
         let pr_body = input(window, cx, "Describe the change", true);
+        let id_name = input(window, cx, "Your name", false);
+        let id_email = input(window, cx, "you@example.com", false);
         let subs = [&commit_msg, &comment_line, &review_body, &comment_body]
             .into_iter()
             .map(|i| {
@@ -155,6 +172,9 @@ impl VcsView {
             review: None,
             creating: false,
             pr_draft: false,
+            identity: None,
+            id_name,
+            id_email,
             review_body,
             comment_body,
             comment_line,
@@ -428,18 +448,63 @@ impl VcsView {
         let msg = self.commit_msg.read(cx).value().to_string();
         self.commit_msg
             .update(cx, |m, cx| m.set_value("", window, cx));
+        self.commit_with(msg, root, cx);
+    }
+
+    fn commit_with(&mut self, msg: String, root: PathBuf, cx: &mut Context<Self>) {
+        let retry = Retry::Commit(msg.clone());
         self.job(
             "Committing",
             cx,
             move || model::commit_staged(&root, &msg),
-            |this, r, cx| {
+            move |this, r, cx| {
                 match r {
                     Ok(id) => this.ok(format!("Committed {}", &id[..id.len().min(8)])),
-                    Err(e) => this.fail(e),
+                    Err(e) => this.fail_or_ask(e, retry),
                 }
                 this.reload(cx);
             },
         );
+    }
+
+    /// Show `e`, or, when git needs the author identity, the inline identity prompt.
+    fn fail_or_ask(&mut self, e: String, retry: Retry) {
+        if model::is_identity_error(&e) {
+            self.notice = None;
+            self.identity = Some(retry);
+        } else {
+            self.fail(e);
+        }
+    }
+
+    /// Save the identity from the prompt, then run the stopped operation again.
+    pub(super) fn save_identity(&mut self, global: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        let name = self.id_name.read(cx).value().to_string();
+        let email = self.id_email.read(cx).value().to_string();
+        let r2 = root.clone();
+        self.job(
+            "Saving your name and email",
+            cx,
+            move || model::set_identity(&r2, &name, &email, global),
+            move |this, r, cx| match r {
+                Ok(()) => match this.identity.take() {
+                    Some(Retry::Commit(msg)) => this.commit_with(msg, root, cx),
+                    Some(Retry::Merge(b)) => this.start_merge(b, cx),
+                    Some(Retry::Continue) => this.merge_continue(cx),
+                    None => {}
+                },
+                Err(e) => this.fail(e),
+            },
+        );
+    }
+
+    /// Close the identity prompt without saving.
+    pub(super) fn cancel_identity(&mut self, cx: &mut Context<Self>) {
+        self.identity = None;
+        cx.notify();
     }
 
     // ---- merge -------------------------------------------------------------------
@@ -449,11 +514,12 @@ impl VcsView {
             return;
         };
         self.settled.clear();
+        let retry = Retry::Merge(branch.clone());
         self.job(
             "Merging",
             cx,
             move || model::merge(&root, branch.as_deref()),
-            |this, r, cx| {
+            move |this, r, cx| {
                 match r {
                     Ok(MergeOutcome::UpToDate) => this.ok("Already up to date"),
                     Ok(MergeOutcome::Merged { auto_resolved, .. }) => this.ok(format!(
@@ -464,7 +530,7 @@ impl VcsView {
                         "{} conflicting field(s) need a decision",
                         conflicts.len()
                     )),
-                    Err(e) => this.fail(e),
+                    Err(e) => this.fail_or_ask(e, retry),
                 }
                 this.reload(cx);
             },
@@ -558,7 +624,7 @@ impl VcsView {
                         this.settled.clear();
                         this.ok(format!("Merge committed {}", &id[..id.len().min(8)]));
                     }
-                    Err(e) => this.fail(e),
+                    Err(e) => this.fail_or_ask(e, Retry::Continue),
                 }
                 this.reload(cx);
             },
@@ -839,5 +905,33 @@ impl VcsView {
     /// Test hook: continue the merge.
     pub fn t_continue(&mut self, cx: &mut Context<Self>) {
         self.merge_continue(cx);
+    }
+
+    /// Test hook: a commit of `msg` failed because git does not know the author.
+    pub fn t_identity_unknown_on_commit(&mut self, msg: &str) {
+        self.fail_or_ask(
+            rigel_vcs::VcsError::IdentityUnknown.to_string(),
+            Retry::Commit(msg.to_owned()),
+        );
+    }
+
+    /// Test hook: fill the identity prompt and press "Save and retry".
+    pub fn t_save_identity(
+        &mut self,
+        name: &str,
+        email: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.id_name
+            .update(cx, |i, cx| i.set_value(name.to_owned(), window, cx));
+        self.id_email
+            .update(cx, |i, cx| i.set_value(email.to_owned(), window, cx));
+        self.save_identity(false, cx);
+    }
+
+    /// Test accessor: the identity prompt is showing.
+    pub fn identity_prompt(&self) -> bool {
+        self.identity.is_some()
     }
 }

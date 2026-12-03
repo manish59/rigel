@@ -39,6 +39,16 @@ pub struct Overview {
     pub has_upstream: bool,
     /// The folder is not inside a git repository.
     pub not_a_repo: bool,
+    /// The repository's pull requests page on GitHub, when `origin` is on GitHub.
+    pub pulls_url: Option<String>,
+}
+
+/// `https://<host>/<owner>/<repo>/pulls` for a GitHub `origin` URL (https or ssh).
+pub fn github_pulls_url(origin: &str) -> Option<String> {
+    let (host, owner, repo) = rigel_vcs::publish::parse_remote(origin)?;
+    let host = host.to_ascii_lowercase();
+    (host == "github.com" || host.starts_with("github."))
+        .then(|| format!("https://{host}/{owner}/{repo}/pulls"))
 }
 
 /// Load the repository state for the collection at `root`.
@@ -62,6 +72,7 @@ pub fn load_overview(root: &Path) -> Overview {
         work: repo.work_changes().unwrap_or_default(),
         has_upstream: repo.status().is_ok_and(|s| s.upstream.is_some()),
         not_a_repo: false,
+        pulls_url: repo.remote_url().as_deref().and_then(github_pulls_url),
     }
 }
 
@@ -98,6 +109,18 @@ pub fn apply_hunk(root: &Path, path: &str, index: usize, staged: bool) -> Result
 /// Commit what is staged.
 pub fn commit_staged(root: &Path, message: &str) -> Result<String, String> {
     repo_of(root)?.commit_staged(message).map_err(e2s)
+}
+
+/// True when `err` means git needs the commit author's name and email.
+pub fn is_identity_error(err: &str) -> bool {
+    rigel_vcs::is_identity_error(err)
+}
+
+/// Save the commit author for this repository (or for every repository when `global`).
+pub fn set_identity(root: &Path, name: &str, email: &str, global: bool) -> Result<(), String> {
+    repo_of(root)?
+        .set_identity(name, email, global)
+        .map_err(e2s)
 }
 
 /// Merge `branch` (or the upstream when `None`) into the current branch.
@@ -327,6 +350,20 @@ mod tests {
     use std::process::Command;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn github_origins_link_to_their_pull_requests() {
+        assert_eq!(
+            github_pulls_url("https://github.com/acme/api.git").as_deref(),
+            Some("https://github.com/acme/api/pulls")
+        );
+        assert_eq!(
+            github_pulls_url("git@github.com:acme/api.git").as_deref(),
+            Some("https://github.com/acme/api/pulls")
+        );
+        assert_eq!(github_pulls_url("https://gitlab.com/acme/api.git"), None);
+        assert_eq!(github_pulls_url("not a url"), None);
+    }
+
     /// A tiny fake GitHub: answers `(method, path)` with canned JSON and records requests.
     fn fake_github(
         routes: Vec<(&'static str, &'static str, u16, String)>,
@@ -387,15 +424,24 @@ mod tests {
         (url, seen)
     }
 
+    /// git without the user's global or system config (as on a CI runner); `init` also
+    /// writes a repo-local identity, which the code under test needs to commit and merge.
     fn git(dir: &Path, args: &[&str]) {
-        let ok = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-            .args(args)
-            .status()
-            .is_ok_and(|s| s.success());
-        assert!(ok, "git {args:?}");
+        let run = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        assert!(run(args), "git {args:?}");
+        if args.first() == Some(&"init") {
+            assert!(run(&["config", "user.name", "t"]));
+            assert!(run(&["config", "user.email", "t@t"]));
+        }
     }
 
     fn repo() -> tempfile::TempDir {

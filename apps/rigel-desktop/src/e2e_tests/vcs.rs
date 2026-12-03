@@ -11,15 +11,24 @@ use super::{Collection, open_app, wait_until};
 use crate::panels::host::Tool;
 use crate::panels::vcs::{Tab, VcsView};
 
+/// Run git in `dir` without the user's global or system config (as on a CI runner).
+/// `init` also writes a repo-local identity: the app's own commits and merges need it.
 fn git(dir: &Path, args: &[&str]) {
-    let ok = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(["-c", "user.name=t", "-c", "user.email=t@t"])
-        .args(args)
-        .status()
-        .is_ok_and(|s| s.success());
-    assert!(ok, "git {args:?} failed");
+    let run = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    assert!(run(args), "git {args:?} failed");
+    if args.first() == Some(&"init") {
+        assert!(run(&["config", "user.name", "t"]));
+        assert!(run(&["config", "user.email", "t@t"]));
+    }
 }
 
 fn repo_with_request() -> (Collection, String) {
@@ -133,4 +142,68 @@ async fn continue_with_open_conflicts_fails_correctly(cx: &mut TestAppContext) {
             .unwrap()
             .contains("POST")
     );
+}
+
+fn local_config(dir: &Path, key: &str) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["config", "--local", key])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+#[gpui::test]
+async fn unknown_identity_prompts_saves_and_retries_passes(cx: &mut TestAppContext) {
+    let (c, rel) = repo_with_request();
+    let text = std::fs::read_to_string(c.dir.join(&rel)).unwrap();
+    std::fs::write(c.dir.join(&rel), text.replace("GET", "POST")).unwrap();
+    git(&c.dir, &["add", "."]);
+    let (vcs, vcx) = open_vcs(cx, &c.dir, Tab::Changes);
+    wait_until(vcx, "the diff", |c| {
+        vcs.read_with(c, |v, _| !v.diff_summary().is_empty())
+    });
+    vcx.update(|_, a| vcs.update(a, |v, _| v.t_identity_unknown_on_commit("Use POST")));
+    assert!(vcs.read_with(vcx, |v, _| v.identity_prompt()));
+    // The raw git error never reaches the notice bar.
+    assert_eq!(
+        vcs.read_with(vcx, |v, _| v.notice_text().map(str::to_owned)),
+        None
+    );
+    vcx.update(|w, a| {
+        vcs.update(a, |v, cx| {
+            v.t_save_identity("Ann", "ann@example.com", w, cx)
+        })
+    });
+    wait_until(vcx, "the retried commit", |c| {
+        vcs.read_with(c, |v, _| {
+            v.notice_text().is_some_and(|t| t.starts_with("Committed"))
+        })
+    });
+    assert!(!vcs.read_with(vcx, |v, _| v.identity_prompt()));
+    assert_eq!(local_config(&c.dir, "user.name"), "Ann");
+    assert_eq!(local_config(&c.dir, "user.email"), "ann@example.com");
+}
+
+#[gpui::test]
+async fn unknown_identity_with_a_bad_email_fails_correctly(cx: &mut TestAppContext) {
+    let (c, rel) = repo_with_request();
+    let text = std::fs::read_to_string(c.dir.join(&rel)).unwrap();
+    std::fs::write(c.dir.join(&rel), text.replace("GET", "POST")).unwrap();
+    git(&c.dir, &["add", "."]);
+    let (vcs, vcx) = open_vcs(cx, &c.dir, Tab::Changes);
+    wait_until(vcx, "the diff", |c| {
+        vcs.read_with(c, |v, _| !v.diff_summary().is_empty())
+    });
+    vcx.update(|_, a| vcs.update(a, |v, _| v.t_identity_unknown_on_commit("Use POST")));
+    vcx.update(|w, a| vcs.update(a, |v, cx| v.t_save_identity("Ann", "not-an-email", w, cx)));
+    wait_until(vcx, "the refusal", |c| {
+        vcs.read_with(c, |v, _| {
+            v.notice_text().is_some_and(|t| t.contains("email"))
+        })
+    });
+    // The prompt stays so the user can fix the address; nothing was written or committed.
+    assert!(vcs.read_with(vcx, |v, _| v.identity_prompt()));
+    assert_eq!(local_config(&c.dir, "user.name"), "t");
 }

@@ -16,7 +16,55 @@ use crate::ui::{
 };
 
 const FIELD_H: f32 = 32.0;
-const LABEL_W: f32 = 104.0;
+const LABEL_W: f32 = 112.0;
+
+/// A form field with a faint hint on the right (e.g. `0 = auto`).
+fn field_hint(input: &Entity<InputState>, hint: &str, p: Palette) -> Div {
+    field(input, None, p).child(
+        div()
+            .flex_none()
+            .pl(s(6.))
+            .text_size(s(font::XS))
+            .text_color(p.c(p.faint))
+            .child(hint.to_owned()),
+    )
+}
+
+/// The form's scroll area: like `ui::vscroll` but the scrollbar always shows,
+/// so the fields below the fold are discoverable.
+fn form_scroll(
+    id: &'static str,
+    window: &mut Window,
+    cx: &mut gpui::App,
+    content: impl IntoElement,
+) -> Div {
+    use gpui_component::scroll::{Scrollbar, ScrollbarShow};
+    let handle = window
+        .use_keyed_state(id, cx, |_, _| gpui::ScrollHandle::default())
+        .read(cx)
+        .clone();
+    div()
+        .relative()
+        .size_full()
+        .min_h_0()
+        .child(
+            div()
+                .id(id)
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .child(content),
+        )
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .child(Scrollbar::vertical(&handle).scrollbar_show(ScrollbarShow::Always)),
+        )
+}
 
 fn field(input: &Entity<InputState>, w: Option<f32>, p: Palette) -> Div {
     div()
@@ -167,7 +215,7 @@ impl LoadView {
         let body = match side {
             Side::Profile => {
                 let form = self.form(p, window, cx);
-                vscroll("load-form", window, cx, form).into_any_element()
+                form_scroll("load-form", window, cx, form).into_any_element()
             }
             Side::Past => {
                 let list = self.past_list(p, cx);
@@ -251,7 +299,13 @@ impl LoadView {
     fn form(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let _ = window;
         let f = &self.fields;
-        let mut col = div().flex().flex_col().gap(s(8.)).p(s(12.));
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .p(s(12.))
+            .pr(s(16.))
+            .pb(s(20.));
 
         // ---- what to load
         col = col.child(row("Name", field(&f.name, None, p), p));
@@ -407,20 +461,20 @@ impl LoadView {
         let has_stages = !self.stages.is_empty();
         match self.executor {
             Executor::Vus => {
-                col = col.child(row("Virtual users", field(&f.vus, Some(120.), p), p));
+                col = col.child(row("Virtual users", field(&f.vus, None, p), p));
                 if !has_stages {
-                    col = col.child(row("Duration", field(&f.duration, Some(120.), p), p));
+                    col = col.child(row("Duration", field(&f.duration, None, p), p));
                 }
             }
             Executor::Iterations => {
-                col = col.child(row("Virtual users", field(&f.vus, Some(120.), p), p));
-                col = col.child(row("Iterations", field(&f.iterations, Some(120.), p), p));
+                col = col.child(row("Virtual users", field(&f.vus, None, p), p));
+                col = col.child(row("Iterations", field(&f.iterations, None, p), p));
             }
             Executor::ArrivalRate => {
-                col = col.child(row("Journeys / s", field(&f.rate, Some(120.), p), p));
-                col = col.child(row("Max VUs", field(&f.max_vus, Some(120.), p), p));
+                col = col.child(row("Journeys / s", field(&f.rate, None, p), p));
+                col = col.child(row("Max VUs", field(&f.max_vus, None, p), p));
                 if !has_stages {
-                    col = col.child(row("Duration", field(&f.duration, Some(120.), p), p));
+                    col = col.child(row("Duration", field(&f.duration, None, p), p));
                 }
             }
         }
@@ -440,14 +494,14 @@ impl LoadView {
                         .items_center()
                         .flex_none()
                         .gap(s(8.))
-                        .child(field(&r.dur, Some(120.), p))
+                        .child(field(&r.dur, None, p))
                         .child(
                             div()
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.faint))
                                 .child("to"),
                         )
-                        .child(field(&r.target, Some(100.), p))
+                        .child(field(&r.target, None, p))
                         .child(
                             icon_btn(("load-stage-x", i), "@x", "Remove stage", p).on_click(
                                 cx.listener(move |this, _, _, cx| {
@@ -480,17 +534,13 @@ impl LoadView {
         col = col.child(section("Pacing and data", p));
         col = col.child(row("Think time", field(&f.think, None, p), p));
         col = col.child(row("Data file", field(&f.data, None, p), p));
-        col = col.child(row("Seed", field(&f.seed, Some(160.), p), p));
+        col = col.child(row("Seed", field(&f.seed, None, p), p));
 
         // ---- engine limits
         col = col.child(section("Limits", p));
-        col = col.child(row(
-            "Workers (0 = auto)",
-            field(&f.workers, Some(120.), p),
-            p,
-        ));
-        col = col.child(row("Max users (cap)", field(&f.cap_vus, Some(120.), p), p));
-        col = col.child(row("Max rate (cap)", field(&f.cap_rate, Some(120.), p), p));
+        col = col.child(row("Workers", field_hint(&f.workers, "0 = auto", p), p));
+        col = col.child(row("Max users (cap)", field(&f.cap_vus, None, p), p));
+        col = col.child(row("Max rate (cap)", field(&f.cap_rate, None, p), p));
 
         // ---- thresholds
         col = col.child(section("Thresholds", p));
@@ -758,7 +808,7 @@ impl LoadView {
             .min_w_0()
             .h_full()
             .child(header)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 

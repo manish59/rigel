@@ -198,9 +198,29 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, _, cx| a.open_vcs(crate::panels::vcs::Tab::Merge, None, cx),
     },
     Cmd {
-        title: "GitHub: pull requests",
+        title: "GitHub: open pull requests in browser",
         keys: "",
-        run: |a, _, cx| a.open_vcs(crate::panels::vcs::Tab::Pulls, None, cx),
+        run: |a, _, cx| {
+            let Some(root) = a.ws.as_ref().map(|w| w.root.clone()) else {
+                return;
+            };
+            cx.spawn(async move |_, cx| {
+                let url = cx
+                    .background_executor()
+                    .spawn(async move {
+                        rigel_vcs::Repo::open(&root)
+                            .ok()
+                            .and_then(|r| r.remote_url())
+                            .as_deref()
+                            .and_then(crate::panels::vcs::model::github_pulls_url)
+                    })
+                    .await;
+                if let Some(u) = url {
+                    cx.update(|cx| cx.open_url(&u)).ok();
+                }
+            })
+            .detach();
+        },
     },
     Cmd {
         title: "Cookies: manage",
