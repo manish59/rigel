@@ -372,6 +372,30 @@ impl Repo {
         check_output(args, out)
     }
 
+    /// Run a mutating command with `input` on its standard input.
+    pub(crate) fn run_stdin(&self, args: &[&str], input: &[u8]) -> Result<Output> {
+        use std::io::Write;
+        let mut child = base_command()
+            .arg("-C")
+            .arg(&self.root)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(spawn_err)?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let data = input.to_vec();
+            // Write from a thread so a full pipe cannot deadlock against the output pipes.
+            let writer = std::thread::spawn(move || stdin.write_all(&data));
+            let out = child.wait_with_output().map_err(spawn_err)?;
+            let _ = writer.join();
+            return check_output(args, out);
+        }
+        let out = child.wait_with_output().map_err(spawn_err)?;
+        check_output(args, out)
+    }
+
     pub(crate) fn text(&self, args: &[&str]) -> Result<String> {
         Ok(String::from_utf8_lossy(&self.run_ro(args)?.stdout)
             .trim()
@@ -659,6 +683,22 @@ impl Repo {
     pub fn checkout(&self, name: &str) -> Result<()> {
         validate_ref("branch", name)?;
         self.run(&["switch", name]).map(|_| ())
+    }
+
+    /// Fetch a pull request head (`head_ref`, e.g. `refs/pull/7/head`) and switch to a local
+    /// branch `pr-<number>` at it. Refuses when tracked files have uncommitted changes.
+    pub fn checkout_pr(&self, number: u64, head_ref: &str) -> Result<String> {
+        no_dash("pull request ref", head_ref)?;
+        let dirty = self.dirty_tracked()?;
+        if !dirty.is_empty() {
+            return Err(VcsError::Dirty(dirty));
+        }
+        let branch = format!("pr-{number}");
+        let hidden = format!("refs/rigel/pr/{number}/head");
+        let spec = format!("+{head_ref}:{hidden}");
+        self.run(&["fetch", "--no-tags", "--", "origin", &spec])?;
+        self.run(&["switch", "-C", &branch, &hidden])?;
+        Ok(branch)
     }
 
     /// `(path, blob id)` of regular `.toml` files in `rev`'s tree.

@@ -3,8 +3,9 @@
 use serde_json::{Value as Json, json};
 
 use super::{
-    CheckState, Credential, Http, NewPr, PrCheck, PrComment, PrFilter, PrState, Provider,
-    ProviderKind, PullRequestInfo, RemoteRepo, RepoFilter, RepoRef, enc, filter_repos, opt_str, st,
+    CheckState, Credential, Http, NewComment, NewPr, PrCheck, PrComment, PrFilter, PrState,
+    Provider, ProviderKind, PullRequestInfo, RemoteRepo, RepoFilter, RepoRef, ReviewEvent, enc,
+    filter_repos, opt_str, provider_err, st,
 };
 use crate::Result;
 
@@ -184,6 +185,77 @@ impl Provider for GitHub {
     fn pr_head_ref(&self, number: u64) -> Option<String> {
         Some(format!("refs/pull/{number}/head"))
     }
+
+    async fn submit_review(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+    ) -> Result<()> {
+        let event = match event {
+            ReviewEvent::Approve => "APPROVE",
+            ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+            ReviewEvent::Comment => "COMMENT",
+        };
+        if event != "APPROVE" && body.trim().is_empty() {
+            return Err(provider_err("GitHub", "this review needs a comment"));
+        }
+        let mut payload = json!({ "event": event });
+        if !body.trim().is_empty() {
+            payload["body"] = json!(body);
+        }
+        self.http
+            .post_json(
+                &format!("{}/pulls/{number}/reviews", Self::repo_path(repo)),
+                &payload,
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn add_comment(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        comment: &NewComment,
+    ) -> Result<PrComment> {
+        if comment.body.trim().is_empty() {
+            return Err(provider_err("GitHub", "the comment is empty"));
+        }
+        let base = Self::repo_path(repo);
+        let v = match (&comment.file, comment.line) {
+            (Some(file), Some(line)) => {
+                let sha =
+                    self.get_pr(repo, number).await?.head_sha.ok_or_else(|| {
+                        provider_err("GitHub", "the pull request has no head commit")
+                    })?;
+                self.http
+                    .post_json(
+                        &format!("{base}/pulls/{number}/comments"),
+                        &json!({"body": comment.body, "commit_id": sha, "path": file,
+                                "line": line, "side": "RIGHT"}),
+                    )
+                    .await?
+            }
+            _ => {
+                self.http
+                    .post_json(
+                        &format!("{base}/issues/{number}/comments"),
+                        &json!({"body": comment.body}),
+                    )
+                    .await?
+            }
+        };
+        Ok(PrComment {
+            id: v["id"].to_string(),
+            author: st(&v, &["user", "login"]),
+            body: st(&v, &["body"]),
+            file: opt_str(&v, &["path"]),
+            line: v["line"].as_u64().and_then(|n| u32::try_from(n).ok()),
+            created_at: st(&v, &["created_at"]),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -312,6 +384,95 @@ mod tests {
         let checks = c.pr_checks(&repo(), 7).await.unwrap();
         assert_eq!(checks[0].state, CheckState::Success);
         assert_eq!(checks[1].state, CheckState::Pending);
+    }
+
+    #[tokio::test]
+    async fn submits_reviews_and_comments() {
+        use wiremock::matchers::body_partial_json;
+        let s = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/api/pulls/7/reviews"))
+            .and(header("authorization", "Bearer tok"))
+            .and(body_partial_json(
+                json!({"event": "REQUEST_CHANGES", "body": "fix url"}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 9})))
+            .expect(1)
+            .mount(&s)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/api/pulls/7/reviews"))
+            .and(body_partial_json(json!({"event": "APPROVE"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id": 10})))
+            .expect(1)
+            .mount(&s)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/acme/api/pulls/7"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(pr_json()))
+            .mount(&s)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/api/pulls/7/comments"))
+            .and(body_partial_json(
+                json!({"path": "a/x.req.toml", "line": 3, "commit_id": "abc", "side": "RIGHT"}),
+            ))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!(
+                {"id": 5, "user": {"login": "me"}, "body": "why?", "path": "a/x.req.toml",
+                 "line": 3, "created_at": "t"})))
+            .expect(1)
+            .mount(&s)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/acme/api/issues/7/comments"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!(
+                {"id": 6, "user": {"login": "me"}, "body": "hi", "created_at": "t"})))
+            .expect(1)
+            .mount(&s)
+            .await;
+        let c = client(&s);
+        c.submit_review(&repo(), 7, ReviewEvent::RequestChanges, "fix url")
+            .await
+            .unwrap();
+        c.submit_review(&repo(), 7, ReviewEvent::Approve, "")
+            .await
+            .unwrap();
+        let line = NewComment {
+            body: "why?".into(),
+            file: Some("a/x.req.toml".into()),
+            line: Some(3),
+        };
+        let got = c.add_comment(&repo(), 7, &line).await.unwrap();
+        assert_eq!(
+            (got.file.as_deref(), got.line),
+            (Some("a/x.req.toml"), Some(3))
+        );
+        let general = NewComment {
+            body: "hi".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.add_comment(&repo(), 7, &general).await.unwrap().file,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn review_without_comment_is_rejected_locally() {
+        let s = MockServer::start().await; // no mocks: any request would 404
+        let c = client(&s);
+        let err = c
+            .submit_review(&repo(), 7, ReviewEvent::RequestChanges, "  ")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("needs a comment"), "{err}");
+        assert!(
+            c.add_comment(&repo(), 7, &NewComment::default())
+                .await
+                .is_err()
+        );
+        assert!(s.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

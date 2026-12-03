@@ -295,6 +295,28 @@ pub struct NewPr {
     pub draft: bool,
 }
 
+/// The verdict of a pull request review.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewEvent {
+    /// Approve the changes.
+    Approve,
+    /// Ask for changes (a body is required).
+    RequestChanges,
+    /// Comment without a verdict.
+    Comment,
+}
+
+/// A comment to post on a pull request.
+#[derive(Debug, Clone, Default)]
+pub struct NewComment {
+    /// Text.
+    pub body: String,
+    /// File to attach it to (`None` for a general comment).
+    pub file: Option<String>,
+    /// Line in the new version of `file`.
+    pub line: Option<u32>,
+}
+
 /// How to authenticate to a provider.
 #[derive(Debug, Clone)]
 pub enum Credential {
@@ -589,6 +611,31 @@ pub trait Provider {
     async fn pr_checks(&self, repo: &RepoRef, number: u64) -> Result<Vec<PrCheck>>;
     /// A git ref that holds the pull request's head, when the provider publishes one.
     fn pr_head_ref(&self, number: u64) -> Option<String>;
+    /// Submit a review verdict. Only GitHub supports it for now.
+    async fn submit_review(
+        &self,
+        _repo: &RepoRef,
+        _number: u64,
+        _event: ReviewEvent,
+        _body: &str,
+    ) -> Result<()> {
+        Err(provider_err(
+            self.kind().name(),
+            "submitting reviews is not supported for this provider yet",
+        ))
+    }
+    /// Post a comment, on a file line when `file` and `line` are set.
+    async fn add_comment(
+        &self,
+        _repo: &RepoRef,
+        _number: u64,
+        _comment: &NewComment,
+    ) -> Result<PrComment> {
+        Err(provider_err(
+            self.kind().name(),
+            "posting comments is not supported for this provider yet",
+        ))
+    }
 }
 
 /// Any of the supported providers; implements [`Provider`] by delegation.
@@ -674,6 +721,23 @@ impl Provider for AnyProvider {
     }
     fn pr_head_ref(&self, number: u64) -> Option<String> {
         dispatch!(self, p => p.pr_head_ref(number))
+    }
+    async fn submit_review(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        event: ReviewEvent,
+        body: &str,
+    ) -> Result<()> {
+        dispatch!(self, p => p.submit_review(repo, number, event, body).await)
+    }
+    async fn add_comment(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        comment: &NewComment,
+    ) -> Result<PrComment> {
+        dispatch!(self, p => p.add_comment(repo, number, comment).await)
     }
 }
 
