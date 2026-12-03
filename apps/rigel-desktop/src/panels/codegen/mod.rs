@@ -12,7 +12,9 @@ use rigel_script::VariableScopes;
 
 use crate::exec::runtime;
 use crate::theme::{font, pal, radius, s};
-use crate::ui::label;
+use crate::ui::{BtnKind, BtnSize, button, label};
+use crate::widgets::editor::CodeEditor;
+use rigel_app_core::editor::Language;
 
 pub mod logic;
 
@@ -32,6 +34,8 @@ pub struct CodegenView {
     snippet: Result<String, String>,
     generation: u64,
     note: Option<String>,
+    /// Shows the snippet with the editor's highlighter.
+    editor: gpui::Entity<CodeEditor>,
 }
 
 impl EventEmitter<CodegenEvent> for CodegenView {}
@@ -54,6 +58,7 @@ impl CodegenView {
             snippet: Ok(String::new()),
             generation: 0,
             note: None,
+            editor: cx.new(|cx| CodeEditor::new("", Language::Text, cx)),
         };
         v.regenerate(cx);
         v
@@ -103,6 +108,21 @@ impl CodegenView {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update(cx, |this, cx| {
                 if this.generation == generation {
+                    let lang = if matches!(
+                        this.target,
+                        Target::JavascriptFetch | Target::JavascriptAxios | Target::NodeHttps
+                    ) {
+                        Language::JavaScript
+                    } else {
+                        Language::Text
+                    };
+                    if let Ok(text) = &res {
+                        let text = text.clone();
+                        this.editor.update(cx, |e, cx| {
+                            e.set_language(lang, cx);
+                            e.set_text(&text, cx);
+                        });
+                    }
                     this.snippet = res;
                     cx.notify();
                 }
@@ -145,16 +165,7 @@ impl Render for CodegenView {
                 .child(t.label)
         });
         let body = match &self.snippet {
-            Ok(text) => div()
-                .text_size(s(font::S))
-                .font_family(crate::theme::font::MONO)
-                .text_color(p.c(p.text))
-                .whitespace_nowrap()
-                .children(
-                    text.lines()
-                        .map(|l| div().min_h(s(16.)).child(l.to_owned()))
-                        .collect::<Vec<_>>(),
-                ),
+            Ok(_) => div().size_full().child(self.editor.clone()),
             Err(e) => div()
                 .text_size(s(font::S))
                 .text_color(p.c(p.err))
@@ -187,32 +198,28 @@ impl Render for CodegenView {
                     }))
                     .child(div().flex_1())
                     .child(
-                        div()
-                            .id("cg-copy")
-                            .h(s(26.))
-                            .px(s(10.))
-                            .flex()
-                            .items_center()
-                            .rounded(s(6.))
-                            .cursor_pointer()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.muted))
-                            .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                            .on_click(cx.listener(|this, _, _, cx| this.copy(cx)))
-                            .child("Copy"),
+                        button(
+                            "cg-copy",
+                            "Copy",
+                            Some("copy"),
+                            BtnKind::Secondary,
+                            BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     )
                     .child(
-                        div()
-                            .id("cg-close")
-                            .h(s(26.))
-                            .px(s(10.))
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.muted))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(CodegenEvent::Close)))
-                            .child("Close"),
+                        button(
+                            "cg-close",
+                            "Close",
+                            None,
+                            BtnKind::Ghost,
+                            BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(CodegenEvent::Close))),
                     ),
             )
             .child(
@@ -237,10 +244,9 @@ impl Render for CodegenView {
                             .id("cg-body")
                             .flex_1()
                             .min_w_0()
-                            .p(s(10.))
                             .rounded(s(radius::M))
                             .bg(p.c(p.bg))
-                            .overflow_scroll()
+                            .overflow_hidden()
                             .child(body),
                     ),
             )
