@@ -185,6 +185,106 @@ async fn mock_fault_with_a_bad_number_fails_correctly(cx: &mut TestAppContext) {
     assert!(status.contains("enter a number"), "{status}");
 }
 
+const SPEC: &str = r##"openapi: 3.0.3
+info: {title: Orders, version: "1"}
+paths:
+  /orders:
+    get:
+      parameters:
+        - {name: page, in: query, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: ok
+          content:
+            application/json:
+              example: [{id: 1}]
+"##;
+
+#[gpui::test]
+async fn mock_window_spec_validation_passes(cx: &mut TestAppContext) {
+    let col = mock_collection(false);
+    let spec = col.dir.join("openapi.yaml");
+    std::fs::write(&spec, SPEC).unwrap();
+    let (app, vcx) = open_mock(cx, &col.dir);
+    let m = mock_of(vcx, &app);
+    vcx.update(|_, a| m.update(a, |m, cx| m.open_file(spec, cx)));
+    wait_until(vcx, "the spec to load", |c| {
+        m.read_with(c, |m, _| m.can_validate() && !m.routes().is_empty())
+    });
+    vcx.update(|_, a| m.update(a, |m, cx| m.set_validate(true, cx)));
+    assert!(m.read_with(vcx, |m, _| m.validating()));
+    start_mock(vcx, &m, free_port());
+    let base = m.read_with(vcx, |m, _| m.base_url().unwrap());
+    let ok = http_get(&format!("{base}/orders?page=1")).unwrap();
+    assert_eq!(ok.status, 200);
+    assert!(ok.body.contains("\"id\": 1"), "{}", ok.body);
+    let bad = http_get(&format!("{base}/orders")).unwrap();
+    assert_eq!(bad.status, 400);
+    assert!(bad.body.contains("\"page\""), "{}", bad.body);
+}
+
+#[gpui::test]
+async fn mock_window_validate_without_spec_fails_correctly(cx: &mut TestAppContext) {
+    let col = mock_collection(true);
+    let (app, vcx) = open_mock(cx, &col.dir);
+    let m = mock_of(vcx, &app);
+    vcx.update(|_, a| m.update(a, |m, cx| m.set_validate(true, cx)));
+    assert!(!m.read_with(vcx, |m, _| m.validating()));
+    let status = m.read_with(vcx, |m, _| m.status().unwrap().to_owned());
+    assert!(status.contains("Open a spec"), "{status}");
+}
+
+#[gpui::test]
+async fn mock_window_record_passes(cx: &mut TestAppContext) {
+    // The "real API": a mock of another collection on a free port.
+    let upstream = mock_collection(true);
+    let up = rigel_model::fs::load_collection(&upstream.dir).unwrap();
+    let port = free_port();
+    let mock = rigel_mock::Mock::new(&up, &upstream.dir);
+    crate::exec::runtime().spawn(async move {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let _ = rigel_mock::serve(mock, addr, |_| {}).await;
+    });
+    let mut col = Collection::new();
+    col.request("List orders", "GET", "/orders", "", "");
+    col.env("local", &[("base", &format!("http://127.0.0.1:{port}"))]);
+    let (app, vcx) = open_mock(cx, &col.dir);
+    let m = mock_of(vcx, &app);
+    wait_until(vcx, "the collection to load", |c| {
+        m.read_with(c, |m, _| m.loaded())
+    });
+    assert!(m.read_with(vcx, |m, _| m.routes().is_empty()));
+    vcx.update(|_, a| {
+        m.update(a, |m, cx| {
+            m.set_record_env(Some("local".into()), cx);
+            m.record(cx);
+        })
+    });
+    wait_until(vcx, "the recording", |c| {
+        m.read_with(c, |m, _| !m.recording() && !m.routes().is_empty())
+    });
+    let status = m.read_with(vcx, |m, _| m.status().unwrap().to_owned());
+    assert!(status.contains("Recorded 1 example(s)"), "{status}");
+    let route = m.read_with(vcx, |m, _| m.routes()[0].clone());
+    assert_eq!(route.example, "Recorded 200");
+    // Saved to disk, so the next load serves it too.
+    let saved = rigel_model::fs::load_collection(&col.dir).unwrap();
+    let (_, item) = saved.flatten().into_iter().next().unwrap();
+    assert_eq!(item.request.examples[0].body, "[1,2]");
+}
+
+#[gpui::test]
+async fn mock_window_record_while_running_fails_correctly(cx: &mut TestAppContext) {
+    let col = mock_collection(true);
+    let (app, vcx) = open_mock(cx, &col.dir);
+    let m = mock_of(vcx, &app);
+    start_mock(vcx, &m, free_port());
+    vcx.update(|_, a| m.update(a, |m, cx| m.record(cx)));
+    assert!(!m.read_with(vcx, |m, _| m.recording()));
+    let status = m.read_with(vcx, |m, _| m.status().unwrap().to_owned());
+    assert!(status.contains("stop it first"), "{status}");
+}
+
 // ------------------------------------------------------------------ proxy
 
 fn started_proxy(cx: &mut TestAppContext) -> (Entity<ProxyView>, &mut VisualTestContext) {
