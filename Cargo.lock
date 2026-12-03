@@ -9048,11 +9048,17 @@ dependencies = [
  "axum",
  "futures-util",
  "reqwest 0.13.5",
+ "rigel-engine",
+ "rigel-import",
  "rigel-model",
  "rigel-script",
+ "rigel-secretscan",
+ "rigel-spec",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "wiremock",
 ]
 
 [[package]]

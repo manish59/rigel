@@ -41,7 +41,7 @@ crates and one app (about 108k lines of Rust), with the server deferred
 | `crates/rigel-stream` | 3.7k | Kafka (rdkafka) behind `trait StreamClient`, Schema Registry, MSK IAM |
 | `crates/rigel-mcp` | 5.3k | `rigel mcp`: compact results, secret masking, `agent-policy.toml`, JSONL audit |
 | `crates/rigel-capture` | 2.7k | SMTP, webhook and fake Twilio/SNS/FCM capture servers; `pm.mail/webhook/sms.waitFor` |
-| `crates/rigel-mock` | 0.4k | Mock server that serves a collection's saved examples |
+| `crates/rigel-mock` | 1.0k | Mock server: a collection's saved examples or an OpenAPI spec's examples (`Prefer`, request validation with 400 problem details), record mode (`rigel mock record`, redacted) |
 | `crates/rigel-vcs` | 3.8k | Git (shells out to `git`), GitHub device-flow sign-in, repo browser, publish flow, request-level diff |
 | `crates/rigel-workspace` | 2.0k | Parallel loader, binary workspace index, session restore, mmap response cache |
 | `crates/rigel-app-core` | 11.7k | GUI-independent editor engine (rope, find/replace, highlight, fold, JSONPath) and view-model |

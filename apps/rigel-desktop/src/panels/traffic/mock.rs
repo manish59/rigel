@@ -2,6 +2,12 @@
 //! imported spec) on loopback, watch every request arrive, and make the server
 //! misbehave (latency, error status, dropped connection, slow or garbage body).
 //!
+//! An OpenAPI spec serves its response examples (or schema-generated bodies);
+//! "Validate" then rejects requests that break the spec with `400` problem
+//! details. "Record" sends the open collection once against the real API
+//! (with the chosen environment) and saves each response as a redacted
+//! example, so the mock can serve it offline.
+//!
 //! The server runs on the shared tokio runtime; this view reads its call log.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -14,7 +20,8 @@ use gpui::{
     ClipboardItem, Context, Entity, IntoElement, PathPromptOptions, Subscription, Window, div,
 };
 use gpui_component::input::{InputEvent, InputState};
-use rigel_mock::{Call, Fault, FaultRule, Mock, RouteInfo, Traffic};
+use rigel_engine::contract::ContractChecker;
+use rigel_mock::{Call, Fault, FaultRule, Mock, RequestValidator, RouteInfo, Traffic};
 use rigel_model::Collection;
 
 use super::{field, kv, mono, section, td, th, thead};
@@ -73,7 +80,62 @@ pub struct MockView {
     fault_arg: Entity<InputState>,
     status: Option<String>,
     tz_offset_min: i32,
+    /// Contract of the opened spec file, for request validation.
+    spec: Option<Arc<dyn ContractChecker>>,
+    /// Validate requests against `spec` when the server starts.
+    validate: bool,
+    /// Environment used by "Record" (`None`: no environment).
+    record_env: Option<String>,
+    recording: bool,
     _subs: Vec<Subscription>,
+}
+
+/// What a finished recording reports back.
+struct RecordDone {
+    collection: Collection,
+    examples: usize,
+    files: usize,
+    warnings: Vec<String>,
+}
+
+/// Record `root` with environment `env`: run it, save the redacted examples.
+/// Blocking: call from `spawn_blocking` on the shared runtime.
+fn record_blocking(root: PathBuf, env: Option<String>) -> Result<RecordDone, String> {
+    let mut collection = rigel_model::fs::load_collection(&root).map_err(|e| e.to_string())?;
+    let environment = match &env {
+        Some(name) => Some(
+            collection
+                .environment(name)
+                .cloned()
+                .ok_or_else(|| format!("no environment named {name:?}"))?,
+        ),
+        None => None,
+    };
+    let opts = rigel_engine::RunOptions {
+        environment,
+        base_dir: root.clone(),
+        trust: crate::trust::WorkspaceTrust::open(&root).level(),
+        ..Default::default()
+    };
+    let runner = rigel_engine::Runner::default();
+    let out = tokio::runtime::Handle::current().block_on(rigel_mock::record::record(
+        &runner,
+        &collection,
+        opts,
+    ));
+    let changed = rigel_mock::record::apply(&mut collection, &out.recorded);
+    for (_, item) in collection.flatten() {
+        if changed.contains(&item.path) {
+            rigel_model::fs::save_request(&root.join(&item.path), &item.request)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(RecordDone {
+        examples: out.recorded.len(),
+        files: changed.len(),
+        warnings: out.warnings,
+        collection,
+    })
 }
 
 impl MockView {
@@ -118,8 +180,138 @@ impl MockView {
             fault_arg,
             status: None,
             tz_offset_min,
+            spec: None,
+            validate: false,
+            record_env: None,
+            recording: false,
             _subs: subs,
         }
+    }
+
+    /// True when the source is a spec, so requests can be validated against it.
+    pub fn can_validate(&self) -> bool {
+        self.spec.is_some()
+    }
+
+    /// True when requests will be (or are being) validated against the spec.
+    pub fn validating(&self) -> bool {
+        self.validate && self.spec.is_some()
+    }
+
+    /// Turn request validation on or off; applies on the next start.
+    pub fn set_validate(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.validate = on;
+        self.status = Some(if !self.can_validate() {
+            "Open a spec file to validate requests against it".into()
+        } else if self.running.is_some() {
+            "Restart the server to apply".into()
+        } else if on {
+            "Requests that break the spec will get 400 problem details".into()
+        } else {
+            "Request validation off".into()
+        });
+        cx.notify();
+    }
+
+    /// Environment "Record" runs with.
+    pub fn record_env(&self) -> Option<&str> {
+        self.record_env.as_deref()
+    }
+
+    /// Choose the environment "Record" runs with.
+    pub fn set_record_env(&mut self, env: Option<String>, cx: &mut Context<Self>) {
+        self.record_env = env;
+        cx.notify();
+    }
+
+    /// Step to the next environment of the loaded collection (then none).
+    fn cycle_record_env(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self
+            .loaded
+            .as_ref()
+            .map(|l| {
+                l.collection
+                    .environments
+                    .iter()
+                    .map(|e| e.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let next = match &self.record_env {
+            None => names.first().cloned(),
+            Some(cur) => names
+                .iter()
+                .position(|n| n == cur)
+                .and_then(|i| names.get(i + 1))
+                .cloned(),
+        };
+        self.set_record_env(next, cx);
+    }
+
+    /// True while a recording runs.
+    pub fn recording(&self) -> bool {
+        self.recording
+    }
+
+    /// Send the open collection once against the real API and save every
+    /// response as an example (credentials and detected secrets redacted).
+    pub fn record(&mut self, cx: &mut Context<Self>) {
+        if self.recording {
+            return;
+        }
+        if self.running.is_some() {
+            self.status = Some("Cannot record while the mock runs; stop it first".into());
+            cx.notify();
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            self.status = Some("Cannot record: open a collection first".into());
+            cx.notify();
+            return;
+        };
+        if self.source != Source::Collection {
+            self.source = Source::Collection;
+            self.spec = None;
+        }
+        let env = self.record_env.clone();
+        self.recording = true;
+        self.status = Some(match &env {
+            Some(e) => format!("Recording with {e}…"),
+            None => "Recording…".into(),
+        });
+        let job = runtime().spawn_blocking(move || {
+            let res = record_blocking(root.clone(), env);
+            res.map(|d| (d, root))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| {
+                this.recording = false;
+                match res {
+                    Ok((done, root)) => {
+                        let mut msg = format!(
+                            "Recorded {} example(s) in {} request(s)",
+                            done.examples, done.files
+                        );
+                        if let Some(w) = done.warnings.first() {
+                            msg.push_str(&format!(
+                                "; {} not recorded (first: {w})",
+                                done.warnings.len()
+                            ));
+                        }
+                        if this.source == Source::Collection {
+                            this.set_loaded(done.collection, root);
+                        }
+                        this.status = Some(msg);
+                    }
+                    Err(e) => this.status = Some(format!("Cannot record: {e}")),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// True while the server is up.
@@ -195,6 +387,7 @@ impl MockView {
     /// Switch back to the open collection and reload its examples.
     pub fn use_collection(&mut self, cx: &mut Context<Self>) {
         self.source = Source::Collection;
+        self.spec = None;
         self.reload(cx);
     }
 
@@ -259,28 +452,52 @@ impl MockView {
 
     /// Serve an imported file (OpenAPI, Postman, ...) instead of the open collection.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.load_file(path, false, cx);
+    }
+
+    /// "Mock server from file": load an OpenAPI spec, Postman collection, HAR file or
+    /// collection directory (format detected) and start serving it at once.
+    pub fn mock_from_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.load_file(path, true, cx);
+    }
+
+    fn load_file(&mut self, path: PathBuf, then_start: bool, cx: &mut Context<Self>) {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let job = runtime().spawn_blocking(move || {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let dir = path.parent().map(|p| p.to_owned()).unwrap_or_default();
-            rigel_import::import(&text, None)
-                .map(|i| (i.collection, dir))
-                .map_err(|e| e.to_string())
+            let src = rigel_mock::source::load(&path)?;
+            // OpenAPI: keep the contract for request validation.
+            let contract = (src.kind == rigel_mock::source::Kind::OpenApi)
+                .then(|| rigel_spec::contract::SpecContract::load(&path).ok())
+                .flatten()
+                .map(|c| Arc::new(c) as Arc<dyn ContractChecker>);
+            Ok::<_, String>((src, contract))
         });
         cx.spawn(async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update(cx, |this, cx| {
                 match res {
-                    Ok((c, dir)) => {
+                    Ok((src, contract)) => {
                         if this.running.is_some() {
                             this.stop(cx);
                         }
                         this.source = Source::File(name);
-                        this.set_loaded(c, dir);
-                        this.status = Some(format!("Loaded {} route(s)", this.routes.len()));
+                        this.spec = contract;
+                        let (kind, generated) = (src.kind.label(), src.generated.len());
+                        this.set_loaded(src.collection, src.root);
+                        let mut msg = format!("{kind}: {} route(s)", this.routes.len());
+                        if generated > 0 {
+                            msg.push_str(&format!(
+                                ", {generated} without a saved response answer a generated 200"
+                            ));
+                        }
+                        this.status = Some(msg);
+                        if then_start {
+                            this.tab = Tab::Routes;
+                            this.start(cx);
+                        }
                     }
                     Err(e) => this.status = Some(format!("Cannot open the file: {e}")),
                 }
@@ -294,15 +511,15 @@ impl MockView {
     fn pick_file(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            directories: true,
             multiple: false,
-            prompt: Some("Open spec".into()),
+            prompt: Some("Mock from file".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
             {
-                this.update(cx, |this, cx| this.open_file(p, cx)).ok();
+                this.update(cx, |this, cx| this.mock_from_file(p, cx)).ok();
             }
         })
         .detach();
@@ -326,12 +543,18 @@ impl MockView {
                 return;
             }
         };
-        let mock = Mock::new(&l.collection, &l.dir);
+        let mut mock = Mock::new(&l.collection, &l.dir);
         if mock.is_empty() {
             self.status = Some("The collection has no saved examples to serve".into());
             cx.notify();
             return;
         }
+        if self.validate
+            && let Some(c) = &self.spec
+        {
+            mock = mock.with_validator(RequestValidator::new(c.clone()));
+        }
+        let validating = mock.validates();
         let traffic = mock.traffic();
         for f in &self.faults {
             traffic.add_fault(f.clone());
@@ -365,7 +588,14 @@ impl MockView {
                         this.calls.clear();
                         this.last_seq = 0;
                         this.selected = None;
-                        this.status = Some(format!("Serving {} route(s)", this.routes.len()));
+                        this.status = Some(if validating {
+                            format!(
+                                "Serving {} route(s), validating requests",
+                                this.routes.len()
+                            )
+                        } else {
+                            format!("Serving {} route(s)", this.routes.len())
+                        });
                         this.running = Some(Running {
                             addr,
                             traffic,
@@ -629,16 +859,69 @@ impl MockView {
                     .child(icon("flask-conical", 13., p.c(p.faint)))
                     .child(source),
             )
+            .children(self.spec.is_some().then(|| {
+                let on = self.validate;
+                div()
+                    .id("mock-validate")
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
+                    .cursor_pointer()
+                    .tooltip(crate::ui::tip(
+                        "Reject requests that break the spec with 400 problem details",
+                    ))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_validate(!on, cx)))
+                    .child(crate::ui::switch("mock-validate-switch", on, p))
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child("Validate"),
+                    )
+            }))
+            .child(
+                button(
+                    "mock-record-env",
+                    self.record_env.as_deref().unwrap_or("No environment"),
+                    Some("layers"),
+                    BtnKind::Ghost,
+                    BtnSize::Md,
+                    false,
+                    p,
+                )
+                .tooltip(crate::ui::tip(
+                    "Environment used when recording (click for the next one)",
+                ))
+                .on_click(cx.listener(|this, _, _, cx| this.cycle_record_env(cx))),
+            )
+            .child(
+                button(
+                    "mock-record",
+                    "Record",
+                    Some("circle-dot"),
+                    BtnKind::Secondary,
+                    BtnSize::Md,
+                    self.recording,
+                    p,
+                )
+                .tooltip(crate::ui::tip(
+                    "Send the collection once to the real API and save each response as an example (secrets redacted)",
+                ))
+                .on_click(cx.listener(|this, _, _, cx| this.record(cx))),
+            )
             .child(
                 button(
                     "mock-open",
-                    "Open spec",
+                    "Mock from file…",
                     Some("file-plus"),
                     BtnKind::Secondary,
                     BtnSize::Md,
                     false,
                     p,
                 )
+                .tooltip(crate::ui::tip(
+                    "Serve an OpenAPI spec, Postman collection, HAR file or collection folder",
+                ))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_file(cx))),
             )
             .child(
@@ -713,7 +996,7 @@ impl MockView {
             } else if self.loaded.is_none() {
                 (
                     "Nothing to serve",
-                    "Open a collection with saved examples, or open a spec file, then start the server.",
+                    "Open a collection with saved examples, or use Mock from file (OpenAPI, Postman, HAR), then start the server.",
                 )
             } else {
                 (
@@ -869,7 +1152,7 @@ impl MockView {
             return empty_state_i(
                 "flask-conical",
                 "No routes",
-                "Routes come from the saved examples of your requests. Save a response as an example, or open a spec that has them.",
+                "Routes come from the saved examples of your requests. Record them from the real API, save a response as an example, or open an OpenAPI spec.",
                 None,
                 p,
             )

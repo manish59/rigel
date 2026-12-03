@@ -598,6 +598,53 @@ A failed `verify` names the expected and actual counts and lists the calls recei
 `rigel run --mock-fault 'GET /orders=status:503@2'` and `rigel mock --fault ... --log` set faults from the
 command line (`@N` limits a fault to the first N matching requests).
 
+### Mock from an OpenAPI spec
+
+Importing a spec turns every documented response into a saved example: the spec's `example` / `examples`
+(including `$ref`s to `components/examples`), else a body generated from the schema (deterministic;
+`readOnly` fields kept, `writeOnly` dropped). `rigel mock --spec` serves a spec directly, at its paths (the
+server's base path is not part of the route):
+
+```sh
+rigel mock --spec openapi.yaml --port 4010             # spec examples or schema-generated bodies
+rigel mock --spec openapi.yaml --validate              # bad requests get 400 application/problem+json
+curl -H 'Prefer: code=404' http://127.0.0.1:4010/pets/1         # pick a documented status
+curl -H 'Prefer: example=200 empty' http://127.0.0.1:4010/pets  # pick a named example
+```
+
+When several examples match, a 2xx one wins, then the first declared. `--validate` checks required query
+and header parameters, parameter schemas, a required body and the JSON body schema; requests for paths the
+spec does not describe get the usual `404` hint. In the desktop app: Mock servers > Open spec, then the
+Validate switch.
+
+### Mock from any file
+
+```sh
+rigel mock --from openapi.yaml          # also: Postman v2.0/v2.1 .json, .har, a collection folder
+rigel mock --from api.postman.json --port 4010
+curl -H 'x-rigel-example: not found' http://127.0.0.1:4010/pets   # pick an example by name
+```
+
+The format is detected. Postman saved responses and HAR responses become examples (HAR credential
+headers such as `Set-Cookie` are dropped); requests with no saved response answer a generated `200` (empty
+body, or the request's JSON body for POST/PUT/PATCH) and are listed on start, followed by the route table
+on stdout. `:id`, `{id}` and `{{var}}` path segments match any value. In the desktop app: Mock servers >
+Mock from file… starts the server at once.
+
+### Record examples from the real API
+
+```sh
+RIGEL_SECRET_TOKEN=... rigel mock record examples/shop -e staging   # one pass against the real API
+rigel mock examples/shop                                            # serve the recordings offline
+```
+
+Each response is saved as a `Recorded <status>` example on its request file (re-recording replaces it). The
+recording never holds credentials: `Authorization`, `Cookie` and `Set-Cookie` are dropped, other credential
+headers keep their name with `[REDACTED]`, values of secret variables and of credential headers sent on the
+wire are masked wherever they appear, and anything the secret scanner flags becomes `[REDACTED]`. Binary
+bodies are not recorded (a warning names the request). `--dry-run` shows what would be saved; `--folder`
+limits the pass. In the desktop app: Mock servers > pick the environment > Record.
+
 ## 99 Failures demo: what a failure looks like
 
 The folder `99-failures-demo` fails on purpose (wrong status, wrong field, missing key, schema violation,

@@ -7,12 +7,28 @@
 //! (`match_query`) and headers (`match_headers`) and delay its reply
 //! (`delay_ms`). Anything else gets a `404` with a JSON hint listing near
 //! matches.
+//!
+//! When several examples match equally well, a success (2xx) example wins,
+//! then the one declared first. Clients pick another one with
+//! `Prefer: code=404` and/or `Prefer: example=<name>` (as Prism does), or
+//! `x-rigel-example: <name>`.
+//!
+//! [`source`] loads a mock straight from a file: OpenAPI, Postman, HAR or a
+//! Rigel collection directory.
+//! With a [`RequestValidator`] set, requests that break the API contract get
+//! a `400 application/problem+json` instead (see [`validate`]).
+//!
+//! [`record`] fills a collection with examples recorded from the real API.
 
+pub mod record;
 mod service;
+pub mod source;
 mod traffic;
+pub mod validate;
 
 pub use service::MockHandler;
 pub use traffic::{Call, Expect, Fault, FaultRule, Outcome, Times, Traffic, path_matches};
+pub use validate::RequestValidator;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -73,6 +89,7 @@ pub struct RouteInfo {
 pub struct Mock {
     routes: Vec<Route>,
     traffic: Arc<Traffic>,
+    validator: Option<RequestValidator>,
 }
 
 /// The path part of a request URL: scheme/host/`{{base}}` and query removed.
@@ -92,7 +109,8 @@ fn segments(path: &str) -> Vec<Seg> {
     path.split('/')
         .filter(|s| !s.is_empty())
         .map(|s| {
-            if s.starts_with(':') || s.contains("{{") {
+            // `:id`, `{{var}}` and OpenAPI-style `{id}` segments match any segment.
+            if s.starts_with(':') || s.contains("{{") || (s.starts_with('{') && s.ends_with('}')) {
                 Seg::Wild
             } else {
                 Seg::Lit(s.to_owned())
@@ -128,7 +146,19 @@ impl Mock {
         Self {
             routes,
             traffic: Arc::new(Traffic::default()),
+            validator: None,
         }
+    }
+
+    /// Reject requests that break `validator`'s contract with `400` problem details.
+    pub fn with_validator(mut self, validator: RequestValidator) -> Self {
+        self.validator = Some(validator);
+        self
+    }
+
+    /// True when incoming requests are validated against a spec.
+    pub fn validates(&self) -> bool {
+        self.validator.is_some()
     }
 
     /// Shared call log and fault rules; keep it to verify calls after `router`/`serve`.
@@ -163,17 +193,26 @@ impl Mock {
 
     fn find(&self, method: &str, path: &str, query: &str, headers: &HeaderMap) -> Option<&Route> {
         let q = query_pairs(query);
+        let prefer = Prefer::from_headers(headers);
         self.routes
             .iter()
-            .filter(|r| r.method.eq_ignore_ascii_case(method) && seg_match(&r.segs, path))
-            .filter(|r| {
+            .enumerate()
+            .filter(|(_, r)| r.method.eq_ignore_ascii_case(method) && seg_match(&r.segs, path))
+            .filter(|(_, r)| prefer.code.is_none_or(|c| r.example.status == c))
+            .filter(|(_, r)| {
+                prefer
+                    .example
+                    .as_deref()
+                    .is_none_or(|n| r.example.name == n)
+            })
+            .filter(|(_, r)| {
                 r.example
                     .match_query
                     .iter()
                     .filter(|m| m.enabled)
                     .all(|m| q.iter().any(|(k, v)| *k == m.key && *v == m.value))
             })
-            .filter(|r| {
+            .filter(|(_, r)| {
                 r.example
                     .match_headers
                     .iter()
@@ -185,13 +224,17 @@ impl Mock {
                             .any(|v| v.to_str().is_ok_and(|v| v == m.value))
                     })
             })
-            // Most specific wins: more matchers, then more literal segments.
-            .max_by_key(|r| {
+            // Most specific wins: more matchers, then more literal segments,
+            // then a success example, then the one declared first.
+            .max_by_key(|(i, r)| {
                 (
                     r.example.match_query.len() + r.example.match_headers.len(),
                     r.segs.iter().filter(|s| matches!(s, Seg::Lit(_))).count(),
+                    (200..300).contains(&r.example.status),
+                    std::cmp::Reverse(*i),
                 )
             })
+            .map(|(_, r)| r)
     }
 
     fn near(&self, method: &str, path: &str) -> Vec<serde_json::Value> {
@@ -217,6 +260,46 @@ impl Mock {
     /// An axum router serving this mock.
     pub fn router(self) -> Router {
         Router::new().fallback(handle).with_state(Arc::new(self))
+    }
+}
+
+/// The `Prefer` request header's `code=` and `example=` preferences.
+#[derive(Debug, Default)]
+struct Prefer {
+    code: Option<u16>,
+    example: Option<String>,
+}
+
+impl Prefer {
+    fn from_headers(headers: &HeaderMap) -> Self {
+        let mut p = Prefer::default();
+        for v in headers
+            .get_all("prefer")
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+        {
+            for part in v.split([',', ';']) {
+                let Some((k, val)) = part.split_once('=') else {
+                    continue;
+                };
+                let val = val.trim().trim_matches('"');
+                match k.trim().to_ascii_lowercase().as_str() {
+                    "code" => p.code = val.parse().ok(),
+                    "example" => p.example = Some(val.to_owned()),
+                    _ => {}
+                }
+            }
+        }
+        // `x-rigel-example: <name>` wins over `Prefer: example=`.
+        if let Some(v) = headers
+            .get("x-rigel-example")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            p.example = Some(v.to_owned());
+        }
+        p
     }
 }
 
@@ -255,9 +338,19 @@ async fn handle(
 ) -> Response {
     let path = uri.path();
     let query = uri.query().unwrap_or("");
-    let route = mock.find(method.as_str(), path, query, &headers);
-    let fault = mock.traffic.plan(method.as_str(), path);
-    let (response, status) = respond(&mock, route, &fault, method.as_str(), path).await;
+    let problems = mock
+        .validator
+        .as_ref()
+        .and_then(|v| v.check(method.as_str(), path, query, &headers, &body));
+    let (route, fault, (response, status)) = match problems {
+        Some(p) => (None, None, (p.response(), 400)),
+        None => {
+            let route = mock.find(method.as_str(), path, query, &headers);
+            let fault = mock.traffic.plan(method.as_str(), path);
+            let reply = respond(&mock, route, &fault, method.as_str(), path).await;
+            (route, fault, reply)
+        }
+    };
     let hdrs = headers
         .iter()
         .map(|(k, v)| {

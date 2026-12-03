@@ -9,14 +9,19 @@
 //!   After that, all resolution is a plain JSON-pointer lookup on one tree.
 //! - Examples are taken from the spec when present, else generated from the
 //!   schema. Cyclic schemas stop after three nested visits of the same `$ref`.
+//! - Every documented response becomes a saved [`Example`] on its request
+//!   (spec `example`/`examples` first, else a body generated from the schema),
+//!   so `rigel mock` can serve an imported spec directly. Success responses
+//!   come first; generated response bodies keep `readOnly` and drop
+//!   `writeOnly` properties (request bodies do the opposite).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use rigel_model::{
-    ApiKeyLocation, Auth, Body, Folder, Item, KeyValue, MultipartPart, OAuth2Auth, OAuth2Grant,
-    Request, RequestItem, Scripts, Variable,
+    ApiKeyLocation, Auth, Body, Example, Folder, Item, KeyValue, MultipartPart, OAuth2Auth,
+    OAuth2Grant, Request, RequestItem, Scripts, Variable,
 };
 use serde_json::{Map, Value};
 
@@ -101,6 +106,7 @@ impl OpenApiImporter {
             swagger2,
             warnings: RefCell::new(warnings),
             vars: RefCell::new(Vec::new()),
+            response_mode: Cell::new(false),
         };
         Ok(cx.convert())
     }
@@ -375,6 +381,8 @@ struct Conv {
     warnings: RefCell<Vec<String>>,
     /// Placeholder variables referenced by auth (`name`, `secret`).
     vars: RefCell<Vec<(&'static str, bool)>>,
+    /// Generating a response body: skip `writeOnly` instead of `readOnly`.
+    response_mode: Cell<bool>,
 }
 
 struct Server {
@@ -596,7 +604,12 @@ impl Conv {
                                 .filter(|(k, _)| !required.contains(&k.as_str())),
                         );
                     for (k, p) in ordered {
-                        if self.deref(p).is_some_and(|d| flag(d, "readOnly")) {
+                        let hidden = if self.response_mode.get() {
+                            "writeOnly"
+                        } else {
+                            "readOnly"
+                        };
+                        if self.deref(p).is_some_and(|d| flag(d, hidden)) {
                             continue;
                         }
                         if let Some(v) = self.gen_schema(p, stack, depth + 1) {
@@ -939,6 +952,9 @@ impl Conv {
             self.oas3_body(op, &ctx)
         };
 
+        // Responses become saved examples (what the mock serves).
+        req.examples = self.response_examples(op, &ctx);
+
         // Callbacks are outgoing-from-server; not representable.
         if let Some(cb) = op.get("callbacks").and_then(Value::as_object)
             && !cb.is_empty()
@@ -1217,6 +1233,166 @@ impl Conv {
         }
     }
 
+    // ----- responses -> examples -------------------------------------------
+
+    /// One example per documented response (and per named example); 2xx first.
+    fn response_examples(&self, op: &Value, ctx: &str) -> Vec<Example> {
+        let Some(responses) = op.get("responses").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        let only_default = responses
+            .keys()
+            .all(|k| k == "default" || k.starts_with("x-"));
+        let mut out = Vec::new();
+        for (key, resp) in responses {
+            let status = match status_of(key) {
+                Some(s) => s,
+                None if key == "default" && only_default => 200,
+                None => continue,
+            };
+            let Some(resp) = self.deref(resp) else {
+                continue;
+            };
+            self.response_mode.set(true);
+            if self.swagger2 {
+                self.swagger2_response(op, status, resp, &mut out);
+            } else {
+                self.oas3_response(status, resp, ctx, &mut out);
+            }
+            self.response_mode.set(false);
+        }
+        // Stable: success responses first, spec order otherwise.
+        out.sort_by_key(|e| !(200..300).contains(&e.status));
+        out
+    }
+
+    /// Response headers with example values (`Content-Type` comes from the media type).
+    fn response_headers(&self, resp: &Value) -> Vec<KeyValue> {
+        let Some(h) = resp.get("headers").and_then(Value::as_object) else {
+            return Vec::new();
+        };
+        h.iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("content-type"))
+            .filter_map(|(k, def)| {
+                let def = self.deref(def)?;
+                Some(KeyValue::new(k.clone(), self.param_value(def)))
+            })
+            .collect()
+    }
+
+    fn oas3_response(&self, status: u16, resp: &Value, ctx: &str, out: &mut Vec<Example>) {
+        let headers = self.response_headers(resp);
+        let ex = |name: String, ct: Option<&str>, body: String| Example {
+            name,
+            status,
+            headers: headers.clone(),
+            body,
+            content_type: ct.map(str::to_owned),
+            ..Default::default()
+        };
+        let content = resp
+            .get("content")
+            .and_then(Value::as_object)
+            .filter(|c| !c.is_empty());
+        let Some(content) = content else {
+            out.push(ex(status.to_string(), None, String::new()));
+            return;
+        };
+        let Some(mime) = content
+            .keys()
+            .find(|k| is_json_mime(k))
+            .or_else(|| content.keys().next())
+        else {
+            return;
+        };
+        let mt = &content[mime];
+        let schema = mt.get("schema");
+        if let Some(v) = mt.get("example") {
+            let body = self.response_body(mime, v, schema);
+            out.push(ex(status.to_string(), Some(mime), body));
+            return;
+        }
+        let before = out.len();
+        if let Some(exs) = mt.get("examples").and_then(Value::as_object) {
+            for (key, e) in exs {
+                let Some(e) = self.deref(e) else { continue };
+                if let Some(v) = e.get("value") {
+                    let body = self.response_body(mime, v, schema);
+                    out.push(ex(format!("{status} {key}"), Some(mime), body));
+                } else if e.get("externalValue").is_some() {
+                    self.warn(format!("{ctx}: `externalValue` example not fetched"));
+                }
+            }
+        }
+        if out.len() > before {
+            return;
+        }
+        let body = schema
+            .and_then(|s| self.example_of(s))
+            .map(|v| self.response_body(mime, &v, schema))
+            .unwrap_or_default();
+        out.push(ex(status.to_string(), Some(mime), body));
+    }
+
+    fn swagger2_response(&self, op: &Value, status: u16, resp: &Value, out: &mut Vec<Example>) {
+        let produces: Vec<&str> = op
+            .get("produces")
+            .or_else(|| self.root.get("produces"))
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let schema = resp.get("schema");
+        let examples = resp.get("examples").and_then(Value::as_object);
+        let mime = examples
+            .and_then(|e| {
+                e.keys()
+                    .find(|k| is_json_mime(k))
+                    .or_else(|| e.keys().next())
+                    .map(String::as_str)
+            })
+            .or_else(|| produces.iter().find(|m| is_json_mime(m)).copied())
+            .or_else(|| produces.first().copied())
+            .or_else(|| schema.map(|_| "application/json"));
+        let value = match (mime, examples) {
+            (Some(m), Some(e)) if e.contains_key(m) => e.get(m).cloned(),
+            _ => schema.and_then(|s| self.example_of(s)),
+        };
+        let body = match (mime, &value) {
+            (Some(m), Some(v)) => self.response_body(m, v, schema),
+            _ => String::new(),
+        };
+        out.push(Example {
+            name: status.to_string(),
+            status,
+            headers: self.response_headers(resp),
+            body,
+            content_type: mime.filter(|_| value.is_some()).map(str::to_owned),
+            ..Default::default()
+        });
+    }
+
+    /// Render an example value as body text for `mime`.
+    fn response_body(&self, mime: &str, v: &Value, schema: Option<&Value>) -> String {
+        if is_xml_mime(mime) {
+            if let Value::String(s) = v {
+                return s.clone();
+            }
+            let name = schema
+                .and_then(|s| self.deref(s))
+                .and_then(|s| s.get("xml"))
+                .and_then(|x| text(x, "name"))
+                .unwrap_or_else(|| "root".into());
+            let mut out = String::new();
+            xml_from_value(&name, v, &mut out, 0);
+            return out;
+        }
+        match v {
+            Value::String(s) if !is_json_mime(mime) => s.clone(),
+            _ if is_json_mime(mime) => serde_json::to_string_pretty(v).unwrap_or_default(),
+            other => scalar(other),
+        }
+    }
+
     // ----- security -------------------------------------------------------
 
     /// Auth for a `security` array. `None` means the field is not meaningful.
@@ -1411,6 +1587,18 @@ impl Conv {
         }
         Auth::OAuth2(a)
     }
+}
+
+/// `200` -> 200, `2XX` -> 200; anything else (`default`, `x-...`) -> `None`.
+fn status_of(key: &str) -> Option<u16> {
+    if let Ok(n) = key.parse::<u16>() {
+        return (100..=599).contains(&n).then_some(n);
+    }
+    let b = key.as_bytes();
+    if b.len() == 3 && b[1..].eq_ignore_ascii_case(b"XX") && (b'1'..=b'5').contains(&b[0]) {
+        return Some(u16::from(b[0] - b'0') * 100);
+    }
+    None
 }
 
 fn flag(v: &Value, key: &str) -> bool {

@@ -1,0 +1,46 @@
+{
+  "info": {
+    "name": "Pets",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "List pets",
+      "request": { "method": "GET", "url": "{{baseUrl}}/pets" },
+      "response": [
+        {
+          "name": "none found",
+          "code": 404,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\"error\":\"no pets\"}"
+        },
+        {
+          "name": "two pets",
+          "code": 200,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "[{\"id\":1},{\"id\":2}]"
+        }
+      ]
+    },
+    {
+      "name": "Get pet",
+      "request": { "method": "GET", "url": "{{baseUrl}}/pets/:id" },
+      "response": [
+        {
+          "name": "found",
+          "code": 200,
+          "header": [{ "key": "Content-Type", "value": "application/json" }],
+          "body": "{\"id\":7}"
+        }
+      ]
+    },
+    {
+      "name": "Create pet",
+      "request": {
+        "method": "POST",
+        "url": "{{baseUrl}}/pets",
+        "body": { "mode": "raw", "raw": "{\"name\":\"Rex\"}", "options": { "raw": { "language": "json" } } }
+      }
+    }
+  ]
+}
