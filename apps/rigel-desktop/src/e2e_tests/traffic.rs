@@ -273,6 +273,50 @@ async fn mock_window_record_passes(cx: &mut TestAppContext) {
     assert_eq!(item.request.examples[0].body, "[1,2]");
 }
 
+const POSTMAN: &str = r#"{"info":{"name":"Pets","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+"item":[{"name":"List","request":{"method":"GET","url":"{{baseUrl}}/pets"},
+"response":[{"name":"ok","code":200,"header":[{"key":"Content-Type","value":"application/json"}],"body":"[1]"}]},
+{"name":"Create","request":{"method":"POST","url":"{{baseUrl}}/pets"}}]}"#;
+
+#[gpui::test]
+async fn mock_window_from_postman_file_passes(cx: &mut TestAppContext) {
+    let col = mock_collection(false);
+    let file = col.file("pets.postman.json", POSTMAN);
+    let (app, vcx) = open_mock(cx, &col.dir);
+    let m = mock_of(vcx, &app);
+    vcx.update(|window, a| {
+        m.update(a, |m, cx| {
+            m.set_port(free_port(), window, cx);
+            m.mock_from_file(file, cx);
+        })
+    });
+    wait_until(vcx, "the server to start", |c| {
+        m.read_with(c, |m, _| m.running())
+    });
+    let routes = m.read_with(vcx, |m, _| m.routes().to_vec());
+    assert_eq!(routes.len(), 2);
+    assert!(routes.iter().any(|r| r.example == "Generated 200"));
+    let base = m.read_with(vcx, |m, _| m.base_url().unwrap());
+    let r = http_get(&format!("{base}/pets")).unwrap();
+    assert_eq!((r.status, r.body.as_str()), (200, "[1]"));
+}
+
+#[gpui::test]
+async fn mock_window_from_unknown_file_fails_correctly(cx: &mut TestAppContext) {
+    let col = mock_collection(false);
+    let file = col.file("notes.txt", "hello");
+    let (app, vcx) = open_mock(cx, &col.dir);
+    let m = mock_of(vcx, &app);
+    vcx.update(|_, a| m.update(a, |m, cx| m.mock_from_file(file, cx)));
+    wait_until(vcx, "the error", |c| {
+        m.read_with(c, |m, _| {
+            m.status()
+                .is_some_and(|s| s.contains("Cannot open the file"))
+        })
+    });
+    assert!(!m.read_with(vcx, |m, _| m.running()));
+}
+
 #[gpui::test]
 async fn mock_window_record_while_running_fails_correctly(cx: &mut TestAppContext) {
     let col = mock_collection(true);

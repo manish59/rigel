@@ -16,6 +16,7 @@ rigel-script.workspace = true
 futures-util.workspace = true
 thiserror.workspace = true
 rigel-engine.workspace = true
+rigel-import.workspace = true
 rigel-secretscan = { path = "../rigel-secretscan" }
 
 [dev-dependencies]
@@ -23,4 +24,3 @@ reqwest.workspace = true
 wiremock.workspace = true
 tempfile.workspace = true
 rigel-spec.workspace = true
-rigel-import.workspace = true

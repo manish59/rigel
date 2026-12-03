@@ -21,16 +21,30 @@ Catalog rows: `api.mock-openapi`, `api.mock-record` (`docs/features.toml`).
    credential header values seen on the wire are masked in bodies, and anything the
    secret scanner flags is replaced with `[REDACTED]`.
 
-Desktop: the Mock servers window already opens a spec file (via the importer, so spec
-examples appear automatically). It gains a "Validate requests" toggle (spec sources only)
-and a "Record examples" action that records the open collection with the active
-environment and reloads the routes.
+3. **Mock from any file** (scope addition, `api.mock-from-file`). `rigel mock --from <file|dir>`
+   detects OpenAPI (YAML/JSON), Postman v2.0/v2.1, HAR, other importable formats or a Rigel
+   collection folder (`rigel_mock::source::load`, in memory, nothing written). Postman saved
+   responses and HAR responses (new in the HAR importer; credential headers dropped) become
+   examples; HTTP requests still without one answer a generated `200` (empty body, or the
+   request's JSON body echoed for POST/PUT/PATCH) and are listed on start. The route table
+   (method, path, example, status) prints to stdout. Matching: `:id`, `{id}`, `{{var}}`
+   segments match any segment; `x-rigel-example: <name>` or `Prefer: example=` / `code=`
+   pick an example, else 2xx first, then declaration order. `--validate` works with an
+   OpenAPI `--from`.
+
+Desktop: the Mock servers window gains "Mock from file…" (picker for a file or folder,
+format detected, starts at once, shows the URL and route table), a "Validate" switch (OpenAPI sources only)
+and a "Record" action that records the open collection with the environment picked
+beside it (no host.rs change needed) and reloads the routes.
 
 ## Files owned
 
-- `crates/rigel-import/src/openapi.rs`, `crates/rigel-import/tests/openapi_examples.rs`
+- `crates/rigel-import/src/openapi.rs`, `crates/rigel-import/tests/openapi_examples.rs`,
+  `crates/rigel-import/src/har.rs` (responses -> examples)
+- `crates/rigel-mock/src/source.rs`, `crates/rigel-mock/tests/from_file.rs`,
+  `crates/rigel-mock/tests/fixtures/{pets.postman.json,shop.har}`
 - `crates/rigel-mock/**` (new modules `validate.rs`, `record.rs`; `Cargo.toml` adds the
-  workspace crates `rigel-engine` and `rigel-secretscan`, no external deps)
+  workspace crates `rigel-engine`, `rigel-import` and `rigel-secretscan`, no external deps)
 - `crates/rigel-cli/src/cmd_mock.rs`, `crates/rigel-cli/tests/e2e_mock_spec.rs` (new), and
   the `Mock` doc comment + dispatch line in `main.rs` (`run` now takes `json`, returns `bool`)
 - `apps/rigel-desktop/src/panels/traffic/mock.rs`, mock tests in

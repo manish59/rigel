@@ -45,6 +45,7 @@ fn serve(args: &[&str]) -> Served {
         .arg("mock")
         .args(args)
         .args(["--port", "0"])
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
@@ -109,6 +110,84 @@ fn mock_spec_without_validate_accepts_anything() {
     let spec = c.file("api.yaml", SPEC);
     let m = serve(&["--spec", spec.to_str().unwrap()]);
     assert_eq!(get(&m.addr, "/orders", "").0, 200);
+}
+
+fn mock_fixture(name: &str) -> String {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../rigel-mock/tests/fixtures")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[test]
+fn mock_from_postman_collection() {
+    let m = serve(&["--from", &mock_fixture("pets.postman.json")]);
+    let (status, body) = get(&m.addr, "/pets", "");
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("{\"id\":2}"), "{body}");
+    let (status, _) = get(&m.addr, "/pets", "x-rigel-example: none found\r\n");
+    assert_eq!(status, 404);
+    assert_eq!(get(&m.addr, "/pets/7", "").0, 200);
+}
+
+#[test]
+fn mock_from_har_capture() {
+    let m = serve(&["--from", &mock_fixture("shop.har")]);
+    let (status, body) = get(&m.addr, "/orders?page=1", "");
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, "{\"orders\":[1,2]}");
+}
+
+#[test]
+fn mock_from_prints_the_route_table() {
+    use std::io::{BufRead, BufReader};
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"))
+        .args([
+            "mock",
+            "--from",
+            &mock_fixture("pets.postman.json"),
+            "--port",
+            "0",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let lines: Vec<String> = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .take(5)
+        .map(Result::unwrap)
+        .collect();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(lines[0].starts_with("METHOD"), "{lines:?}");
+    let all = lines.join("\n");
+    assert!(all.contains("/pets/:id"), "{all}");
+    assert!(all.contains("Generated 200"), "{all}");
+}
+
+#[test]
+fn mock_from_validate_needs_openapi() {
+    let out = common::rigel(&[
+        "mock",
+        "--from",
+        &mock_fixture("shop.har"),
+        "--validate",
+        "--port",
+        "0",
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("needs an OpenAPI spec"));
+}
+
+#[test]
+fn mock_from_unknown_file_fails_correctly() {
+    let c = Coll::new();
+    let f = c.file("notes.txt", "hello");
+    let out = common::rigel(&["mock", "--from", f.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not an OpenAPI spec"));
 }
 
 #[test]

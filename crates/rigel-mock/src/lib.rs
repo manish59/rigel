@@ -10,7 +10,11 @@
 //!
 //! When several examples match equally well, a success (2xx) example wins,
 //! then the one declared first. Clients pick another one with
-//! `Prefer: code=404` and/or `Prefer: example=<name>` (as Prism does).
+//! `Prefer: code=404` and/or `Prefer: example=<name>` (as Prism does), or
+//! `x-rigel-example: <name>`.
+//!
+//! [`source`] loads a mock straight from a file: OpenAPI, Postman, HAR or a
+//! Rigel collection directory.
 //! With a [`RequestValidator`] set, requests that break the API contract get
 //! a `400 application/problem+json` instead (see [`validate`]).
 //!
@@ -18,6 +22,7 @@
 
 pub mod record;
 mod service;
+pub mod source;
 mod traffic;
 pub mod validate;
 
@@ -104,7 +109,8 @@ fn segments(path: &str) -> Vec<Seg> {
     path.split('/')
         .filter(|s| !s.is_empty())
         .map(|s| {
-            if s.starts_with(':') || s.contains("{{") {
+            // `:id`, `{{var}}` and OpenAPI-style `{id}` segments match any segment.
+            if s.starts_with(':') || s.contains("{{") || (s.starts_with('{') && s.ends_with('}')) {
                 Seg::Wild
             } else {
                 Seg::Lit(s.to_owned())
@@ -283,6 +289,15 @@ impl Prefer {
                     _ => {}
                 }
             }
+        }
+        // `x-rigel-example: <name>` wins over `Prefer: example=`.
+        if let Some(v) = headers
+            .get("x-rigel-example")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            p.example = Some(v.to_owned());
         }
         p
     }

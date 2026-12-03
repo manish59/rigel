@@ -17,16 +17,21 @@ use rigel_model::{Collection, Environment};
 pub struct MockArgs {
     #[command(subcommand)]
     command: Option<MockCommand>,
-    /// Collection directory (omit it to serve `--spec` directly).
-    #[arg(required_unless_present = "spec")]
+    /// Collection directory (omit it to serve `--spec` or `--from` directly).
+    #[arg(required_unless_present_any = ["spec", "from"], conflicts_with = "from")]
     collection: Option<PathBuf>,
+    /// Mock straight from a file, format detected: OpenAPI (YAML/JSON), Postman v2.0/v2.1,
+    /// HAR, any other importable format, or a Rigel collection directory. Requests without
+    /// a saved response answer a generated 200 (listed on start).
+    #[arg(long, value_name = "FILE|DIR", conflicts_with = "spec")]
+    from: Option<PathBuf>,
     /// OpenAPI 3.x / Swagger 2.0 file. Without a collection, serve its response examples
     /// (or bodies generated from the schemas) at the spec's paths.
     #[arg(long, value_name = "FILE")]
     spec: Option<PathBuf>,
-    /// Check every request against `--spec` (parameters, required body, JSON body
-    /// schema); mismatches get `400 application/problem+json`.
-    #[arg(long, requires = "spec")]
+    /// Check every request against `--spec` (or an OpenAPI `--from`): parameters,
+    /// required body, JSON body schema; mismatches get `400 application/problem+json`.
+    #[arg(long)]
     validate: bool,
     /// Port to listen on (0 picks a free one).
     #[arg(long, default_value_t = 3000)]
@@ -154,13 +159,25 @@ struct RecordArgs {
     policy: crate::cmd_policy::PolicyOpts,
 }
 
-/// Load what `rigel mock` serves: the collection, else the imported spec.
-fn load_source(args: &MockArgs) -> Result<(Collection, PathBuf)> {
+/// Load what `rigel mock` serves, and the spec to validate against (if any).
+fn load_source(args: &MockArgs) -> Result<(Collection, PathBuf, Option<PathBuf>)> {
+    if let Some(from) = &args.from {
+        let src = rigel_mock::source::load(from).map_err(anyhow::Error::msg)?;
+        eprintln!("{}: {}", src.kind.label(), from.display());
+        for w in &src.warnings {
+            eprintln!("warning: {w}");
+        }
+        for g in &src.generated {
+            eprintln!("no saved response, generated 200: {g}");
+        }
+        let spec = (src.kind == rigel_mock::source::Kind::OpenApi).then(|| from.clone());
+        return Ok((src.collection, src.root, spec));
+    }
     if let Some(dir) = &args.collection {
-        return Ok((load_collection(dir)?, dir.clone()));
+        return Ok((load_collection(dir)?, dir.clone(), args.spec.clone()));
     }
     let Some(spec) = &args.spec else {
-        bail!("give a collection directory or --spec <file>");
+        bail!("give a collection directory, --spec <file> or --from <file>");
     };
     let imported = rigel_import::openapi::OpenApiImporter
         .import_file(spec)
@@ -169,7 +186,30 @@ fn load_source(args: &MockArgs) -> Result<(Collection, PathBuf)> {
         eprintln!("warning: {w}");
     }
     let root = spec.parent().unwrap_or(Path::new(".")).to_path_buf();
-    Ok((imported.collection, root))
+    Ok((imported.collection, root, Some(spec.clone())))
+}
+
+/// The route table, one line per example.
+fn print_routes(routes: &[rigel_mock::RouteInfo]) {
+    let w = routes
+        .iter()
+        .map(|r| r.path.len())
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let e = routes
+        .iter()
+        .map(|r| r.example.len())
+        .max()
+        .unwrap_or(7)
+        .max(7);
+    println!("{:<7} {:<w$} {:<e$} STATUS", "METHOD", "PATH", "EXAMPLE");
+    for r in routes {
+        println!(
+            "{:<7} {:<w$} {:<e$} {}",
+            r.method, r.path, r.example, r.status
+        );
+    }
 }
 
 /// Run the mock server until interrupted, or record examples.
@@ -177,17 +217,21 @@ pub async fn run(args: MockArgs, json: bool) -> Result<bool> {
     if let Some(MockCommand::Record(r)) = args.command {
         return record(r, json).await;
     }
-    let (collection, root) = load_source(&args)?;
+    let (collection, root, spec) = load_source(&args)?;
     let mut mock = rigel_mock::Mock::new(&collection, &root);
     if mock.is_empty() {
         eprintln!("warning: no saved examples to serve; every request will 404");
     }
-    if args.validate
-        && let Some(spec) = &args.spec
-    {
+    if args.validate {
+        let Some(spec) = &spec else {
+            bail!("--validate needs an OpenAPI spec: --spec <file> or --from <openapi file>");
+        };
         let checker = crate::cmd_spec::load_contract(spec)?;
         mock = mock.with_validator(rigel_mock::RequestValidator::new(checker));
         eprintln!("validating requests against {}", spec.display());
+    }
+    if !json {
+        print_routes(&mock.routes());
     }
     let n = mock.len();
     let traffic = mock.traffic();

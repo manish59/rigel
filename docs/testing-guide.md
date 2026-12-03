@@ -617,6 +617,20 @@ and header parameters, parameter schemas, a required body and the JSON body sche
 spec does not describe get the usual `404` hint. In the desktop app: Mock servers > Open spec, then the
 Validate switch.
 
+### Mock from any file
+
+```sh
+rigel mock --from openapi.yaml          # also: Postman v2.0/v2.1 .json, .har, a collection folder
+rigel mock --from api.postman.json --port 4010
+curl -H 'x-rigel-example: not found' http://127.0.0.1:4010/pets   # pick an example by name
+```
+
+The format is detected. Postman saved responses and HAR responses become examples (HAR credential
+headers such as `Set-Cookie` are dropped); requests with no saved response answer a generated `200` (empty
+body, or the request's JSON body for POST/PUT/PATCH) and are listed on start, followed by the route table
+on stdout. `:id`, `{id}` and `{{var}}` path segments match any value. In the desktop app: Mock servers >
+Mock from file… starts the server at once.
+
 ### Record examples from the real API
 
 ```sh

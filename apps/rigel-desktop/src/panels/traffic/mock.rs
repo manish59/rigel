@@ -452,39 +452,52 @@ impl MockView {
 
     /// Serve an imported file (OpenAPI, Postman, ...) instead of the open collection.
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.load_file(path, false, cx);
+    }
+
+    /// "Mock server from file": load an OpenAPI spec, Postman collection, HAR file or
+    /// collection directory (format detected) and start serving it at once.
+    pub fn mock_from_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.load_file(path, true, cx);
+    }
+
+    fn load_file(&mut self, path: PathBuf, then_start: bool, cx: &mut Context<Self>) {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let job = runtime().spawn_blocking(move || {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            let dir = path.parent().map(|p| p.to_owned()).unwrap_or_default();
-            // OpenAPI: resolve relative `$ref`s and keep the contract for validation.
-            if rigel_import::Importer::detect(&rigel_import::openapi::OpenApiImporter, &text) {
-                let imported = rigel_import::openapi::OpenApiImporter
-                    .import_file(&path)
-                    .map_err(|e| e.to_string())?;
-                let contract = rigel_spec::contract::SpecContract::load(&path)
-                    .ok()
-                    .map(|c| Arc::new(c) as Arc<dyn ContractChecker>);
-                return Ok((imported.collection, dir, contract));
-            }
-            rigel_import::import(&text, None)
-                .map(|i| (i.collection, dir, None))
-                .map_err(|e| e.to_string())
+            let src = rigel_mock::source::load(&path)?;
+            // OpenAPI: keep the contract for request validation.
+            let contract = (src.kind == rigel_mock::source::Kind::OpenApi)
+                .then(|| rigel_spec::contract::SpecContract::load(&path).ok())
+                .flatten()
+                .map(|c| Arc::new(c) as Arc<dyn ContractChecker>);
+            Ok::<_, String>((src, contract))
         });
         cx.spawn(async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update(cx, |this, cx| {
                 match res {
-                    Ok((c, dir, contract)) => {
+                    Ok((src, contract)) => {
                         if this.running.is_some() {
                             this.stop(cx);
                         }
                         this.source = Source::File(name);
                         this.spec = contract;
-                        this.set_loaded(c, dir);
-                        this.status = Some(format!("Loaded {} route(s)", this.routes.len()));
+                        let (kind, generated) = (src.kind.label(), src.generated.len());
+                        this.set_loaded(src.collection, src.root);
+                        let mut msg = format!("{kind}: {} route(s)", this.routes.len());
+                        if generated > 0 {
+                            msg.push_str(&format!(
+                                ", {generated} without a saved response answer a generated 200"
+                            ));
+                        }
+                        this.status = Some(msg);
+                        if then_start {
+                            this.tab = Tab::Routes;
+                            this.start(cx);
+                        }
                     }
                     Err(e) => this.status = Some(format!("Cannot open the file: {e}")),
                 }
@@ -498,15 +511,15 @@ impl MockView {
     fn pick_file(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: false,
+            directories: true,
             multiple: false,
-            prompt: Some("Open spec".into()),
+            prompt: Some("Mock from file".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
             {
-                this.update(cx, |this, cx| this.open_file(p, cx)).ok();
+                this.update(cx, |this, cx| this.mock_from_file(p, cx)).ok();
             }
         })
         .detach();
@@ -899,13 +912,16 @@ impl MockView {
             .child(
                 button(
                     "mock-open",
-                    "Open spec",
+                    "Mock from file…",
                     Some("file-plus"),
                     BtnKind::Secondary,
                     BtnSize::Md,
                     false,
                     p,
                 )
+                .tooltip(crate::ui::tip(
+                    "Serve an OpenAPI spec, Postman collection, HAR file or collection folder",
+                ))
                 .on_click(cx.listener(|this, _, _, cx| this.pick_file(cx))),
             )
             .child(
@@ -980,7 +996,7 @@ impl MockView {
             } else if self.loaded.is_none() {
                 (
                     "Nothing to serve",
-                    "Open a collection with saved examples, or open a spec file, then start the server.",
+                    "Open a collection with saved examples, or use Mock from file (OpenAPI, Postman, HAR), then start the server.",
                 )
             } else {
                 (

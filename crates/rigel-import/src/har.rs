@@ -1,6 +1,9 @@
 //! HAR 1.2 importer: browser/proxy captures become requests grouped by host.
+//! Each entry's response becomes a saved example (so `rigel mock` can replay
+//! the capture); `Set-Cookie` and other credential headers are not kept.
 
-use rigel_model::{Body, Folder, Item, KeyValue, MultipartPart, Request, RequestItem};
+use base64::Engine;
+use rigel_model::{Body, Example, Folder, Item, KeyValue, MultipartPart, Request, RequestItem};
 use serde_json::Value;
 
 use crate::{ImportError, Imported, Importer, empty_collection};
@@ -154,7 +157,10 @@ pub fn import_with(input: &str, opts: HarOptions) -> Result<Imported, ImportErro
             .ok()
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned());
-        let request = convert(req, url, n + 1, &mut warnings);
+        let mut request = convert(req, url, n + 1, &mut warnings);
+        if let Some(ex) = e.get("response").and_then(response_example) {
+            request.examples.push(ex);
+        }
         match hosts.iter_mut().find(|(h, _)| *h == host) {
             Some((_, list)) => list.push(request),
             None => hosts.push((host, vec![request])),
@@ -197,6 +203,74 @@ pub fn import_with(input: &str, opts: HarOptions) -> Result<Imported, ImportErro
     Ok(Imported {
         collection,
         warnings,
+    })
+}
+
+/// Response headers never kept in an example (credentials, framing).
+const DROPPED_RESPONSE_HEADERS: &[&str] = &[
+    "set-cookie",
+    "set-cookie2",
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "content-length",
+    "content-encoding",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+];
+
+/// The captured response as an example; `None` for failed entries (status 0).
+fn response_example(resp: &Value) -> Option<Example> {
+    let status = resp
+        .get("status")
+        .and_then(Value::as_u64)
+        .and_then(|s| u16::try_from(s).ok())
+        .filter(|s| (100..=599).contains(s))?;
+    let content = resp.get("content");
+    let raw = content.map_or("", |c| text(c, "text"));
+    let body = match content.map(|c| text(c, "encoding")) {
+        Some("base64") => base64::engine::general_purpose::STANDARD
+            .decode(raw.trim())
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default(),
+        _ => raw.to_owned(),
+    };
+    let mime = content.map_or("", |c| text(c, "mimeType"));
+    let mut headers: Vec<KeyValue> = resp
+        .get("headers")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter(|h| {
+                    let k = text(h, "name").to_ascii_lowercase();
+                    !k.is_empty()
+                        && !k.starts_with(':')
+                        && !DROPPED_RESPONSE_HEADERS.contains(&k.as_str())
+                })
+                .map(|h| KeyValue::new(text(h, "name"), text(h, "value")))
+                .collect()
+        })
+        .unwrap_or_default();
+    // The type lives in a header (as Postman keeps it) so exports round-trip.
+    let content_type = headers
+        .iter()
+        .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.clone())
+        .or_else(|| {
+            (!mime.is_empty()).then(|| {
+                headers.push(KeyValue::new("Content-Type", mime));
+                mime.to_owned()
+            })
+        });
+    Some(Example {
+        name: status.to_string(),
+        status,
+        headers,
+        body,
+        content_type,
+        ..Default::default()
     })
 }
 
