@@ -186,6 +186,20 @@ pub struct PolicyFile {
     /// Rules.
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<RuleSpec>,
+    /// Managed update settings (`[updates]`), validated and enforced by `rigel-update`
+    /// (ADR 0017). Kept here so one machine policy file can hold both; not used by rules.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub updates: std::collections::BTreeMap<String, UpdateValue>,
+}
+
+/// A value in the `[updates]` table (every update key is a bool or a string).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum UpdateValue {
+    /// `enabled`, `auto_download`.
+    Bool(bool),
+    /// `channel`, `pin_version`, `base_url`.
+    Text(String),
 }
 
 /// A validated rule.
@@ -605,5 +619,15 @@ deny_cidrs = ["169.254.0.0/16", "fd00::/8"]
         let m = Policy::merge(vec![l, o]);
         let ids: Vec<_> = m.rules().iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["org/o", "local/l"]);
+    }
+
+    #[test]
+    fn updates_table_is_accepted_and_round_trips() {
+        let f = PolicyFile::parse("version = 1\n[updates]\nenabled = false\nchannel = \"beta\"\n")
+            .unwrap();
+        assert_eq!(f.updates.get("enabled"), Some(&UpdateValue::Bool(false)));
+        let text = toml::to_string(&f).unwrap();
+        assert_eq!(PolicyFile::parse(&text).unwrap(), f);
+        assert!(f.compile(Level::Org).is_ok());
     }
 }

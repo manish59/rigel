@@ -32,6 +32,7 @@ rigel-db = { path = "crates/rigel-db" }
 rigel-spec = { path = "crates/rigel-spec" }
 rigel-plugin = { path = "crates/rigel-plugin" }
 rigel-integrations = { path = "crates/rigel-integrations" }
+rigel-update = { path = "crates/rigel-update" }
 
 anyhow = "1"
 thiserror = "2"
@@ -76,6 +77,9 @@ async-nats = { version = "0.53", default-features = false, features = ["aws-lc-r
 redis = { version = "1.8", default-features = false, features = ["aio", "tokio-comp", "tokio-rustls-comp", "tls-rustls-insecure", "streams"] }
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "fuel", "debug"] }
 sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "mysql", "sqlite", "uuid", "chrono", "json"] }
+# Update manifest signatures (ADR 0017); versions already in Cargo.lock.
+ed25519-dalek = "3"
+sha2 = "0.11"
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "rustls", "chrono"] }
 
 [profile.release]
