@@ -193,8 +193,12 @@ fn ensure_ignored(root: &Path) -> std::io::Result<()> {
     let dir = root.join(".rigel");
     std::fs::create_dir_all(&dir)?;
     let ignore = dir.join(".gitignore");
-    if !ignore.exists() {
-        std::fs::write(ignore, "*\n")?;
+    // Local results stay out of git, but the files meant to be shared do not:
+    // the collection policy and the secret-scan ignore list.
+    let wanted = "*\n!.gitignore\n!policy.toml\n!scan-ignore\n";
+    match std::fs::read_to_string(&ignore) {
+        Ok(t) if t != "*\n" => {}
+        _ => std::fs::write(ignore, wanted)?,
     }
     Ok(())
 }
@@ -982,7 +986,7 @@ mod tests {
         assert!(list_runs(dir.path(), Some("Other"), 10).is_empty());
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".rigel/.gitignore")).unwrap(),
-            "*\n"
+            "*\n!.gitignore\n!policy.toml\n!scan-ignore\n"
         );
         assert_eq!(
             load_snapshot(dir.path(), &meta.id)

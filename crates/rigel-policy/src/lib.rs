@@ -10,6 +10,7 @@
 //! per-send, per-redirect-hop `SendGuard`.
 
 mod eval;
+mod facts;
 mod guard;
 mod matching;
 mod model;
@@ -18,6 +19,7 @@ pub use eval::{
     Decision, ExportContext, ExportKind, Finding, Limits, Location, Obligations, PluginContext,
     Reason, RequestFacts, RunContext, SendContext, Severity, decide,
 };
+pub use facts::{Loaded, PolicySource, load_effective, run_facts};
 pub use guard::{AuditEntry, PolicyGuard, redact_url};
 pub use matching::{
     Cidr, HostEntry, Target, TargetHost, glob_match, is_private_ip, is_private_name, normalize_ip,

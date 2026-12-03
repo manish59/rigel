@@ -405,6 +405,7 @@ impl Render for AppView {
             .on_action(cx.listener(|t, _: &ToggleMessaging, w, cx| {
                 t.new_scratch_kind(rigel_model::RequestKind::Message, None, w, cx)
             }))
+            .on_action(cx.listener(|t, _: &ToggleSafety, w, cx| t.toggle_tool(Tool::Safety, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
             )
@@ -617,7 +618,13 @@ impl AppView {
             "grpc" => Tool::Grpc,
             "kafka" => Tool::Kafka,
             "messaging" => Tool::Messaging,
-            _ => Tool::Codegen,
+            other => {
+                if let Some(section) = crate::panels::safety::Section::from_name(other) {
+                    self.open_safety(section, window, cx);
+                    return;
+                }
+                Tool::Codegen
+            }
         };
         // Open right away: a window hidden behind others stops drawing, so a
         // delayed open may never reach the screen in a screenshot run.

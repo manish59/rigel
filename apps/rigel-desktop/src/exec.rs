@@ -95,6 +95,12 @@ pub struct Env {
     pub run_scripts: bool,
     /// Workspace trust level (restricted skips scripts and risky settings).
     pub trust: rigel_engine::Trust,
+    /// The active environment (tells the engine which variables are secret references).
+    pub environment: Option<rigel_model::Environment>,
+    /// Policy guard consulted before every send and redirect hop.
+    pub guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
+    /// Resolves `vault://` and friends in secret variables (full trust only).
+    pub secret_resolver: Option<Arc<dyn rigel_engine::SecretResolver>>,
 }
 
 /// The shared script engines.
@@ -115,7 +121,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         Arc::new(c)
     });
     let opts = SendOptions {
-        environment: None,
+        environment: env.environment.clone(),
         environment_overrides: env.vars.environment.clone(),
         globals: env.vars.globals.clone(),
         collection_overrides: env.vars.collection.clone(),
@@ -125,6 +131,8 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         run_scripts: env.run_scripts,
         trust: env.trust,
         tokens: Some(env.tokens.clone()),
+        guard: env.guard.clone(),
+        secret_resolver: env.secret_resolver.clone(),
         contract: crate::panels::spec::logic::contract::current(&env.base_dir),
         ..SendOptions::default()
     };

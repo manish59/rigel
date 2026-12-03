@@ -309,10 +309,92 @@ pub fn redact_text(text: &str) -> String {
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".rigel-cache"];
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 
+impl Finding {
+    /// Stable id of a finding that survives line shifts: file, rule and the redacted preview.
+    pub fn fingerprint(&self) -> String {
+        format!("{}|{}|{}", self.file, self.rule, self.redacted)
+    }
+}
+
+/// Where ignored findings are listed, relative to a collection root.
+pub const IGNORE_FILE: &str = ".rigel/scan-ignore";
+
+/// Fingerprints listed in `<root>/.rigel/scan-ignore` (one per line, `#` comments).
+pub fn load_ignore(root: &Path) -> Vec<String> {
+    std::fs::read_to_string(root.join(IGNORE_FILE))
+        .map(|t| {
+            t.lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Add `finding` to the collection's ignore list (idempotent).
+pub fn add_ignore(root: &Path, finding: &Finding) -> std::io::Result<()> {
+    let fp = finding.fingerprint();
+    if load_ignore(root).contains(&fp) {
+        return Ok(());
+    }
+    let path = root.join(IGNORE_FILE);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str(&fp);
+    text.push('\n');
+    std::fs::write(path, text)
+}
+
+/// Replace the secret behind `finding` in `text` with `replacement`.
+///
+/// Returns the new text and the secret that was removed (hand it straight to a
+/// secret store; never print it). `None` when the match cannot be located or the
+/// rule is multi-line (`private_key`).
+pub fn replace_secret(
+    text: &str,
+    finding: &Finding,
+    replacement: &str,
+) -> Option<(String, String)> {
+    if finding.rule == "private_key" {
+        return None;
+    }
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    let line = lines.get(finding.line.checked_sub(1)?)?.clone();
+    let (re, group) = if finding.rule == "authorization.high_entropy" {
+        (auth_re(), 1)
+    } else {
+        let r = rules().iter().find(|r| r.id == finding.rule)?;
+        (&r.re, r.group)
+    };
+    for caps in re.captures_iter(&line) {
+        let Some(m) = caps.get(group) else { continue };
+        if line[..m.start()].chars().count() + 1 != finding.column {
+            continue;
+        }
+        let secret = m.as_str().to_owned();
+        lines[finding.line - 1] =
+            format!("{}{}{}", &line[..m.start()], replacement, &line[m.end()..]);
+        return Some((lines.join("\n"), secret));
+    }
+    None
+}
+
 /// Scan a directory tree (text files up to 2 MiB; `.git`, `target`, `node_modules` skipped).
+///
+/// Findings listed in `<root>/.rigel/scan-ignore` are dropped ([`add_ignore`]).
 pub fn scan_dir(root: &Path) -> std::io::Result<Vec<Finding>> {
     let mut out = Vec::new();
     walk(root, root, &mut out)?;
+    let ignored = load_ignore(root);
+    if !ignored.is_empty() {
+        out.retain(|f| !ignored.contains(&f.fingerprint()));
+    }
     out.sort_by(|a, b| (&a.file, a.line, a.column).cmp(&(&b.file, b.line, b.column)));
     Ok(out)
 }
@@ -462,5 +544,29 @@ mod tests {
         let f = scan_dir(d.path()).unwrap();
         assert_eq!(f.len(), 1);
         assert!(f[0].file.ends_with("env.toml") && f[0].line == 3 && f[0].column == 6);
+    }
+
+    #[test]
+    fn replace_secret_swaps_only_the_secret_and_ignore_hides_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = format!("name = \"x\"\ntoken = \"{}\"\nnext = 1\n", ghp());
+        std::fs::write(dir.path().join("a.toml"), &text).unwrap();
+        let f = scan_dir(dir.path()).unwrap();
+        assert_eq!(f.len(), 1);
+        let (new, secret) = replace_secret(&text, &f[0], "{{TOKEN}}").unwrap();
+        assert_eq!(secret, ghp());
+        assert!(new.contains("token = \"{{TOKEN}}\"") && new.contains("next = 1"));
+        assert!(scan_text("a.toml", &new).is_empty());
+        add_ignore(dir.path(), &f[0]).unwrap();
+        add_ignore(dir.path(), &f[0]).unwrap();
+        assert!(scan_dir(dir.path()).unwrap().is_empty());
+        assert_eq!(load_ignore(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn private_key_headers_are_not_auto_replaced() {
+        let t = "-----BEGIN RSA PRIVATE KEY-----\nabc\n";
+        let f = scan_text("k", t);
+        assert!(replace_secret(t, &f[0], "x").is_none());
     }
 }

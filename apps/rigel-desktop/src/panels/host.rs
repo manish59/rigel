@@ -23,6 +23,7 @@ use super::inbox::InboxView;
 use super::protocols::Protocols;
 use super::runner::RunnerView;
 use super::runs::{RunsContext, RunsView};
+use super::safety::{SafetyEvent, SafetyView};
 use super::traffic::{
     mock::MockView,
     netcheck::NetCheckView,
@@ -71,6 +72,8 @@ pub enum Tool {
     Kafka,
     /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
     Messaging,
+    /// Safety: policy, trusted folders, secrets, secret scan, plugins, OAuth tokens (sheet).
+    Safety,
     /// API design: spec editor, lint, diff, test generation, docs, contract (sheet).
     Spec,
     /// Mock servers: serve saved examples, watch calls, inject faults (sheet).
@@ -100,6 +103,7 @@ impl Tool {
             Tool::Grpc => "gRPC",
             Tool::Kafka => "Kafka",
             Tool::Messaging => "Messaging",
+            Tool::Safety => "Safety",
             Tool::Spec => "API design",
             Tool::Mock => "Mock servers",
             Tool::Proxy => "Proxy & interceptor",
@@ -128,6 +132,7 @@ impl Tool {
             Tool::AppSettings => (720.0, Some(0.86)),
             Tool::Database => (1240.0, Some(0.9)),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
+            Tool::Safety => (1100.0, Some(0.88)),
             Tool::Spec => (1280.0, Some(0.9)),
             Tool::Mock => (1100.0, Some(0.86)),
             Tool::Proxy => (1180.0, Some(0.88)),
@@ -156,6 +161,9 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
+    /// Safety window; lives for the whole session so a blocked send can leave its prompt.
+    pub safety: Entity<SafetyView>,
+    _safety_sub: Subscription,
     /// API design window; kept for the session so unsaved spec edits survive closing.
     pub spec: Option<Entity<super::spec::SpecView>>,
     pub(crate) spec_sub: Option<Subscription>,
@@ -176,6 +184,14 @@ pub struct Tools {
 impl Tools {
     /// Create the host state (and the session console).
     pub fn new(window: &mut Window, cx: &mut Context<AppView>) -> Self {
+        let safety = cx.new(|cx| SafetyView::new(window, cx));
+        let _safety_sub = cx.subscribe_in(
+            &safety,
+            window,
+            |this: &mut AppView, _, ev: &SafetyEvent, window, cx| {
+                this.on_safety_event(ev, window, cx)
+            },
+        );
         let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
         let proxy_sub = cx.subscribe_in(
             &proxy,
@@ -208,6 +224,8 @@ impl Tools {
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
             runs: cx.new(|cx| RunsView::new(window, cx)),
+            safety,
+            _safety_sub,
             spec: None,
             spec_sub: None,
             protocols: Protocols::default(),
@@ -260,6 +278,7 @@ impl AppView {
         self.tools.coll_settings = None;
         self.tools.app_settings = None;
         self.tools.sub = None;
+        self.tools.safety.update(cx, |v, _| v.forget());
         if was {
             cx.notify();
         }
@@ -313,6 +332,7 @@ impl AppView {
             Tool::Examples => self.open_examples(window, cx),
             Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
             Tool::AppSettings => self.open_app_settings(window, cx),
+            Tool::Safety => self.open_safety(super::safety::Section::Policy, window, cx),
             Tool::Database => self.open_database(cx),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.open_protocol(tool, window, cx)
@@ -764,6 +784,7 @@ impl AppView {
             Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
             Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
             Tool::Database => self.tools.database.clone().into_any_element(),
+            Tool::Safety => self.tools.safety.clone().into_any_element(),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.protocol_body(tool)?
             }
@@ -772,7 +793,12 @@ impl AppView {
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
             tool,
-            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings | Tool::AppSettings
+            Tool::Import
+                | Tool::Export
+                | Tool::Codegen
+                | Tool::Settings
+                | Tool::AppSettings
+                | Tool::Safety
         );
         let title: gpui::SharedString = tool.title().into();
         let bar = (!own_close).then(|| {

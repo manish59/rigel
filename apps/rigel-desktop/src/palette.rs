@@ -10,6 +10,7 @@ use crate::app::AppView;
 use crate::model::fuzzy;
 use crate::panels::host::Tool;
 use crate::panels::protocols::realtime::model::Kind as RealtimeKind;
+use crate::panels::safety::Section;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::kbd;
 
@@ -339,6 +340,36 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Show welcome screen",
         keys: "",
         run: |a, _, cx| a.close_workspace(cx),
+    },
+    Cmd {
+        title: "Safety: policy, explain a run, approvals",
+        keys: "secondary-alt-Y",
+        run: |a, w, cx| a.open_safety(Section::Policy, w, cx),
+    },
+    Cmd {
+        title: "Safety: trusted folders",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Trust, w, cx),
+    },
+    Cmd {
+        title: "Safety: secret references",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Secrets, w, cx),
+    },
+    Cmd {
+        title: "Safety: scan for committed secrets",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Scan, w, cx),
+    },
+    Cmd {
+        title: "Safety: plugins",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Plugins, w, cx),
+    },
+    Cmd {
+        title: "Safety: OAuth tokens",
+        keys: "",
+        run: |a, w, cx| a.open_safety(Section::Tokens, w, cx),
     },
     Cmd {
         title: "Database: manage connections",

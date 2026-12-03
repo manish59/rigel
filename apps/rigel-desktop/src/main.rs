@@ -96,6 +96,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("gRPC", ToggleGrpc),
                 MenuItem::action("Kafka", ToggleKafka),
                 MenuItem::action("Messaging (Redis, MQTT…)", ToggleMessaging),
+                MenuItem::action("Safety (policy, secrets, plugins…)", ToggleSafety),
                 MenuItem::action("Mock Servers", ToggleMock),
                 MenuItem::action("Proxy & Interceptor", ToggleProxy),
                 MenuItem::action("Network Checks", ToggleNetCheck),
