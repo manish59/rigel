@@ -213,7 +213,10 @@ impl ProtoView {
                 });
             }
             ProtoView::Kafka(v) => {
-                v.update(cx, |v, _| v.set_context(ctx.root.clone(), ctx.trusted));
+                v.update(cx, |v, _| {
+                    v.set_context(ctx.root.clone(), ctx.trusted);
+                    v.set_scopes(ctx.scopes.clone());
+                });
             }
             ProtoView::Messaging(v) => {
                 v.update(cx, |v, _| v.set_context(ctx.scopes.clone()));

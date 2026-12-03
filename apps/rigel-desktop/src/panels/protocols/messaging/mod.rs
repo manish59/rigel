@@ -237,7 +237,7 @@ impl MessagingView {
         });
     }
 
-    fn form(&self, cx: &Context<Self>) -> Form {
+    pub(in crate::panels::protocols) fn form(&self, cx: &gpui::App) -> Form {
         let mut f = Form::new(self.source);
         f.addr = form::text(&self.addr, cx);
         f.user = form::text(&self.user, cx);

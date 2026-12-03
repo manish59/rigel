@@ -31,3 +31,53 @@ fn kafka_value_is_a_multi_line_editor(cx: &mut gpui::TestAppContext) {
     let h = view.read_with(vcx, |v, _| v.payload_height());
     assert!(h == 0.0 || h >= super::form::PAYLOAD_MIN_H);
 }
+
+fn saved_kafka() -> rigel_model::Request {
+    let mut r = rigel_model::Request::of_kind("produce", rigel_model::RequestKind::Kafka);
+    r.kafka = Some(rigel_model::KafkaSpec {
+        brokers: "{{kafka_brokers}}".into(),
+        client_id: "ci".into(),
+        sasl_mechanism: "scram-sha-512".into(),
+        sasl_username: "{{kafka_user}}".into(),
+        sasl_password: "{{kafka_pass}}".into(),
+        tls: true,
+        topic: "orders".into(),
+        value: "{}".into(),
+        ..Default::default()
+    });
+    r
+}
+
+#[gpui::test]
+fn saved_item_keeps_brokers_and_resolves_variables_at_connect(cx: &mut gpui::TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| KafkaView::new(0, w, cx));
+    let req = saved_kafka();
+    view.update_in(vcx, |v, w, cx| v.load_request(&req, w, cx));
+    // Saving writes the same connection back (no brokers lost).
+    let back = view.read_with(vcx, |v, cx| v.to_request(&req, cx));
+    assert_eq!(back, req);
+    // Variables resolve from the active environment when connecting.
+    let mut scopes = rigel_script::VariableScopes::default();
+    for (k, val) in [
+        ("kafka_brokers", "b1:9092"),
+        ("kafka_user", "svc"),
+        ("kafka_pass", "hunter22"),
+    ] {
+        scopes.environment.insert(k.into(), val.into());
+    }
+    view.update(vcx, |v, _| v.set_scopes(scopes));
+    let p = view.read_with(vcx, |v, cx| v.adhoc(cx)).profile().unwrap();
+    assert_eq!(p.brokers, "b1:9092");
+    assert_eq!(p.client_id.as_deref(), Some("ci"));
+    assert_eq!(p.sasl.unwrap().username.as_deref(), Some("svc"));
+}
+
+#[test]
+fn literal_passwords_are_flagged_on_save() {
+    let mut r = saved_kafka();
+    assert!(super::bind::plaintext_secret_warning(&r).is_none());
+    r.kafka.as_mut().unwrap().sasl_password = "hunter22".into();
+    assert!(super::bind::plaintext_secret_warning(&r).is_some());
+    r.kafka.as_mut().unwrap().sasl_password = "vault://secret/data/k#p".into();
+    assert!(super::bind::plaintext_secret_warning(&r).is_none());
+}

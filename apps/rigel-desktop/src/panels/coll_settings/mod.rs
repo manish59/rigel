@@ -132,12 +132,10 @@ impl CollSettingsView {
             hook_scripts,
             network,
             fixtures,
-            tab: if std::env::var("RIGEL_DEMO_SETTINGS").is_ok_and(|v| v == "fixtures")
-                && is_collection
-            {
-                Tab::Fixtures
-            } else {
-                Tab::Overview
+            tab: match std::env::var("RIGEL_DEMO_SETTINGS").as_deref() {
+                Ok("fixtures") if is_collection => Tab::Fixtures,
+                Ok("scripts") => Tab::Scripts,
+                _ => Tab::Overview,
             },
             status: None,
             saving: false,

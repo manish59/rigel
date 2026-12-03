@@ -27,6 +27,8 @@ pub enum Side {
 pub fn field(p: Palette, input: &Entity<InputState>) -> Div {
     div()
         .flex_none()
+        .w_full()
+        .min_w_0()
         .h(s(32.))
         .flex()
         .items_center()
@@ -395,6 +397,7 @@ impl ScriptsPanel {
         let show_value = f.needs_value();
         let note = f.note.clone();
         let found = assertions::parse(&self.post.read(cx).text());
+        let empty = found.is_empty();
         let list = found.into_iter().enumerate().map(|(i, fd)| {
             let range = fd.range.clone();
             div()
@@ -439,28 +442,36 @@ impl ScriptsPanel {
             .children(show_primary.then(|| field(p, &self.assert.primary)))
             .children(show_value.then(|| field(p, &self.assert.value)))
             .child(
-                button(
-                    "assert-add",
-                    "Add to post-response",
-                    Some("plus"),
-                    BtnKind::Primary,
-                    BtnSize::Lg,
-                    false,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.add_assertion(cx))),
+                div().flex().flex_none().child(
+                    button(
+                        "assert-add",
+                        "Add to post-response",
+                        Some("plus"),
+                        BtnKind::Primary,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.add_assertion(cx))),
+                ),
             )
             .children(note.map(|n| div().text_size(s(font::S)).text_color(p.c(p.err)).child(n)))
+            .child(div().h(s(1.)).flex_none().bg(p.c(p.hairline)))
             .child(label("In this script", p))
             .child(
                 div()
                     .id("assert-list")
                     .flex()
                     .flex_col()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .flex_none()
                     .children(list),
             )
+            .children(empty.then(|| {
+                div()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.faint))
+                    .child("No assertions yet. Build one above and it is added to the post-response script.")
+            }))
     }
 
     /// The "Helpers" sidebar.
@@ -533,9 +544,7 @@ impl ScriptsPanel {
                     .id("faker-list")
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .flex_none()
                     .children(rows),
             )
             .child(label("TOTP generator", p))
@@ -601,22 +610,5 @@ impl ScriptsPanel {
                     ))
                     .child("Start capture when a script uses pm.mail, pm.webhook or pm.sms"),
             )
-    }
-
-    /// Tab strip for the sidebar modes.
-    pub(super) fn side_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let side = self.side;
-        div().flex().flex_none().gap(s(4.)).children(
-            [
-                (Side::Snippets, "Snippets"),
-                (Side::Assert, "Assert"),
-                (Side::Helpers, "Helpers"),
-            ]
-            .into_iter()
-            .map(|(m, t)| {
-                opt(("side-tab", m as usize), t, side == m, p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_side(m, cx)))
-            }),
-        )
     }
 }

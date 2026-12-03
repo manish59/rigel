@@ -180,3 +180,22 @@ pub fn starter(name: &str, kind: RequestKind, source: Option<Source>) -> Request
     }
     r
 }
+
+/// A warning when a saved item holds a literal secret (not a `{{variable}}`
+/// or a secret reference), so the user knows it lands in the file.
+pub fn plaintext_secret_warning(r: &Request) -> Option<String> {
+    let literal = |v: &str| {
+        let v = v.trim();
+        !v.is_empty()
+            && !(v.starts_with("{{") && v.ends_with("}}"))
+            && !rigel_model::is_reference(v)
+    };
+    let found = match r.kind {
+        RequestKind::Kafka => r.kafka.as_ref().is_some_and(|k| literal(&k.sasl_password)),
+        RequestKind::Message => r.message.as_ref().is_some_and(|m| literal(&m.secret)),
+        _ => false,
+    };
+    found.then(|| {
+        "the password is saved in the file as typed; use a {{variable}} to keep it out".to_owned()
+    })
+}
