@@ -29,7 +29,7 @@ impl Render for Tip {
 
 /// Build a tooltip view.
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
+    let text: SharedString = plat(&text.into()).into();
     move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }
 
@@ -132,5 +132,64 @@ pub fn mod_key() -> &'static str {
         "⌘"
     } else {
         "Ctrl+"
+    }
+}
+
+/// Convert mac shortcut glyphs in a label to this platform's spelling
+/// (`⇧⌘N` becomes `Ctrl+Shift+N` off macOS). Identity on macOS.
+pub fn plat(text: &str) -> String {
+    const MODS: [char; 4] = ['⌘', '⇧', '⌥', '⌃'];
+    if cfg!(target_os = "macos") || !text.contains(MODS) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let (mut ctrl, mut alt, mut shift) = (false, false, false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !MODS.contains(&c) {
+            out.push(c);
+            continue;
+        }
+        // A run of modifier glyphs becomes `Ctrl+Alt+Shift+`.
+        (ctrl, alt, shift) = (false, false, false);
+        let mut cur = c;
+        loop {
+            match cur {
+                '⌘' | '⌃' => ctrl = true,
+                '⌥' => alt = true,
+                _ => shift = true,
+            }
+            match chars.peek().copied() {
+                Some(n) if MODS.contains(&n) => {
+                    cur = n;
+                    chars.next();
+                }
+                _ => break,
+            }
+        }
+        if ctrl {
+            out.push_str("Ctrl+");
+        }
+        if alt {
+            out.push_str("Alt+");
+        }
+        if shift {
+            out.push_str("Shift+");
+        }
+    }
+    let _ = (ctrl, alt, shift);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn plat_is_identity_or_spells_modifiers() {
+        let got = super::plat("Find (⇧⌘G)");
+        if cfg!(target_os = "macos") {
+            assert_eq!(got, "Find (⇧⌘G)");
+        } else {
+            assert_eq!(got, "Find (Ctrl+Shift+G)");
+        }
     }
 }

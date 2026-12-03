@@ -781,13 +781,14 @@ fn var_name(expr: &str) -> Option<String> {
             }
             parts.push(&r[..end]);
             rest = &r[end..];
-        } else if let Some(r) = rest.strip_prefix("['").or_else(|| rest.strip_prefix("[\"")) {
+        } else {
+            let r = rest
+                .strip_prefix("['")
+                .or_else(|| rest.strip_prefix("[\""))?;
             let quote = if rest.starts_with("['") { "']" } else { "\"]" };
             let end = r.find(quote)?;
             parts.push(&r[..end]);
             rest = &r[end + 2..];
-        } else {
-            return None;
         }
     }
     (!parts.is_empty() && parts.iter().all(|p| !p.is_empty())).then(|| parts.join("."))

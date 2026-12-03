@@ -171,7 +171,7 @@ impl Render for AppView {
             self.start_rename(&path, window, cx);
         }
         let p = pal(cx);
-        let titlebar = self.render_titlebar(cx).into_any_element();
+        let titlebar = self.render_titlebar(window, cx).into_any_element();
         let status = self.render_statusbar(cx).into_any_element();
 
         let main = if self.ws.is_none() {

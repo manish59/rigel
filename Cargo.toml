@@ -80,3 +80,8 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "r
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# xattr 0.2.3 (via gpui tar support) does not compile on Linux with libc >= 0.2.19x
+# (ENOATTR was removed there). Vendored with a one-line fix; drop once gpui moves to xattr 1.x.
+[patch.crates-io]
+xattr = { path = "third_party/xattr" }

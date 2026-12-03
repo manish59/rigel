@@ -57,7 +57,19 @@ cargo build --release
 ```
 
 On Linux, the desktop app also needs: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
-libvulkan-dev libx11-xcb-dev libfontconfig-dev`, and `cmake` (for the Kafka client).
+libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev`, and `cmake`
+(for the Kafka client). `scripts/linux-check.sh` runs clippy and the tests in Docker.
+
+## Platform support
+
+| Platform | Status |
+|---|---|
+| macOS (Apple silicon, Intel) | Primary. Native menu bar, traffic-light title bar. |
+| Linux (Wayland or X11) | Built and tested in CI. Needs a Vulkan-capable GPU driver (Mesa `vulkan-*`/proprietary) plus the libraries above at run time. Uses the window manager's title bar; if the compositor only offers client-side decorations, Rigel draws its own minimize/maximize/close. |
+| Windows 10/11 (x64) | Pure-Rust crates and the CLI build and test in CI. The desktop app and Kafka client build is experimental. Rigel draws its own title bar and window buttons. Needs CMake, Perl and NASM to build the Kafka client from source. |
+
+Shortcuts use Cmd on macOS and Ctrl elsewhere. There is no native menu bar off macOS;
+every command is in the command palette (Ctrl+K or Ctrl+Shift+P).
 
 ## Quick start
 
