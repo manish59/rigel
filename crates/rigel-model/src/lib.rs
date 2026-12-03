@@ -6,8 +6,10 @@
 //! depend on it cheaply.
 
 pub mod fs;
+pub mod load;
 pub mod run_config;
 
+pub use load::LoadProfile;
 pub use run_config::RunConfig;
 pub mod kinds;
 

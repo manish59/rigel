@@ -208,6 +208,9 @@ pub struct RequestResult {
     pub status: Option<u16>,
     pub status_text: String,
     pub time_ms: u64,
+    /// Response time in microseconds (0 when not measured); used by load tests.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub time_us: u64,
     pub size: u64,
     #[serde(default)]
     pub tests: Vec<TestResult>,
@@ -241,6 +244,10 @@ fn one() -> u32 {
 
 fn is_one(n: &u32) -> bool {
     *n == 1
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {
@@ -979,6 +986,7 @@ fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> Re
         status: None,
         status_text: String::new(),
         time_ms: 0,
+        time_us: 0,
         size: 0,
         tests: vec![],
         console: vec![],

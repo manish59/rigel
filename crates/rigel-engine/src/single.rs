@@ -603,6 +603,7 @@ async fn execute_request_inner(
         status: None,
         status_text: String::new(),
         time_ms: 0,
+        time_us: 0,
         size: 0,
         tests: vec![],
         console: vec![],
@@ -836,6 +837,7 @@ async fn execute_request_inner(
     result.status = Some(response.status);
     result.status_text = response.status_text.clone();
     result.time_ms = response.timing.total_ms;
+    result.time_us = response.timing.total_us;
     result.size = response.body.len() as u64;
 
     // ---- test scripts: collection -> folders -> request
