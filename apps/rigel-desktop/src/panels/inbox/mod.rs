@@ -231,8 +231,10 @@ impl InboxView {
             )
             .child(
                 div()
-                    .w(s(64.))
-                    .rounded(s(radius::S))
+                    .w(s(84.))
+                    .h(s(28.))
+                    .flex_none()
+                    .rounded(s(radius::M))
                     .border_1()
                     .border_color(p.c(p.border))
                     .px(s(4.))
@@ -332,7 +334,7 @@ impl Render for InboxView {
             .items_center()
             .gap(s(10.))
             .px(s(12.))
-            .h(s(36.))
+            .h(s(44.))
             .flex_none()
             .border_b_1()
             .border_color(p.c(p.border))
@@ -359,18 +361,27 @@ impl Render for InboxView {
             .items_center()
             .gap(s(10.))
             .px(s(12.))
-            .h(s(34.))
+            .h(s(44.))
             .flex_none()
             .border_b_1()
             .border_color(p.c(p.border))
             .child(
-                div().flex_1().min_w_0().child(
-                    Input::new(&self.search)
-                        .appearance(false)
-                        .bordered(false)
-                        .focus_bordered(false)
-                        .cleanable(true),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(s(30.))
+                    .px(s(8.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .bg(p.c(p.panel))
+                    .child(
+                        Input::new(&self.search)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false)
+                            .cleanable(true),
+                    ),
             )
             .child(self.chips(p, cx))
             .child(

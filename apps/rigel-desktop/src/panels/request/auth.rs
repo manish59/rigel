@@ -703,7 +703,8 @@ impl AuthPanel {
                         Segment::Text(_) => None,
                     })
                     .collect();
-                let cell = div()
+                let mut cell = div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .h(s(30.))
@@ -720,20 +721,24 @@ impl AuthPanel {
                             .bordered(false)
                             .focus_bordered(false),
                     );
-                let mut row = div().flex().items_center().gap(s(6.)).child(cell);
                 if secret {
-                    row = row.child(
-                        icon_btn(
-                            ("auth-reveal", i),
-                            if shown { "Hide" } else { "Show" },
-                            if shown { "Hide value" } else { "Reveal value" },
-                            p,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.toggle_reveal(spec.id, window, cx),
-                        )),
+                    // The reveal toggle sits inside the field so every field in
+                    // the form keeps the same width.
+                    cell = cell.child(
+                        div().absolute().right(s(2.)).top(s(0.)).child(
+                            icon_btn(
+                                ("auth-reveal", i),
+                                if shown { "Hide" } else { "Show" },
+                                if shown { "Hide value" } else { "Reveal value" },
+                                p,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.toggle_reveal(spec.id, window, cx),
+                            )),
+                        ),
                     );
                 }
+                let row = div().flex().items_center().child(cell);
                 let mut col = div().flex().flex_col().gap(s(4.)).child(row);
                 if !vars.is_empty() {
                     col = col.child(
