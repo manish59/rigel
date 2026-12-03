@@ -1039,6 +1039,10 @@ impl RunnerHost {
     }
 }
 
+/// Largest response body `pm.sendRequest` accepts. The body is copied into the script
+/// heap, so it is held to a fraction of the client-wide limit.
+const SCRIPT_RESPONSE_CAP: u64 = 8 * 1024 * 1024;
+
 impl ScriptHost for RunnerHost {
     fn send(&self, req: HostRequest, timeout: Duration) -> Result<ScriptResponse, String> {
         let prepared = PreparedRequest {
@@ -1056,12 +1060,15 @@ impl ScriptHost for RunnerHost {
         };
         let res = self
             .handle
-            .block_on(guarded_send(
-                &self.http,
-                &prepared,
-                &settings,
-                self.guard.as_ref(),
-                &self.log,
+            .block_on(crate::http::BODY_CAP.scope(
+                SCRIPT_RESPONSE_CAP,
+                guarded_send(
+                    &self.http,
+                    &prepared,
+                    &settings,
+                    self.guard.as_ref(),
+                    &self.log,
+                ),
             ))
             .map_err(|e| e.to_string())?;
         Ok(ScriptResponse {

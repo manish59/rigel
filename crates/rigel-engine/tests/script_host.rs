@@ -258,3 +258,55 @@ async fn pre_request_headers_and_url_changes_are_sent() {
     let s = run_one(req).await;
     assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
 }
+
+/// `pm.sendRequest` responses are capped (8 MiB) far below the client-wide limit: the
+/// body is copied into the script heap.
+#[tokio::test]
+async fn send_request_response_is_size_capped() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/big"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 9 * 1024 * 1024]))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/small"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .mount(&server)
+        .await;
+
+    let mut r = Request::new("Capped", "GET", format!("{}/small", server.uri()));
+    r.scripts.tests = js(&format!(
+        r#"
+        let big = null, small = null;
+        pm.sendRequest("{base}/big", (e, res) => {{ big = {{ e: e ? String(e.message || e) : null, res: !!res }}; }});
+        pm.sendRequest("{base}/small", (e, res) => {{ small = {{ e: e, text: res && res.text() }}; }});
+        pm.test("big response is refused", async () => {{
+            await null; await null;
+            pm.expect(big.res).to.equal(false);
+            pm.expect(big.e).to.be.a("string");
+        }});
+        pm.test("small response still works", async () => {{
+            await null; await null;
+            pm.expect(small.text).to.equal("ok");
+        }});
+        "#,
+        base = server.uri()
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let col = collection(dir.path(), vec![r]);
+    let opts = RunOptions {
+        script_limits: Limits {
+            timeout: std::time::Duration::from_secs(60),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let summary = Runner::default().run(&col, &opts, |_| {}).await;
+    let res = &summary.results[0];
+    assert_eq!(res.error, None);
+    for t in &res.tests {
+        assert_eq!(t.status, TestStatus::Passed, "{}: {:?}", t.name, t.error);
+    }
+    assert_eq!(res.tests.len(), 2);
+}
