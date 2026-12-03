@@ -691,3 +691,183 @@ pub fn kv_header(cols: &[(KvCol, &str)], p: Palette) -> Div {
     }
     row
 }
+
+// ---- settings layout ----------------------------------------------------------
+
+/// Width of the control column in a settings row, so every control lines up.
+pub const SETTINGS_CONTROL_W: f32 = 260.0;
+
+/// A titled settings group: title and a one-line description. Follow it with
+/// a [`settings_card`] of [`settings_row`]s.
+pub fn settings_group(title: &str, desc: &str, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .gap(s(4.))
+        .child(
+            div()
+                .text_size(s(font::L))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.c(p.text))
+                .child(title.to_owned()),
+        )
+        .child(
+            div()
+                .pb(s(8.))
+                .text_size(s(font::S))
+                .text_color(p.c(p.muted))
+                .child(desc.to_owned()),
+        )
+}
+
+/// The bordered card that holds a group's rows.
+pub fn settings_card(p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_none()
+        .rounded(s(radius::L))
+        .border_1()
+        .border_color(p.c(p.border))
+        .bg(p.c(p.panel))
+        .overflow_hidden()
+}
+
+/// One settings row: label and help text on the left (fixed column), the
+/// control on the right. `first` suppresses the divider above the row.
+pub fn settings_row(
+    label: &str,
+    help: Option<&str>,
+    first: bool,
+    control: impl IntoElement,
+    p: Palette,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .gap(s(24.))
+        .px(s(16.))
+        .py(s(12.))
+        .min_h(s(52.))
+        .when(!first, |d| d.border_t_1().border_color(p.c(p.hairline)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(s(2.))
+                .child(
+                    div()
+                        .text_size(s(font::M))
+                        .text_color(p.c(p.text))
+                        .child(label.to_owned()),
+                )
+                .children(help.map(|h| {
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(h.to_owned())
+                })),
+        )
+        .child(
+            div()
+                .flex_none()
+                .w(s(SETTINGS_CONTROL_W))
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(s(8.))
+                .child(control),
+        )
+}
+
+/// An on/off switch; chain `.on_click(..)` on the result.
+pub fn switch(id: impl Into<gpui::ElementId>, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .w(s(34.))
+        .h(s(20.))
+        .rounded(s(10.))
+        .p(s(2.))
+        .flex()
+        .items_center()
+        .when(on, |d| d.justify_end().bg(p.c(p.accent)))
+        .when(!on, |d| {
+            d.justify_start()
+                .bg(p.c(p.raised))
+                .border_1()
+                .border_color(p.c(p.border))
+        })
+        .cursor_pointer()
+        .tab_index(0)
+        .child(div().size(s(14.)).rounded_full().bg(if on {
+            p.c(p.on_accent)
+        } else {
+            p.c(p.faint)
+        }))
+}
+
+/// A subtle "Reset" action shown beside a value that differs from its default.
+pub fn reset_link(id: impl Into<gpui::ElementId>, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .px(s(6.))
+        .h(s(22.))
+        .flex()
+        .items_center()
+        .rounded(s(radius::S))
+        .cursor_pointer()
+        .text_size(s(font::XS + 0.5))
+        .text_color(p.c(p.faint))
+        .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.accent)))
+        .child("Reset")
+}
+
+/// A 32px bordered field that holds a text input, filling its control column.
+pub fn field_box(p: Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(s(32.))
+        .px(s(10.))
+        .flex()
+        .items_center()
+        .rounded(s(radius::M))
+        .border_1()
+        .border_color(p.c(p.border))
+        .bg(p.c(p.panel))
+        .text_size(s(font::M))
+}
+
+/// A select trigger (label plus chevrons) filling its control column; pair
+/// with a deferred menu built from [`menu_item`]s, as the auth picker does.
+pub fn select_trigger(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    open: bool,
+    p: Palette,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(s(8.))
+        .w_full()
+        .h(s(32.))
+        .px(s(10.))
+        .rounded(s(radius::M))
+        .border_1()
+        .border_color(if open { p.c(p.accent) } else { p.c(p.border) })
+        .bg(p.c(p.panel))
+        .cursor_pointer()
+        .hover(move |h| h.border_color(p.c(p.accent)))
+        .text_size(s(font::M))
+        .text_color(p.c(p.text))
+        .child(div().flex_1().truncate().child(text.to_owned()))
+        .child(icon("chevrons-up-down", 14.0, p.c(p.muted)))
+}
