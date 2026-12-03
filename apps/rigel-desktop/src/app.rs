@@ -385,8 +385,7 @@ impl AppView {
             this.apply_theme(window, cx);
         }));
 
-        let cache_dir = rigel_workspace::default_cache_dir()
-            .unwrap_or_else(|| std::env::temp_dir().join("rigel-cache"));
+        let cache_dir = crate::paths::cache_dir();
         let cache = ResponseCache::new(cache_dir.join("responses"), 512 * 1024 * 1024);
         let focus = cx.focus_handle();
         window.focus(&focus);

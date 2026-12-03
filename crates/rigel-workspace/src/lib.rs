@@ -21,7 +21,7 @@ mod walk;
 pub use error::WorkspaceError;
 pub use index::{
     Freshness, Index, IndexDelta, IndexFolder, IndexItem, IndexRequest, ScanError, WorkspaceIndex,
-    default_cache_dir,
+    default_cache_dir, env_dir,
 };
 pub use loader::{load_collection_parallel, load_request};
 pub use response_cache::{CachedResponse, ResponseCache, ResponseMeta, ResponseRef};

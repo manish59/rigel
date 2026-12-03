@@ -28,7 +28,7 @@ pub struct WorkspaceTrust {
 impl WorkspaceTrust {
     /// Look up `root` in the app's trust store.
     pub fn open(root: &Path) -> Self {
-        Self::with_store(root, TrustStore::default_store())
+        Self::with_store(root, crate::paths::trust_store())
     }
 
     /// Like [`open`](Self::open) with an explicit store (tests).
@@ -80,7 +80,7 @@ impl WorkspaceTrust {
     /// not "created": their content comes from someone else and stays restricted.
     #[allow(dead_code)] // the app has no "new collection" flow yet
     pub fn trust_created(root: &Path) {
-        if let Some(s) = TrustStore::default_store() {
+        if let Some(s) = crate::paths::trust_store() {
             let _ = s.trust(root);
         }
     }

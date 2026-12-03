@@ -156,9 +156,7 @@ impl Settings {
 
 /// `~/.config/rigel` (or the platform equivalent).
 pub fn config_dir() -> PathBuf {
-    directories::ProjectDirs::from("dev", "rigel", "Rigel")
-        .map(|d| d.config_dir().to_owned())
-        .unwrap_or_else(|| std::env::temp_dir().join("rigel-config"))
+    crate::paths::config_dir()
 }
 
 /// Where settings live.

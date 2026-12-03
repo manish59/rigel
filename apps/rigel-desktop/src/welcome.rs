@@ -15,9 +15,7 @@ use crate::theme::{font, pal, radius, s};
 use crate::ui::{kbd, label, mod_key};
 
 fn data_dir() -> PathBuf {
-    directories::ProjectDirs::from("dev", "rigel", "Rigel")
-        .map(|d| d.data_dir().to_owned())
-        .unwrap_or_else(|| std::env::temp_dir().join("rigel-data"))
+    crate::paths::data_dir()
 }
 
 /// Last path segment of a repo URL, without `.git`.
