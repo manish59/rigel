@@ -719,7 +719,28 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         }),
         _ => (None, None),
     };
+    let integ_hub = match (&built.collection_dir, built.path.is_empty()) {
+        (Some(dir), false) => crate::e2e_db::build_integrations(
+            &crate::e2e_db::HubInputs {
+                dir,
+                collection: &collection,
+                environment: environment.as_ref(),
+                overrides: &overrides,
+                collection_overrides: &collection_overrides,
+                globals: &globals,
+                e2e: &args.e2e,
+                guard: policy_guard
+                    .clone()
+                    .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+            },
+            &rigel_capture::new_run_id(),
+        ),
+        _ => None,
+    };
     let opts = SendOptions {
+        integrations: integ_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>),
         environment,
         environment_overrides: overrides,
         globals: VarMap::new(),
@@ -771,6 +792,9 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         h.close_all().await;
     }
     if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &integ_hub {
         h.close_all().await;
     }
     let out = out?;

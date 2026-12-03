@@ -29,6 +29,9 @@ pub struct Step {
     pub ok: bool,
     /// Short result (`3 rows`, `matched`, `timed out`) or the error message.
     pub outcome: String,
+    /// A file the step produced (a browser screenshot), as a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
 }
 
 /// Collector for one request's (or hook's) steps.
@@ -73,6 +76,7 @@ impl StepSink {
             duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
             ok,
             outcome: clip(&scrub(&outcome)),
+            artifact: None,
         };
         self.steps
             .lock()
@@ -103,11 +107,24 @@ impl StepSink {
             duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             ok,
             outcome: clip(&outcome),
+            artifact: None,
         };
         self.steps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(step);
+    }
+
+    /// Attach a produced file to the most recent step.
+    pub fn attach_to_last(&self, path: String) {
+        if let Some(s) = self
+            .steps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .last_mut()
+        {
+            s.artifact = Some(path);
+        }
     }
 
     /// Take the recorded steps, in order.

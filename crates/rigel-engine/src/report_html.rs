@@ -106,7 +106,24 @@ fn failure(out: &mut String, r: &RequestResult) {
     out.push_str("</div></details>\n");
 }
 
-/// The e2e timeline: per request (and hook), the database, message, mail and probe steps.
+/// A browser screenshot step as an inline image (files up to 2 MB), or a path note.
+fn screenshot_img(st: &crate::Step) -> Option<String> {
+    use base64::Engine as _;
+    let path = st.artifact.as_deref().filter(|p| p.ends_with(".png"))?;
+    match std::fs::read(path) {
+        Ok(b) if b.len() <= 2 * 1024 * 1024 => Some(format!(
+            "<img alt=\"screenshot\" style=\"max-width:480px;border:1px solid #888\" src=\"data:image/png;base64,{}\">",
+            base64::engine::general_purpose::STANDARD.encode(b)
+        )),
+        _ => Some(format!(
+            "<span class=\"mut\">screenshot: <code>{}</code></span>",
+            esc(path)
+        )),
+    }
+}
+
+/// The e2e timeline: per request (and hook), the database, message, mail, probe, storage, log,
+/// trace and browser steps.
 fn timeline(out: &mut String, s: &RunSummary) {
     let with: Vec<&RequestResult> = s.results.iter().filter(|r| !r.steps.is_empty()).collect();
     let hooks: Vec<_> = s.hooks.iter().filter(|h| !h.steps.is_empty()).collect();
@@ -134,6 +151,9 @@ fn timeline(out: &mut String, s: &RunSummary) {
                 if st.ok { "ok" } else { "bad" },
                 esc(&st.outcome)
             );
+            if let Some(shot) = screenshot_img(st) {
+                let _ = writeln!(out, "<tr><td></td><td colspan=\"4\">{shot}</td></tr>");
+            }
         }
         out.push_str("</table></div></details>\n");
     };

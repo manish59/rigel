@@ -100,6 +100,11 @@ pub struct RunOptions {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`.
+    pub integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
+    /// Add a W3C `traceparent` and an `x-rigel-run-id` header to every request, so
+    /// `pm.logs` / `pm.traces` checks can correlate what the app emitted.
+    pub correlate: bool,
     /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Concurrent requests per parallel folder (`0`/`1`: sequential unless a
@@ -196,6 +201,8 @@ impl Default for RunOptions {
             trust: Trust::Full,
             db: None,
             messages: None,
+            integrations: None,
+            correlate: false,
             protocols: None,
             contract: None,
         }
@@ -541,6 +548,7 @@ impl Runner {
             fixtures: Some(fixtures),
             cancel: opts.cancel.clone(),
             stream: Arc::default(),
+            correlate: opts.correlate,
         };
         // Teardown and `after_all` ignore cancellation: they are cleanup.
         let cleanup_scope = RunScope {
@@ -561,6 +569,7 @@ impl Runner {
             capture: opts.capture.clone(),
             db: opts.db.clone(),
             messages: opts.messages.clone(),
+            integrations: opts.integrations.clone(),
             protocols: opts.protocols.clone(),
             choices: choices.clone(),
             secret_resolver: opts.secret_resolver.clone(),

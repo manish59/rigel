@@ -80,6 +80,8 @@ pub struct SendOptions {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`.
+    pub integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Checks the exchange against an API contract (OpenAPI).
@@ -105,6 +107,7 @@ impl Default for SendOptions {
             capture: None,
             db: None,
             messages: None,
+            integrations: None,
             protocols: None,
             secret_resolver: None,
             contract: None,
@@ -382,6 +385,8 @@ pub(crate) struct ExecParams<'a> {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`.
+    pub integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// Backend for non-HTTP items.
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Declared choices of choice variables (`pm.variables.choices`).
@@ -407,6 +412,8 @@ pub(crate) struct RunScope {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Counts script executions so each gets its own faker stream.
     pub stream: Arc<AtomicU64>,
+    /// Inject `traceparent` and `x-rigel-run-id` into every request.
+    pub correlate: bool,
 }
 
 /// Output of the shared pipeline.
@@ -538,6 +545,7 @@ pub async fn send_one(
         capture: opts.capture.clone(),
         db: opts.db.clone(),
         messages: opts.messages.clone(),
+        integrations: opts.integrations.clone(),
         protocols: opts.protocols.clone(),
         choices: Arc::new(crate::protocol::choices_of(
             collection,
@@ -817,6 +825,9 @@ async fn execute_request_inner(
         if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
             return fail(result, next, e.to_string());
         }
+        if p.run.correlate {
+            inject_correlation(&mut prepared, &p.run.run_id);
+        }
         result.method = prepared.method.clone();
         // Report the URL as it was before credentials were added to the query.
         result.url = display_url;
@@ -955,6 +966,26 @@ async fn execute_request_inner(
     }
 }
 
+/// Add `traceparent` (W3C Trace Context) and `x-rigel-run-id` unless the request sets them.
+pub(crate) fn inject_correlation(req: &mut PreparedRequest, run_id: &str) {
+    let has =
+        |req: &PreparedRequest, k: &str| req.headers.iter().any(|h| h.key.eq_ignore_ascii_case(k));
+    if !has(req, "traceparent") {
+        let trace = uuid::Uuid::new_v4().simple().to_string();
+        let span = &uuid::Uuid::new_v4().simple().to_string()[..16];
+        req.headers.push(Header {
+            key: "traceparent".into(),
+            value: format!("00-{trace}-{span}-01"),
+        });
+    }
+    if !run_id.is_empty() && !has(req, "x-rigel-run-id") {
+        req.headers.push(Header {
+            key: "x-rigel-run-id".into(),
+            value: run_id.to_owned(),
+        });
+    }
+}
+
 impl RunScope {
     /// `info` with a fresh faker stream for the next script.
     pub(crate) fn info_for(&self, info: &ScriptInfo) -> ScriptInfo {
@@ -987,6 +1018,7 @@ pub(crate) async fn run_script(
         capture: p.capture.clone(),
         db: p.db.clone(),
         messages: p.messages.clone(),
+        integrations: p.integrations.clone(),
         secret_resolver: p.secret_resolver.clone(),
         lib_dir: Some(p.base_dir.join("scripts")),
         steps: p.steps.clone(),
@@ -1015,6 +1047,7 @@ pub(crate) struct RunnerHost {
     pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
     pub(crate) db: Option<Arc<dyn rigel_script::DbService>>,
     pub(crate) messages: Option<Arc<dyn rigel_script::MessageService>>,
+    pub(crate) integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// Resolver behind `pm.vault.get`.
     pub(crate) secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Root of the collection's script library (`<collection>/scripts`).
@@ -1178,6 +1211,68 @@ impl ScriptHost for RunnerHost {
                 _ => "ok".into(),
             },
         )
+    }
+
+    fn integration(
+        &self,
+        kind: &str,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let op = text_of(&arg, "op");
+        let mut target = text_of(&arg, "conn");
+        for k in ["bucket", "key", "url", "selector"] {
+            let t = text_of(&arg, k);
+            if !t.is_empty() {
+                target = if target.is_empty() {
+                    t
+                } else {
+                    format!("{target}: {t}")
+                };
+            }
+        }
+        if let Some(q) = arg
+            .get("spec")
+            .and_then(|s| s.get("query"))
+            .and_then(|q| q.as_str())
+        {
+            target = format!("{target}: {q}");
+        }
+        let res = self.steps.time(
+            kind,
+            &op,
+            target,
+            &|s| self.log.scrub(s),
+            || {
+                if !self.trusted {
+                    return Err(format!(
+                        "pm.{kind} is refused: the collection is not trusted"
+                    ));
+                }
+                match &self.integrations {
+                    Some(i) => i.call(kind, arg, timeout),
+                    None => Err(format!(
+                        "pm.{kind} is not available: it is not enabled for this run"
+                    )),
+                }
+            },
+            |v| match v {
+                serde_json::Value::Array(a) => format!("{} item(s)", a.len()),
+                serde_json::Value::Bool(b) => b.to_string(),
+                serde_json::Value::Object(o) => match o.get("summary").and_then(|s| s.as_str()) {
+                    Some(s) => s.to_owned(),
+                    None => "ok".into(),
+                },
+                _ => "ok".into(),
+            },
+        );
+        if let Ok(v) = &res
+            && let Some(path) = v.get("path").and_then(|p| p.as_str())
+            && kind == "browser"
+        {
+            self.steps.attach_to_last(path.to_owned());
+        }
+        res
     }
 
     fn vault(&self, name: &str) -> Result<String, String> {

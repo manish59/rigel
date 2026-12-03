@@ -38,6 +38,7 @@ rigel-stream.workspace = true
 rigel-messaging.workspace = true
 rigel-queues.workspace = true
 rigel-db.workspace = true
+rigel-integrations.workspace = true
 rigel-db-nosql = { path = "../rigel-db-nosql" }
 rigel-plugin.workspace = true
 toml.workspace = true
