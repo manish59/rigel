@@ -107,6 +107,8 @@ pub struct RunOptions {
     pub parallel_all: bool,
     /// Run only this slice of the requests (CI sharding).
     pub shard: Option<Shard>,
+    /// Checks every exchange against an API contract (OpenAPI).
+    pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -191,6 +193,7 @@ impl Default for RunOptions {
             db: None,
             messages: None,
             protocols: None,
+            contract: None,
         }
     }
 }
@@ -536,6 +539,7 @@ impl Runner {
             log: log.clone(),
             secret_keys: keys.clone(),
             run: scope.clone(),
+            contract: opts.contract.clone(),
         };
         let cancelled = || {
             opts.cancel

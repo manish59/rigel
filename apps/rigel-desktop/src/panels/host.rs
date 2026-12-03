@@ -66,6 +66,8 @@ pub enum Tool {
     Kafka,
     /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
     Messaging,
+    /// API design: spec editor, lint, diff, test generation, docs, contract (sheet).
+    Spec,
 }
 
 impl Tool {
@@ -87,6 +89,7 @@ impl Tool {
             Tool::Grpc => "gRPC",
             Tool::Kafka => "Kafka",
             Tool::Messaging => "Messaging",
+            Tool::Spec => "API design",
         }
     }
 
@@ -111,6 +114,7 @@ impl Tool {
             Tool::AppSettings => (720.0, Some(0.86)),
             Tool::Database => (1240.0, Some(0.9)),
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
+            Tool::Spec => (1280.0, Some(0.9)),
         }
     }
 }
@@ -135,6 +139,9 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
+    /// API design window; kept for the session so unsaved spec edits survive closing.
+    pub spec: Option<Entity<super::spec::SpecView>>,
+    pub(crate) spec_sub: Option<Subscription>,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
     pub(crate) sub: Option<Subscription>,
@@ -159,6 +166,8 @@ impl Tools {
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
             runs: cx.new(|cx| RunsView::new(window, cx)),
+            spec: None,
+            spec_sub: None,
             protocols: Protocols::default(),
             sub: None,
             loading: false,
@@ -229,6 +238,7 @@ impl AppView {
                 | Tool::Codegen
                 | Tool::Settings
                 | Tool::Database
+                | Tool::Spec
         );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
@@ -258,7 +268,40 @@ impl AppView {
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.open_protocol(tool, window, cx)
             }
+            Tool::Spec => self.open_spec(super::spec::Tab::Editor, window, cx),
         }
+        cx.notify();
+    }
+
+    /// Open the API design window on `tab` (creating it on first use).
+    pub fn open_spec(
+        &mut self,
+        tab: super::spec::Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a collection first", cx);
+            return;
+        };
+        let view = match self.tools.spec.clone() {
+            Some(v) => v,
+            None => {
+                let v = cx.new(|cx| super::spec::SpecView::new(window, cx));
+                self.tools.spec_sub = Some(
+                    cx.subscribe(&v, |this: &mut Self, _, _: &super::spec::SpecEvent, cx| {
+                        this.revalidate(cx)
+                    }),
+                );
+                self.tools.spec = Some(v.clone());
+                v
+            }
+        };
+        view.update(cx, |v, cx| {
+            v.set_root(root, cx);
+            v.set_tab(tab, cx);
+        });
+        self.tools.open = Some(Tool::Spec);
         cx.notify();
     }
 
@@ -672,6 +715,7 @@ impl AppView {
             Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
                 self.protocol_body(tool)?
             }
+            Tool::Spec => self.tools.spec.clone()?.into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
@@ -709,6 +753,7 @@ impl AppView {
                         Tool::History => "history",
                         Tool::Console => "terminal",
                         Tool::Runner => "play",
+                        Tool::Spec => "file-code",
                         _ => "panel-top",
                     },
                     16.0,

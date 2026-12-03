@@ -970,6 +970,9 @@ class _ResponseTo:
         return self._check(err is None, "expected response body to satisfy the JSON schema: %s" % err,
                            "expected response body to not satisfy the JSON schema")
 
+    def match_schema(self, schema):
+        return self.json_schema(schema)
+
     def response_time_below(self, ms):
         t = self._r.response_time
         return self._check(t < ms, "expected response time %sms to be below %sms" % (t, ms),

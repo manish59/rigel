@@ -175,6 +175,13 @@ impl CodeEditor {
         cx.notify();
     }
 
+    /// Select a byte range and scroll it into view (jump to a diagnostic).
+    pub fn reveal_bytes(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
+        self.select_bytes(range, cx);
+        self.reveal_caret();
+        cx.notify();
+    }
+
     /// The primary caret as a byte offset into [`CodeEditor::text`].
     pub fn caret_byte(&self) -> usize {
         let head = self.model.selections().primary().head;

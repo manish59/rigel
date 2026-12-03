@@ -129,6 +129,8 @@ enum Command {
     Lint(cmd_spec::LintArgs),
     /// Generate a static documentation site from a spec or collection.
     Docs(cmd_spec::DocsArgs),
+    /// OpenAPI tooling: `diff` (breaking changes) and `gen-tests`.
+    Spec(cmd_spec::SpecArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
@@ -298,6 +300,11 @@ struct RunArgs {
     /// of the request path, for CI matrices: `--shard 2/4`.
     #[arg(long, value_name = "I/N")]
     shard: Option<String>,
+    /// Check every request and response against an OpenAPI/Swagger spec; each
+    /// exchange adds a `contract: METHOD /path` test that fails with the JSON
+    /// path of every violation.
+    #[arg(long, value_name = "SPEC")]
+    contract: Option<PathBuf>,
     #[command(flatten)]
     policy: cmd_policy::PolicyOpts,
     #[command(flatten)]
@@ -785,6 +792,11 @@ async fn run_collection_once(
             .transpose()
             .map_err(|e| anyhow::anyhow!(e))?,
         trust,
+        contract: args
+            .contract
+            .as_deref()
+            .map(cmd_spec::load_contract)
+            .transpose()?,
         ..RunOptions::default()
     };
 
@@ -1239,6 +1251,7 @@ async fn main() -> ExitCode {
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
+        Command::Spec(a) => cmd_spec::spec(a, json),
         Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
         Command::Capture(a) => cmd_capture::run(a).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
@@ -1293,6 +1306,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Scan(_) => "scan",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
+        Command::Spec(_) => "spec",
         Command::Capture(_) => "capture",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",

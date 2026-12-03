@@ -546,6 +546,8 @@ const finish = (function () {
       },
     };
     res.to.be.have = res.to.have;
+    // `pm.response.to.matchSchema(schema)`: alias of `have.jsonSchema`.
+    res.to.matchSchema = (schema, opts) => res.to.have.jsonSchema(schema, opts);
     // `to.not.*`: run the positive check and invert it.
     const invert = (name, fn) => function () {
       let failed = false;

@@ -122,6 +122,36 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
     },
     Cmd {
+        title: "API: edit an OpenAPI spec…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Editor, w, cx),
+    },
+    Cmd {
+        title: "API: lint problems and rules",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Problems, w, cx),
+    },
+    Cmd {
+        title: "API: compare spec versions (breaking changes)",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Diff, w, cx),
+    },
+    Cmd {
+        title: "API: generate tests from a spec…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Tests, w, cx),
+    },
+    Cmd {
+        title: "API: generate documentation site…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Docs, w, cx),
+    },
+    Cmd {
+        title: "API: contract testing",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Contract, w, cx),
+    },
+    Cmd {
         title: "Settings…",
         keys: "secondary-,",
         run: |a, w, cx| a.toggle_tool(Tool::AppSettings, w, cx),

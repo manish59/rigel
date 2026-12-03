@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod checks;
 pub mod codefirst;
+pub mod contract;
 pub mod fixtures;
 pub mod graphql;
 pub mod history;

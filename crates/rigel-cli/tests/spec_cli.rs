@@ -125,3 +125,125 @@ fn docs_writes_a_site_from_a_spec_and_from_a_collection() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(site2.join("index.html").is_file());
 }
+
+// ---- rigel spec diff / gen-tests ---------------------------------------------
+
+#[test]
+fn diff_of_identical_specs_exits_zero() {
+    let p = s(&fx("petstore30.yaml"));
+    let out = rigel(&["spec", "diff", &p, &p]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no differences"));
+}
+
+#[test]
+fn diff_with_breaking_changes_exits_one() {
+    let (a, b) = (s(&fx("petstore30.yaml")), s(&fx("petstore30-next.yaml")));
+    let out = rigel(&["spec", "diff", &a, &b]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for id in [
+        "response-removed",
+        "response-property-removed",
+        "request-constraint-tightened",
+        "operation-added",
+    ] {
+        assert!(text.contains(id), "{id} missing in {text}");
+    }
+    let out = rigel(&["spec", "diff", "--no-fail", &a, &b]);
+    assert_eq!(out.status.code(), Some(0));
+}
+
+#[test]
+fn additive_changes_pass_the_ci_gate() {
+    let out = rigel(&[
+        "spec",
+        "diff",
+        &s(&fx("petstore30.yaml")),
+        &s(&fx("petstore30-additive.yaml")),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("response-property-added"));
+}
+
+#[test]
+fn diff_json_and_markdown_formats() {
+    let (a, b) = (s(&fx("petstore30.yaml")), s(&fx("petstore30-next.yaml")));
+    let out = rigel(&["spec", "diff", "--format", "json", &a, &b]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(v["summary"]["breaking"].as_u64().unwrap() >= 3);
+    assert!(
+        v["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "response-removed")
+    );
+    let out = rigel(&["--json", "spec", "diff", &a, &b]);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+    let dir = tempfile::tempdir().unwrap();
+    let md = dir.path().join("changes.md");
+    let out = rigel(&[
+        "spec",
+        "diff",
+        "--format",
+        "markdown",
+        "-o",
+        &s(&md),
+        &a,
+        &b,
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = std::fs::read_to_string(md).unwrap();
+    assert!(text.contains("## Breaking changes") && text.contains("`GET /pets/{petId}`"));
+}
+
+#[test]
+fn gen_tests_writes_a_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("gen");
+    let out = rigel(&[
+        "spec",
+        "gen-tests",
+        &s(&fx("petstore30.yaml")),
+        "-o",
+        &s(&out_dir),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert!(out_dir.join("rigel.toml").is_file());
+    let create = out_dir.join("createpet");
+    let files: Vec<String> = std::fs::read_dir(&create)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        files.iter().any(|f| f.ends_with("positive.req.toml")),
+        "{files:?}"
+    );
+    assert!(files.iter().any(|f| f.contains("missing-id")), "{files:?}");
+    let text = std::fs::read_to_string(create.join("01-positive.req.toml")).unwrap();
+    assert!(text.contains("{{base_url}}/pets") && text.contains("jsonSchema"));
+}
+
+#[test]
+fn gen_tests_kind_filter_dry_run_and_errors() {
+    let out = rigel(&[
+        "spec",
+        "gen-tests",
+        "--dry-run",
+        "--kinds",
+        "positive",
+        &s(&fx("petstore30.yaml")),
+    ]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("would write 3 test request(s)"), "{text}");
+    let bad = rigel(&[
+        "spec",
+        "gen-tests",
+        "--kinds",
+        "nope",
+        &s(&fx("petstore30.yaml")),
+    ]);
+    assert_ne!(bad.status.code(), Some(0));
+}

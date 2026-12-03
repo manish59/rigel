@@ -40,6 +40,7 @@ rigel-grpc.workspace = true
 rigel-stream.workspace = true
 rigel-queues.workspace = true
 rigel-messaging.workspace = true
+rigel-spec.workspace = true
 
 anyhow.workspace = true
 regex.workspace = true

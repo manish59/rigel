@@ -86,6 +86,7 @@ impl RunConfig {
             base_dir: base_dir.to_path_buf(),
             allow_outside_files,
             trust,
+            contract: crate::panels::spec::logic::contract::current(base_dir),
             ..RunOptions::default()
         }
     }

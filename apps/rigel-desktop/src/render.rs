@@ -546,6 +546,35 @@ impl AppView {
             .detach();
             return;
         }
+        // `spec`, `spec-problems`, `spec-diff`, `spec-tests`, `spec-docs`, `spec-contract`.
+        if let Some(rest) = name.strip_prefix("spec") {
+            let tab = crate::panels::spec::Tab::from_name(rest.trim_start_matches('-'))
+                .unwrap_or(crate::panels::spec::Tab::Editor);
+            self.open_spec(tab, window, cx);
+            // Demo state: a baseline for the diff, the spec as contract.
+            if let (Some(view), Some(root)) = (
+                self.tools.spec.clone(),
+                self.ws.as_ref().map(|w| w.root.clone()),
+            ) {
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1500))
+                        .await;
+                    cx.update(|cx| {
+                        view.update(cx, |v, cx| match tab {
+                            crate::panels::spec::Tab::Diff => {
+                                v.set_base(root.join("openapi-1.0.yaml"), cx)
+                            }
+                            crate::panels::spec::Tab::Contract => v.use_as_contract(cx),
+                            _ => {}
+                        })
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            return;
+        }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
             "runs" => Tool::Runs,
