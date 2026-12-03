@@ -62,6 +62,7 @@ impl Tab {
             Tab::Scripts => "terminal",
             Tab::Hooks => "repeat",
             Tab::Network => "network",
+            Tab::Fixtures => "package",
         }
     }
 }
