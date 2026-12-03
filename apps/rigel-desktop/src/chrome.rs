@@ -30,6 +30,7 @@ enum Act {
     CloseOthers(u64),
     Settings(Option<String>),
     Tool(crate::panels::host::Tool),
+    LoadTest(String),
 }
 
 /// Icon for a context-menu action.
@@ -47,6 +48,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::CloseTab(_) | Act::CloseOthers(_) => "x",
         Act::Settings(_) => "settings",
         Act::Tool(_) => "import",
+        Act::LoadTest(_) => "zap",
     }
 }
 
@@ -85,6 +87,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
                 Act::ExportFolder(path.clone()),
                 false,
             ),
+            ("Load test…".into(), Act::LoadTest(path.clone()), false),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -104,6 +107,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
                 Act::NewRequest(parent(path)),
                 false,
             ),
+            ("Load test…".into(), Act::LoadTest(path.clone()), false),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -637,6 +641,7 @@ impl AppView {
             Act::ExportFolder(path) => self.export_folder(&path, cx),
             Act::Open(path) => self.open_request(&path, window, cx),
             Act::Tool(t) => self.toggle_tool(t, window, cx),
+            Act::LoadTest(path) => self.open_load(Some(path), window, cx),
             Act::Settings(folder) => {
                 use crate::panels::coll_settings::model::Target;
                 let t = folder.map_or(Target::Collection, Target::Folder);

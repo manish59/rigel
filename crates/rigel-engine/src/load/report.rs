@@ -128,7 +128,11 @@ pub fn summary_text(r: &LoadReport) -> String {
     let _ = writeln!(
         o,
         "load test: {}  [{}]  {} on {}",
-        if r.name.is_empty() { &r.collection } else { &r.name },
+        if r.name.is_empty() {
+            &r.collection
+        } else {
+            &r.name
+        },
         verdict,
         r.collection,
         r.hosts.join(", ")
@@ -266,7 +270,11 @@ fn chart(title: &str, unit: &str, xs: &[f64], lines: &[Line<'_>]) -> String {
             esc(l.label)
         );
     }
-    let _ = write!(o, "</div><svg viewBox='0 0 {w} {h}' role=img aria-label='{}'>", esc(title));
+    let _ = write!(
+        o,
+        "</div><svg viewBox='0 0 {w} {h}' role=img aria-label='{}'>",
+        esc(title)
+    );
     for i in 0..=4 {
         let v = ymax * f64::from(i) / 4.0;
         let y = py(v);
@@ -330,9 +338,7 @@ fn nice(v: f64) -> f64 {
 }
 
 fn axis_num(v: f64, unit: &str) -> String {
-    let n = if v >= 100.0 {
-        format!("{v:.0}")
-    } else if v >= 10.0 {
+    let n = if v >= 10.0 {
         format!("{v:.0}")
     } else {
         format!("{v:.1}")
@@ -340,10 +346,9 @@ fn axis_num(v: f64, unit: &str) -> String {
     format!("{n}{unit}")
 }
 
-fn series_lines<'a>(
-    pts: &[SeriesPoint],
-    spec: &[(&'a str, &'a str, fn(&SeriesPoint) -> f64)],
-) -> Vec<Line<'a>> {
+type SeriesSpec<'a> = (&'a str, &'a str, fn(&SeriesPoint) -> f64);
+
+fn series_lines<'a>(pts: &[SeriesPoint], spec: &[SeriesSpec<'a>]) -> Vec<Line<'a>> {
     spec.iter()
         .map(|(label, color, f)| Line {
             label,
@@ -369,7 +374,11 @@ pub fn to_html(r: &LoadReport) -> String {
     let _ = write!(
         o,
         "<h1>{} <span class='{}'>{}</span></h1><div class=mut>{} · {} · {:.1}s · seed {}</div>",
-        esc(if r.name.is_empty() { &r.collection } else { &r.name }),
+        esc(if r.name.is_empty() {
+            &r.collection
+        } else {
+            &r.name
+        }),
         if r.passed { "ok" } else { "bad" },
         if r.passed { "passed" } else { "failed" },
         esc(&r.collection),
@@ -389,7 +398,11 @@ pub fn to_html(r: &LoadReport) -> String {
         ("Errors", format!("{:.2}%", s.error_pct)),
         ("Data in", human_bytes(s.bytes_in)),
     ] {
-        let _ = write!(o, "<div class=card><span class=mut>{k}</span><b>{}</b></div>", esc(&v));
+        let _ = write!(
+            o,
+            "<div class=card><span class=mut>{k}</span><b>{}</b></div>",
+            esc(&v)
+        );
     }
     o.push_str("</div>");
 

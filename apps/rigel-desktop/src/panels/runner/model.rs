@@ -493,6 +493,7 @@ mod tests {
             status: Some(200),
             status_text: "OK".into(),
             time_ms: 1500,
+            time_us: 0,
             size: 10,
             tests: vec![TestResult {
                 name: "a <b>".into(),

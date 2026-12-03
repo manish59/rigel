@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use rigel_model::load::{Executor, LoadProfile, parse_duration, parse_think};
 use rigel_model::Collection;
+use rigel_model::load::{Executor, LoadProfile, parse_duration, parse_think};
 use rigel_script::VarMap;
 use tokio::task::JoinSet;
 

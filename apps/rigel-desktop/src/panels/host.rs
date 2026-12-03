@@ -20,6 +20,7 @@ use super::export::{ExportEvent, ExportView};
 use super::history::{HistoryEvent, HistoryView};
 use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
+use super::load::{LoadContext, LoadView};
 use super::protocols::Protocols;
 use super::runner::RunnerView;
 use super::runs::{RunsContext, RunsView};
@@ -38,6 +39,8 @@ pub enum Tool {
     Runner,
     /// Saved run configurations, run history and comparison (sheet).
     Runs,
+    /// Load / performance test (sheet).
+    Load,
     /// Sent-request history (drawer).
     History,
     /// Console (drawer).
@@ -73,6 +76,7 @@ impl Tool {
         match self {
             Tool::Runner => "Collection runner",
             Tool::Runs => "Runs",
+            Tool::Load => "Load test",
             Tool::History => "History",
             Tool::Console => "Console",
             Tool::Import => "Import",
@@ -100,6 +104,7 @@ impl Tool {
         match self {
             Tool::Runner => (980.0, Some(0.86)),
             Tool::Runs => (1320.0, Some(0.9)),
+            Tool::Load => (1280.0, Some(0.9)),
             Tool::Import => (620.0, None),
             Tool::Export => (460.0, None),
             Tool::Codegen => (760.0, Some(0.8)),
@@ -135,6 +140,8 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
+    /// Load test window; lives for the whole session so a run keeps going when it is closed.
+    pub load: Entity<LoadView>,
     /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
     pub protocols: Protocols,
     pub(crate) sub: Option<Subscription>,
@@ -159,6 +166,7 @@ impl Tools {
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
             database: cx.new(|cx| DatabaseView::new(window, cx)),
             runs: cx.new(|cx| RunsView::new(window, cx)),
+            load: cx.new(|cx| LoadView::new(window, cx)),
             protocols: Protocols::default(),
             sub: None,
             loading: false,
@@ -225,6 +233,7 @@ impl AppView {
             tool,
             Tool::Runner
                 | Tool::Runs
+                | Tool::Load
                 | Tool::Export
                 | Tool::Codegen
                 | Tool::Settings
@@ -249,6 +258,7 @@ impl AppView {
             Tool::Import => self.open_import(window, cx),
             Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
             Tool::Runs => self.open_runs(cx),
+            Tool::Load => self.open_load(None, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
             Tool::Inbox => self.tools.open = Some(Tool::Inbox),
             Tool::Examples => self.open_examples(window, cx),
@@ -276,6 +286,38 @@ impl AppView {
         };
         self.tools.runs.update(cx, |v, cx| v.set_context(ctx, cx));
         self.tools.open = Some(Tool::Runs);
+    }
+
+    /// Open the Load test window on the active collection, optionally
+    /// preselecting a request or folder to load.
+    pub fn open_load(
+        &mut self,
+        target: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ws.is_none() {
+            self.toast("Open a collection first", cx);
+            return;
+        }
+        if self.tools.open.is_some() && self.tools.open != Some(Tool::Load) {
+            self.close_tool(cx);
+        }
+        let Some(ws) = self.ws.as_ref() else { return };
+        let ctx = LoadContext {
+            root: ws.root.clone(),
+            allow_outside: self.settings.allow_outside_files,
+            trust: ws.trust.level(),
+            env_name: ws
+                .active_env
+                .and_then(|i| ws.envs.get(i))
+                .map(|e| e.name.clone()),
+        };
+        self.tools
+            .load
+            .update(cx, |v, cx| v.open(ctx, target, window, cx));
+        self.tools.open = Some(Tool::Load);
+        cx.notify();
     }
 
     /// Open the Database window on the active collection and environment.
@@ -659,6 +701,7 @@ impl AppView {
         let body: AnyElement = match tool {
             Tool::Runner => self.tools.runner.clone()?.into_any_element(),
             Tool::Runs => self.tools.runs.clone().into_any_element(),
+            Tool::Load => self.tools.load.clone().into_any_element(),
             Tool::History => self.tools.history_view.clone()?.into_any_element(),
             Tool::Console => self.tools.console.clone().into_any_element(),
             Tool::Import => self.tools.import.clone()?.into_any_element(),
@@ -709,6 +752,7 @@ impl AppView {
                         Tool::History => "history",
                         Tool::Console => "terminal",
                         Tool::Runner => "play",
+                        Tool::Load => "zap",
                         _ => "panel-top",
                     },
                     16.0,

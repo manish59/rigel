@@ -115,8 +115,8 @@ impl Threshold {
             "failed" => Metric::Failed,
             other => return Err(format!("threshold {expr:?}: unknown metric {other:?}")),
         };
-        let limit = parse_limit(metric, value_s.trim())
-            .map_err(|e| format!("threshold {expr:?}: {e}"))?;
+        let limit =
+            parse_limit(metric, value_s.trim()).map_err(|e| format!("threshold {expr:?}: {e}"))?;
         Ok(Self {
             expr: expr.trim().to_owned(),
             request,
@@ -152,10 +152,8 @@ impl Threshold {
     /// Whether the verdict is meaningful before the run ends (rates and totals
     /// are not: they grow or settle over time).
     pub fn usable_live(&self) -> bool {
-        !matches!(
-            self.metric,
-            Metric::Rps | Metric::Requests | Metric::Min
-        ) && !(matches!(self.metric, Metric::Failed) && matches!(self.op, Op::Gt | Op::Ge))
+        !matches!(self.metric, Metric::Rps | Metric::Requests | Metric::Min)
+            && !(matches!(self.metric, Metric::Failed) && matches!(self.op, Op::Gt | Op::Ge))
     }
 
     fn eval_one(&self, lat: &LatencySummary, requests: u64, failed: u64, secs: f64) -> f64 {
@@ -228,10 +226,7 @@ fn parse_limit(metric: Metric, v: &str) -> Result<f64, String> {
         Some(i) => v.split_at(i),
         None => (v, ""),
     };
-    let n: f64 = num
-        .trim()
-        .parse()
-        .map_err(|_| format!("bad value {v:?}"))?;
+    let n: f64 = num.trim().parse().map_err(|_| format!("bad value {v:?}"))?;
     match metric {
         Metric::Min | Metric::Mean | Metric::P(_) | Metric::Max => match unit {
             "" | "ms" => Ok(n),

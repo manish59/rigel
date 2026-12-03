@@ -106,9 +106,16 @@ fn classify(r: &RequestResult) -> Option<ErrKind> {
         let e = e.to_ascii_lowercase();
         return Some(if e.contains("timed out") || e.contains("timeout") {
             ErrKind::Timeout
-        } else if ["connect", "dns", "refused", "resolve", "reset", "broken pipe"]
-            .iter()
-            .any(|k| e.contains(k))
+        } else if [
+            "connect",
+            "dns",
+            "refused",
+            "resolve",
+            "reset",
+            "broken pipe",
+        ]
+        .iter()
+        .any(|k| e.contains(k))
         {
             ErrKind::Connect
         } else {
@@ -355,7 +362,10 @@ impl Recorder {
             failed,
             iterations: g.iterations,
             dropped_iterations: g.dropped,
-            rps_now: g.series.last().map_or(requests as f64 / secs, |p| p.requests as f64),
+            rps_now: g
+                .series
+                .last()
+                .map_or(requests as f64 / secs, |p| p.requests as f64),
             rps_avg: requests as f64 / secs,
             error_pct: pct(failed, requests),
             bytes_in: g.overall.bytes_in,

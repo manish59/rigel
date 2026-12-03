@@ -226,7 +226,7 @@ struct EveryTenth(AtomicU64);
 impl Respond for EveryTenth {
     fn respond(&self, _: &WReq) -> ResponseTemplate {
         let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-        ResponseTemplate::new(if n % 10 == 0 { 500 } else { 200 })
+        ResponseTemplate::new(if n.is_multiple_of(10) { 500 } else { 200 })
     }
 }
 
@@ -244,10 +244,7 @@ async fn error_rate_threshold_and_error_kinds() {
             p.executor = Executor::Iterations;
             p.vus = 3;
             p.iterations = 100;
-            p.thresholds = vec![ThresholdSpec {
-                expr,
-                abort: false,
-            }];
+            p.thresholds = vec![ThresholdSpec { expr, abort: false }];
         })
     };
     let bad = go(dir.path(), mk("error_rate<1%")).await;
@@ -291,9 +288,14 @@ async fn variables_chain_per_virtual_user() {
     login.scripts.tests = js("pm.environment.set('token', pm.response.json().token);");
     let mut me = get("Me", 2, format!("{}/me", server.uri()));
     me.headers.push(KeyValue::new("X-Token", "{{token}}"));
-    me.scripts.tests = js("pm.test('has token', () => pm.expect(pm.request.headers.get('X-Token')).to.match(/^tok-/));");
+    me.scripts.tests = js(
+        "pm.test('has token', () => pm.expect(pm.request.headers.get('X-Token')).to.match(/^tok-/));",
+    );
     let dir = tempfile::tempdir().unwrap();
-    write_collection(dir.path(), vec![("a-login.req.toml", login), ("b-me.req.toml", me)]);
+    write_collection(
+        dir.path(),
+        vec![("a-login.req.toml", login), ("b-me.req.toml", me)],
+    );
     let report = go(
         dir.path(),
         profile(|p| {
@@ -310,7 +312,14 @@ async fn variables_chain_per_virtual_user() {
     let mut used: Vec<String> = reqs
         .iter()
         .filter(|r| r.url.path() == "/me")
-        .map(|r| r.headers.get("x-token").unwrap().to_str().unwrap().to_owned())
+        .map(|r| {
+            r.headers
+                .get("x-token")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     issued.sort();
     used.sort();
@@ -408,7 +417,10 @@ async fn non_local_host_is_refused_without_confirmation() {
     let err = run(spec(dir.path(), profile(|_| {})).0, |_| {})
         .await
         .unwrap_err();
-    assert!(err.contains("api.example.com") && err.contains("--yes"), "{err}");
+    assert!(
+        err.contains("api.example.com") && err.contains("--yes"),
+        "{err}"
+    );
     // An allow-listed host passes the pre-flight (nothing is sent here).
     let mut p = profile(|_| {});
     p.allow_hosts = vec!["*.example.com".into()];
@@ -422,11 +434,8 @@ async fn non_local_host_is_refused_without_confirmation() {
 async fn caps_are_enforced() {
     let server = ok_server(0).await;
     let dir = one_request(&server);
-    let err = run(
-        spec(dir.path(), profile(|p| p.vus = 100_000)).0,
-        |_| {},
-    )
-    .await
-    .unwrap_err();
+    let err = run(spec(dir.path(), profile(|p| p.vus = 100_000)).0, |_| {})
+        .await
+        .unwrap_err();
     assert!(err.contains("cap_vus"), "{err}");
 }

@@ -148,7 +148,10 @@ fn apply_flags(p: &mut LoadProfile, a: &LoadArgs) -> Result<()> {
                     .with_context(|| format!("bad --stage {s:?} (use 30s:50)"))?;
                 Ok(Stage {
                     duration: d.to_owned(),
-                    target: t.trim().parse().with_context(|| format!("bad --stage target in {s:?}"))?,
+                    target: t
+                        .trim()
+                        .parse()
+                        .with_context(|| format!("bad --stage target in {s:?}"))?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -209,7 +212,11 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     let mut overrides = VarMap::new();
     let mut collection_overrides = VarMap::new();
     if let Some(env) = &environment {
-        for v in env.variables.iter().filter(|v| v.secret && v.value.is_empty()) {
+        for v in env
+            .variables
+            .iter()
+            .filter(|v| v.secret && v.value.is_empty())
+        {
             if let Ok(val) = std::env::var(crate::secret_env_name(&v.key)) {
                 overrides.insert(v.key.clone(), val);
             }
@@ -253,10 +260,12 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     let mut limits = rigel_policy::Limits::default();
     if let Some(p) = &policy {
         limits = p.limits(env_name.as_deref(), Some(&collection.meta.name));
-        guard = Some(
-            crate::cmd_policy::guard(p, env_name.as_deref(), &collection.meta.name, args.policy.policy_approve)
-                as Arc<dyn rigel_engine::single::SendGuard>,
-        );
+        guard = Some(crate::cmd_policy::guard(
+            p,
+            env_name.as_deref(),
+            &collection.meta.name,
+            args.policy.policy_approve,
+        ) as Arc<dyn rigel_engine::single::SendGuard>);
     }
 
     let options = RunOptions {
@@ -297,7 +306,11 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
             "refusing to load test non-local host(s): {}\n  peak {} {}; pass --yes to confirm, or add the host to `allow_hosts` in the profile",
             pre.needs_confirmation.join(", "),
             pre.peak,
-            if profile.executor == Executor::ArrivalRate { "iterations/s" } else { "virtual users" }
+            if profile.executor == Executor::ArrivalRate {
+                "iterations/s"
+            } else {
+                "virtual users"
+            }
         );
     }
 

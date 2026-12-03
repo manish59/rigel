@@ -1,0 +1,706 @@
+//! Load test window: profile form on the left, live results on the right.
+//!
+//! The run uses the engine's load executor (`rigel_engine::load`), which drives
+//! the normal runner from many virtual users, so auth, variables, scripts and
+//! the connection pool behave as in a regular run. State and logic live here;
+//! rendering is in `view.rs` and the charts in `chart.rs`.
+
+mod chart;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use gpui::prelude::*;
+use gpui::{Context, Entity, SharedString, Window};
+use gpui_component::input::InputState;
+use rigel_engine::HttpClient;
+use rigel_engine::Trust;
+use rigel_engine::load::{self, LiveStats, LoadReport, LoadSpec, store};
+use rigel_engine::run_store;
+use rigel_engine::runner::{RunOptions, Runner};
+use rigel_model::Collection;
+use rigel_model::load::{Executor, LoadProfile, Stage, ThresholdSpec};
+use rigel_model::run_config::RunConfig;
+use rigel_script::Engines;
+
+use crate::exec::runtime;
+use crate::panels::runs::{PickItem, pick_items};
+
+/// What the window needs to know about the open collection.
+#[derive(Debug, Clone)]
+pub struct LoadContext {
+    /// Collection root.
+    pub root: PathBuf,
+    /// Allow uploads outside the collection (app setting).
+    pub allow_outside: bool,
+    /// Workspace trust level.
+    pub trust: Trust,
+    /// Environment active in the app; the default for a new profile.
+    pub env_name: Option<String>,
+}
+
+/// Left column tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    /// The profile form.
+    Profile,
+    /// Past load runs.
+    Past,
+}
+
+/// Which inline list is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    /// What to load.
+    Target,
+    /// Environment.
+    Env,
+    /// Saved profiles.
+    Profiles,
+}
+
+/// A stage row of the form.
+pub struct StageRow {
+    /// Duration text (`30s`).
+    pub dur: Entity<InputState>,
+    /// Target level.
+    pub target: Entity<InputState>,
+}
+
+/// A threshold row of the form.
+pub struct ThrRow {
+    /// Rule text (`p95<300ms`).
+    pub expr: Entity<InputState>,
+    /// Abort the run when it fails.
+    pub abort: bool,
+}
+
+/// The text inputs of the form.
+pub struct Fields {
+    /// Profile name.
+    pub name: Entity<InputState>,
+    /// Virtual users.
+    pub vus: Entity<InputState>,
+    /// Duration.
+    pub duration: Entity<InputState>,
+    /// Iterations.
+    pub iterations: Entity<InputState>,
+    /// Arrival rate per second.
+    pub rate: Entity<InputState>,
+    /// Most journeys in flight.
+    pub max_vus: Entity<InputState>,
+    /// Think time.
+    pub think: Entity<InputState>,
+    /// Data file.
+    pub data: Entity<InputState>,
+    /// Seed.
+    pub seed: Entity<InputState>,
+}
+
+/// A non-local run waiting for the user's confirmation.
+pub struct Confirm {
+    /// Hosts that need it.
+    pub hosts: Vec<String>,
+    /// Peak level.
+    pub peak: f64,
+    /// Open model (journeys per second) or closed (users).
+    pub open_model: bool,
+    /// The profile to run.
+    pub profile: LoadProfile,
+}
+
+/// A run in progress.
+pub struct Running {
+    /// Bumped per run so a stale task cannot write into a newer one.
+    pub id: u64,
+    /// Set to stop gracefully.
+    pub cancel: Arc<AtomicBool>,
+    /// Stop was requested.
+    pub stopping: bool,
+}
+
+enum Msg {
+    Progress(Box<LiveStats>),
+    Done(Box<LoadReport>),
+    Error(String),
+}
+
+/// The load test window.
+pub struct LoadView {
+    pub(crate) ctx: Option<LoadContext>,
+    pub(crate) collection: Option<Arc<Collection>>,
+    pub(crate) env_names: Vec<String>,
+    pub(crate) targets: Vec<PickItem>,
+    pub(crate) profiles: Vec<(PathBuf, LoadProfile)>,
+    pub(crate) past: Vec<store::Entry>,
+    pub(crate) fields: Fields,
+    pub(crate) executor: Executor,
+    pub(crate) target: String,
+    pub(crate) env: Option<String>,
+    pub(crate) stages: Vec<StageRow>,
+    pub(crate) thresholds: Vec<ThrRow>,
+    pub(crate) side: Side,
+    pub(crate) picker: Option<Picker>,
+    pub(crate) running: Option<Running>,
+    pub(crate) live: Option<LiveStats>,
+    pub(crate) report: Option<LoadReport>,
+    pub(crate) viewing_past: bool,
+    pub(crate) confirm: Option<Confirm>,
+    pub(crate) note: Option<SharedString>,
+    pub(crate) planned_secs: usize,
+    next_id: u64,
+}
+
+fn input(
+    window: &mut Window,
+    cx: &mut Context<LoadView>,
+    ph: &'static str,
+    val: &str,
+) -> Entity<InputState> {
+    cx.new(|cx| {
+        let mut st = InputState::new(window, cx).placeholder(ph);
+        st.set_value(val.to_owned(), window, cx);
+        st
+    })
+}
+
+fn text(e: &Entity<InputState>, cx: &Context<LoadView>) -> String {
+    e.read(cx).value().trim().to_owned()
+}
+
+fn set(e: &Entity<InputState>, v: &str, window: &mut Window, cx: &mut Context<LoadView>) {
+    e.update(cx, |st, cx| st.set_value(v.to_owned(), window, cx));
+}
+
+fn num(v: f64) -> String {
+    if v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else {
+        v.to_string()
+    }
+}
+
+impl LoadView {
+    /// An empty window; call [`open`](Self::open) to point it at a collection.
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let d = LoadProfile::default();
+        let fields = Fields {
+            name: input(window, cx, "Profile name", "Load test"),
+            vus: input(window, cx, "10", &d.vus.to_string()),
+            duration: input(window, cx, "30s", &d.duration),
+            iterations: input(window, cx, "100", "100"),
+            rate: input(window, cx, "10", &num(d.rate)),
+            max_vus: input(window, cx, "100", &d.max_vus.to_string()),
+            think: input(window, cx, "none, 250ms or 100ms-1s", ""),
+            data: input(window, cx, "data/users.csv (optional)", ""),
+            seed: input(window, cx, "random", ""),
+        };
+        Self {
+            ctx: None,
+            collection: None,
+            env_names: Vec::new(),
+            targets: Vec::new(),
+            profiles: Vec::new(),
+            past: Vec::new(),
+            fields,
+            executor: Executor::Vus,
+            target: String::new(),
+            env: None,
+            stages: Vec::new(),
+            thresholds: Vec::new(),
+            side: Side::Profile,
+            picker: None,
+            running: None,
+            live: None,
+            report: None,
+            viewing_past: false,
+            confirm: None,
+            note: None,
+            planned_secs: 30,
+            next_id: 0,
+        }
+    }
+
+    /// Point the window at a collection (optionally preselecting a request or
+    /// folder) and load profiles and past runs in the background.
+    pub fn open(
+        &mut self,
+        ctx: LoadContext,
+        target: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.ctx.as_ref().map(|c| &c.root) != Some(&ctx.root);
+        if changed && self.running.is_none() {
+            self.live = None;
+            self.report = None;
+            self.viewing_past = false;
+            self.env = ctx.env_name.clone();
+            self.target.clear();
+        } else if self.env.is_none() {
+            self.env = ctx.env_name.clone();
+        }
+        self.ctx = Some(ctx.clone());
+        if let Some(t) = target {
+            self.target = t;
+        }
+        self.picker = None;
+        self.confirm = None;
+        let root = ctx.root;
+        let job = runtime().spawn_blocking(move || {
+            let profiles = rigel_model::load::list_profiles(&root);
+            let past = store::list(&root, 30);
+            let collection = rigel_model::fs::load_collection(&root).ok();
+            (profiles, past, collection)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok((profiles, past, collection)) = job.await else {
+                return;
+            };
+            this.update_in(cx, |this, window, cx| {
+                this.profiles = profiles;
+                this.past = past;
+                if let Some(c) = collection {
+                    this.env_names = c.environments.iter().map(|e| e.name.clone()).collect();
+                    this.targets = pick_items(&c.root);
+                    this.collection = Some(Arc::new(c));
+                }
+                // Screenshot runs: `RIGEL_DEMO_LOAD=<vus>` starts a short run.
+                if let Ok(v) = std::env::var("RIGEL_DEMO_LOAD")
+                    && this.running.is_none()
+                    && this.report.is_none()
+                {
+                    set(&this.fields.vus, &v, window, cx);
+                    set(&this.fields.duration, "20s", window, cx);
+                    set(&this.fields.think, "20ms-150ms", window, cx);
+                    this.add_threshold("p95<300ms", window, cx);
+                    this.add_threshold("error_rate<1%", window, cx);
+                    this.start(window, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn note(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.note = Some(msg.into());
+        cx.notify();
+    }
+
+    // ---- form <-> profile -----------------------------------------------------
+
+    /// Read the form into a profile.
+    pub fn read_profile(&self, cx: &Context<Self>) -> Result<LoadProfile, String> {
+        let f = &self.fields;
+        let int = |e: &Entity<InputState>, what: &str| -> Result<u32, String> {
+            text(e, cx)
+                .parse::<u32>()
+                .map_err(|_| format!("{what} must be a whole number"))
+        };
+        let mut p = LoadProfile {
+            name: text(&f.name, cx),
+            executor: self.executor,
+            environment: self.env.clone(),
+            ..LoadProfile::default()
+        };
+        if p.name.is_empty() {
+            p.name = "Load test".into();
+        }
+        p.target.path = self.target.clone();
+        match self.executor {
+            Executor::Vus => {
+                p.vus = int(&f.vus, "Virtual users")?;
+                p.duration = text(&f.duration, cx);
+            }
+            Executor::Iterations => {
+                p.vus = int(&f.vus, "Virtual users")?;
+                p.iterations = int(&f.iterations, "Iterations")?;
+            }
+            Executor::ArrivalRate => {
+                p.rate = text(&f.rate, cx)
+                    .trim_end_matches("/s")
+                    .parse()
+                    .map_err(|_| "Rate must be a number".to_owned())?;
+                p.max_vus = int(&f.max_vus, "Max VUs")?;
+                p.duration = text(&f.duration, cx);
+            }
+        }
+        if self.executor != Executor::Iterations {
+            for r in &self.stages {
+                p.stages.push(Stage {
+                    duration: text(&r.dur, cx),
+                    target: text(&r.target, cx)
+                        .parse()
+                        .map_err(|_| "A stage target must be a number".to_owned())?,
+                });
+            }
+        }
+        p.think = text(&f.think, cx);
+        let data = text(&f.data, cx);
+        p.data_file = (!data.is_empty()).then_some(data);
+        let seed = text(&f.seed, cx);
+        if !seed.is_empty() {
+            p.seed = Some(
+                seed.parse::<u64>()
+                    .map_err(|_| "Seed must be a whole number".to_owned())?,
+            );
+        }
+        for t in &self.thresholds {
+            let e = text(&t.expr, cx);
+            if !e.is_empty() {
+                p.thresholds.push(ThresholdSpec {
+                    expr: e,
+                    abort: t.abort,
+                });
+            }
+        }
+        Ok(p)
+    }
+
+    /// Fill the form from a profile.
+    pub fn apply_profile(&mut self, p: &LoadProfile, window: &mut Window, cx: &mut Context<Self>) {
+        let f = &self.fields;
+        set(&f.name, &p.name, window, cx);
+        set(&f.vus, &p.vus.to_string(), window, cx);
+        set(&f.duration, &p.duration, window, cx);
+        set(&f.iterations, &p.iterations.max(1).to_string(), window, cx);
+        set(&f.rate, &num(p.rate), window, cx);
+        set(&f.max_vus, &p.max_vus.to_string(), window, cx);
+        set(&f.think, &p.think, window, cx);
+        set(&f.data, p.data_file.as_deref().unwrap_or(""), window, cx);
+        set(
+            &f.seed,
+            &p.seed.map(|s| s.to_string()).unwrap_or_default(),
+            window,
+            cx,
+        );
+        self.executor = p.executor;
+        self.target = p.target.path.clone();
+        self.env = p.environment.clone().or_else(|| self.env.clone());
+        self.stages = p
+            .stages
+            .iter()
+            .map(|s| self.stage_row(&s.duration, &num(s.target), window, cx))
+            .collect();
+        self.thresholds = p
+            .thresholds
+            .iter()
+            .map(|t| self.thr_row(&t.expr, t.abort, window, cx))
+            .collect();
+        cx.notify();
+    }
+
+    fn stage_row(
+        &self,
+        dur: &str,
+        target: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> StageRow {
+        StageRow {
+            dur: input(window, cx, "30s", dur),
+            target: input(window, cx, "50", target),
+        }
+    }
+
+    fn thr_row(
+        &self,
+        expr: &str,
+        abort: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> ThrRow {
+        ThrRow {
+            expr: input(window, cx, "p95<300ms", expr),
+            abort,
+        }
+    }
+
+    pub(crate) fn add_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let last = self.stages.last().map(|r| text(&r.target, cx));
+        let row = self.stage_row("30s", &last.unwrap_or_else(|| "20".into()), window, cx);
+        self.stages.push(row);
+        cx.notify();
+    }
+
+    pub(crate) fn add_threshold(
+        &mut self,
+        expr: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = self.thr_row(expr, false, window, cx);
+        self.thresholds.push(row);
+        cx.notify();
+    }
+
+    // ---- profiles --------------------------------------------------------------
+
+    pub(crate) fn save_profile(&mut self, cx: &mut Context<Self>) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        let profile = match self.read_profile(cx) {
+            Ok(p) => p,
+            Err(e) => return self.note(e, cx),
+        };
+        if let Err(e) = profile.validate() {
+            return self.note(e, cx);
+        }
+        let job = runtime().spawn_blocking(move || {
+            rigel_model::load::save_profile(&ctx.root, &profile)
+                .map(|p| (p, rigel_model::load::list_profiles(&ctx.root)))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            this.update(cx, |this, cx| match res {
+                Ok(Ok((path, list))) => {
+                    this.profiles = list;
+                    this.note(format!("Saved {}", path.display()), cx);
+                }
+                Ok(Err(e)) => this.note(format!("Cannot save the profile: {e}"), cx),
+                Err(e) => this.note(format!("Cannot save the profile: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- running ---------------------------------------------------------------
+
+    /// Validate the form and start (asking for confirmation first when the
+    /// target is not a local host).
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let profile = match self.read_profile(cx) {
+            Ok(p) => p,
+            Err(e) => return self.note(e, cx),
+        };
+        self.start_profile(profile, false, window, cx);
+    }
+
+    pub(crate) fn start_profile(
+        &mut self,
+        profile: LoadProfile,
+        confirmed: bool,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(ctx), Some(collection)) = (self.ctx.clone(), self.collection.clone()) else {
+            return self.note("The collection is still loading", cx);
+        };
+        let mut opts = RunOptions {
+            base_dir: ctx.root.clone(),
+            allow_outside_files: ctx.allow_outside,
+            trust: ctx.trust,
+            ..RunOptions::default()
+        };
+        let cfg = RunConfig {
+            environment: profile.environment.clone(),
+            data_file: profile.data_file.clone(),
+            ..RunConfig::default()
+        };
+        if let Err(e) = run_store::apply_config(&cfg, &collection, &ctx.root, &mut opts) {
+            return self.note(e, cx);
+        }
+        let data = std::mem::take(&mut opts.data);
+        let pre = match load::preflight(&collection, &opts, &profile) {
+            Ok(p) => p,
+            Err(e) => return self.note(e, cx),
+        };
+        if !confirmed && !pre.needs_confirmation.is_empty() {
+            self.confirm = Some(Confirm {
+                hosts: pre.needs_confirmation,
+                peak: pre.peak,
+                open_model: profile.executor == Executor::ArrivalRate,
+                profile,
+            });
+            cx.notify();
+            return;
+        }
+        self.confirm = None;
+        self.note = None;
+        self.next_id += 1;
+        let id = self.next_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.running = Some(Running {
+            id,
+            cancel: cancel.clone(),
+            stopping: false,
+        });
+        self.live = Some(LiveStats::default());
+        self.report = None;
+        self.viewing_past = false;
+        self.planned_secs = profile
+            .planned_duration()
+            .ok()
+            .flatten()
+            .map_or(60, |d| d.as_secs() as usize);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
+        let timeout = Duration::from_millis(profile.timeout_ms);
+        let root = ctx.root.clone();
+        // The engine future is not `Send`: drive it on a blocking thread.
+        runtime().spawn_blocking(move || {
+            let http = HttpClient::new(Some(timeout));
+            let runner = Runner::new(http, Engines::default());
+            let spec = LoadSpec {
+                collection,
+                runner,
+                options: opts,
+                profile,
+                data,
+                confirmed,
+                cancel,
+            };
+            let tx2 = tx.clone();
+            let out = tokio::runtime::Handle::current().block_on(load::run(spec, move |s| {
+                let _ = tx2.send(Msg::Progress(Box::new(s.clone())));
+            }));
+            match out {
+                Ok(report) => {
+                    let _ = store::save(&root, &report);
+                    let _ = tx.send(Msg::Done(Box::new(report)));
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::Error(e));
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(msg) = rx.recv().await {
+                let alive = this
+                    .update(cx, |this, cx| this.on_msg(id, msg, cx))
+                    .unwrap_or(false);
+                if !alive {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn on_msg(&mut self, id: u64, msg: Msg, cx: &mut Context<Self>) -> bool {
+        if self.running.as_ref().map(|r| r.id) != Some(id) {
+            return false;
+        }
+        match msg {
+            Msg::Progress(s) => {
+                self.live = Some(*s);
+                cx.notify();
+                true
+            }
+            Msg::Done(r) => {
+                self.running = None;
+                self.live = Some(r.stats.clone());
+                self.report = Some(*r);
+                self.reload_past(cx);
+                cx.notify();
+                false
+            }
+            Msg::Error(e) => {
+                self.running = None;
+                self.note(e, cx);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(r) = self.running.as_mut() {
+            r.cancel.store(true, Ordering::SeqCst);
+            r.stopping = true;
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn reload_past(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
+            return;
+        };
+        let job = runtime().spawn_blocking(move || store::list(&root, 30));
+        cx.spawn(async move |this, cx| {
+            if let Ok(list) = job.await {
+                this.update(cx, |this, cx| {
+                    this.past = list;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn show_past(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
+        let job = runtime().spawn_blocking(move || store::load(&path));
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            this.update(cx, |this, cx| match res {
+                Ok(Ok(r)) => {
+                    this.planned_secs = r.stats.series.len();
+                    this.live = Some(r.stats.clone());
+                    this.report = Some(r);
+                    this.viewing_past = true;
+                    cx.notify();
+                }
+                Ok(Err(e)) => this.note(format!("Cannot read the run: {e}"), cx),
+                Err(e) => this.note(format!("Cannot read the run: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Write the finished report as JSON or HTML through the save dialog.
+    pub(crate) fn export(&mut self, html: bool, cx: &mut Context<Self>) {
+        let Some(report) = self.report.clone() else {
+            return self.note("Run a load test first", cx);
+        };
+        let dir = directories::UserDirs::new()
+            .and_then(|d| d.download_dir().map(|p| p.to_owned()))
+            .unwrap_or_else(std::env::temp_dir);
+        let suggested = if html {
+            "rigel-load.html"
+        } else {
+            "rigel-load.json"
+        };
+        let rx = cx.prompt_for_new_path(&dir, Some(suggested));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let res = runtime()
+                .spawn_blocking(move || {
+                    let body = if html {
+                        load::report::to_html(&report)
+                    } else {
+                        report.to_json()
+                    };
+                    std::fs::write(&path, body).map(|_| path)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.note(
+                    match res {
+                        Ok(Ok(p)) => format!("Saved to {}", p.display()),
+                        Ok(Err(e)) => format!("Export failed: {e}"),
+                        Err(e) => format!("Export failed: {e}"),
+                    },
+                    cx,
+                );
+            })
+            .ok();
+        })
+        .detach();
+    }
+}

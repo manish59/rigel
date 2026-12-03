@@ -134,7 +134,15 @@ mod tests {
 
     #[test]
     fn local_detection() {
-        for h in ["localhost", "127.0.0.1", "10.1.2.3", "192.168.0.9", "::1", "[::1]", "api.localhost"] {
+        for h in [
+            "localhost",
+            "127.0.0.1",
+            "10.1.2.3",
+            "192.168.0.9",
+            "::1",
+            "[::1]",
+            "api.localhost",
+        ] {
             assert!(is_local_host(h), "{h}");
         }
         for h in ["example.com", "8.8.8.8", "api.staging.internal.example"] {
@@ -145,7 +153,10 @@ mod tests {
     #[test]
     fn confirmation_and_allow_list() {
         let mut p = LoadProfile::named("x");
-        let hosts = vec!["127.0.0.1:8080".to_owned(), "api.example.com:443".to_owned()];
+        let hosts = vec![
+            "127.0.0.1:8080".to_owned(),
+            "api.example.com:443".to_owned(),
+        ];
         assert_eq!(needs_confirmation(&p, &hosts), vec!["api.example.com:443"]);
         p.allow_hosts = vec!["*.example.com".into()];
         assert!(needs_confirmation(&p, &hosts).is_empty());

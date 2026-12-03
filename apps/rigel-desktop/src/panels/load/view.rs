@@ -1,0 +1,1052 @@
+//! Rendering of the load test window.
+
+use gpui::prelude::*;
+use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, Stateful, Window, div};
+use gpui_component::input::{Input, InputState};
+use rigel_engine::load::LiveStats;
+use rigel_engine::load::report::{fmt_ms, human_bytes};
+use rigel_model::load::Executor;
+
+use super::chart::{Line, chart};
+use super::{LoadView, Picker, Side};
+use crate::panels::runs::model::fmt_when;
+use crate::theme::{Palette, font, pal, radius, s};
+use crate::ui::{
+    BtnKind, BtnSize, button, empty_state_i, icon, icon_btn, label, pill, segmented, vscroll,
+};
+
+const FIELD_H: f32 = 32.0;
+const LABEL_W: f32 = 104.0;
+
+fn field(input: &Entity<InputState>, w: Option<f32>, p: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .h(s(FIELD_H))
+        .px(s(8.))
+        .rounded(s(radius::M))
+        .bg(p.c(p.panel))
+        .border_1()
+        .border_color(p.c(p.border))
+        .text_size(s(font::S + 0.5))
+        .map(|d| match w {
+            Some(w) => d.w(s(w)),
+            None => d.flex_1().min_w_0(),
+        })
+        .child(
+            Input::new(input)
+                .appearance(false)
+                .bordered(false)
+                .focus_bordered(false),
+        )
+}
+
+fn row(name: &str, child: impl IntoElement, p: Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .flex_none()
+        .gap(s(8.))
+        .min_h(s(FIELD_H))
+        .child(
+            div()
+                .w(s(LABEL_W))
+                .flex_none()
+                .text_size(s(font::S))
+                .text_color(p.c(p.muted))
+                .child(name.to_owned()),
+        )
+        .child(child)
+}
+
+fn select_row(id: &'static str, text: String, open: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .flex_1()
+        .min_w_0()
+        .h(s(FIELD_H))
+        .px(s(8.))
+        .gap(s(6.))
+        .rounded(s(radius::M))
+        .bg(p.c(p.panel))
+        .border_1()
+        .border_color(p.c(if open { p.accent } else { p.border }))
+        .cursor_pointer()
+        .text_size(s(font::S + 0.5))
+        .child(div().flex_1().min_w_0().truncate().child(text))
+        .child(icon("chevron-down", 13.0, p.c(p.muted)))
+}
+
+fn section(text: &str, p: Palette) -> Div {
+    div().flex_none().pt(s(10.)).child(label(text, p))
+}
+
+fn tile(name: &str, value: String, color: Hsla, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(s(2.))
+        .p(s(10.))
+        .rounded(s(radius::L))
+        .border_1()
+        .border_color(p.c(p.hairline))
+        .bg(p.c(p.panel))
+        .child(
+            div()
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child(name.to_uppercase()),
+        )
+        .child(
+            div()
+                .text_size(s(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(color)
+                .child(value),
+        )
+}
+
+fn chip(id: &'static str, text: &str, on: bool, p: Palette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px(s(8.))
+        .py(s(3.))
+        .rounded(s(radius::S))
+        .cursor_pointer()
+        .text_size(s(font::S))
+        .border_1()
+        .border_color(p.c(if on { p.accent } else { p.hairline }))
+        .bg(p.c(if on { p.raised } else { p.panel }))
+        .text_color(p.c(if on { p.text } else { p.muted }))
+        .hover(move |st| st.bg(p.c(p.raised)))
+        .child(text.to_owned())
+}
+
+fn cell(text: String, w: f32, color: Hsla) -> Div {
+    div()
+        .w(s(w))
+        .flex_none()
+        .text_right()
+        .text_color(color)
+        .child(text)
+}
+
+impl LoadView {
+    // ---- left ------------------------------------------------------------------
+
+    fn left(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let side = self.side;
+        let head = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(s(44.))
+            .px(s(12.))
+            .border_b_1()
+            .border_color(p.c(p.hairline))
+            .child({
+                let this = cx.entity();
+                segmented(
+                    "load-side",
+                    &["Profile", "Past runs"],
+                    usize::from(side == Side::Past),
+                    p,
+                    move |i, _, cx| {
+                        this.update(cx, |t, cx| {
+                            t.side = if i == 0 { Side::Profile } else { Side::Past };
+                            cx.notify();
+                        })
+                    },
+                )
+            });
+        let body = match side {
+            Side::Profile => {
+                let form = self.form(p, window, cx);
+                vscroll("load-form", window, cx, form).into_any_element()
+            }
+            Side::Past => {
+                let list = self.past_list(p, cx);
+                vscroll("load-past", window, cx, list).into_any_element()
+            }
+        };
+        let running = self.running.is_some();
+        let stopping = self.running.as_ref().is_some_and(|r| r.stopping);
+        let foot = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(s(8.))
+            .h(s(52.))
+            .px(s(12.))
+            .border_t_1()
+            .border_color(p.c(p.hairline))
+            .child(if running {
+                button(
+                    "load-stop",
+                    if stopping { "Stopping…" } else { "Stop" },
+                    Some("circle-stop"),
+                    BtnKind::Danger,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
+                .into_any_element()
+            } else {
+                button(
+                    "load-start",
+                    "Start",
+                    Some("play"),
+                    BtnKind::Primary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.start(window, cx)))
+                .into_any_element()
+            })
+            .child(
+                button(
+                    "load-save",
+                    "Save profile",
+                    Some("file-plus"),
+                    BtnKind::Secondary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.save_profile(cx))),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(s(372.))
+            .h_full()
+            .bg(p.c(p.chrome))
+            .border_r_1()
+            .border_color(p.c(p.hairline))
+            .child(head)
+            .child(div().flex_1().min_h_0().child(body))
+            .children((side == Side::Profile).then_some(foot))
+            .into_any_element()
+    }
+
+    fn target_label(&self) -> String {
+        if self.target.is_empty() {
+            return "Whole collection".into();
+        }
+        self.targets
+            .iter()
+            .find(|t| t.path == self.target)
+            .map(|t| t.label.trim().to_owned())
+            .unwrap_or_else(|| self.target.clone())
+    }
+
+    fn form(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let _ = window;
+        let f = &self.fields;
+        let mut col = div().flex().flex_col().gap(s(8.)).p(s(12.));
+
+        // ---- what to load
+        col = col.child(row("Name", field(&f.name, None, p), p));
+        if !self.profiles.is_empty() {
+            let open = self.picker == Some(Picker::Profiles);
+            col = col.child(row(
+                "Saved",
+                select_row(
+                    "load-profiles",
+                    format!("{} saved profile(s)", self.profiles.len()),
+                    open,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(Picker::Profiles, cx))),
+                p,
+            ));
+            if open {
+                let items = self.profiles.iter().enumerate().map(|(i, (_, pr))| {
+                    div()
+                        .id(("load-prof", i))
+                        .flex_none()
+                        .px(s(8.))
+                        .h(s(28.))
+                        .flex()
+                        .items_center()
+                        .rounded(s(radius::S))
+                        .cursor_pointer()
+                        .text_size(s(font::S))
+                        .hover(move |st| st.bg(p.c(p.raised)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some((_, prof)) = this.profiles.get(i).cloned() {
+                                this.apply_profile(&prof, window, cx);
+                            }
+                            this.picker = None;
+                        }))
+                        .child(pr.name.clone())
+                });
+                col = col.child(self.list_box("load-prof-list", items, p));
+            }
+        }
+        let open = self.picker == Some(Picker::Target);
+        col = col.child(row(
+            "Target",
+            select_row("load-target", self.target_label(), open, p)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(Picker::Target, cx))),
+            p,
+        ));
+        if open {
+            let mut items: Vec<AnyElement> = vec![
+                div()
+                    .id("load-t-all")
+                    .flex_none()
+                    .px(s(8.))
+                    .h(s(28.))
+                    .flex()
+                    .items_center()
+                    .rounded(s(radius::S))
+                    .cursor_pointer()
+                    .text_size(s(font::S))
+                    .hover(move |st| st.bg(p.c(p.raised)))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_target(String::new(), cx)))
+                    .child("Whole collection (all requests as one journey)")
+                    .into_any_element(),
+            ];
+            for (i, t) in self.targets.iter().enumerate() {
+                let path = t.path.clone();
+                items.push(
+                    div()
+                        .id(("load-t", i))
+                        .flex_none()
+                        .px(s(8.))
+                        .h(s(26.))
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .rounded(s(radius::S))
+                        .cursor_pointer()
+                        .text_size(s(font::S))
+                        .text_color(p.c(if t.folder { p.text } else { p.muted }))
+                        .hover(move |st| st.bg(p.c(p.raised)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.pick_target(path.clone(), cx)),
+                        )
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .child(t.label.replace("    ", "\u{2003}")),
+                        )
+                        .into_any_element(),
+                );
+            }
+            col = col.child(self.list_box("load-target-list", items, p));
+        }
+        if !self.env_names.is_empty() {
+            let open = self.picker == Some(Picker::Env);
+            col = col.child(row(
+                "Environment",
+                select_row(
+                    "load-env",
+                    self.env.clone().unwrap_or_else(|| "No environment".into()),
+                    open,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(Picker::Env, cx))),
+                p,
+            ));
+            if open {
+                let mut names: Vec<Option<String>> = vec![None];
+                names.extend(self.env_names.iter().cloned().map(Some));
+                let items = names.into_iter().enumerate().map(|(i, n)| {
+                    let shown = n.clone().unwrap_or_else(|| "No environment".into());
+                    div()
+                        .id(("load-e", i))
+                        .flex_none()
+                        .px(s(8.))
+                        .h(s(28.))
+                        .flex()
+                        .items_center()
+                        .rounded(s(radius::S))
+                        .cursor_pointer()
+                        .text_size(s(font::S))
+                        .hover(move |st| st.bg(p.c(p.raised)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.env = n.clone();
+                            this.picker = None;
+                            cx.notify();
+                        }))
+                        .child(shown)
+                });
+                col = col.child(self.list_box("load-env-list", items, p));
+            }
+        }
+
+        // ---- load shape
+        col = col.child(section("Load", p));
+        let this = cx.entity();
+        col = col.child(div().flex_none().child(segmented(
+            "load-exec",
+            &["Virtual users", "Iterations", "Arrival rate"],
+            match self.executor {
+                Executor::Vus => 0,
+                Executor::Iterations => 1,
+                Executor::ArrivalRate => 2,
+            },
+            p,
+            move |i, _, cx| {
+                this.update(cx, |t, cx| {
+                    t.executor = [Executor::Vus, Executor::Iterations, Executor::ArrivalRate][i];
+                    cx.notify();
+                })
+            },
+        )));
+        let has_stages = !self.stages.is_empty();
+        match self.executor {
+            Executor::Vus => {
+                col = col.child(row("Virtual users", field(&f.vus, Some(120.), p), p));
+                if !has_stages {
+                    col = col.child(row("Duration", field(&f.duration, Some(120.), p), p));
+                }
+            }
+            Executor::Iterations => {
+                col = col.child(row("Virtual users", field(&f.vus, Some(120.), p), p));
+                col = col.child(row("Iterations", field(&f.iterations, Some(120.), p), p));
+            }
+            Executor::ArrivalRate => {
+                col = col.child(row("Journeys / s", field(&f.rate, Some(120.), p), p));
+                col = col.child(row("Max VUs", field(&f.max_vus, Some(120.), p), p));
+                if !has_stages {
+                    col = col.child(row("Duration", field(&f.duration, Some(120.), p), p));
+                }
+            }
+        }
+        if self.executor != Executor::Iterations {
+            col = col.child(section(
+                if self.executor == Executor::Vus {
+                    "Stages (VUs)"
+                } else {
+                    "Stages (journeys/s)"
+                },
+                p,
+            ));
+            for (i, r) in self.stages.iter().enumerate() {
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .gap(s(8.))
+                        .child(field(&r.dur, Some(120.), p))
+                        .child(
+                            div()
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.faint))
+                                .child("to"),
+                        )
+                        .child(field(&r.target, Some(100.), p))
+                        .child(
+                            icon_btn(("load-stage-x", i), "@x", "Remove stage", p).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if i < this.stages.len() {
+                                        this.stages.remove(i);
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                );
+            }
+            col = col.child(
+                div().flex().flex_none().child(
+                    button(
+                        "load-add-stage",
+                        "Add stage",
+                        Some("plus"),
+                        BtnKind::Ghost,
+                        BtnSize::Md,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| this.add_stage(window, cx))),
+                ),
+            );
+        }
+
+        // ---- pacing and data
+        col = col.child(section("Pacing and data", p));
+        col = col.child(row("Think time", field(&f.think, None, p), p));
+        col = col.child(row("Data file", field(&f.data, None, p), p));
+        col = col.child(row("Seed", field(&f.seed, Some(160.), p), p));
+
+        // ---- thresholds
+        col = col.child(section("Thresholds", p));
+        for (i, t) in self.thresholds.iter().enumerate() {
+            let abort = t.abort;
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .gap(s(6.))
+                    .child(field(&t.expr, None, p))
+                    .child(
+                        chip(
+                            match i {
+                                0 => "load-ab-0",
+                                1 => "load-ab-1",
+                                2 => "load-ab-2",
+                                _ => "load-ab-n",
+                            },
+                            "abort",
+                            abort,
+                            p,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(r) = this.thresholds.get_mut(i) {
+                                r.abort = !r.abort;
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        icon_btn(("load-thr-x", i), "@x", "Remove threshold", p).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                if i < this.thresholds.len() {
+                                    this.thresholds.remove(i);
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            );
+        }
+        col =
+            col.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .flex_none()
+                    .gap(s(6.))
+                    .child(
+                        button(
+                            "load-add-thr",
+                            "Add threshold",
+                            Some("plus"),
+                            BtnKind::Ghost,
+                            BtnSize::Md,
+                            false,
+                            p,
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.add_threshold("", window, cx)),
+                        ),
+                    )
+                    .children(
+                        [
+                            ("load-q-p95", "p95<300ms"),
+                            ("load-q-err", "error_rate<1%"),
+                            ("load-q-rps", "rps>100"),
+                        ]
+                        .into_iter()
+                        .map(|(id, e)| {
+                            chip(id, e, false, p).on_click(cx.listener(
+                                move |this, _, window, cx| this.add_threshold(e, window, cx),
+                            ))
+                        }),
+                    ),
+            );
+        col
+    }
+
+    fn list_box(
+        &self,
+        id: &'static str,
+        items: impl IntoIterator<Item = impl IntoElement>,
+        p: Palette,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .flex()
+            .flex_col()
+            .flex_none()
+            .max_h(s(190.))
+            .overflow_y_scroll()
+            .p(s(4.))
+            .rounded(s(radius::M))
+            .bg(p.c(p.panel))
+            .border_1()
+            .border_color(p.c(p.border))
+            .children(items)
+    }
+
+    fn toggle_picker(&mut self, which: Picker, cx: &mut Context<Self>) {
+        self.picker = if self.picker == Some(which) {
+            None
+        } else {
+            Some(which)
+        };
+        cx.notify();
+    }
+
+    fn pick_target(&mut self, path: String, cx: &mut Context<Self>) {
+        self.target = path;
+        self.picker = None;
+        cx.notify();
+    }
+
+    fn past_list(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut col = div().flex().flex_col().gap(s(6.)).p(s(12.));
+        if self.past.is_empty() {
+            return col.child(
+                div()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child("No load runs yet. Finished runs are kept here."),
+            );
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        let tz = crate::panels::host::tz_offset_min();
+        for (i, e) in self.past.iter().enumerate() {
+            let path = e.path.clone();
+            col = col.child(
+                div()
+                    .id(("load-past-row", i))
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(s(3.))
+                    .p(s(10.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.hairline))
+                    .bg(p.c(p.panel))
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(p.c(p.raised)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_past(path.clone(), cx)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(s(font::M))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(e.name.clone()),
+                            )
+                            .child(pill(
+                                if e.passed { "pass" } else { "fail" },
+                                p.c(if e.passed { p.ok } else { p.err }),
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child(format!(
+                                "{} · {:.0} req/s · p95 {} · {:.1}% errors",
+                                fmt_when(e.started_at * 1000, now, tz),
+                                e.rps,
+                                fmt_ms(e.p95_ms),
+                                e.error_pct
+                            )),
+                    ),
+            );
+        }
+        col
+    }
+
+    // ---- right -----------------------------------------------------------------
+
+    fn right(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let running = self.running.is_some();
+        let title = match (&self.report, running, self.viewing_past) {
+            (_, true, _) => "Running".to_owned(),
+            (Some(r), _, true) => format!("Past run · {}", r.name),
+            (Some(_), _, _) => "Finished".to_owned(),
+            _ => "Results".to_owned(),
+        };
+        let verdict = self.report.as_ref().map(|r| r.passed);
+        let header = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .gap(s(8.))
+            .h(s(44.))
+            .px(s(14.))
+            .border_b_1()
+            .border_color(p.c(p.hairline))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(s(font::M))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(self.note.clone().map(|n| {
+                div()
+                    .max_w(s(360.))
+                    .truncate()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child(n)
+            }))
+            .children(verdict.map(|ok| {
+                pill(
+                    if ok { "Passed" } else { "Failed" },
+                    p.c(if ok { p.ok } else { p.err }),
+                )
+            }))
+            .children(self.report.as_ref().and_then(|r| {
+                r.aborted_by
+                    .as_ref()
+                    .map(|a| pill(format!("aborted by {a}"), p.c(p.warn)))
+            }))
+            .children(self.report.is_some().then(|| {
+                div()
+                    .flex()
+                    .gap(s(4.))
+                    .child(
+                        icon_btn("load-exp-json", "@download JSON", "Export JSON report", p)
+                            .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
+                    )
+                    .child(
+                        icon_btn("load-exp-html", "@download HTML", "Export HTML report", p)
+                            .on_click(cx.listener(|this, _, _, cx| this.export(true, cx))),
+                    )
+            }));
+        let body: AnyElement = match self.live.clone() {
+            None => empty_state_i(
+                "zap",
+                "No load test yet",
+                "Pick a target, set the load and press Start. Results stream in here.",
+                None,
+                p,
+            )
+            .flex_1()
+            .into_any_element(),
+            Some(stats) => {
+                let content = self.results(&stats, p);
+                vscroll("load-results", window, cx, content).into_any_element()
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    fn results(&self, st: &LiveStats, p: Palette) -> Div {
+        let secs = self.planned_secs.max(st.series.len()).max(1);
+        let rps_now = if self.running.is_some() {
+            st.rps_now
+        } else {
+            st.rps_avg
+        };
+        let err_c = if st.error_pct > 0.0 {
+            p.c(p.err)
+        } else {
+            p.c(p.text)
+        };
+        let tiles = div()
+            .flex()
+            .flex_none()
+            .gap(s(8.))
+            .child(tile(
+                "Requests/s",
+                format!("{rps_now:.1}"),
+                p.c(p.accent),
+                p,
+            ))
+            .child(tile("p50", fmt_ms(st.latency.p50_ms), p.c(p.text), p))
+            .child(tile("p95", fmt_ms(st.latency.p95_ms), p.c(p.text), p))
+            .child(tile("p99", fmt_ms(st.latency.p99_ms), p.c(p.text), p))
+            .child(tile("Errors", format!("{:.2}%", st.error_pct), err_c, p))
+            .child(tile("Users", st.vus.to_string(), p.c(p.text), p));
+        let series = &st.series;
+        let rps = Line {
+            name: "requests/s",
+            color: p.c(p.accent),
+            values: series.iter().map(|x| x.requests as f64).collect(),
+        };
+        let vus = Line {
+            name: "users",
+            color: p.c(p.warn),
+            values: series.iter().map(|x| f64::from(x.vus)).collect(),
+        };
+        let lat =
+            [("p50", p.ok, 0), ("p95", p.warn, 1), ("p99", p.violet, 2)].map(|(name, c, k)| Line {
+                name,
+                color: p.c(c),
+                values: series
+                    .iter()
+                    .map(|x| [x.p50_ms, x.p95_ms, x.p99_ms][k])
+                    .collect(),
+            });
+        let errs = Line {
+            name: "errors %",
+            color: p.c(p.err),
+            values: series.iter().map(|x| x.error_pct).collect(),
+        };
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(s(10.))
+            .p(s(14.))
+            .child(tiles)
+            .child(chart("Throughput", "", vec![rps, vus], secs, p))
+            .child(chart("Latency", "ms", lat.into(), secs, p))
+            .child(chart("Error rate", "%", vec![errs], secs, p));
+
+        if !st.thresholds.is_empty() {
+            col = col.child(div().flex().flex_wrap().flex_none().gap(s(6.)).children(
+                st.thresholds.iter().map(|t| {
+                    pill(
+                        format!(
+                            "{} {}{}",
+                            t.expr,
+                            if t.passed { "· " } else { "· measured " },
+                            if t.passed {
+                                "pass".to_owned()
+                            } else {
+                                fmt_value(&t.unit, t.value)
+                            }
+                        ),
+                        p.c(if t.passed { p.ok } else { p.err }),
+                    )
+                }),
+            ));
+        }
+
+        // Per-request breakdown.
+        let head = div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .h(s(26.))
+            .px(s(10.))
+            .gap(s(8.))
+            .text_size(s(font::XS))
+            .text_color(p.c(p.faint))
+            .child(div().flex_1().child("REQUEST"))
+            .child(cell("COUNT".into(), 64., p.c(p.faint)))
+            .child(cell("FAILED".into(), 56., p.c(p.faint)))
+            .child(cell("P50".into(), 68., p.c(p.faint)))
+            .child(cell("P95".into(), 68., p.c(p.faint)))
+            .child(cell("P99".into(), 68., p.c(p.faint)));
+        let mut table = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .rounded(s(radius::L))
+            .border_1()
+            .border_color(p.c(p.hairline))
+            .bg(p.c(p.panel))
+            .child(head);
+        for q in &st.per_request {
+            table = table.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_none()
+                    .min_h(s(crate::theme::row_h()))
+                    .px(s(10.))
+                    .gap(s(8.))
+                    .border_t_1()
+                    .border_color(p.c(p.hairline))
+                    .text_size(s(font::S + 0.5))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(s(6.))
+                            .child(
+                                div()
+                                    .w(s(44.))
+                                    .flex_none()
+                                    .text_color(p.c(p.method(&q.method)))
+                                    .child(q.method.clone()),
+                            )
+                            .child(div().truncate().child(q.name.clone())),
+                    )
+                    .child(cell(q.requests.to_string(), 64., p.c(p.text)))
+                    .child(cell(
+                        q.failed.to_string(),
+                        56.,
+                        if q.failed > 0 {
+                            p.c(p.err)
+                        } else {
+                            p.c(p.muted)
+                        },
+                    ))
+                    .child(cell(fmt_ms(q.latency.p50_ms), 68., p.c(p.text)))
+                    .child(cell(fmt_ms(q.latency.p95_ms), 68., p.c(p.text)))
+                    .child(cell(fmt_ms(q.latency.p99_ms), 68., p.c(p.text))),
+            );
+        }
+        col = col.child(table);
+        let e = &st.errors;
+        col.child(
+            div()
+                .flex_none()
+                .text_size(s(font::S))
+                .text_color(p.c(p.muted))
+                .child(format!(
+                    "{} requests · {} · {} iterations · errors: http {}, timeout {}, connect {}, assertion {}, other {}{}",
+                    st.requests,
+                    human_bytes(st.bytes_in),
+                    st.iterations,
+                    e.http,
+                    e.timeout,
+                    e.connect,
+                    e.assertion,
+                    e.other,
+                    if st.dropped_iterations > 0 {
+                        format!(" · dropped {}", st.dropped_iterations)
+                    } else {
+                        String::new()
+                    }
+                )),
+        )
+    }
+
+    fn confirm_dialog(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = self.confirm.as_ref()?;
+        let peak = format!(
+            "{} {}",
+            c.peak,
+            if c.open_model {
+                "journeys per second"
+            } else {
+                "virtual users"
+            }
+        );
+        let hosts = c.hosts.join(", ");
+        Some(
+            div()
+                .id("load-confirm")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .bg(gpui::black().opacity(0.45))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(s(10.))
+                        .w(s(440.))
+                        .p(s(18.))
+                        .rounded(s(radius::L))
+                        .bg(p.c(p.panel))
+                        .border_1()
+                        .border_color(p.c(p.border))
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(s(8.))
+                                .text_size(s(font::L))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(icon("triangle-alert", 18.0, p.c(p.warn)))
+                                .child("Send load to a non-local host?"),
+                        )
+                        .child(
+                            div()
+                                .text_size(s(font::M))
+                                .text_color(p.c(p.muted))
+                                .child(format!(
+                                    "This run will send traffic to {hosts} at up to {peak}. Only load test systems you own or have permission to test."
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap(s(8.))
+                                .child(
+                                    button(
+                                        "load-confirm-no",
+                                        "Cancel",
+                                        None,
+                                        BtnKind::Secondary,
+                                        BtnSize::Lg,
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    button(
+                                        "load-confirm-yes",
+                                        "Start load test",
+                                        Some("play"),
+                                        BtnKind::Danger,
+                                        BtnSize::Lg,
+                                        false,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if let Some(c) = this.confirm.take() {
+                                            this.start_profile(c.profile, true, window, cx);
+                                        }
+                                    })),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn fmt_value(unit: &str, v: f64) -> String {
+    match unit {
+        "ms" => fmt_ms(v),
+        "%" => format!("{v:.2}%"),
+        "req/s" => format!("{v:.1}/s"),
+        _ => format!("{v:.0}"),
+    }
+}
+
+impl Render for LoadView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let left = self.left(p, window, cx);
+        let right = self.right(p, window, cx);
+        let confirm = self.confirm_dialog(p, cx);
+        div()
+            .relative()
+            .flex()
+            .size_full()
+            .bg(p.c(p.bg))
+            .text_color(p.c(p.text))
+            .child(left)
+            .child(right)
+            .children(confirm)
+    }
+}

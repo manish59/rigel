@@ -11,6 +11,7 @@
 //! * [`threshold`]: pass/fail rules (`p95<300ms`).
 //! * [`safety`]: non-local host confirmation and the runtime host gate.
 //! * [`exec`]: the executors and [`run`].
+//! * [`store`]: past runs under `.rigel/load-runs/`.
 //! * [`report`]: the JSON report and the self-contained HTML report.
 
 pub mod exec;
@@ -18,6 +19,7 @@ pub mod hist;
 pub mod metrics;
 pub mod report;
 pub mod safety;
+pub mod store;
 pub mod threshold;
 
 pub use exec::{LoadSpec, Preflight, preflight, run};

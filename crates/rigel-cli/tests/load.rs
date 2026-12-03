@@ -24,7 +24,11 @@ fn collection(dir: &Path, url: &str) {
         },
     )
     .unwrap();
-    save_request(&dir.join("ping.req.toml"), &Request::new("Ping", "GET", url)).unwrap();
+    save_request(
+        &dir.join("ping.req.toml"),
+        &Request::new("Ping", "GET", url),
+    )
+    .unwrap();
 }
 
 async fn rigel(args: Vec<String>) -> Output {
@@ -61,19 +65,34 @@ async fn passing_run_writes_reports_and_exits_zero() {
     let html = dir.path().join("report.html");
     let mut args = s(&["load", dir.path().to_str().unwrap()]);
     args.extend(s(&[
-        "--vus", "3", "--duration", "1s", "--threshold", "p95<500ms", "--threshold",
-        "error_rate<1%", "--seed", "1", "--out",
+        "--vus",
+        "3",
+        "--duration",
+        "1s",
+        "--threshold",
+        "p95<500ms",
+        "--threshold",
+        "error_rate<1%",
+        "--seed",
+        "1",
+        "--out",
     ]));
     args.push(out.display().to_string());
     args.push("--html".into());
     args.push(html.display().to_string());
     let o = rigel(args).await;
     let stdout = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(o.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&o.stderr));
-    assert!(stdout.contains("PASSED") && stdout.contains("p95"), "{stdout}");
+    assert!(
+        o.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(
+        stdout.contains("PASSED") && stdout.contains("p95"),
+        "{stdout}"
+    );
     let rep =
-        rigel_engine::load::LoadReport::from_json(&std::fs::read_to_string(&out).unwrap())
-            .unwrap();
+        rigel_engine::load::LoadReport::from_json(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert!(rep.passed && rep.stats.requests > 10);
     assert_eq!(rep.stats.thresholds.len(), 2);
     let h = std::fs::read_to_string(&html).unwrap();
@@ -96,7 +115,12 @@ async fn failing_threshold_exits_one() {
         "p95<100ms",
     ]))
     .await;
-    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stdout));
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&o.stdout)
+    );
     assert!(String::from_utf8_lossy(&o.stdout).contains("FAIL"));
 }
 
@@ -104,16 +128,20 @@ async fn failing_threshold_exits_one() {
 async fn non_local_host_needs_yes() {
     let dir = tempfile::tempdir().unwrap();
     collection(dir.path(), "https://api.example.com/health");
-    let o = rigel(s(&["load", dir.path().to_str().unwrap(), "--duration", "1s"])).await;
-    assert!(!o.status.success());
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert!(err.contains("api.example.com") && err.contains("--yes"), "{err}");
     let o = rigel(s(&[
         "load",
         dir.path().to_str().unwrap(),
-        "--dry-run",
+        "--duration",
+        "1s",
     ]))
     .await;
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("api.example.com") && err.contains("--yes"),
+        "{err}"
+    );
+    let o = rigel(s(&["load", dir.path().to_str().unwrap(), "--dry-run"])).await;
     assert!(o.status.success());
     assert!(String::from_utf8_lossy(&o.stdout).contains("need --yes"));
 }
