@@ -788,15 +788,15 @@ fn var_name(expr: &str) -> Option<String> {
             }
             parts.push(&r[..end]);
             rest = &r[end..];
-        } else {
-            let r = rest
-                .strip_prefix("['")
-                .or_else(|| rest.strip_prefix("[\""))?;
-            let quote = if rest.starts_with("['") { "']" } else { "\"]" };
-            let end = r.find(quote)?;
-            parts.push(&r[..end]);
-            rest = &r[end + 2..];
+            continue;
         }
+        let r = rest
+            .strip_prefix("['")
+            .or_else(|| rest.strip_prefix("[\""))?;
+        let quote = if rest.starts_with("['") { "']" } else { "\"]" };
+        let end = r.find(quote)?;
+        parts.push(&r[..end]);
+        rest = &r[end + 2..];
     }
     (!parts.is_empty() && parts.iter().all(|p| !p.is_empty())).then(|| parts.join("."))
 }

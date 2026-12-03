@@ -224,7 +224,7 @@ impl W {
     }
 
     async fn sql(&self, q: &str, id: &str) {
-        sqlx::query(q)
+        sqlx::query(sqlx::AssertSqlSafe(q.to_owned()))
             .bind(uuid::Uuid::parse_str(id).unwrap())
             .execute(&self.t.st.db)
             .await
@@ -1323,7 +1323,7 @@ async fn assert_clean(w: &W, id: &str) {
         "SELECT count(*) FROM jobs WHERE summary::text LIKE '%' || $1 || '%'",
         "SELECT count(*) FROM audit_log WHERE detail LIKE '%' || $1 || '%'",
     ] {
-        let n: i64 = sqlx::query_scalar(q)
+        let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(q.to_owned()))
             .bind(SECRET)
             .fetch_one(&w.t.st.db)
             .await

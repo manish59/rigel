@@ -81,7 +81,7 @@ jobs:
       - run: cargo build --workspace --locked
 
   msrv:
-    name: MSRV (1.93)
+    name: MSRV (1.95)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +91,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             cmake pkg-config libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libwayland-dev libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev
-      - uses: dtolnay/rust-toolchain@1.93
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked -p rigel-cli -p rigel-engine -p rigel-model -p rigel-script
 

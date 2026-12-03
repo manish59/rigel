@@ -6,7 +6,7 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
 
 [![CI](https://github.com/manish59/rigel/actions/workflows/ci.yml/badge.svg)](https://github.com/manish59/rigel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![MSRV 1.93](https://img.shields.io/badge/rust-1.93%2B-orange.svg)](Cargo.toml)
+[![MSRV 1.95](https://img.shields.io/badge/rust-1.95%2B-orange.svg)](Cargo.toml)
 
 <p align="center">
   <img src="docs/desktop-dark.png" alt="Rigel desktop app, dark theme" width="49%">
@@ -49,7 +49,7 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
 ## Install
 
 Pre-built packages (Homebrew, `.deb`, `.rpm`, `.tar.gz`, AppImage, MSI) are planned for the
-first release. For now, build from source with Rust 1.93 or newer:
+first release. For now, build from source with Rust 1.95 or newer:
 
 ```sh
 git clone https://github.com/manish59/rigel && cd rigel

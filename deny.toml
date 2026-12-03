@@ -15,6 +15,19 @@ ignore = [
   # TODO: migrate rigel-server from chrono to `time` (sqlx 0.8 supports it), then remove.
   { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained; server migration to `time` is tracked in the handoff" },
   { id = "RUSTSEC-2023-0071", reason = "only public-key verification is used (openidconnect)" },
+  # rustls-webpki 0.102.8 is a direct dependency of rumqttc 0.25.1 (latest release), which uses
+  # it only for the `webpki::Error` type in its error enum (src/tls.rs). Certificate verification
+  # and CRL handling run in rustls, which uses the patched rustls-webpki 0.103.x.
+  # Re-check by 2027-01-31 (rumqttc release that moves to rustls-webpki 0.103).
+  { id = "RUSTSEC-2026-0049", reason = "rumqttc only uses webpki::Error; verification uses rustls-webpki 0.103 (re-check 2027-01-31)" },
+  { id = "RUSTSEC-2026-0098", reason = "rumqttc only uses webpki::Error; verification uses rustls-webpki 0.103 (re-check 2027-01-31)" },
+  { id = "RUSTSEC-2026-0099", reason = "rumqttc only uses webpki::Error; verification uses rustls-webpki 0.103 (re-check 2027-01-31)" },
+  { id = "RUSTSEC-2026-0104", reason = "rumqttc only uses webpki::Error; verification uses rustls-webpki 0.103 (re-check 2027-01-31)" },
+  { id = "RUSTSEC-2026-0382", reason = "rumqttc only uses webpki::Error; verification uses rustls-webpki 0.103 (re-check 2027-01-31)" },
+  # curve25519-dalek 4.1.3 comes via nkeys -> ed25519-dalek 2 (async-nats 0.53, latest). The bug
+  # is in the AVX-512 backend, which needs a nightly-only cfg on 4.x; Rigel builds on stable and
+  # never sets it. Re-check by 2027-01-31 (async-nats/nkeys moving to ed25519-dalek 3).
+  { id = "RUSTSEC-2026-0620", reason = "AVX-512 backend is not compiled on 4.1.x stable builds (re-check 2027-01-31)" },
 ]
 
 [licenses]
@@ -37,7 +50,35 @@ allow = [
   "NCSA",
   "BSL-1.0",
   "MPL-2.0",
+  # Permissive, OSI-approved (added for rustpython 0.6 and its dependencies).
+  "BSD-2-Clause-Views", # result-like, result-like-derive
+  "Unicode-DFS-2016",   # unicode_names2 (data files; the code is MIT OR Apache-2.0)
+  "Python-2.0.1",       # rustpython-doc (see clarify below)
 ]
+
+# rustpython-doc ships a `license-file` without an SPDX expression. Its LICENSE is the CPython
+# license text (PSF License Agreement), identified by cargo-deny as Python-2.0.1.
+[[licenses.clarify]]
+crate = "rustpython-doc"
+expression = "Python-2.0.1"
+license-files = [{ path = "LICENSE", hash = 0x89e6df3c }]
+
+# OWNER DECISION NEEDED: the `malachite` big-integer crates are LGPL-3.0-only and are linked
+# statically into rigel-cli / rigel-desktop through rustpython-vm (the `python` feature, on by
+# default). Scoped to exactly these crates so no other LGPL dependency passes unnoticed.
+# Alternatives: build without `python`, or replace the Python engine.
+[[licenses.exceptions]]
+allow = ["LGPL-3.0-only"]
+crate = "malachite-base"
+[[licenses.exceptions]]
+allow = ["LGPL-3.0-only"]
+crate = "malachite-bigint"
+[[licenses.exceptions]]
+allow = ["LGPL-3.0-only"]
+crate = "malachite-nz"
+[[licenses.exceptions]]
+allow = ["LGPL-3.0-only"]
+crate = "malachite-q"
 
 [bans]
 multiple-versions = "allow"
