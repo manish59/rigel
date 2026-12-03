@@ -23,7 +23,7 @@ pub mod store;
 pub mod threshold;
 
 pub use exec::{LoadSpec, Preflight, preflight, run};
-pub use metrics::{LiveStats, Recorder};
+pub use metrics::{Delta, LiveStats, Merger, Recorder};
 pub use report::{LoadReport, REPORT_SCHEMA};
 pub use threshold::{Threshold, ThresholdResult};
 

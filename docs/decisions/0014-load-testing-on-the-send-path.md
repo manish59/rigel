@@ -48,12 +48,46 @@ code-first tests, safe by default.
 
 ## Consequences
 
-- The orchestration future is not `Send` (the runner's futures are not), so virtual users run
-  as local tasks on one thread while the HTTP I/O runs on the runtime's workers. This is plenty
-  for thousands of requests per second against realistic APIs, but a single core caps raw
-  throughput for trivial requests; sharding across threads is future work.
+- The runner's futures are not `Send`, so a virtual user cannot be moved between threads.
+  The first cut ran all of them on one thread; the threading model below replaces that.
 - Latency is the whole request time seen by the client (DNS and connect on a cold connection,
   then the reused pool), not a synthetic number.
 - Bytes sent are not tracked yet (only bytes received).
 - Protocol items other than HTTP can be in the journey and are timed, but the safety host
   check covers HTTP requests only.
+
+## Addendum: worker threads (thread-per-core sharding)
+
+One thread capped trivial requests at the speed of one core (VU scheduling, request
+preparation, QuickJS scripts and metrics all ran there). Load now shards over worker threads.
+
+- **W workers** (`workers` in the profile, `--workers N`, default one per core, never more than
+  64 or than the peak load needs: no worker without a user). Each worker is an OS thread with a
+  current-thread tokio runtime and a `LocalSet`, so the `!Send` runner futures stay on their
+  thread. The QuickJS runtime and the template session are thread-local already, so every
+  worker has its own script engine instance. `Runner`, `RunOptions`, `Collection` and the
+  profile are `Send + Sync` (asserted at compile time), so the plan is shared read-only.
+- **Closed models.** Virtual user ids are global (`0..vus`); worker `w` owns ids `w, w+W, ...`.
+  An id keeps its seed, its data row and its chained variables whatever `W` is, and a ramp
+  (`stages`) needs no per-shard arithmetic: every worker evaluates the same global level and
+  starts the ids it owns below it. The iterations executor draws tickets from one shared atomic
+  counter, so the total is exact.
+- **Open model.** Every worker takes `1/W` of the (ramping) rate as fractional credit, so the
+  shares add up exactly; the `max_vus` in-flight cap is one shared atomic (exact, no overshoot).
+- **HTTP client.** One client per worker (`HttpClient::fork`: same settings, cookie jar and
+  token cache, own connection pools). A shared pool was measured too (`RIGEL_LOAD_SHARED_CLIENT=1`
+  is kept as a benchmarking switch); see `docs/load-testing.md` for the numbers. Per-worker
+  pools mean no pool lock or cross-runtime wake-up on the hot path and a connection stays on
+  the thread that drives it.
+- **Metrics.** Each worker owns a `Recorder` (histograms, counters and per-second buckets) that
+  only its thread touches, so its lock is never contended. About four times a second the worker
+  sends a `Delta` (it takes the data, leaving the recorder empty) over a channel; the
+  coordinator folds deltas into a `Merger` (histograms merge by adding buckets, so percentiles
+  of the merged data equal those of one histogram fed the same samples). A second becomes a
+  chart point only after every worker has passed it. Thresholds, abort-on-fail, progress and
+  the report all use the merged data.
+- **Stop.** One shared stop flag and one shared runner-cancel flag; the coordinator sets them
+  on the caller's stop, on a failed abort rule and when its future is dropped; each worker also
+  polls the caller's flag. Grace and the last-resort task drop run per worker.
+- The public API (`LoadSpec`, `run`, `LiveStats`, the report schema) is unchanged. `workers`
+  is an optional profile field (old profiles load as `0`, auto).

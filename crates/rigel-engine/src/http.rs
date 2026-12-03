@@ -566,6 +566,44 @@ impl HttpClient {
         }
     }
 
+    /// A sibling client with the same settings and cookie jar but its own
+    /// connection pools. Load workers use one each so no pool or client cache
+    /// is shared between threads.
+    pub fn fork(&self) -> Self {
+        let i = &self.inner;
+        Self {
+            inner: Arc::new(Inner {
+                jar: i.jar.clone(),
+                clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
+                network: Mutex::new(i.network.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+                base_dir: Mutex::new(i.base_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+                max_response_bytes: std::sync::atomic::AtomicU64::new(
+                    i.max_response_bytes
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                connect_timeout_ms: std::sync::atomic::AtomicU64::new(
+                    i.connect_timeout_ms
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                ),
+                default_timeout: i.default_timeout,
+                user_agent: i.user_agent.clone(),
+                address_filter: Mutex::new(
+                    i.address_filter
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                ),
+                host_override: Mutex::new(
+                    i.host_override
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone(),
+                ),
+                pacs: tokio::sync::Mutex::default(),
+            }),
+        }
+    }
+
     /// Refuse every connection whose resolved (or literal) address `filter`
     /// rejects, on every request this client sends. The checked address is
     /// the one connected to, so DNS rebinding cannot slip past it.

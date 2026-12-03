@@ -1,4 +1,4 @@
-//! Load-test metrics: one recorder shared by every virtual user.
+//! Load-test metrics: one [`Recorder`] per worker thread, merged by a [`Merger`].
 //!
 //! Only sizes and timings are stored (never bodies). Latency goes into
 //! fixed-size histograms, overall, per request and per one-second bucket, so
@@ -6,6 +6,7 @@
 //! charts; the current second's histogram is folded into a point when the
 //! clock moves on.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
@@ -217,11 +218,13 @@ pub struct LiveStats {
 }
 
 #[derive(Default)]
-struct Agg {
+pub(crate) struct Agg {
     hist: Histogram,
     requests: u64,
     errors: ErrorCounts,
     bytes_in: u64,
+    /// Virtual users active when the second ended (per-second buckets only).
+    vus: u32,
 }
 
 impl Agg {
@@ -235,19 +238,48 @@ impl Agg {
             self.errors.add(k);
         }
     }
+
+    fn merge(&mut self, o: &Agg) {
+        self.hist.merge(&o.hist);
+        self.requests += o.requests;
+        self.bytes_in += o.bytes_in;
+        self.vus += o.vus;
+        self.errors.http += o.errors.http;
+        self.errors.timeout += o.errors.timeout;
+        self.errors.connect += o.errors.connect;
+        self.errors.assertion += o.errors.assertion;
+        self.errors.other += o.errors.other;
+    }
 }
+
+type PerRequest = IndexMap<String, (String, String, Agg)>;
 
 struct Inner {
     overall: Agg,
-    per: IndexMap<String, (String, String, Agg)>,
-    series: Vec<SeriesPoint>,
+    per: PerRequest,
+    /// Finished seconds not yet handed to the coordinator.
+    done: Vec<(u32, Agg)>,
     cur: Agg,
     cur_sec: u32,
     iterations: u64,
     dropped: u64,
 }
 
-/// Collects results from every virtual user.
+/// What a worker's recorder collected since the last [`Recorder::drain`].
+/// Cheap to move across threads; the coordinator folds it into a [`Merger`].
+pub struct Delta {
+    overall: Agg,
+    per: PerRequest,
+    seconds: Vec<(u32, Agg)>,
+    iterations: u64,
+    dropped: u64,
+    vus: u32,
+    /// Every second below this has been delivered by this worker.
+    watermark: u32,
+}
+
+/// One worker's collector. Only that worker's thread records into it, so its
+/// lock is never contended; the worker hands over [`Delta`]s on a timer.
 pub struct Recorder {
     start: Instant,
     inner: Mutex<Inner>,
@@ -263,12 +295,17 @@ impl Default for Recorder {
 impl Recorder {
     /// A recorder whose clock starts now.
     pub fn new() -> Self {
+        Self::starting_at(Instant::now())
+    }
+
+    /// A recorder sharing the run's clock (all workers use the same start).
+    pub fn starting_at(start: Instant) -> Self {
         Self {
-            start: Instant::now(),
+            start,
             inner: Mutex::new(Inner {
                 overall: Agg::default(),
                 per: IndexMap::new(),
-                series: Vec::new(),
+                done: Vec::new(),
                 cur: Agg::default(),
                 cur_sec: 0,
                 iterations: 0,
@@ -312,67 +349,164 @@ impl Recorder {
         self.roll(&mut g);
         g.overall.add(latency, kind, r.size);
         g.cur.add(latency, kind, r.size);
-        let entry = g
-            .per
-            .entry(r.path.clone())
-            .or_insert_with(|| (r.name.clone(), r.method.clone(), Agg::default()));
-        entry.2.add(latency, kind, r.size);
-    }
-
-    /// Fold finished seconds into the series (also call from a timer so idle
-    /// seconds appear).
-    pub fn tick(&self) {
-        if let Ok(mut g) = self.inner.lock() {
-            self.roll(&mut g);
+        // Look up before inserting so the common path allocates nothing.
+        if let Some(e) = g.per.get_mut(r.path.as_str()) {
+            e.2.add(latency, kind, r.size);
+        } else {
+            let mut agg = Agg::default();
+            agg.add(latency, kind, r.size);
+            g.per
+                .insert(r.path.clone(), (r.name.clone(), r.method.clone(), agg));
         }
     }
 
     fn roll(&self, g: &mut Inner) {
         let now = self.start.elapsed().as_secs() as u32;
+        let vus = self.vus.load(Ordering::Relaxed);
         while g.cur_sec < now {
-            let vus = self.vus.load(Ordering::Relaxed);
-            let a = std::mem::take(&mut g.cur);
-            g.series.push(point(g.cur_sec, vus, &a));
+            let mut a = std::mem::take(&mut g.cur);
+            a.vus = vus;
+            if a.requests > 0 || vus > 0 {
+                g.done.push((g.cur_sec, a));
+            }
             g.cur_sec += 1;
         }
     }
 
-    /// Seconds-resolution series so far (complete seconds only).
-    pub fn series(&self) -> Vec<SeriesPoint> {
-        self.inner
-            .lock()
-            .map(|g| g.series.clone())
-            .unwrap_or_default()
+    /// Hand over everything collected since the last call and start afresh.
+    /// With `last` the partial current second is handed over too.
+    pub fn drain(&self, last: bool) -> Delta {
+        let vus = self.vus.load(Ordering::Relaxed);
+        let Ok(mut g) = self.inner.lock() else {
+            return Delta::empty(vus, if last { u32::MAX } else { 0 });
+        };
+        self.roll(&mut g);
+        if last && g.cur.requests > 0 {
+            let mut a = std::mem::take(&mut g.cur);
+            a.vus = vus;
+            let sec = g.cur_sec;
+            g.done.push((sec, a));
+        }
+        Delta {
+            overall: std::mem::take(&mut g.overall),
+            per: std::mem::take(&mut g.per),
+            seconds: std::mem::take(&mut g.done),
+            iterations: std::mem::take(&mut g.iterations),
+            dropped: std::mem::take(&mut g.dropped),
+            vus,
+            watermark: if last { u32::MAX } else { g.cur_sec },
+        }
+    }
+}
+
+impl Delta {
+    fn empty(vus: u32, watermark: u32) -> Self {
+        Self {
+            overall: Agg::default(),
+            per: IndexMap::new(),
+            seconds: Vec::new(),
+            iterations: 0,
+            dropped: 0,
+            vus,
+            watermark,
+        }
+    }
+}
+
+/// The coordinator's view of the whole run: folds every worker's [`Delta`]
+/// into one set of histograms, counters and one-second points.
+pub struct Merger {
+    start: Instant,
+    overall: Agg,
+    per: PerRequest,
+    series: Vec<SeriesPoint>,
+    pending: BTreeMap<u32, Agg>,
+    next_sec: u32,
+    marks: Vec<u32>,
+    vus: Vec<u32>,
+    iterations: u64,
+    dropped: u64,
+}
+
+impl Merger {
+    /// A merger for `workers` workers sharing the run clock `start`.
+    pub fn new(start: Instant, workers: usize) -> Self {
+        Self {
+            start,
+            overall: Agg::default(),
+            per: IndexMap::new(),
+            series: Vec::new(),
+            pending: BTreeMap::new(),
+            next_sec: 0,
+            marks: vec![0; workers.max(1)],
+            vus: vec![0; workers.max(1)],
+            iterations: 0,
+            dropped: 0,
+        }
+    }
+
+    /// Fold in what worker `worker` collected.
+    pub fn absorb(&mut self, worker: usize, d: Delta) {
+        self.overall.merge(&d.overall);
+        for (path, (name, method, agg)) in d.per {
+            match self.per.get_mut(&path) {
+                Some(e) => e.2.merge(&agg),
+                None => {
+                    self.per.insert(path, (name, method, agg));
+                }
+            }
+        }
+        for (t, a) in d.seconds {
+            self.pending.entry(t).or_default().merge(&a);
+        }
+        self.iterations += d.iterations;
+        self.dropped += d.dropped;
+        if let (Some(m), Some(v)) = (self.marks.get_mut(worker), self.vus.get_mut(worker)) {
+            *m = (*m).max(d.watermark);
+            *v = d.vus;
+        }
+        self.settle();
+    }
+
+    fn total_vus(&self) -> u32 {
+        self.vus.iter().sum()
+    }
+
+    /// Turn seconds every worker has finished into series points.
+    fn settle(&mut self) {
+        let clock = self.start.elapsed().as_secs() as u32;
+        let upto = self.marks.iter().copied().min().unwrap_or(0).min(clock);
+        while self.next_sec < upto {
+            let a = self.pending.remove(&self.next_sec).unwrap_or_default();
+            self.series.push(point(self.next_sec, a.vus, &a));
+            self.next_sec += 1;
+        }
     }
 
     /// Snapshot everything (without thresholds; the executor adds those).
     pub fn snapshot(&self) -> LiveStats {
         let elapsed = self.start.elapsed();
-        let Ok(mut g) = self.inner.lock() else {
-            return LiveStats::default();
-        };
-        self.roll(&mut g);
         let secs = elapsed.as_secs_f64().max(0.001);
-        let requests = g.overall.requests;
-        let failed = g.overall.errors.total();
+        let requests = self.overall.requests;
+        let failed = self.overall.errors.total();
         LiveStats {
             elapsed_ms: elapsed.as_millis() as u64,
-            vus: self.vus.load(Ordering::Relaxed),
+            vus: self.total_vus(),
             requests,
             failed,
-            iterations: g.iterations,
-            dropped_iterations: g.dropped,
-            rps_now: g
+            iterations: self.iterations,
+            dropped_iterations: self.dropped,
+            rps_now: self
                 .series
                 .last()
                 .map_or(requests as f64 / secs, |p| p.requests as f64),
             rps_avg: requests as f64 / secs,
             error_pct: pct(failed, requests),
-            bytes_in: g.overall.bytes_in,
-            errors: g.overall.errors,
-            latency: LatencySummary::of(&g.overall.hist),
-            series: g.series.clone(),
-            per_request: g
+            bytes_in: self.overall.bytes_in,
+            errors: self.overall.errors,
+            latency: LatencySummary::of(&self.overall.hist),
+            series: self.series.clone(),
+            per_request: self
                 .per
                 .iter()
                 .map(|(path, (name, method, a))| RequestStats {
@@ -390,21 +524,25 @@ impl Recorder {
         }
     }
 
-    /// Final snapshot: flushes the partial last second into the series.
-    pub fn finish(&self) -> LiveStats {
+    /// Final snapshot, after every worker handed over its last delta: flushes
+    /// the partial last second into the series.
+    pub fn finish(&mut self) -> LiveStats {
         let elapsed = self.start.elapsed();
-        if let Ok(mut g) = self.inner.lock() {
-            self.roll(&mut g);
-            if g.cur.requests > 0 {
-                let vus = self.vus.load(Ordering::Relaxed);
-                let a = std::mem::take(&mut g.cur);
-                let sec = g.cur_sec;
-                let mut p = point(sec, vus, &a);
+        let last = elapsed.as_secs() as u32;
+        let pending = std::mem::take(&mut self.pending);
+        for (sec, a) in pending {
+            while self.next_sec < sec {
+                self.series.push(point(self.next_sec, 0, &Agg::default()));
+                self.next_sec += 1;
+            }
+            let mut p = point(sec, a.vus, &a);
+            if sec >= last {
                 // A partial second: scale to a per-second figure.
                 let frac = (elapsed.as_secs_f64() - f64::from(sec)).clamp(0.05, 1.0);
                 p.requests = (p.requests as f64 / frac).round() as u64;
-                g.series.push(p);
             }
+            self.series.push(p);
+            self.next_sec = sec + 1;
         }
         self.snapshot()
     }
@@ -430,5 +568,101 @@ fn point(t: u32, vus: u32, a: &Agg) -> SeriesPoint {
         max_ms: ms(a.hist.max()),
         error_pct: pct(a.errors.total(), a.requests),
         bytes_in: a.bytes_in,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn result(path: &str, us: u64, status: u16) -> RequestResult {
+        RequestResult {
+            iteration: 0,
+            path: path.into(),
+            name: path.into(),
+            folders: vec![],
+            method: "GET".into(),
+            url: String::new(),
+            status: Some(status),
+            status_text: String::new(),
+            time_ms: us / 1000,
+            time_us: us,
+            size: 10,
+            tests: vec![],
+            console: vec![],
+            error: None,
+            skipped: false,
+            visualizer: None,
+            attempts: 1,
+            flaky: false,
+            quarantined: false,
+            steps: vec![],
+        }
+    }
+
+    /// Latencies are spread over four recorders, merged, and compared with one
+    /// histogram fed the same data: counts, errors and percentiles match.
+    #[test]
+    fn merged_workers_equal_a_single_recorder() {
+        let start = Instant::now();
+        let samples: Vec<u64> = (0..5000u64)
+            .map(|i| 200 + (i * 7919) % 90_000 + (i % 13) * 1000)
+            .collect();
+        let mut single = Histogram::new();
+        let mut merger = Merger::new(start, 4);
+        let recs: Vec<Recorder> = (0..4).map(|_| Recorder::starting_at(start)).collect();
+        for (i, us) in samples.iter().enumerate() {
+            single.record(*us);
+            let status = if i % 50 == 0 { 500 } else { 200 };
+            recs[i % 4].record(&result("/a", *us, status));
+            recs[i % 4].iteration_done();
+            // Deltas arrive in chunks, in any worker order.
+            if i % 1000 == 999 {
+                for (w, r) in recs.iter().enumerate().rev() {
+                    merger.absorb(w, r.drain(false));
+                }
+            }
+        }
+        for (w, r) in recs.iter().enumerate() {
+            merger.absorb(w, r.drain(true));
+        }
+        let stats = merger.finish();
+        assert_eq!(stats.requests, 5000);
+        assert_eq!(stats.iterations, 5000);
+        assert_eq!(stats.errors.http, 100);
+        assert_eq!(stats.latency.count, 5000);
+        for (p, got) in [
+            (50.0, stats.latency.p50_ms),
+            (95.0, stats.latency.p95_ms),
+            (99.0, stats.latency.p99_ms),
+        ] {
+            assert_eq!(got, single.percentile(p) as f64 / 1000.0, "p{p}");
+        }
+        assert_eq!(stats.latency.max_ms, single.max() as f64 / 1000.0);
+        assert_eq!(stats.per_request.len(), 1);
+        assert_eq!(stats.per_request[0].requests, 5000);
+        assert_eq!(stats.series.iter().map(|p| p.failed).sum::<u64>(), 100);
+    }
+
+    /// A second is only published once every worker has passed it.
+    #[test]
+    fn seconds_wait_for_the_slowest_worker() {
+        let start = Instant::now() - Duration::from_millis(3500);
+        let mut m = Merger::new(start, 2);
+        let a = Recorder::starting_at(start);
+        let b = Recorder::starting_at(start);
+        a.record(&result("/a", 1000, 200));
+        m.absorb(0, a.drain(false));
+        // Worker 1 has not reported yet: nothing is final.
+        assert!(m.snapshot().series.is_empty());
+        b.record(&result("/a", 2000, 200));
+        m.absorb(1, b.drain(false));
+        assert_eq!(m.snapshot().series.len(), 3);
+        m.absorb(0, a.drain(true));
+        m.absorb(1, b.drain(true));
+        let fin = m.finish();
+        assert_eq!(fin.requests, 2);
+        assert_eq!(fin.series.len(), 4);
     }
 }

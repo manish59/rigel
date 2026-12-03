@@ -69,6 +69,9 @@ pub struct LoadArgs {
     /// Request timeout in milliseconds.
     #[arg(long)]
     timeout_request: Option<u64>,
+    /// Worker threads sharing the load (default: one per CPU core).
+    #[arg(long)]
+    workers: Option<u32>,
     /// Override an environment variable, `KEY=VALUE`, repeatable.
     #[arg(long = "env-var")]
     env_vars: Vec<String>,
@@ -176,6 +179,9 @@ fn apply_flags(p: &mut LoadProfile, a: &LoadArgs) -> Result<()> {
     }
     if let Some(t) = a.timeout_request {
         p.timeout_ms = t;
+    }
+    if let Some(w) = a.workers {
+        p.workers = w;
     }
     if p.name.is_empty() {
         p.name = "load test".into();
@@ -285,12 +291,15 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     };
 
     let pre = load::preflight(&collection, &options, &profile).map_err(anyhow::Error::msg)?;
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = profile.effective_workers(cores);
     if args.dry_run {
         println!(
-            "plan: {} request(s), executor {:?}, peak {} against {}",
+            "plan: {} request(s), executor {:?}, peak {}, {} worker thread(s) against {}",
             pre.requests,
             profile.executor,
             pre.peak,
+            workers,
             pre.hosts.join(", ")
         );
         if !pre.needs_confirmation.is_empty() {
@@ -347,11 +356,12 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     };
     if !json {
         eprintln!(
-            "load test: {} against {} ({:?}, peak {})",
+            "load test: {} against {} ({:?}, peak {}, {} worker thread(s))",
             profile.name,
             pre.hosts.join(", "),
             profile.executor,
-            pre.peak
+            pre.peak,
+            workers
         );
     }
     let rep = load::run(spec, |s| {

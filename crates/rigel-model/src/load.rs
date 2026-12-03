@@ -21,6 +21,8 @@ pub const LOAD_EXT: &str = ".load.toml";
 pub const DEFAULT_CAP_VUS: u32 = 1000;
 /// Default hard cap on the arrival rate in iterations per second.
 pub const DEFAULT_CAP_RATE: f64 = 5000.0;
+/// Most worker threads a load run may use.
+pub const MAX_WORKERS: u32 = 64;
 
 fn is_zero(n: &u32) -> bool {
     *n == 0
@@ -121,6 +123,10 @@ pub struct LoadProfile {
     pub timeout_ms: u64,
     /// How long in-flight work may finish after the end or a stop.
     pub grace: String,
+    /// Worker threads that share the virtual users and the arrival rate; `0`
+    /// picks one per CPU core. Never more than the peak load needs.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub workers: u32,
 }
 
 impl Default for LoadProfile {
@@ -146,6 +152,7 @@ impl Default for LoadProfile {
             cap_rate: DEFAULT_CAP_RATE,
             timeout_ms: 30_000,
             grace: "10s".into(),
+            workers: 0,
         }
     }
 }
@@ -184,6 +191,21 @@ impl LoadProfile {
             return Ok(None);
         }
         parse_duration(&self.duration).map(Some)
+    }
+
+    /// Worker threads a run uses: `workers` (or one per core when `0`), capped
+    /// at [`MAX_WORKERS`] and at the peak load (no idle workers).
+    pub fn effective_workers(&self, cores: usize) -> usize {
+        let want = if self.workers == 0 {
+            cores.max(1)
+        } else {
+            self.workers as usize
+        };
+        let useful = match self.executor {
+            Executor::ArrivalRate => self.peak().ceil().min(f64::from(self.max_vus)),
+            _ => self.peak().ceil(),
+        };
+        want.min(MAX_WORKERS as usize).min((useful as usize).max(1))
     }
 
     /// Highest planned level: VUs (closed) or iterations/s (open).
@@ -395,6 +417,32 @@ mod tests {
         let m = load_profile(&dir.path().join("load/min.load.toml")).unwrap();
         assert_eq!(m, LoadProfile::named("m"));
         delete_profile(&path).unwrap();
+    }
+
+    #[test]
+    fn workers_default_round_trip_and_cap() {
+        let mut p = LoadProfile::named("w");
+        assert_eq!(p.workers, 0);
+        assert!(!toml::to_string(&p).unwrap().contains("workers"));
+        p.workers = 4;
+        let back: LoadProfile = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.workers, 4);
+        // Old profiles (no field) load with the default.
+        let old: LoadProfile = toml::from_str("name = \"old\"\nvus = 3\n").unwrap();
+        assert_eq!(old.workers, 0);
+        // auto = cores, never more than the VUs, the cap, or 1 at least.
+        assert_eq!(old.effective_workers(16), 3);
+        assert_eq!(LoadProfile::named("a").effective_workers(8), 8);
+        let mut big = LoadProfile::named("b");
+        big.vus = 500;
+        big.workers = 1000;
+        assert_eq!(big.effective_workers(8), MAX_WORKERS as usize);
+        big.workers = 0;
+        assert_eq!(big.effective_workers(0), 1);
+        let mut open = LoadProfile::named("o");
+        open.executor = Executor::ArrivalRate;
+        open.rate = 2.0;
+        assert_eq!(open.effective_workers(8), 2);
     }
 
     #[test]

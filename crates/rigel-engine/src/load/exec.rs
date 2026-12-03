@@ -1,7 +1,7 @@
 //! Executors: closed (virtual users, iterations) and open (arrival rate).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use rigel_model::Collection;
@@ -9,7 +9,7 @@ use rigel_model::load::{Executor, LoadProfile, parse_duration, parse_think};
 use rigel_script::VarMap;
 use tokio::task::JoinSet;
 
-use super::metrics::{LiveStats, Recorder};
+use super::metrics::{Delta, LiveStats, Merger, Recorder};
 use super::report::{LoadReport, REPORT_SCHEMA};
 use super::safety::{HostGate, needs_confirmation, target_hosts};
 use super::threshold::{Threshold, check_all, parse_all};
@@ -87,16 +87,11 @@ pub fn preflight(
     })
 }
 
+/// One worker's context: the shared plan plus its own runner and recorder.
 struct Ctx {
-    collection: Arc<Collection>,
+    sh: Arc<Shared>,
     runner: Runner,
-    template: RunOptions,
     rec: Arc<Recorder>,
-    data: Vec<VarMap>,
-    think: Option<(Duration, Duration)>,
-    seed: u64,
-    stop_new: AtomicBool,
-    cancel_run: Arc<AtomicBool>,
     active: AtomicU32,
 }
 
@@ -124,32 +119,38 @@ impl Rng {
 }
 
 impl Ctx {
-    fn stopping(&self) -> bool {
-        self.stop_new.load(Ordering::Relaxed)
-    }
-
     /// One journey: a runner iteration over the target with this user's data.
     async fn journey(&self, vu: u64, n: u64, row: usize, rng: &mut Rng) {
-        let mut o = self.template.clone();
-        if !self.data.is_empty() {
-            o.data = vec![self.data[row % self.data.len()].clone()];
+        let sh = &self.sh;
+        let mut o = sh.template.clone();
+        if !sh.data.is_empty() {
+            o.data = vec![sh.data[row % sh.data.len()].clone()];
         }
         o.seed = Some(
-            self.seed
+            sh.seed
                 .wrapping_add(vu.wrapping_mul(1_000_003))
                 .wrapping_add(n)
                 & MAX_SEED,
         );
-        o.delay = self.think.map(|(lo, hi)| rng.between(lo, hi));
+        // A cheap per-journey run id (no entropy syscall), reproducible with the seed.
+        o.run_id = Some(format!(
+            "{:08x}",
+            (sh.seed
+                ^ vu.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ n.wrapping_mul(0xBF58_476D_1CE4_E5B9))
+            .wrapping_mul(0x94D0_49BB_1331_11EB)
+                >> 32
+        ));
+        o.delay = sh.think.map(|(lo, hi)| rng.between(lo, hi));
         let rec = self.rec.clone();
         self.runner
-            .run(&self.collection, &o, move |r| rec.record(r))
+            .run(&sh.collection, &o, move |r| rec.record(r))
             .await;
         self.rec.iteration_done();
     }
 
     async fn think_after(&self, rng: &mut Rng) {
-        if let Some((lo, hi)) = self.think {
+        if let Some((lo, hi)) = self.sh.think {
             let d = rng.between(lo, hi);
             if !d.is_zero() {
                 tokio::time::sleep(d).await;
@@ -180,21 +181,73 @@ fn level_at(p: &LoadProfile, t: f64) -> f64 {
     prev
 }
 
-/// Run the load test to completion (or until cancelled or aborted).
-///
-/// `progress` is called about four times a second with a snapshot that
-/// includes threshold verdicts. Returns the final report; an `Err` means the
-/// test was refused or invalid and nothing was sent.
-pub async fn run(spec: LoadSpec, progress: impl FnMut(&LiveStats)) -> Result<LoadReport, String> {
-    // The runner's futures are not `Send`, so virtual users run as local tasks
-    // of this one future; the network I/O itself is spawned by the HTTP client
-    // onto the runtime's worker threads.
-    tokio::task::LocalSet::new()
-        .run_until(run_local(spec, progress))
-        .await
+/// State shared by every worker. Everything mutable is an atomic touched once
+/// per journey (or once per loop tick), never per request.
+struct Shared {
+    collection: Arc<Collection>,
+    runner: Runner,
+    template: RunOptions,
+    profile: LoadProfile,
+    data: Vec<VarMap>,
+    think: Option<(Duration, Duration)>,
+    seed: u64,
+    planned: Option<Duration>,
+    grace: Duration,
+    start: Instant,
+    workers: usize,
+    /// One HTTP client (and pool) per worker; `false` shares the caller's.
+    client_per_worker: bool,
+    /// No new journeys; set by the end of the plan, a stop or a failed abort rule.
+    stop_new: AtomicBool,
+    /// Tell the runner to stop after its current request.
+    cancel_run: Arc<AtomicBool>,
+    /// The caller's stop button.
+    user_cancel: Arc<AtomicBool>,
+    /// Journeys handed out so far (iterations executor), across all workers.
+    tickets: AtomicU64,
+    /// Journeys in flight (arrival-rate executor), across all workers.
+    in_flight: AtomicU32,
+    /// A worker that could not start.
+    fatal: Mutex<Option<String>>,
 }
 
-async fn run_local(
+impl Shared {
+    fn stopping(&self) -> bool {
+        self.stop_new.load(Ordering::Relaxed)
+    }
+
+    fn stop_all(&self) {
+        self.stop_new.store(true, Ordering::Relaxed);
+        self.cancel_run.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Stops the workers if the run future is dropped before it finishes.
+struct StopOnDrop(Arc<Shared>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.stop_all();
+    }
+}
+
+/// A worker's hand-over to the coordinator.
+struct Msg {
+    worker: usize,
+    delta: Delta,
+    done: bool,
+}
+
+/// Run the load test to completion (or until cancelled or aborted).
+///
+/// The virtual users are sharded over worker threads (one per core by
+/// default, see [`LoadProfile::effective_workers`]). Each worker owns a
+/// current-thread runtime, so the runner's `!Send` futures never leave their
+/// thread, and its own metrics recorder. This coordinator merges the workers'
+/// recorders about four times a second, calls `progress` with a snapshot that
+/// includes threshold verdicts, applies the abort rules and builds the final
+/// report. An `Err` means the test was refused or invalid and nothing was sent.
+pub async fn run(
     spec: LoadSpec,
     mut progress: impl FnMut(&LiveStats),
 ) -> Result<LoadReport, String> {
@@ -230,205 +283,122 @@ async fn run_local(
     options.parallel = 0;
     let cancel_run = Arc::new(AtomicBool::new(false));
     options.cancel = Some(cancel_run.clone());
+    // One fixtures view for every journey: no directory probe per journey.
+    options.fixtures = Some(Arc::new(crate::fixtures::Fixtures::new(
+        &options.base_dir,
+        options.fixture_data.clone(),
+    )));
 
     let seed = profile
         .seed
         .unwrap_or_else(|| u64::from(uuid::Uuid::new_v4().as_u128() as u32))
         .min(MAX_SEED);
-    let rec = Arc::new(Recorder::new());
-    let ctx = Arc::new(Ctx {
-        collection: collection.clone(),
-        runner,
-        template: options,
-        rec: rec.clone(),
-        data,
-        think,
-        seed,
-        stop_new: AtomicBool::new(false),
-        cancel_run: cancel_run.clone(),
-        active: AtomicU32::new(0),
-    });
-
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let workers = profile.effective_workers(cores);
     let started_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let start = Instant::now();
-    let mut tasks: JoinSet<()> = JoinSet::new();
+    let shared = Arc::new(Shared {
+        collection: collection.clone(),
+        runner,
+        template: options,
+        profile: profile.clone(),
+        data,
+        think,
+        seed,
+        planned,
+        grace,
+        start,
+        workers,
+        client_per_worker: std::env::var_os("RIGEL_LOAD_SHARED_CLIENT").is_none(),
+        stop_new: AtomicBool::new(false),
+        cancel_run,
+        user_cancel: cancel.clone(),
+        tickets: AtomicU64::new(0),
+        in_flight: AtomicU32::new(0),
+        fatal: Mutex::new(None),
+    });
+    let _guard = StopOnDrop(shared.clone());
+
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let mut handles = Vec::with_capacity(workers);
+    for idx in 0..workers {
+        let (sh, tx) = (shared.clone(), tx.clone());
+        let spawned = std::thread::Builder::new()
+            .name(format!("rigel-load-{idx}"))
+            .spawn(move || worker_main(sh, idx, tx));
+        match spawned {
+            Ok(h) => handles.push(h),
+            Err(e) => {
+                shared.stop_all();
+                return Err(format!("could not start load worker {idx}: {e}"));
+            }
+        }
+    }
+    drop(tx);
+
+    let mut merger = Merger::new(start, workers);
+    let mut done = vec![false; workers];
     let mut aborted: Option<String> = None;
     let mut cancelled = false;
-
-    let desired = Arc::new(AtomicU32::new(0));
-    let alive: Vec<Arc<AtomicBool>> = (0..profile.cap_vus.max(profile.max_vus).max(profile.vus))
-        .map(|_| Arc::new(AtomicBool::new(false)))
-        .collect();
-    let tickets = Arc::new(AtomicU64::new(0));
-    let in_flight = Arc::new(AtomicU32::new(0));
-    let mut credit = 0.0f64;
-    let mut journeys_started = 0u64;
-    let mut last_tick = Instant::now();
     let mut last_progress = Instant::now() - Duration::from_secs(1);
     let mut last_check = Instant::now();
-    let total_iterations = u64::from(profile.iterations);
-
     loop {
-        let elapsed = start.elapsed();
-        let t = elapsed.as_secs_f64();
-
+        while let Ok(m) = rx.try_recv() {
+            merger.absorb(m.worker, m.delta);
+            if m.done {
+                done[m.worker] = true;
+            }
+        }
         if cancel.load(Ordering::Relaxed) && !cancelled {
             cancelled = true;
-            ctx.stop_new.store(true, Ordering::Relaxed);
-            ctx.cancel_run.store(true, Ordering::Relaxed);
+            shared.stop_all();
         }
-        let over = planned.is_some_and(|p| elapsed >= p);
-        if over || ctx.stopping() {
-            ctx.stop_new.store(true, Ordering::Relaxed);
-            desired.store(0, Ordering::Relaxed);
+        let all_done = done
+            .iter()
+            .zip(&handles)
+            .all(|(d, h)| *d || h.is_finished());
+        if all_done {
+            // Messages sent just before a worker exited are already queued.
+            while let Ok(m) = rx.try_recv() {
+                merger.absorb(m.worker, m.delta);
+            }
             break;
         }
-
-        match profile.executor {
-            Executor::Vus | Executor::Iterations => {
-                let want = if profile.executor == Executor::Iterations {
-                    profile.vus
-                } else {
-                    level_at(&profile, t).ceil() as u32
-                };
-                desired.store(want, Ordering::Relaxed);
-                let mut running = 0u32;
-                for (i, flag) in alive.iter().enumerate().take(want as usize) {
-                    if flag.load(Ordering::Relaxed) {
-                        running += 1;
-                        continue;
-                    }
-                    let exhausted = profile.executor == Executor::Iterations
-                        && tickets.load(Ordering::Relaxed) >= total_iterations;
-                    if exhausted {
-                        continue;
-                    }
-                    flag.store(true, Ordering::Relaxed);
-                    running += 1;
-                    let (ctx, desired, flag, tickets) =
-                        (ctx.clone(), desired.clone(), flag.clone(), tickets.clone());
-                    let iterations_mode = profile.executor == Executor::Iterations;
-                    tasks.spawn_local(async move {
-                        let id = i as u64;
-                        ctx.active.fetch_add(1, Ordering::Relaxed);
-                        let mut rng = Rng::new(ctx.seed ^ (id + 1));
-                        let mut n = 0u64;
-                        loop {
-                            if ctx.stopping() || id >= u64::from(desired.load(Ordering::Relaxed)) {
-                                break;
-                            }
-                            let row = if iterations_mode {
-                                let k = tickets.fetch_add(1, Ordering::Relaxed);
-                                if k >= total_iterations {
-                                    break;
-                                }
-                                k as usize
-                            } else {
-                                i
-                            };
-                            ctx.journey(id, n, row, &mut rng).await;
-                            n += 1;
-                            ctx.think_after(&mut rng).await;
-                        }
-                        ctx.active.fetch_sub(1, Ordering::Relaxed);
-                        flag.store(false, Ordering::Relaxed);
-                    });
-                }
-                rec.set_vus(ctx.active.load(Ordering::Relaxed).min(want.max(running)));
-                if profile.executor == Executor::Iterations
-                    && tickets.load(Ordering::Relaxed) >= total_iterations
-                    && ctx.active.load(Ordering::Relaxed) == 0
-                {
-                    break;
-                }
-            }
-            Executor::ArrivalRate => {
-                let dt = last_tick.elapsed().as_secs_f64();
-                last_tick = Instant::now();
-                credit += level_at(&profile, t) * dt;
-                while credit >= 1.0 {
-                    credit -= 1.0;
-                    if in_flight.load(Ordering::Relaxed) >= profile.max_vus {
-                        rec.dropped(1);
-                        continue;
-                    }
-                    in_flight.fetch_add(1, Ordering::Relaxed);
-                    journeys_started += 1;
-                    let n = journeys_started;
-                    let (ctx, in_flight) = (ctx.clone(), in_flight.clone());
-                    tasks.spawn_local(async move {
-                        let mut rng = Rng::new(ctx.seed ^ n);
-                        ctx.journey(n, 0, n as usize, &mut rng).await;
-                        in_flight.fetch_sub(1, Ordering::Relaxed);
-                    });
-                }
-                rec.set_vus(in_flight.load(Ordering::Relaxed));
-            }
-        }
-
-        // Reap finished tasks so the set stays small.
-        while tasks.try_join_next().is_some() {}
-
         if last_progress.elapsed() >= Duration::from_millis(250) {
             last_progress = Instant::now();
-            let mut snap = rec.snapshot();
+            let mut snap = merger.snapshot();
             snap.thresholds = check_all(&thresholds, &snap);
             progress(&snap);
-            if last_check.elapsed() >= Duration::from_secs(1) {
+            if aborted.is_none() && last_check.elapsed() >= Duration::from_secs(1) {
                 last_check = Instant::now();
                 if snap.requests >= 20
-                    && let Some((t, r)) = thresholds
+                    && let Some((t, _)) = thresholds
                         .iter()
                         .zip(&snap.thresholds)
                         .find(|(t, r)| t.abort && t.usable_live() && !r.passed)
                 {
                     aborted = Some(t.expr.clone());
-                    let _ = r;
-                    ctx.stop_new.store(true, Ordering::Relaxed);
-                    ctx.cancel_run.store(true, Ordering::Relaxed);
+                    shared.stop_all();
                 }
             }
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-
-    // Graceful stop: in-flight journeys finish (or time out) within the grace
-    // period; after that the runner is told to stop after its current
-    // request, and as a last resort the tasks are dropped.
-    let drain = Instant::now();
-    let mut told = ctx.cancel_run.load(Ordering::Relaxed);
-    loop {
-        while tasks.try_join_next().is_some() {}
-        if tasks.is_empty() {
-            break;
-        }
-        if !told && drain.elapsed() >= grace {
-            ctx.cancel_run.store(true, Ordering::Relaxed);
-            told = true;
-        }
-        if drain.elapsed() >= grace + Duration::from_secs(5) {
-            tasks.abort_all();
-            while tasks.join_next().await.is_some() {}
-            break;
-        }
-        if cancel.load(Ordering::Relaxed) && !told {
-            cancelled = true;
-            ctx.cancel_run.store(true, Ordering::Relaxed);
-            told = true;
-        }
-        if last_progress.elapsed() >= Duration::from_millis(250) {
-            last_progress = Instant::now();
-            let mut snap = rec.snapshot();
-            snap.thresholds = check_all(&thresholds, &snap);
-            progress(&snap);
-        }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    rec.set_vus(0);
+    for h in handles {
+        let _ = h.join();
+    }
+    if let Some(e) = shared
+        .fatal
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        return Err(e);
+    }
 
-    let mut stats = rec.finish();
+    let mut stats = merger.finish();
     let duration_ms = start.elapsed().as_millis() as u64;
     stats.elapsed_ms = duration_ms;
     stats.thresholds = check_all(&thresholds, &stats);
@@ -438,7 +408,7 @@ async fn run_local(
         schema: REPORT_SCHEMA,
         name: profile.name.clone(),
         collection: collection.meta.name.clone(),
-        environment: ctx.template.environment.as_ref().map(|e| e.name.clone()),
+        environment: shared.template.environment.as_ref().map(|e| e.name.clone()),
         started_at: started_epoch,
         duration_ms,
         seed,
@@ -449,4 +419,218 @@ async fn run_local(
         profile,
         stats,
     })
+}
+
+/// Body of a worker thread: a current-thread runtime plus a `LocalSet`, so
+/// the runner's `!Send` futures stay on this thread.
+fn worker_main(sh: Arc<Shared>, idx: usize, tx: mpsc::Sender<Msg>) {
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            *sh.fatal.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(format!("load worker {idx} could not start a runtime: {e}"));
+            sh.stop_all();
+            let _ = tx.send(Msg {
+                worker: idx,
+                delta: Recorder::starting_at(sh.start).drain(true),
+                done: true,
+            });
+            return;
+        }
+    };
+    let local = tokio::task::LocalSet::new();
+    rt.block_on(local.run_until(worker_loop(sh, idx, tx)));
+}
+
+/// One worker's share of the plan. Closed models own the virtual users whose
+/// global id is `idx (mod workers)`, so an id keeps its seed, data row and
+/// chained variables whatever the worker count. The open model takes
+/// `1/workers` of the arrival rate (fractional credit, so the shares add up
+/// exactly) while sharing the `max_vus` in-flight cap.
+async fn worker_loop(sh: Arc<Shared>, idx: usize, tx: mpsc::Sender<Msg>) {
+    let w = sh.workers;
+    let profile = &sh.profile;
+    let runner = if sh.client_per_worker {
+        sh.runner.forked()
+    } else {
+        sh.runner.clone()
+    };
+    let rec = Arc::new(Recorder::starting_at(sh.start));
+    let ctx = Arc::new(Ctx {
+        sh: sh.clone(),
+        runner,
+        rec: rec.clone(),
+        active: AtomicU32::new(0),
+    });
+    let send = |last: bool| {
+        let _ = tx.send(Msg {
+            worker: idx,
+            delta: rec.drain(last),
+            done: last,
+        });
+    };
+
+    let mut tasks: JoinSet<()> = JoinSet::new();
+    let desired = Arc::new(AtomicU32::new(0));
+    let cap = profile.cap_vus.max(profile.max_vus).max(profile.vus) as usize;
+    let alive: Vec<Arc<AtomicBool>> = (0..cap.div_ceil(w))
+        .map(|_| Arc::new(AtomicBool::new(false)))
+        .collect();
+    let mut credit = 0.0f64;
+    let mut local_started = 0u64;
+    let mut last_tick = Instant::now();
+    let mut last_send = Instant::now();
+    let total_iterations = u64::from(profile.iterations);
+    let iterations_mode = profile.executor == Executor::Iterations;
+
+    loop {
+        let elapsed = sh.start.elapsed();
+        let t = elapsed.as_secs_f64();
+        if sh.user_cancel.load(Ordering::Relaxed) {
+            sh.stop_all();
+        }
+        if sh.planned.is_some_and(|p| elapsed >= p) || sh.stopping() {
+            sh.stop_new.store(true, Ordering::Relaxed);
+            desired.store(0, Ordering::Relaxed);
+            break;
+        }
+
+        match profile.executor {
+            Executor::Vus | Executor::Iterations => {
+                let want = if iterations_mode {
+                    profile.vus
+                } else {
+                    level_at(profile, t).ceil() as u32
+                };
+                desired.store(want, Ordering::Relaxed);
+                for (j, flag) in alive.iter().enumerate() {
+                    let id = idx + j * w;
+                    if id >= want as usize {
+                        break;
+                    }
+                    if flag.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    if iterations_mode && sh.tickets.load(Ordering::Relaxed) >= total_iterations {
+                        continue;
+                    }
+                    flag.store(true, Ordering::Relaxed);
+                    let (ctx, desired, flag) = (ctx.clone(), desired.clone(), flag.clone());
+                    tasks.spawn_local(async move {
+                        let id = id as u64;
+                        ctx.active.fetch_add(1, Ordering::Relaxed);
+                        let mut rng = Rng::new(ctx.sh.seed ^ (id + 1));
+                        let mut n = 0u64;
+                        loop {
+                            if ctx.sh.stopping() || id >= u64::from(desired.load(Ordering::Relaxed))
+                            {
+                                break;
+                            }
+                            let row = if iterations_mode {
+                                let k = ctx.sh.tickets.fetch_add(1, Ordering::Relaxed);
+                                if k >= total_iterations {
+                                    break;
+                                }
+                                k as usize
+                            } else {
+                                id as usize
+                            };
+                            ctx.journey(id, n, row, &mut rng).await;
+                            n += 1;
+                            ctx.think_after(&mut rng).await;
+                        }
+                        ctx.active.fetch_sub(1, Ordering::Relaxed);
+                        flag.store(false, Ordering::Relaxed);
+                    });
+                }
+                rec.set_vus(ctx.active.load(Ordering::Relaxed));
+                if iterations_mode
+                    && sh.tickets.load(Ordering::Relaxed) >= total_iterations
+                    && ctx.active.load(Ordering::Relaxed) == 0
+                {
+                    break;
+                }
+            }
+            Executor::ArrivalRate => {
+                let dt = last_tick.elapsed().as_secs_f64();
+                last_tick = Instant::now();
+                credit += level_at(profile, t) / w as f64 * dt;
+                while credit >= 1.0 {
+                    credit -= 1.0;
+                    if sh.in_flight.fetch_add(1, Ordering::Relaxed) >= profile.max_vus {
+                        sh.in_flight.fetch_sub(1, Ordering::Relaxed);
+                        rec.dropped(1);
+                        continue;
+                    }
+                    // Unique across workers: idx + 1, idx + 1 + w, ...
+                    let n = local_started * w as u64 + idx as u64 + 1;
+                    local_started += 1;
+                    let ctx = ctx.clone();
+                    tasks.spawn_local(async move {
+                        let mut rng = Rng::new(ctx.sh.seed ^ n);
+                        ctx.journey(n, 0, n as usize, &mut rng).await;
+                        ctx.sh.in_flight.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+                if idx == 0 {
+                    rec.set_vus(sh.in_flight.load(Ordering::Relaxed));
+                }
+            }
+        }
+
+        // Reap finished tasks so the set stays small.
+        while tasks.try_join_next().is_some() {}
+        if last_send.elapsed() >= Duration::from_millis(250) {
+            last_send = Instant::now();
+            send(false);
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // Graceful stop: in-flight journeys finish (or time out) within the grace
+    // period; after that the runner is told to stop after its current
+    // request, and as a last resort the tasks are dropped.
+    let drain = Instant::now();
+    let mut told = sh.cancel_run.load(Ordering::Relaxed);
+    loop {
+        while tasks.try_join_next().is_some() {}
+        if tasks.is_empty() {
+            break;
+        }
+        if !told && drain.elapsed() >= sh.grace {
+            sh.cancel_run.store(true, Ordering::Relaxed);
+            told = true;
+        }
+        if drain.elapsed() >= sh.grace + Duration::from_secs(5) {
+            tasks.abort_all();
+            while tasks.join_next().await.is_some() {}
+            break;
+        }
+        if !told && sh.user_cancel.load(Ordering::Relaxed) {
+            sh.stop_all();
+            told = true;
+        }
+        told |= sh.cancel_run.load(Ordering::Relaxed);
+        if last_send.elapsed() >= Duration::from_millis(250) {
+            last_send = Instant::now();
+            send(false);
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    rec.set_vus(0);
+    send(true);
+}
+
+#[allow(dead_code)]
+fn _assert_send_sync() {
+    // The sharded model relies on these crossing threads.
+    fn s<T: Send + Sync>() {}
+    s::<Runner>();
+    s::<RunOptions>();
+    s::<Collection>();
+    s::<LoadProfile>();
+    s::<Vec<VarMap>>();
 }

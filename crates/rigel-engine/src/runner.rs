@@ -87,6 +87,9 @@ pub struct RunOptions {
     pub after_all: Option<Script>,
     /// Per-run fixtures served by `pm.fixtures.get`, over `fixtures/` files.
     pub fixture_data: BTreeMap<String, serde_json::Value>,
+    /// Fixtures built once and shared by many runs (load tests); replaces
+    /// `fixture_data` and the per-run look at the `fixtures/` directory.
+    pub fixtures: Option<Arc<Fixtures>>,
     /// Set to stop the run after the current request; teardown still runs.
     pub cancel: Option<Arc<AtomicBool>>,
     /// Resolves external secret references in secret variables, once per run.
@@ -184,6 +187,7 @@ impl Default for RunOptions {
             before_all: None,
             after_all: None,
             fixture_data: BTreeMap::new(),
+            fixtures: None,
             cancel: None,
             secret_resolver: None,
             parallel: 0,
@@ -342,6 +346,17 @@ impl Runner {
             http,
             engines: Arc::new(engines),
             tokens: Arc::new(TokenCache::default()),
+        }
+    }
+
+    /// A runner with the same settings whose HTTP client has its own
+    /// connection pools (see [`HttpClient::fork`]); the cookie jar and the
+    /// OAuth token cache stay shared.
+    pub fn forked(&self) -> Self {
+        Self {
+            http: self.http.fork(),
+            engines: self.engines.clone(),
+            tokens: self.tokens.clone(),
         }
     }
 
@@ -516,7 +531,10 @@ impl Runner {
                 ));
             }
         }
-        let fixtures = Arc::new(Fixtures::new(&opts.base_dir, opts.fixture_data.clone()));
+        let fixtures = opts
+            .fixtures
+            .clone()
+            .unwrap_or_else(|| Arc::new(Fixtures::new(&opts.base_dir, opts.fixture_data.clone())));
         let scope = RunScope {
             run_id: run_id.clone(),
             seed: Some(seed),

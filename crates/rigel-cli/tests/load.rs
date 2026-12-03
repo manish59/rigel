@@ -163,3 +163,86 @@ async fn bad_input_is_a_clean_error() {
         assert!(String::from_utf8_lossy(&o.stderr).contains("error:"));
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workers_flag_shards_the_run_and_lands_in_the_report() {
+    let srv = server(0).await;
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), &format!("{}/ping", srv.uri()));
+    let out = dir.path().join("report.json");
+    let mut args = s(&["load", dir.path().to_str().unwrap()]);
+    args.extend(s(&[
+        "--vus",
+        "6",
+        "--iterations",
+        "60",
+        "--workers",
+        "3",
+        "--seed",
+        "1",
+        "--out",
+    ]));
+    args.push(out.display().to_string());
+    let o = rigel(args).await;
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("3 worker thread(s)"));
+    let rep =
+        rigel_engine::load::LoadReport::from_json(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(rep.profile.workers, 3);
+    assert_eq!(rep.stats.iterations, 60);
+    assert_eq!(rep.stats.requests, 60);
+}
+
+#[tokio::test]
+async fn dry_run_reports_the_worker_count_and_profiles_may_set_it() {
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), "http://127.0.0.1:9/ping");
+    let o = rigel(s(&[
+        "load",
+        dir.path().to_str().unwrap(),
+        "--vus",
+        "50",
+        "--workers",
+        "4",
+        "--dry-run",
+    ]))
+    .await;
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(out.contains("4 worker thread(s)"), "{out}");
+    // Never more workers than users.
+    let o = rigel(s(&[
+        "load",
+        dir.path().to_str().unwrap(),
+        "--vus",
+        "2",
+        "--workers",
+        "16",
+        "--dry-run",
+    ]))
+    .await;
+    assert!(String::from_utf8_lossy(&o.stdout).contains("2 worker thread(s)"));
+    // A saved profile sets it; an old profile without the field still loads.
+    std::fs::create_dir_all(dir.path().join("load")).unwrap();
+    std::fs::write(
+        dir.path().join("load/w.load.toml"),
+        "name = \"w\"\nvus = 8\nworkers = 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("load/old.load.toml"),
+        "name = \"old\"\nvus = 1\n",
+    )
+    .unwrap();
+    for (p, n) in [("w", "2"), ("old", "1")] {
+        let o = rigel(s(&[
+            "load",
+            dir.path().to_str().unwrap(),
+            "--profile",
+            p,
+            "--dry-run",
+        ]))
+        .await;
+        let out = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert!(out.contains(&format!("{n} worker thread(s)")), "{p}: {out}");
+    }
+}

@@ -94,7 +94,7 @@ features = [
   { id = "run.html-report", area = "Runner & automation", name = "HTML reporter", status = "done", verify = ["unit"], task = "wave7-cli" },
   { id = "run.export-env", area = "Runner & automation", name = "Export environment after run", status = "done", verify = ["review"], task = "lead" },
   { id = "run.monitors", area = "Runner & automation", name = "Scheduled monitors", status = "todo" },
-  { id = "run.perf", area = "Runner & automation", name = "Performance / load testing (VUs, stages, arrival rate, thresholds, CLI + desktop, JSON/HTML reports)", status = "done", verify = ["unit", "mock"], tested = true },
+  { id = "run.perf", area = "Runner & automation", name = "Performance / load testing (VUs, stages, arrival rate, thresholds, CLI + desktop, JSON/HTML reports); multi-core: thread-per-core workers, merged metrics (docs/load-testing.md#performance)", status = "done", verify = ["unit", "mock"], tested = true },
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "partial", verify = ["unit"], task = "wave6-action" },
   { id = "run.bench", area = "Runner & automation", name = "Reproducible benchmarks vs Postman/Newman, Bruno, Hurl, k6 (startup, memory, throughput, import)", status = "todo" },
 
