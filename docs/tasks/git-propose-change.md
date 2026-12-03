@@ -14,17 +14,21 @@ screens in the app.** Review, comments, approval and merge happen on GitHub; the
 5. "Pull latest" updates from the default branch, with a clear message on conflict.
 6. Direct push to the default branch only when the repo allows it; PR is the default.
 
-## Conflicts
+## Conflicts (resolved on the git host, not in the app)
 
-- Different requests (files) and different fields of one request merge automatically
-  (`rigel-vcs` per-field merge).
-- A conflict = both sides changed the same field. It surfaces on "Pull latest", or when the
-  host reports the PR branch conflicts; then the user runs "Pull latest" and afterwards
-  "Update pull request" (push to the same branch).
-- The request gets a conflict mark; opening it shows only the conflicting fields, side by side,
-  with Keep mine / Keep theirs / Edit per field. Continue is enabled when none remain.
-- Never write `<<<<<<<` markers into collection files. Cancel restores the pre-pull state.
-  Plain TOML files mean external tools (VS Code, git CLI) also work.
+- Rigel auto-merges what is safe: different requests (files) and different fields of one
+  request (`rigel-vcs` per-field merge). Most pulls never show a conflict.
+- A real conflict (both sides changed the same field) is **not resolved in the app**:
+  - "Pull latest": Rigel aborts the merge, leaves the user's work untouched and explains that
+    the PR will show the conflict on GitHub.
+  - On a pull request the host reports as conflicting: Rigel shows "This pull request has
+    conflicts" and a **Resolve on GitHub** button (opens the host's conflict editor). Afterwards
+    "Pull latest" brings in the result.
+  - When the host can't resolve on the web (rename/delete vs edit), Rigel shows the git
+    commands to run locally.
+- Never write `<<<<<<<` markers into the working collection; Rigel always leaves files loadable.
+- Later, only if users ask: an in-app per-field resolver (Keep mine / Keep theirs / Edit),
+  reusing the existing merge engine.
 
 ## Out of scope
 
