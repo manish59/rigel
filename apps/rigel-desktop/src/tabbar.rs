@@ -118,6 +118,23 @@ pub(crate) fn tab_width(title: &str, pinned: bool) -> f32 {
     (text + 34.0 + 18.0 + 7.0 * 2.0 + 18.0).clamp(TAB_MIN_W, TAB_MAX_W)
 }
 
+/// The title cut to what fits a tab of unscaled width `tab_w`, ending in "…".
+/// gpui's own ellipsis needs a definite text width, which a flex child does not
+/// have, so the string is shortened here with the same 7 px per glyph that sizes
+/// the tab (`tab_width`).
+pub(crate) fn fit_title(title: &str, tab_w: f32) -> String {
+    let room = (tab_w - (34.0 + 18.0 + 7.0 * 2.0 + 18.0)).max(0.0);
+    let fit = (room / 7.0).floor() as usize;
+    let n = title.chars().count();
+    if n <= fit.max(1) {
+        return title.to_owned();
+    }
+    let keep = fit.saturating_sub(1).max(1);
+    let mut out: String = title.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
 /// Drag payload for tab reordering.
 #[derive(Clone)]
 pub struct DragTab {
@@ -306,7 +323,13 @@ impl AppView {
                     })
                     .child(method_badge(&t.method, p, if pinned { 0.0 } else { 34.0 }))
                     .when(renaming.is_none() && (!pinned || active), |d| {
-                        d.child(div().flex_1().min_w_0().truncate().child(title.clone()))
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .child(fit_title(&title, tab_w)),
+                        )
                     })
                     .when_some(renaming, |d, input| {
                         d.child(
@@ -602,6 +625,21 @@ mod tests {
     fn tabs_that_fit_keep_their_width() {
         let n = [150.0, 180.0, 120.0];
         assert_eq!(fit_tab_widths(&n, &[false; 3], 0, 1000.0), n.to_vec());
+    }
+
+    #[test]
+    fn long_titles_end_in_an_ellipsis_and_short_ones_are_untouched() {
+        let long = "GET a very long request title that cannot fit";
+        let w = tab_width(long, false);
+        let cut = fit_title(long, w);
+        assert!(
+            cut.ends_with('…') && cut.chars().count() < long.chars().count(),
+            "{cut}"
+        );
+        assert_eq!(fit_title("Users", tab_width("Users", false)), "Users");
+        // A squeezed tab shortens further.
+        let squeezed = fit_title("Create order", 110.0);
+        assert!(squeezed.ends_with('…'), "{squeezed}");
     }
 
     #[test]

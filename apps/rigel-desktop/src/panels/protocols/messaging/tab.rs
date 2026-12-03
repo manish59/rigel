@@ -12,7 +12,7 @@ use crate::panels::protocols::tab::{Bar, Status, SubTab, Watch, page, tone_of};
 impl MessagingView {
     pub(crate) fn tab_bar(&self, cx: &App) -> Bar {
         Bar {
-            badge: bind::scheme(self.source).to_uppercase(),
+            badge: crate::proto_tab::scheme_badge(bind::scheme(self.source)),
             target: Some(self.target.clone()),
             placeholder: self.source.labels().target,
             target_text: form::text(&self.target, cx),
@@ -101,6 +101,10 @@ impl MessagingView {
             Some("Console") => self.out.clone().into_any_element(),
             _ => self.sent.clone().into_any_element(),
         }
+    }
+
+    pub(crate) fn script_snapshot(&self, cx: &App) -> Option<(u64, serde_json::Value, String)> {
+        crate::panels::protocols::model::received_snapshot(self.log.read(cx).log())
     }
 
     pub(crate) fn tab_status(&self, cx: &App) -> Status {

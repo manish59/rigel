@@ -115,6 +115,10 @@ pub struct DatabaseView {
     last_run: Vec<String>,
     running: Option<JoinHandle<()>>,
     run_gen: u64,
+    /// Counts finished runs without an error (post-response scripts key on it).
+    result_rev: u64,
+    /// Sub-tab a hosted view asks its tab to show (picking a history entry).
+    pub(crate) goto: Option<&'static str>,
     status: Option<(String, Level)>,
     resizing: Option<(usize, f32, f32)>,
     mode: Mode,
@@ -162,6 +166,8 @@ impl DatabaseView {
             last_run: Vec::new(),
             running: None,
             run_gen: 0,
+            result_rev: 0,
+            goto: None,
             status: None,
             resizing: None,
             mode: Mode::Main,
@@ -606,7 +612,10 @@ impl DatabaseView {
                 let ok = error.is_none();
                 match &error {
                     Some(e) => this.set_status(e.clone(), Level::Error),
-                    None => this.set_status(format!("{summary} in {last_ms} ms"), Level::Ok),
+                    None => {
+                        this.result_rev += 1;
+                        this.set_status(format!("{summary} in {last_ms} ms"), Level::Ok)
+                    }
                 }
                 if let Some(sess) = this.active.clone().and_then(|n| this.sessions.get_mut(&n)) {
                     sess.confirmed.store(false, Ordering::SeqCst);
@@ -1572,6 +1581,7 @@ impl DatabaseView {
                         let sql = sql.clone();
                         t.editor.update(cx, |e, cx| e.set_text(&sql, cx));
                         t.mode = Mode::Main;
+                        t.goto = Some("query");
                         cx.notify();
                     }))
                     .child(

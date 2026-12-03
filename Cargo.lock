@@ -8755,6 +8755,7 @@ dependencies = [
  "rigel-engine",
  "rigel-grpc",
  "rigel-import",
+ "rigel-integrations",
  "rigel-mcp",
  "rigel-messaging",
  "rigel-mock",
@@ -8859,6 +8860,7 @@ dependencies = [
  "rigel-engine",
  "rigel-grpc",
  "rigel-import",
+ "rigel-integrations",
  "rigel-messaging",
  "rigel-mock",
  "rigel-model",
@@ -8966,6 +8968,28 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "url",
+]
+
+[[package]]
+name = "rigel-integrations"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "regex",
+ "reqwest 0.13.5",
+ "rigel-engine",
+ "rigel-model",
+ "rigel-script",
+ "rigel-secrets",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "wiremock",
 ]
 
 [[package]]

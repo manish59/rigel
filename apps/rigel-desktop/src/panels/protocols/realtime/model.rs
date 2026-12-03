@@ -101,6 +101,8 @@ pub struct Form {
     pub insecure: bool,
     /// Reconnect after drops.
     pub reconnect: bool,
+    /// The item's Authorization from the HTTP auth panel; wins over `auth`.
+    pub full_auth: Option<Auth>,
 }
 
 /// What the background session needs to connect.
@@ -138,6 +140,10 @@ impl Form {
             .map(|(k, v)| KeyValue::new(k, v))
             .collect();
         let auth = match self.auth {
+            _ if self.full_auth.is_some() => match self.full_auth.clone() {
+                Some(Auth::Inherit) | None => Auth::None,
+                Some(a) => a,
+            },
             AuthKind::None => Auth::None,
             AuthKind::Bearer if self.token.trim().is_empty() => {
                 return Err("Bearer auth needs a token".into());
@@ -187,6 +193,12 @@ impl Form {
         if let Ok(pairs) = parse_pairs(&self.headers) {
             out.extend(header_secrets(&pairs));
         }
+        match &self.full_auth {
+            Some(Auth::Bearer { token }) => out.push(token.trim().to_owned()),
+            Some(Auth::Basic { password, .. }) => out.push(password.clone()),
+            Some(Auth::ApiKey { value, .. }) => out.push(value.clone()),
+            _ => {}
+        }
         match self.auth {
             AuthKind::Bearer => out.push(self.token.trim().to_owned()),
             AuthKind::Basic => out.push(self.password.clone()),
@@ -216,6 +228,7 @@ impl Form {
             .map(|(k, v)| KeyValue::new(k, v))
             .collect();
         c.auth = match self.auth {
+            _ if self.full_auth.is_some() => self.full_auth.clone().unwrap_or_default(),
             AuthKind::None => Auth::Inherit,
             AuthKind::Bearer => Auth::Bearer {
                 token: self.token.trim().to_owned(),
@@ -256,6 +269,7 @@ impl Form {
             init_payload: String::new(),
             insecure: c.insecure,
             reconnect: c.reconnect,
+            full_auth: Some(c.auth.clone()),
         }
     }
 }

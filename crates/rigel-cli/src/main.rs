@@ -813,8 +813,30 @@ async fn run_collection_once(
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
     });
 
+    let run_id = rigel_capture::new_run_id();
+    let integ_hub = e2e_db::build_integrations(
+        &e2e_db::HubInputs {
+            dir,
+            collection: &collection,
+            environment: environment.as_ref(),
+            overrides: &overrides,
+            collection_overrides: &collection_overrides,
+            globals: &globals,
+            e2e: &args.e2e,
+            guard: policy_guard
+                .clone()
+                .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+        },
+        &run_id,
+    );
+
     check_folder_exists(&collection, args.folder.as_deref())?;
     let opts = RunOptions {
+        integrations: integ_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>),
+        correlate: args.e2e.correlate,
+        run_id: Some(run_id),
         db: db_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
@@ -967,6 +989,9 @@ async fn run_collection_once(
         h.close_all().await;
     }
     if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &integ_hub {
         h.close_all().await;
     }
 

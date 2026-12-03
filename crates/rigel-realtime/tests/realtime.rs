@@ -293,6 +293,67 @@ async fn wss_verification_toggle() {
     );
 }
 
+#[tokio::test]
+async fn wss_trusts_a_configured_ca_only() {
+    // Defect proto.websocket: WebSocket ignored custom CA bundles, so a server behind a
+    // private CA could only be reached with verification switched off.
+    let ck = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let cert = ck.cert.der().clone();
+    let pem = ck.cert.pem().into_bytes();
+    let key = rustls::pki_types::PrivateKeyDer::Pkcs8(ck.signing_key.serialize_der().into());
+    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+    let (l, port) = listener().await;
+    tokio::spawn(async move {
+        loop {
+            let (s, _) = l.accept().await.unwrap();
+            let acc = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(tls) = acc.accept(s).await else { return };
+                let Ok(mut ws) = tokio_tungstenite::accept_async(tls).await else {
+                    return;
+                };
+                let _ = ws.send(Message::text("private-ca")).await;
+                let _ = ws.close(None).await;
+                while ws.next().await.is_some() {}
+            });
+        }
+    });
+    let url = format!("wss://localhost:{port}");
+    // Without the CA the handshake is refused (pass/fail pair) ...
+    assert!(WsClient::connect(&url, WsOptions::default()).await.is_err());
+    // ... a bundle with no certificate is an error, not "trust nothing extra" ...
+    let junk = WsOptions {
+        ca_pem: vec![b"not a pem".to_vec()],
+        ..Default::default()
+    };
+    assert!(WsClient::connect(&url, junk).await.is_err());
+    // ... and with the CA the connection verifies and works.
+    let c = WsClient::connect(
+        &url,
+        WsOptions {
+            ca_pem: vec![pem],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let log = c.log();
+    tokio::time::timeout(T, c.join()).await.unwrap();
+    assert!(
+        log.snapshot()
+            .iter()
+            .any(|e| e.payload.to_text_lossy() == "private-ca")
+    );
+}
+
 // ---------------------------------------------------------------------- SSE
 
 async fn read_request(s: &mut TcpStream) -> String {

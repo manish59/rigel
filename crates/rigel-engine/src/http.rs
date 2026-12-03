@@ -853,6 +853,10 @@ impl HttpClient {
             .inner
             .max_response_bytes
             .load(std::sync::atomic::Ordering::Relaxed);
+        // A tighter cap for this send only (script-initiated sends, see `BODY_CAP`).
+        let max_bytes = BODY_CAP
+            .try_with(|c| *c)
+            .map_or(max_bytes, |c| c.min(max_bytes));
         let fut = crate::net::timing::CURRENT.scope(rec, async {
             let mut method = method;
             let mut url = url;
@@ -1053,6 +1057,12 @@ impl HttpClient {
 
 /// Callback run before each network send: `(method, url, headers)`.
 pub type HopHook<'a> = dyn Fn(&str, &str, &[Header]) -> Result<(), String> + Sync + 'a;
+
+tokio::task_local! {
+    /// Response-body cap that applies to every send made inside its scope, on top of the
+    /// client-wide limit (the smaller wins).
+    pub(crate) static BODY_CAP: u64;
+}
 
 /// Default cap on a response body.
 const DEFAULT_MAX_RESPONSE_BYTES: u64 = 512 * 1024 * 1024;

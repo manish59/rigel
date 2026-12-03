@@ -107,6 +107,22 @@ pub fn execute(
         None
     };
     opts.environment_overrides.extend(job.overrides.clone());
+    // `pm.storage`, `pm.logs`, `pm.traces`, `pm.browser`: only when the collection has
+    // connections or enables the browser. Closed (browser stopped) when the run ends.
+    let run_id = opts
+        .run_id
+        .get_or_insert_with(rigel_capture::new_run_id)
+        .clone();
+    let integrations = crate::panels::coll_settings::integrations::service(
+        &job.root,
+        &collection,
+        opts.environment.as_ref(),
+        &opts.environment_overrides,
+        &run_id,
+    );
+    opts.integrations = integrations
+        .clone()
+        .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>);
     let combos = job.config.matrix_combinations();
     let rows = if opts.data.is_empty() {
         opts.iterations.max(1) as usize
@@ -146,6 +162,9 @@ pub fn execute(
             _ = &mut cancel => None,
         }
     });
+    if let Some(h) = &integrations {
+        tokio::runtime::Handle::current().block_on(h.close_all());
+    }
     let Some((summary, runtime)) = outcome else {
         if let Some(w) = writer.borrow_mut().take() {
             w.discard();

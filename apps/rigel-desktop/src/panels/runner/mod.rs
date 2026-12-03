@@ -37,6 +37,8 @@ enum Msg {
     Note(String),
     /// What the saved runs say about slow and flaky requests.
     Hint(String),
+    /// Paths of requests the saved runs show as flaky.
+    Flaky(std::collections::HashSet<String>),
 }
 
 /// The runner view entity.
@@ -65,6 +67,8 @@ pub struct RunnerView {
     tests: Vec<tests_mode::TestEntry>,
     /// Slow/flaky summary over the saved runs, shown under the progress bar.
     trend_hint: Option<SharedString>,
+    /// Requests that passed in some saved runs and failed in others.
+    flaky_paths: std::collections::HashSet<String>,
 }
 
 impl RunnerView {
@@ -110,6 +114,7 @@ impl RunnerView {
                 Vec::new()
             },
             trend_hint: None,
+            flaky_paths: Default::default(),
         }
     }
 
@@ -138,6 +143,7 @@ impl RunnerView {
             }
             Msg::Note(n) => self.note = Some(n.into()),
             Msg::Hint(h) => self.trend_hint = Some(h.into()),
+            Msg::Flaky(f) => self.flaky_paths = f,
         }
         cx.notify();
         true
@@ -174,6 +180,7 @@ impl RunnerView {
         self.shown.clear();
         self.note = None;
         self.trend_hint = None;
+        self.flaky_paths.clear();
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
         let (ctx, mut crx) = tokio::sync::oneshot::channel::<()>();
@@ -306,6 +313,10 @@ impl RunnerView {
                         let trends = rigel_engine::trends::load(&base_dir, None, 20);
                         if let Some(h) = rigel_engine::trends::hint(&trends) {
                             let _ = tx.send(Msg::Hint(h));
+                        }
+                        let flaky = flaky_paths_of(&trends);
+                        if !flaky.is_empty() {
+                            let _ = tx.send(Msg::Flaky(flaky));
                         }
                         let _ = tx.send(Msg::Done(Box::new(s)));
                     }
@@ -735,9 +746,16 @@ impl RunnerView {
                             .border_color(p.c(p.err))
                             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                     } else {
-                        Self::chip("run-start", "Run", true, p)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                        crate::ui::button(
+                            "run-start",
+                            "Run",
+                            Some("play"),
+                            crate::ui::BtnKind::Primary,
+                            crate::ui::BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     })
                     .child(
                         Self::chip("run-failed-only", "Failed only", self.state.only_failed, p)
@@ -761,9 +779,11 @@ impl RunnerView {
                     )
                     .child(
                         Self::chip("run-load-test", "Load test…", false, p).on_click(
-                            |_, window, cx| {
+                            cx.listener(|this, _, window, cx| {
+                                // The folder or request being run is the load target.
+                                crate::panels::load::preselect(this.config.only.clone());
                                 window.dispatch_action(Box::new(crate::actions::ToggleLoad), cx)
-                            },
+                            }),
                         ),
                     )
                     .child(
@@ -847,7 +867,18 @@ impl RunnerView {
     }
 }
 
-fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::Div> {
+/// Paths of the requests the trends mark flaky.
+pub(crate) fn flaky_paths_of(
+    trends: &[rigel_engine::trends::RequestTrend],
+) -> std::collections::HashSet<String> {
+    trends
+        .iter()
+        .filter(|t| t.flaky)
+        .map(|t| t.path.clone())
+        .collect()
+}
+
+fn result_row(r: &RequestResult, ix: usize, flaky: bool, p: Palette) -> gpui::Stateful<gpui::Div> {
     let failed = r.failed();
     let passed = r
         .tests
@@ -914,6 +945,7 @@ fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::
                     }
                 )),
         )
+        .children(flaky.then(|| crate::ui::pill("flaky", p.c(p.warn)).flex_none()))
         .child(
             div()
                 .w(s(200.))
@@ -1002,7 +1034,12 @@ impl Render for RunnerView {
                     range
                         .filter_map(|ix| {
                             let r = this.state.results.get(*this.shown.get(ix)?)?;
-                            Some(result_row(r, ix, p))
+                            Some(result_row(
+                                r,
+                                ix,
+                                r.flaky || this.flaky_paths.contains(&r.path),
+                                p,
+                            ))
                         })
                         .collect::<Vec<_>>()
                 }),

@@ -72,6 +72,8 @@ pub struct WsOptions {
     pub subprotocols: Vec<String>,
     /// Skip TLS certificate verification.
     pub insecure: bool,
+    /// Extra trusted CA certificates (PEM bundles) for `wss://`, on top of the OS store.
+    pub ca_pem: Vec<Vec<u8>>,
     /// Reconnect after abnormal disconnects.
     pub reconnect: Option<Reconnect>,
     /// Message log capacity.
@@ -86,6 +88,7 @@ impl std::fmt::Debug for WsOptions {
             .field("headers", &crate::redact::header_names(&self.headers))
             .field("subprotocols", &self.subprotocols)
             .field("insecure", &self.insecure)
+            .field("ca_bundles", &self.ca_pem.len())
             .field("reconnect", &self.reconnect)
             .field("log_capacity", &self.log_capacity)
             .field("connect_timeout", &self.connect_timeout)
@@ -99,6 +102,7 @@ impl Default for WsOptions {
             headers: vec![],
             subprotocols: vec![],
             insecure: false,
+            ca_pem: vec![],
             reconnect: None,
             log_capacity: 1000,
             connect_timeout: Duration::from_secs(10),
@@ -163,6 +167,18 @@ pub async fn open(
     insecure: bool,
     connect_timeout: Duration,
 ) -> Result<(WsStream, Option<String>)> {
+    open_with_ca(url, headers, subprotocols, insecure, &[], connect_timeout).await
+}
+
+/// Like [`open`], additionally trusting the given PEM CA bundles for `wss://`.
+pub async fn open_with_ca(
+    url: &str,
+    headers: &[(String, String)],
+    subprotocols: &[String],
+    insecure: bool,
+    ca_pem: &[Vec<u8>],
+    connect_timeout: Duration,
+) -> Result<(WsStream, Option<String>)> {
     let mut req = url
         .into_client_request()
         .map_err(|e| RealtimeError::Invalid(format!("bad WebSocket URL: {e}")))?;
@@ -183,7 +199,9 @@ pub async fn open(
         .max_message_size(Some(MAX_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_MESSAGE_BYTES));
     let connector = if url.starts_with("wss:") {
-        Some(Connector::Rustls(tls::client_config(insecure)?))
+        Some(Connector::Rustls(tls::client_config_with_ca(
+            insecure, ca_pem,
+        )?))
     } else {
         None
     };
@@ -268,11 +286,12 @@ pub struct WsClient {
 impl WsClient {
     /// Connect and start the background task.
     pub async fn connect(url: &str, opts: WsOptions) -> Result<WsClient> {
-        let (stream, subprotocol) = open(
+        let (stream, subprotocol) = open_with_ca(
             url,
             &opts.headers,
             &opts.subprotocols,
             opts.insecure,
+            &opts.ca_pem,
             opts.connect_timeout,
         )
         .await?;
@@ -411,11 +430,12 @@ async fn run(
                     wait.as_millis()
                 ));
                 sleep(wait).await;
-                match open(
+                match open_with_ca(
                     &url,
                     &opts.headers,
                     &opts.subprotocols,
                     opts.insecure,
+                    &opts.ca_pem,
                     opts.connect_timeout,
                 )
                 .await

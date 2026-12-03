@@ -79,7 +79,7 @@ Scorecard from `python3 -I scripts/feature_report.py` (240 features):
 | Todo | 83 (35 %) |
 | Tested (automated) | 136 |
 | Verified (tests + independent review, no open defects) | 73 (30 %) |
-| Open review defects | 32 |
+| Open review defects | 32 (snapshot; on 2026-12-03 the catalog shows 5, see `docs/defects.md`) |
 
 **The catalog lags the code.** Merged but still `todo` in `features.toml`:
 `capture.mail`, `capture.webhook`, `capture.sms` (commit `c065d36`, `crates/rigel-capture`),
@@ -174,7 +174,7 @@ duplicates are the Windows target crates (`windows-sys` ×4, `windows-*` ×3), `
 
 1. **Desktop panels untested in a running app.** Wave 6 and 7 built most panels in parallel
    lanes. Their logic has unit tests (45 desktop source files contain tests), but no one
-   has exercised them end to end in a real window; `gui.shell` alone has 7 open defects, and
+   has exercised them end to end in a real window; all `gui.shell` review defects are fixed since (`docs/defects.md`), and
    29 `gui.*` features are partial. The shipped app also regressed against the spike (idle
    CPU 1.2 %, RSS +22 %, 50 MB load +32 %, first cold start 263 ms).
 2. **CI is disabled.** `.github/workflows/ci.yml` is `disabled_manually` on GitHub; commits
@@ -191,9 +191,10 @@ duplicates are the Windows target crates (`windows-sys` ×4, `windows-*` ×3), `
 5. **Unmetered agent work.** Tokens are recorded for 36 build and review tasks (5.83M metered
    tokens), but all wave-6 lanes, fix lanes and the lead show "not metered"; real cost is
    unknown and the cost estimate in the scorecard is a lower bound.
-6. **Server on `main` has known vulnerabilities** (cross-org takeover via per-org OIDC; 16
-   open defects across `srv.core`, `ent.oidc`, `ent.rbac`, `ent.audit`). Fixes sit unreviewed
-   on `worktree-agent-ab2d4baa4c6e12f42`.
+6. **Server review findings are closed** (re-verified 2026-12-03: every F1-F16 and S1 F1-F14
+   finding has a regression test and the whole `rigel-server` suite passes against Postgres 16).
+   Two low-severity hardening items stay open: base images not pinned by digest (`srv.core`) and
+   an unkeyed audit hash chain (`ent.audit`). The per-defect register is `docs/defects.md`.
 7. **Catalog drift.** `features.toml`, `REQUIREMENTS.md` status markers and `docs/desktop.md`
    disagree with the code (section 2). Progress reports built on them are wrong in both
    directions.

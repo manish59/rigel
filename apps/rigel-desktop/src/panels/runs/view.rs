@@ -545,6 +545,20 @@ impl RunsView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("{title}  history")),
                     )
+                    .child(
+                        crate::ui::button(
+                            "runs-load-test",
+                            "Load test",
+                            Some("zap"),
+                            crate::ui::BtnKind::Secondary,
+                            crate::ui::BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(crate::actions::ToggleLoad), cx)
+                        }),
+                    )
                     .children(rate.map(|r| {
                         pill(
                             format!("{:.0}% pass", r * 100.0),
@@ -1314,6 +1328,25 @@ impl RunsView {
                                 .child(st.outcome.clone()),
                         ),
                 );
+                // A browser screenshot is a file next to the run; show it under its step.
+                if let Some(path) = st.artifact.as_ref().filter(|a| a.ends_with(".png")) {
+                    body = body.child(
+                        div()
+                            .pl(s(16.))
+                            .pb(s(6.))
+                            .child(
+                                gpui::img(std::path::PathBuf::from(path))
+                                    .max_h(s(180.))
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.faint))
+                                    .child(path.clone()),
+                            ),
+                    );
+                }
             }
         }
         div()

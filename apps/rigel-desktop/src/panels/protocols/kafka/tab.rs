@@ -104,6 +104,10 @@ impl KafkaView {
         }
     }
 
+    pub(crate) fn script_snapshot(&self, cx: &App) -> Option<(u64, serde_json::Value, String)> {
+        crate::panels::protocols::model::received_snapshot(self.log.read(cx).log())
+    }
+
     pub(crate) fn tab_status(&self, cx: &App) -> Status {
         let (text, tone) = if self.consuming {
             ("Consuming".to_owned(), Tone::Warn)

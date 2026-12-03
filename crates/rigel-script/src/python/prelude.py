@@ -1446,6 +1446,238 @@ class _Messages:
         _host("messages", {"op": "listen", "source": str(source), "profile": profile})
 
 
+def _b64encode(data):
+    out = []
+    for i in range(0, len(data), 3):
+        chunk = data[i:i + 3]
+        n = int.from_bytes(chunk, "big") << (8 * (3 - len(chunk)))
+        for j in range(4):
+            out.append(_B64[(n >> (18 - 6 * j)) & 63] if j <= len(chunk) else "=")
+    return "".join(out)
+
+
+class _Obj(dict):
+    """An object read by `pm.storage.get`: a dict with `json()` and `bytes()` helpers."""
+
+    def json(self):
+        return _loads(self["text"])
+
+    def bytes(self):
+        return _b64url_decode(self.get("_base64") or "")
+
+
+def _int_call(kind, arg, timeout=None):
+    if timeout is not None:
+        arg["timeout_ms"] = int(timeout)
+    return _host(kind, arg)
+
+
+class _Storage:
+    """`pm.storage.get/head/exists/list/put/delete(conn, bucket, key)` for S3-compatible stores."""
+
+    def _arg(self, op, conn, bucket, key=None, **extra):
+        a = {"op": op, "conn": str(conn), "bucket": str(bucket)}
+        if key is not None:
+            a["key"] = str(key)
+        a.update(extra)
+        return a
+
+    def get(self, conn, bucket, key, timeout=None, max_bytes=None):
+        r = _int_call("storage", self._arg("get", conn, bucket, key, max_bytes=max_bytes), timeout)
+        o = _Obj(r)
+        o["_base64"] = o.pop("base64", "")
+        return o
+
+    def head(self, conn, bucket, key, timeout=None):
+        return _int_call("storage", self._arg("head", conn, bucket, key), timeout)
+
+    def exists(self, conn, bucket, key, timeout=None):
+        return _int_call("storage", self._arg("exists", conn, bucket, key), timeout)
+
+    def list(self, conn, bucket, prefix=None, max_keys=None, timeout=None):
+        return _int_call("storage", self._arg("list", conn, bucket, prefix=prefix, max_keys=max_keys), timeout)
+
+    def put(self, conn, bucket, key, body, content_type=None, metadata=None, timeout=None):
+        is_bytes = isinstance(body, (bytes, bytearray))
+        if is_bytes:
+            data = _b64encode(bytes(body))
+        elif isinstance(body, (dict, list)):
+            data = _json_dumps(body)
+            content_type = content_type or "application/json"
+        else:
+            data = str(body)
+        return _int_call("storage", self._arg("put", conn, bucket, key, body=data, base64=is_bytes,
+                                              content_type=content_type, metadata=metadata), timeout)
+
+    def delete(self, conn, bucket, key, timeout=None):
+        return _int_call("storage", self._arg("delete", conn, bucket, key), timeout)
+
+    def wait_for(self, conn, bucket, key, until=None, timeout=5000, interval=250):
+        def attempt():
+            r = self.get(conn, bucket, key)
+            if until is not None and not until(r):
+                raise AssertionError("pm.storage.wait_for: object found but `until` is not satisfied")
+            return r
+        return _eventually(attempt, timeout=timeout, interval=interval)
+
+
+def _log_spec(s):
+    return {"query": s} if isinstance(s, str) else dict(s or {})
+
+
+def _log_query(conn, spec, op="query"):
+    s = _log_spec(spec)
+    return _host("logs", {"op": op, "conn": str(conn), "spec": {
+        "query": s.get("query"), "since": s.get("since"), "until": s.get("until"),
+        "limit": s.get("limit"), "timeout_ms": s.get("timeout"), "matches": s.get("matches")}})
+
+
+class _Logs:
+    """`pm.logs.query / expect_line / expect_no_errors` for Loki and Elasticsearch/OpenSearch."""
+
+    def query(self, conn, spec):
+        return _log_query(conn, spec)
+
+    def expect_line(self, conn, spec, timeout=5000, interval=250):
+        s = _log_spec(spec)
+
+        def ok(l):
+            text = str(l["line"])
+            if s.get("contains") is not None and str(s["contains"]) not in text:
+                return False
+            for k, v in (s.get("fields") or {}).items():
+                if str((l.get("fields") or {}).get(k)) != str(v):
+                    return False
+            return True
+
+        def attempt():
+            for l in _log_query(conn, s):
+                if ok(l):
+                    return l
+            raise AssertionError("pm.logs.expect_line: no matching log line for %s" % _json_dumps(
+                {"query": s.get("query"), "contains": s.get("contains"), "matches": s.get("matches")}))
+        return _eventually(attempt, timeout=timeout, interval=interval)
+
+    def expect_no_errors(self, conn, spec):
+        found = _log_query(conn, spec, "errors")
+        if found:
+            raise AssertionError("pm.logs.expect_no_errors: %d error log line(s); first: %s" % (len(found), str(found[0]["line"])[:300]))
+        return True
+
+
+def _trace_spec(s):
+    o = dict(s or {})
+    if o.get("trace_id") is None and o.get("traceId") is not None:
+        o["trace_id"] = o["traceId"]
+    if o.get("trace_id") in ("current", True):
+        o["trace_id"] = _current_trace_id()
+    return o
+
+
+def _current_trace_id():
+    for k, v in pm.request.headers.items():
+        if str(k).lower() == "traceparent":
+            p = str(v).split("-")
+            if len(p) >= 3:
+                return p[1]
+    return None
+
+
+def _trace_find(conn, spec):
+    s = _trace_spec(spec)
+    return _host("traces", {"op": "find", "conn": str(conn), "spec": {
+        "service": s.get("service"), "operation": s.get("operation"),
+        "tags": s.get("tags") or s.get("attributes"), "trace_id": s.get("trace_id"),
+        "since": s.get("since"), "limit": s.get("limit"),
+        "min_duration_ms": s.get("min_duration_ms"), "timeout_ms": s.get("timeout")}})
+
+
+class _Traces:
+    """`pm.traces.find / expect_span` for OpenTelemetry traces in Jaeger or Tempo."""
+
+    def find(self, conn, spec=None):
+        return _trace_find(conn, spec)
+
+    def current_id(self):
+        return _current_trace_id()
+
+    def expect_span(self, conn, spec=None, timeout=5000, interval=250):
+        s = _trace_spec(spec)
+        attrs = s.get("attributes") or s.get("tags") or {}
+
+        def ok(sp):
+            if s.get("service") is not None and sp["service"] != s["service"]:
+                return False
+            if s.get("operation") is not None and sp["operation"] != s["operation"]:
+                return False
+            if s.get("error") is not None and bool(sp.get("error")) != bool(s["error"]):
+                return False
+            if s.get("min_duration_ms") is not None and sp["durationMs"] < s["min_duration_ms"]:
+                return False
+            return all(str((sp.get("tags") or {}).get(k)) == str(v) for k, v in attrs.items())
+
+        def attempt():
+            found = _trace_find(conn, s)
+            for t in found:
+                for sp in t["spans"]:
+                    if ok(sp):
+                        r = dict(sp)
+                        r["traceId"] = t["traceId"]
+                        return r
+            raise AssertionError("pm.traces.expect_span: no matching span (%d trace(s) searched) for %s" % (len(found), _json_dumps(s)))
+        return _eventually(attempt, timeout=timeout, interval=interval)
+
+
+class _Browser:
+    """`pm.browser`: drive a real headless browser (opt-in per collection)."""
+
+    def _c(self, op, **kw):
+        a = {"op": op}
+        a.update(kw)
+        return _host("browser", a)
+
+    def open(self, url, **opts):
+        return self._c("open", url=str(url), **opts)
+
+    def click(self, selector):
+        return self._c("click", selector=str(selector))
+
+    def fill(self, selector, text):
+        return self._c("fill", selector=str(selector), text=str(text))
+
+    def text(self, selector):
+        return self._c("text", selector=str(selector))
+
+    def wait_for(self, target, timeout=None):
+        if isinstance(target, dict):
+            t = dict(target)
+        elif str(target).startswith(("http://", "https://", "/")):
+            t = {"url": str(target)}
+        else:
+            t = {"selector": str(target)}
+        if timeout is not None:
+            t["timeout_ms"] = int(timeout)
+        return self._c("waitFor", **t)
+
+    def screenshot(self, **opts):
+        return self._c("screenshot", **opts)
+
+    def cookies(self):
+        return self._c("cookies")
+
+    def local_storage(self, key=None):
+        return self._c("localStorage", key=key)
+
+    def evaluate(self, js):
+        return self._c("evaluate", js=str(js))
+
+    def url(self):
+        return self._c("url")
+
+    def close(self):
+        return self._c("close")
+
+
 class _Fixtures:
     def get(self, name):
         return _host("fixture", {"name": str(name)})
@@ -1827,6 +2059,10 @@ class _PM:
         self._faker = None
         self.db = _Db()
         self.messages = _Messages()
+        self.storage = _Storage()
+        self.logs = _Logs()
+        self.traces = _Traces()
+        self.browser = _Browser()
         self.fixtures = _Fixtures()
         self.vault = _Vault()
         self.test = _test

@@ -80,6 +80,8 @@ pub struct SendOptions {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`.
+    pub integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Checks the exchange against an API contract (OpenAPI).
@@ -105,6 +107,7 @@ impl Default for SendOptions {
             capture: None,
             db: None,
             messages: None,
+            integrations: None,
             protocols: None,
             secret_resolver: None,
             contract: None,
@@ -364,8 +367,28 @@ pub(crate) enum Flow {
     Stop,
 }
 
+/// Which part of a non-HTTP item's pipeline [`send_item_stage`] runs. Live
+/// protocol tabs own the connection, so they run the scripts around it.
+#[derive(Debug, Clone, Default)]
+pub enum ItemStage {
+    /// The whole pipeline: pre-request scripts, the call, test scripts.
+    #[default]
+    Full,
+    /// Only the collection/folder/item pre-request scripts.
+    Pre,
+    /// Only the test scripts, against a body the caller already received
+    /// (`{ "messages": [...] }`, `{ "rows": [...] }`, ...).
+    Post {
+        /// Response body as the item kind would produce it.
+        body: serde_json::Value,
+        /// One-line summary (the response status text).
+        summary: String,
+    },
+}
+
 /// Per-request knobs shared by the runner and `send_one`.
 pub(crate) struct ExecParams<'a> {
+    pub stage: ItemStage,
     pub script_limits: Limits,
     pub base_dir: &'a std::path::Path,
     pub allow_outside_files: bool,
@@ -382,6 +405,8 @@ pub(crate) struct ExecParams<'a> {
     pub db: Option<Arc<dyn rigel_script::DbService>>,
     /// Message sources behind `pm.messages`.
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser`.
+    pub integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// Backend for non-HTTP items.
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Declared choices of choice variables (`pm.variables.choices`).
@@ -407,6 +432,8 @@ pub(crate) struct RunScope {
     pub cancel: Option<Arc<AtomicBool>>,
     /// Counts script executions so each gets its own faker stream.
     pub stream: Arc<AtomicU64>,
+    /// Inject `traceparent` and `x-rigel-run-id` into every request.
+    pub correlate: bool,
 }
 
 /// Output of the shared pipeline.
@@ -488,6 +515,28 @@ pub async fn send_one(
     request: &Request,
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
+    send_item_stage(
+        http,
+        engines,
+        collection,
+        path,
+        request,
+        opts,
+        ItemStage::Full,
+    )
+    .await
+}
+
+/// Like [`send_one`] but runs only one stage of the item (see [`ItemStage`]).
+pub async fn send_item_stage(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    collection: &Collection,
+    path: &str,
+    request: &Request,
+    opts: &SendOptions,
+    stage: ItemStage,
+) -> anyhow::Result<SendOutcome> {
     http.set_base_dir(opts.base_dir.clone());
     let collection_net = (opts.trust == Trust::Full)
         .then_some(collection.meta.network.as_ref())
@@ -525,6 +574,7 @@ pub async fn send_one(
         .map_err(anyhow::Error::msg)?;
     }
     let params = ExecParams {
+        stage,
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,
         allow_outside_files: opts.allow_outside_files,
@@ -538,6 +588,7 @@ pub async fn send_one(
         capture: opts.capture.clone(),
         db: opts.db.clone(),
         messages: opts.messages.clone(),
+        integrations: opts.integrations.clone(),
         protocols: opts.protocols.clone(),
         choices: Arc::new(crate::protocol::choices_of(
             collection,
@@ -673,7 +724,7 @@ async fn execute_request_inner(
 
     // ---- pre-request scripts: collection -> folders -> request
     let mut view = script_view(req);
-    if p.run_scripts {
+    if p.run_scripts && !matches!(p.stage, ItemStage::Post { .. }) {
         let pre: Vec<&Script> = ancestors
             .iter()
             .filter_map(|f| f.scripts.pre_request.as_ref())
@@ -716,7 +767,7 @@ async fn execute_request_inner(
     result.method = view.method.clone();
     result.url = view.url.clone();
 
-    if result.error.is_some() || skip {
+    if result.error.is_some() || skip || matches!(p.stage, ItemStage::Pre) {
         result.skipped = skip && result.error.is_none();
         return Exec {
             result,
@@ -760,7 +811,16 @@ async fn execute_request_inner(
             result.method = req.kind.as_str().to_uppercase();
             result.url = p.log.scrub(&resolved.target());
             let started = std::time::Instant::now();
-            let fin = match crate::protocol::run(&resolved, &sv).await {
+            let ran = if let ItemStage::Post { body, summary } = &p.stage {
+                Ok(crate::protocol::Finished {
+                    body: body.clone(),
+                    summary: summary.clone(),
+                    target: result.url.clone(),
+                })
+            } else {
+                crate::protocol::run(&resolved, &sv).await
+            };
+            let fin = match ran {
                 Ok(f) => f,
                 Err(e) => {
                     result.time_ms = started.elapsed().as_millis() as u64;
@@ -816,6 +876,9 @@ async fn execute_request_inner(
         };
         if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
             return fail(result, next, e.to_string());
+        }
+        if p.run.correlate {
+            inject_correlation(&mut prepared, &p.run.run_id);
         }
         result.method = prepared.method.clone();
         // Report the URL as it was before credentials were added to the query.
@@ -955,6 +1018,26 @@ async fn execute_request_inner(
     }
 }
 
+/// Add `traceparent` (W3C Trace Context) and `x-rigel-run-id` unless the request sets them.
+pub(crate) fn inject_correlation(req: &mut PreparedRequest, run_id: &str) {
+    let has =
+        |req: &PreparedRequest, k: &str| req.headers.iter().any(|h| h.key.eq_ignore_ascii_case(k));
+    if !has(req, "traceparent") {
+        let trace = uuid::Uuid::new_v4().simple().to_string();
+        let span = &uuid::Uuid::new_v4().simple().to_string()[..16];
+        req.headers.push(Header {
+            key: "traceparent".into(),
+            value: format!("00-{trace}-{span}-01"),
+        });
+    }
+    if !run_id.is_empty() && !has(req, "x-rigel-run-id") {
+        req.headers.push(Header {
+            key: "x-rigel-run-id".into(),
+            value: run_id.to_owned(),
+        });
+    }
+}
+
 impl RunScope {
     /// `info` with a fresh faker stream for the next script.
     pub(crate) fn info_for(&self, info: &ScriptInfo) -> ScriptInfo {
@@ -987,6 +1070,7 @@ pub(crate) async fn run_script(
         capture: p.capture.clone(),
         db: p.db.clone(),
         messages: p.messages.clone(),
+        integrations: p.integrations.clone(),
         secret_resolver: p.secret_resolver.clone(),
         lib_dir: Some(p.base_dir.join("scripts")),
         steps: p.steps.clone(),
@@ -1015,6 +1099,7 @@ pub(crate) struct RunnerHost {
     pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
     pub(crate) db: Option<Arc<dyn rigel_script::DbService>>,
     pub(crate) messages: Option<Arc<dyn rigel_script::MessageService>>,
+    pub(crate) integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// Resolver behind `pm.vault.get`.
     pub(crate) secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Root of the collection's script library (`<collection>/scripts`).
@@ -1039,6 +1124,10 @@ impl RunnerHost {
     }
 }
 
+/// Largest response body `pm.sendRequest` accepts. The body is copied into the script
+/// heap, so it is held to a fraction of the client-wide limit.
+const SCRIPT_RESPONSE_CAP: u64 = 8 * 1024 * 1024;
+
 impl ScriptHost for RunnerHost {
     fn send(&self, req: HostRequest, timeout: Duration) -> Result<ScriptResponse, String> {
         let prepared = PreparedRequest {
@@ -1056,12 +1145,15 @@ impl ScriptHost for RunnerHost {
         };
         let res = self
             .handle
-            .block_on(guarded_send(
-                &self.http,
-                &prepared,
-                &settings,
-                self.guard.as_ref(),
-                &self.log,
+            .block_on(crate::http::BODY_CAP.scope(
+                SCRIPT_RESPONSE_CAP,
+                guarded_send(
+                    &self.http,
+                    &prepared,
+                    &settings,
+                    self.guard.as_ref(),
+                    &self.log,
+                ),
             ))
             .map_err(|e| e.to_string())?;
         Ok(ScriptResponse {
@@ -1178,6 +1270,68 @@ impl ScriptHost for RunnerHost {
                 _ => "ok".into(),
             },
         )
+    }
+
+    fn integration(
+        &self,
+        kind: &str,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let op = text_of(&arg, "op");
+        let mut target = text_of(&arg, "conn");
+        for k in ["bucket", "key", "url", "selector"] {
+            let t = text_of(&arg, k);
+            if !t.is_empty() {
+                target = if target.is_empty() {
+                    t
+                } else {
+                    format!("{target}: {t}")
+                };
+            }
+        }
+        if let Some(q) = arg
+            .get("spec")
+            .and_then(|s| s.get("query"))
+            .and_then(|q| q.as_str())
+        {
+            target = format!("{target}: {q}");
+        }
+        let res = self.steps.time(
+            kind,
+            &op,
+            target,
+            &|s| self.log.scrub(s),
+            || {
+                if !self.trusted {
+                    return Err(format!(
+                        "pm.{kind} is refused: the collection is not trusted"
+                    ));
+                }
+                match &self.integrations {
+                    Some(i) => i.call(kind, arg, timeout),
+                    None => Err(format!(
+                        "pm.{kind} is not available: it is not enabled for this run"
+                    )),
+                }
+            },
+            |v| match v {
+                serde_json::Value::Array(a) => format!("{} item(s)", a.len()),
+                serde_json::Value::Bool(b) => b.to_string(),
+                serde_json::Value::Object(o) => match o.get("summary").and_then(|s| s.as_str()) {
+                    Some(s) => s.to_owned(),
+                    None => "ok".into(),
+                },
+                _ => "ok".into(),
+            },
+        );
+        if let Ok(v) = &res
+            && let Some(path) = v.get("path").and_then(|p| p.as_str())
+            && kind == "browser"
+        {
+            self.steps.attach_to_last(path.to_owned());
+        }
+        res
     }
 
     fn vault(&self, name: &str) -> Result<String, String> {

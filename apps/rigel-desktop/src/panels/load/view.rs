@@ -482,6 +482,16 @@ impl LoadView {
         col = col.child(row("Data file", field(&f.data, None, p), p));
         col = col.child(row("Seed", field(&f.seed, Some(160.), p), p));
 
+        // ---- engine limits
+        col = col.child(section("Limits", p));
+        col = col.child(row(
+            "Workers (0 = auto)",
+            field(&f.workers, Some(120.), p),
+            p,
+        ));
+        col = col.child(row("Max users (cap)", field(&f.cap_vus, Some(120.), p), p));
+        col = col.child(row("Max rate (cap)", field(&f.cap_rate, Some(120.), p), p));
+
         // ---- thresholds
         col = col.child(section("Thresholds", p));
         for (i, t) in self.thresholds.iter().enumerate() {
@@ -784,11 +794,13 @@ impl LoadView {
             name: "requests/s",
             color: p.c(p.accent),
             values: series.iter().map(|x| x.requests as f64).collect(),
+            secondary: false,
         };
         let vus = Line {
             name: "users",
             color: p.c(p.warn),
             values: series.iter().map(|x| f64::from(x.vus)).collect(),
+            secondary: true,
         };
         let lat =
             [("p50", p.ok, 0), ("p95", p.warn, 1), ("p99", p.violet, 2)].map(|(name, c, k)| Line {
@@ -798,11 +810,13 @@ impl LoadView {
                     .iter()
                     .map(|x| [x.p50_ms, x.p95_ms, x.p99_ms][k])
                     .collect(),
+                secondary: false,
             });
         let errs = Line {
             name: "errors %",
             color: p.c(p.err),
             values: series.iter().map(|x| x.error_pct).collect(),
+            secondary: false,
         };
         let mut col = div()
             .flex()

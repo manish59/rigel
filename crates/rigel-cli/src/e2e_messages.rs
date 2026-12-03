@@ -111,7 +111,7 @@ impl MessageHub {
             return crate::e2e_publish::to_sink(&sink, target, &p);
         }
         let profile_name = if profile.is_empty() { kind } else { profile };
-        let table = load_profile(&self.root, profile_name)?;
+        let table = table_for(&self.root, kind, profile_name, arg)?;
         crate::e2e_publish::publish(
             kind,
             target,
@@ -144,6 +144,7 @@ impl MessageHub {
         source: &str,
         profile: &str,
         from: &str,
+        arg: &Value,
     ) -> Result<Box<dyn MessageSource>> {
         if let Some(s) = self.open.lock().await.remove(key) {
             return Ok(s);
@@ -163,7 +164,7 @@ impl MessageHub {
                 .ok_or_else(|| anyhow!("no in-process source `{target}`"));
         }
         let profile_name = if profile.is_empty() { kind } else { profile };
-        let table = load_profile(&self.root, profile_name)?;
+        let table = table_for(&self.root, kind, profile_name, arg)?;
         open_source(kind, target, &table, &self.root, from).await
     }
 
@@ -175,12 +176,15 @@ impl MessageHub {
         }
         let profile = text("profile");
         let from = text("from");
-        let key = format!("{source}\u{0}{profile}");
+        let key = format!(
+            "{source}\u{0}{profile}\u{0}{}",
+            arg.get("inline").map(Value::to_string).unwrap_or_default()
+        );
         let op = text("op");
         if op == "publish" {
             return self.publish(&arg, &source, &profile).await;
         }
-        let mut src = self.take(&key, &source, &profile, &from).await?;
+        let mut src = self.take(&key, &source, &profile, &from, &arg).await?;
         let out = match op.as_str() {
             "listen" => Ok(Value::Null),
             "wait" => {
@@ -292,13 +296,119 @@ pub(crate) fn load_profile(root: &Path, name: &str) -> Result<toml::Table> {
     Ok(table)
 }
 
+/// The connection settings saved on the item (`[kafka].brokers`, `[message].address`, ...),
+/// as the engine passes them in the call's `inline` object.
+fn inline_of(arg: &Value) -> Option<&serde_json::Map<String, Value>> {
+    arg.get("inline").and_then(Value::as_object).filter(|m| {
+        m.values()
+            .any(|v| v.as_str().is_some_and(|s| !s.is_empty()) || v == &Value::Bool(true))
+    })
+}
+
+/// The settings for `kind`: the messaging profile (when its file exists) with the
+/// connection saved on the item laid over it. An item that names its own broker or
+/// address needs no profile file.
+pub(crate) fn table_for(
+    root: &Path,
+    kind: &str,
+    profile_name: &str,
+    arg: &Value,
+) -> Result<toml::Table> {
+    let inline = inline_of(arg);
+    let mut table = match load_profile(root, profile_name) {
+        Ok(t) => t,
+        Err(_) if inline.is_some() => toml::Table::new(),
+        Err(e) => return Err(e),
+    };
+    if let Some(m) = inline {
+        apply_inline(kind, m, &mut table);
+    }
+    Ok(table)
+}
+
+/// Lay the item's saved connection settings over `t` (non-empty values only).
+pub(crate) fn apply_inline(kind: &str, m: &serde_json::Map<String, Value>, t: &mut toml::Table) {
+    let text = |k: &str| {
+        m.get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+    };
+    let mut set = |t: &mut toml::Table, k: &str, v: &str| {
+        t.insert(k.to_owned(), toml::Value::String(v.to_owned()));
+    };
+    if m.get("tls") == Some(&Value::Bool(true)) {
+        t.insert("tls".into(), toml::Value::Boolean(true));
+    }
+    match kind {
+        "kafka" => {
+            for (from, to) in [
+                ("brokers", "brokers"),
+                ("client_id", "client_id"),
+                ("sasl_mechanism", "sasl_mechanism"),
+                ("sasl_username", "sasl_username"),
+                ("sasl_password", "sasl_password__inline"),
+            ] {
+                if let Some(v) = text(from) {
+                    set(t, to, v);
+                }
+            }
+        }
+        _ => {
+            let (address, user, secret) = (text("address"), text("user"), text("secret"));
+            if let Some(a) = address {
+                match kind {
+                    "redis" | "amqp" => set(t, "url", a),
+                    "mqtt" => match a.rsplit_once(':') {
+                        Some((h, p)) if p.parse::<u16>().is_ok() => {
+                            set(t, "host", h);
+                            if let Ok(p) = p.parse::<i64>() {
+                                t.insert("port".into(), toml::Value::Integer(p));
+                            }
+                        }
+                        _ => set(t, "host", a),
+                    },
+                    "nats" => {
+                        let servers = a
+                            .split(',')
+                            .map(|s| toml::Value::String(s.trim().to_owned()))
+                            .collect();
+                        t.insert("servers".into(), toml::Value::Array(servers));
+                    }
+                    "sqs" | "sns" => set(t, "endpoint", a),
+                    _ => {}
+                }
+            }
+            if let Some(u) = user {
+                set(t, "username", u);
+            }
+            if let Some(x) = text("extra") {
+                match kind {
+                    "amqp" => set(t, "vhost", x),
+                    "sqs" | "sns" => set(t, "region", x),
+                    _ => {}
+                }
+            }
+            if let Some(sec) = secret {
+                let key = if kind == "nats" && user.is_none() {
+                    "token__inline"
+                } else {
+                    "password__inline"
+                };
+                set(t, key, sec);
+            }
+        }
+    }
+}
+
 pub(crate) fn s(t: &toml::Table, k: &str) -> Option<String> {
     t.get(k).and_then(toml::Value::as_str).map(str::to_owned)
 }
 
 pub(crate) fn secret(t: &toml::Table, k: &str) -> Result<Option<String>> {
     let Some(var) = s(t, &format!("{k}_env")) else {
-        return Ok(None);
+        // A value saved on the item (usually a `{{variable}}`, already resolved).
+        return Ok(s(t, &format!("{k}__inline")));
     };
     std::env::var(&var)
         .map(Some)
@@ -574,16 +684,42 @@ pub(crate) fn kafka_profile(
     root: &Path,
 ) -> Result<rigel_stream::config::KafkaProfile> {
     use rigel_stream::config::KafkaProfile;
-    match s(t, "profile") {
-        Some(name) => KafkaProfile::resolve(&name, root),
+    let mut p = match s(t, "profile") {
+        Some(name) => KafkaProfile::resolve(&name, root)?,
         None => {
-            let brokers = s(t, "brokers").context("kafka profile needs `brokers` or `profile`")?;
-            Ok(KafkaProfile {
+            let brokers = s(t, "brokers").context(
+                "kafka needs `brokers` on the item, or a `profile` (messaging/kafka.toml)",
+            )?;
+            KafkaProfile {
                 brokers,
                 ..Default::default()
-            })
+            }
+        }
+    };
+    if let Some(b) = s(t, "brokers") {
+        p.brokers = b;
+    }
+    if let Some(c) = s(t, "client_id") {
+        p.client_id = Some(c);
+    }
+    if t.get("tls").and_then(toml::Value::as_bool) == Some(true) {
+        p.tls.get_or_insert_with(Default::default).enabled = true;
+    }
+    if let Some(m) = s(t, "sasl_mechanism") {
+        let sasl = p.sasl.get_or_insert_with(Default::default);
+        sasl.mechanism = Some(m.parse()?);
+        if let Some(u) = s(t, "sasl_username") {
+            sasl.username = Some(u);
+        }
+        if let Some(pw) = secret(t, "sasl_password")? {
+            if sasl.mechanism == Some(rigel_stream::config::SaslMechanism::OAuthBearer) {
+                sasl.oauth_token = Some(pw);
+            } else {
+                sasl.password = Some(pw);
+            }
         }
     }
+    Ok(p)
 }
 
 fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dyn MessageSource>> {
@@ -625,4 +761,83 @@ fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dy
         let _ = client.consume(spec, handler).await;
     });
     Ok(Box::new(KafkaSource { rx, task }))
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn item_brokers_need_no_profile_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let arg = json!({"inline": {"brokers": "kafka-1:9092,kafka-2:9092", "client_id": "t"}});
+        let t = table_for(dir.path(), "kafka", "kafka", &arg).unwrap();
+        let p = kafka_profile(&t, dir.path()).unwrap();
+        assert_eq!(p.brokers, "kafka-1:9092,kafka-2:9092");
+        assert_eq!(p.client_id.as_deref(), Some("t"));
+    }
+
+    #[test]
+    fn item_brokers_win_over_the_profile_and_fall_back_to_it_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("messaging")).unwrap();
+        std::fs::write(
+            dir.path().join("messaging/kafka.toml"),
+            "brokers = \"from-profile:9092\"\n",
+        )
+        .unwrap();
+        let none = table_for(dir.path(), "kafka", "kafka", &json!({"inline": {}})).unwrap();
+        assert_eq!(
+            kafka_profile(&none, dir.path()).unwrap().brokers,
+            "from-profile:9092"
+        );
+        let arg = json!({"inline": {"brokers": "item:9092"}});
+        let t = table_for(dir.path(), "kafka", "kafka", &arg).unwrap();
+        assert_eq!(kafka_profile(&t, dir.path()).unwrap().brokers, "item:9092");
+    }
+
+    #[test]
+    fn no_item_settings_and_no_profile_is_still_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = table_for(dir.path(), "kafka", "kafka", &json!({})).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no messaging profile"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn sasl_and_tls_from_the_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let arg = json!({"inline": {
+            "brokers": "b:9093", "tls": true, "sasl_mechanism": "plain",
+            "sasl_username": "u", "sasl_password": "pw-from-variable"
+        }});
+        let t = table_for(dir.path(), "kafka", "kafka", &arg).unwrap();
+        let p = kafka_profile(&t, dir.path()).unwrap();
+        assert!(p.tls.unwrap().enabled);
+        let sasl = p.sasl.unwrap();
+        assert_eq!(sasl.username.as_deref(), Some("u"));
+        assert_eq!(sasl.password.as_deref(), Some("pw-from-variable"));
+    }
+
+    #[test]
+    fn message_address_maps_per_source_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        let arg = json!({"inline": {"address": "broker.local:1884", "user": "me", "secret": "s3cr3t-value"}});
+        let t = table_for(dir.path(), "mqtt", "mqtt", &arg).unwrap();
+        let cfg = mqtt_config(&t).unwrap();
+        assert_eq!((cfg.host.as_str(), cfg.port), ("broker.local", 1884));
+        assert_eq!(cfg.username.as_deref(), Some("me"));
+        assert_eq!(cfg.password.as_deref(), Some("s3cr3t-value"));
+        let r = table_for(
+            dir.path(),
+            "redis",
+            "redis",
+            &json!({"inline": {"address": "redis://cache:6380"}}),
+        )
+        .unwrap();
+        assert_eq!(redis_config(&r).unwrap().url, "redis://cache:6380");
+    }
 }

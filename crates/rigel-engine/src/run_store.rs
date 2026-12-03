@@ -798,6 +798,7 @@ pub fn apply_config(
         opts.environment = Some(env.clone());
     }
     opts.iterations = cfg.iterations;
+    opts.correlate = cfg.correlate;
     if let Some(file) = &cfg.data_file {
         let path = root.join(file);
         let text = std::fs::read_to_string(&path)

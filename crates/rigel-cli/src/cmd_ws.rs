@@ -35,6 +35,9 @@ pub struct CommonArgs {
     /// Do not verify TLS certificates.
     #[arg(short = 'k', long)]
     pub insecure: bool,
+    /// Trust this PEM CA bundle for `wss://` (repeatable), in addition to the system store.
+    #[arg(long = "cacert", value_name = "PEM")]
+    pub cacert: Vec<std::path::PathBuf>,
     /// Stop after receiving this many messages.
     #[arg(short = 'n', long)]
     pub count: Option<usize>,
@@ -285,10 +288,17 @@ pub async fn ws(mut a: WsArgs) -> Result<bool> {
     if let Some(q) = &a.subscribe {
         return graphql(&a, hs, q).await;
     }
+    let ca_pem = a
+        .common
+        .cacert
+        .iter()
+        .map(|p| std::fs::read(p).with_context(|| format!("reading --cacert {}", p.display())))
+        .collect::<Result<Vec<_>>>()?;
     let opts = WsOptions {
         headers: hs.headers,
         subprotocols: a.protocols.clone(),
         insecure: a.common.insecure,
+        ca_pem,
         reconnect: a.reconnect.then(Reconnect::default),
         ..Default::default()
     };

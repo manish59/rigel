@@ -231,7 +231,31 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         }),
         None => (None, None),
     };
+    let run_id = rigel_capture::new_run_id();
+    let integ_hub = match &coll_dir {
+        Some(dir) => crate::e2e_db::build_integrations(
+            &crate::e2e_db::HubInputs {
+                dir,
+                collection: &collection,
+                environment: environment.as_ref(),
+                overrides: &overrides,
+                collection_overrides: &collection_overrides,
+                globals: &globals,
+                e2e: &args.e2e,
+                guard: policy_guard
+                    .clone()
+                    .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+            },
+            &run_id,
+        ),
+        None => None,
+    };
     let opts = RunOptions {
+        integrations: integ_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>),
+        correlate: args.e2e.correlate,
+        run_id: Some(run_id),
         db: db_hub
             .clone()
             .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
@@ -287,6 +311,9 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         h.close_all().await;
     }
     if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &integ_hub {
         h.close_all().await;
     }
     if show_cli {

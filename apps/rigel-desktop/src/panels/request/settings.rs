@@ -16,7 +16,7 @@ use form::{PathTarget, TextTarget};
 use super::{PanelCtx, PanelDef};
 use crate::model::{Draft, DraftEvent};
 use crate::theme::{Palette, font, pal, radius, s};
-use crate::ui::{icon_btn, label};
+use crate::ui::icon_btn;
 use crate::widgets::file_pick::{self, Placement, Plan};
 
 /// Registration entry for this panel.
@@ -57,6 +57,8 @@ pub struct SettingsPanel {
     /// A picked file outside the collection waiting for a placement choice.
     pending: Option<(PathTarget, PathBuf)>,
     notice: Option<String>,
+    /// The open select menu.
+    menu: Option<&'static str>,
 }
 
 impl SettingsPanel {
@@ -73,6 +75,7 @@ impl SettingsPanel {
             timeout_err: None,
             pending: None,
             notice: None,
+            menu: None,
         };
         this.rebuild_fields(window, cx);
         this
@@ -524,54 +527,115 @@ impl SettingsPanel {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use crate::ui::{settings_card, settings_group, settings_row, switch};
         let mode = net.proxy.mode;
         let custom = mode == ProxyMode::Custom;
-        let proxy_btns = [
-            ("pm-sys", "System", ProxyMode::System),
-            ("pm-none", "None", ProxyMode::None),
-            ("pm-custom", "Custom", ProxyMode::Custom),
-        ]
-        .map(|(id, text, m)| {
-            chip(id, text, mode == m, p).on_click(
-                cx.listener(move |this, _, _, cx| this.edit(|s| form::set_proxy_mode(s, m), cx)),
-            )
-        });
-
-        let proxy = div()
-            .flex()
-            .flex_col()
-            .child(label("Proxy", p))
-            .child(row("Mode", p).children(proxy_btns))
-            .when(custom, |d| {
-                d.child(row("URL", p).child(self.field_or_empty(TextTarget::ProxyUrl, p)))
-                    .child(row("Username", p).child(self.field_or_empty(TextTarget::ProxyUser, p)))
-                    .child(row("Password", p).child(self.field_or_empty(TextTarget::ProxyPass, p)))
-            })
-            .when(mode != ProxyMode::None, |d| {
-                d.child(row("Bypass hosts", p).child(self.field_or_empty(TextTarget::NoProxy, p)))
-            });
+        let proxy_modes = ["System", "None", "Custom"];
+        let proxy_cur = match mode {
+            ProxyMode::System => 0,
+            ProxyMode::None => 1,
+            ProxyMode::Custom => 2,
+        };
+        let proxy_sel = self.select(
+            "proxy-mode",
+            &proxy_modes,
+            proxy_cur,
+            p,
+            cx,
+            |this, i, cx| {
+                let m = [ProxyMode::System, ProxyMode::None, ProxyMode::Custom][i];
+                this.edit(|s| form::set_proxy_mode(s, m), cx)
+            },
+        );
+        let mut proxy_card = settings_card(p).child(settings_row(
+            "Mode",
+            Some("System follows the OS; None connects directly."),
+            true,
+            proxy_sel,
+            p,
+        ));
+        if custom {
+            for (name, t) in [
+                ("URL", TextTarget::ProxyUrl),
+                ("Username", TextTarget::ProxyUser),
+                ("Password", TextTarget::ProxyPass),
+            ] {
+                proxy_card = proxy_card.child(settings_row(
+                    name,
+                    None,
+                    false,
+                    self.field_or_empty(t, p),
+                    p,
+                ));
+            }
+        }
+        if mode != ProxyMode::None {
+            proxy_card = proxy_card.child(settings_row(
+                "Bypass hosts",
+                Some("Comma separated hosts that skip the proxy."),
+                false,
+                self.field_or_empty(TextTarget::NoProxy, p),
+                p,
+            ));
+        }
+        let proxy =
+            settings_group("Proxy", "How this request reaches the network.", p).child(proxy_card);
 
         let min = net.tls.min_version;
-        let tls_btns = [
-            ("tls-def", "Default (1.2)", None),
-            ("tls-12", "TLS 1.2", Some(TlsVersion::V1_2)),
-            ("tls-13", "TLS 1.3", Some(TlsVersion::V1_3)),
-        ]
-        .map(|(id, text, v)| {
-            chip(id, text, min == v, p).on_click(
-                cx.listener(move |this, _, _, cx| this.edit(|s| form::set_min_tls(s, v), cx)),
-            )
+        let tls_opts = ["Default (1.2)", "TLS 1.2", "TLS 1.3"];
+        let tls_cur = match min {
+            None => 0,
+            Some(TlsVersion::V1_2) => 1,
+            Some(TlsVersion::V1_3) => 2,
+        };
+        let tls_sel = self.select("tls-min", &tls_opts, tls_cur, p, cx, |this, i, cx| {
+            let v = [None, Some(TlsVersion::V1_2), Some(TlsVersion::V1_3)][i];
+            this.edit(|s| form::set_min_tls(s, v), cx)
         });
-
-        let cas = net.tls.ca_bundles.iter().enumerate().map(|(i, c)| {
-            row("", p).child(path_chip(c.clone(), p)).child(
-                icon_btn(("ca-del", i), "✕", "Remove", p).on_click(
-                    cx.listener(move |this, _, _, cx| this.edit(|s| form::remove_ca(s, i), cx)),
-                ),
-            )
-        });
-
-        let certs = net.tls.client_certs.iter().enumerate().map(|(i, c)| {
+        let roots_on = net.tls.replace_system_roots;
+        let roots_ctl =
+            switch("tls-only-custom", roots_on, p).on_click(cx.listener(|this, _, _, cx| {
+                let on = !this
+                    .settings(cx)
+                    .network
+                    .is_some_and(|n| n.tls.replace_system_roots);
+                this.edit(|s| form::set_replace_roots(s, on), cx)
+            }));
+        let mut tls_card = settings_card(p)
+            .child(settings_row("Minimum version", None, true, tls_sel, p))
+            .child(settings_row(
+                "Trust only these CA bundles",
+                Some("Ignore the system root certificates."),
+                false,
+                roots_ctl,
+                p,
+            ));
+        for (i, c) in net.tls.ca_bundles.iter().enumerate() {
+            tls_card = tls_card.child(settings_row(
+                "CA bundle",
+                None,
+                false,
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .w_full()
+                    .child(path_chip(c.clone(), p))
+                    .child(icon_btn(("ca-del", i), "✕", "Remove", p).on_click(
+                        cx.listener(move |this, _, _, cx| this.edit(|s| form::remove_ca(s, i), cx)),
+                    )),
+                p,
+            ));
+        }
+        tls_card = tls_card.child(settings_row(
+            "Add CA bundle",
+            Some("A PEM file with extra root certificates."),
+            false,
+            small_btn("ca-add", "Choose…", p)
+                .on_click(cx.listener(|this, _, _, cx| this.pick(PathTarget::CaBundle, cx))),
+            p,
+        ));
+        for (i, c) in net.tls.client_certs.iter().enumerate() {
             let cert = if c.cert_path.is_empty() {
                 "No certificate file".to_owned()
             } else {
@@ -581,15 +645,16 @@ impl SettingsPanel {
                 .key_path
                 .clone()
                 .unwrap_or_else(|| "No key file (PKCS#12 bundle)".to_owned());
-            div()
-                .flex()
-                .flex_col()
-                .p(s(10.))
-                .rounded(s(radius::M))
-                .border_1()
-                .border_color(p.c(p.border))
-                .child(
-                    row("Host", p)
+            tls_card = tls_card
+                .child(settings_row(
+                    "Client certificate host",
+                    Some("The host this certificate is presented to."),
+                    false,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .w_full()
                         .child(self.field_or_empty(TextTarget::CertHost(i), p))
                         .child(
                             icon_btn(("cert-del", i), "✕", "Remove certificate", p).on_click(
@@ -599,14 +664,34 @@ impl SettingsPanel {
                                 }),
                             ),
                         ),
-                )
-                .child(row("Certificate", p).child(path_chip(cert, p)).child(
-                    small_btn(("cert-pick", i), "Choose…", p).on_click(
-                        cx.listener(move |this, _, _, cx| this.pick(PathTarget::CertFile(i), cx)),
-                    ),
+                    p,
                 ))
-                .child(
-                    row("Private key", p)
+                .child(settings_row(
+                    "Certificate file",
+                    None,
+                    false,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .w_full()
+                        .child(path_chip(cert, p))
+                        .child(
+                            small_btn(("cert-pick", i), "Choose…", p).on_click(cx.listener(
+                                move |this, _, _, cx| this.pick(PathTarget::CertFile(i), cx),
+                            )),
+                        ),
+                    p,
+                ))
+                .child(settings_row(
+                    "Private key",
+                    None,
+                    false,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .w_full()
                         .child(path_chip(key, p))
                         .child(small_btn(("key-pick", i), "Choose…", p).on_click(
                             cx.listener(move |this, _, _, cx| {
@@ -620,75 +705,53 @@ impl SettingsPanel {
                                 }),
                             ))
                         }),
-                )
-                .child(row("Passphrase", p).child(self.field_or_empty(TextTarget::CertPass(i), p)))
-        });
-
-        let tls = div()
-            .flex()
-            .flex_col()
-            .gap(s(2.))
-            .child(label("TLS", p))
-            .child(row("Minimum version", p).children(tls_btns))
-            .child(
-                checkbox(
-                    "tls-only-custom",
-                    "Trust only the CA bundles below (ignore system roots)",
-                    net.tls.replace_system_roots,
                     p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let on = !this
-                        .settings(cx)
-                        .network
-                        .is_some_and(|n| n.tls.replace_system_roots);
-                    this.edit(|s| form::set_replace_roots(s, on), cx)
-                })),
-            )
-            .children(cas)
-            .child(
-                small_btn("ca-add", "+ Add CA bundle…", p)
-                    .w(s(150.))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick(PathTarget::CaBundle, cx))),
-            )
-            .child(div().h(s(6.)))
-            .child(label("Client certificates", p))
-            .children(certs.map(|c| div().mt(s(4.)).child(c)))
-            .child(
-                small_btn("cert-add", "+ Add client certificate", p)
-                    .mt(s(6.))
-                    .w(s(190.))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.edit(
-                            |s| {
-                                form::add_cert(s);
-                            },
-                            cx,
-                        );
-                        this.structure_changed(window, cx);
-                    })),
-            );
+                ))
+                .child(settings_row(
+                    "Passphrase",
+                    None,
+                    false,
+                    self.field_or_empty(TextTarget::CertPass(i), p),
+                    p,
+                ));
+        }
+        tls_card = tls_card.child(settings_row(
+            "Client certificates",
+            Some("Present a certificate for mutual TLS."),
+            false,
+            small_btn("cert-add", "Add certificate", p).on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.edit(
+                        |s| {
+                            form::add_cert(s);
+                        },
+                        cx,
+                    );
+                    this.structure_changed(window, cx);
+                },
+            )),
+            p,
+        ));
+        let tls =
+            settings_group("TLS", "Certificate trust and client certificates.", p).child(tls_card);
 
         let ver = net.http_version;
-        let ver_btns = [
-            ("hv-auto", "Auto", HttpVersion::Auto),
-            ("hv-1", "HTTP/1.1", HttpVersion::Http1),
-            (
-                "hv-2",
-                "HTTP/2 (prior knowledge)",
+        let ver_opts = ["Auto", "HTTP/1.1", "HTTP/2 (prior knowledge)"];
+        let ver_cur = match ver {
+            HttpVersion::Auto => 0,
+            HttpVersion::Http1 => 1,
+            HttpVersion::Http2PriorKnowledge => 2,
+        };
+        let ver_sel = self.select("http-version", &ver_opts, ver_cur, p, cx, |this, i, cx| {
+            let v = [
+                HttpVersion::Auto,
+                HttpVersion::Http1,
                 HttpVersion::Http2PriorKnowledge,
-            ),
-        ]
-        .map(|(id, text, v)| {
-            chip(id, text, ver == v, p).on_click(
-                cx.listener(move |this, _, _, cx| this.edit(|s| form::set_http_version(s, v), cx)),
-            )
+            ][i];
+            this.edit(|s| form::set_http_version(s, v), cx)
         });
-        let http = div()
-            .flex()
-            .flex_col()
-            .child(label("Protocol", p))
-            .child(row("HTTP version", p).children(ver_btns));
+        let http = settings_group("Protocol", "HTTP version used on the wire.", p)
+            .child(settings_card(p).child(settings_row("HTTP version", None, true, ver_sel, p)));
 
         let pending = self.pending.as_ref().map(|(_, path)| {
             let name = path.to_string_lossy().into_owned();
@@ -736,12 +799,78 @@ impl SettingsPanel {
         div()
             .flex()
             .flex_col()
-            .gap(s(14.))
+            .gap(s(24.))
             .child(proxy)
             .child(tls)
             .child(http)
             .children(pending)
             .children(self.notice.clone().map(|n| hint(n, p.warn, p).pl(s(0.))))
+            .into_any_element()
+    }
+
+    /// A select: trigger plus a menu of `opts`; `pick` gets the chosen index.
+    fn select(
+        &self,
+        key: &'static str,
+        opts: &[&str],
+        current: usize,
+        p: Palette,
+        cx: &mut Context<Self>,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        use crate::ui::{menu_item, select_trigger};
+        let open = self.menu == Some(key);
+        let trigger = select_trigger(
+            gpui::SharedString::from(format!("sel-{key}")),
+            opts[current.min(opts.len() - 1)],
+            open,
+            p,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.menu = if this.menu == Some(key) {
+                None
+            } else {
+                Some(key)
+            };
+            cx.notify();
+        }));
+        let pick = std::rc::Rc::new(pick);
+        let menu = open.then(|| {
+            let mut list = div()
+                .absolute()
+                .top(s(36.))
+                .left(gpui::px(0.))
+                .w_full()
+                .p(s(4.))
+                .rounded(s(radius::L))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }));
+            for (i, name) in opts.iter().enumerate() {
+                let check = (i == current).then_some("check");
+                let pick = pick.clone();
+                list = list.child(
+                    menu_item(("selopt", i), check, name, None, false, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            pick(this, i, cx);
+                        },
+                    )),
+                );
+            }
+            gpui::deferred(list).with_priority(10)
+        });
+        div()
+            .relative()
+            .w_full()
+            .child(trigger)
+            .children(menu)
             .into_any_element()
     }
 

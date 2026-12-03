@@ -132,6 +132,11 @@ impl TestsView {
         cx.notify();
     }
 
+    /// The results shown (all, ignoring the filter).
+    pub fn results(&self) -> &[TestResult] {
+        &self.model.results
+    }
+
     fn set_filter(&mut self, f: Filter, cx: &mut Context<Self>) {
         self.model.set_filter(f);
         cx.notify();

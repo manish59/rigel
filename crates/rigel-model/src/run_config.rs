@@ -87,6 +87,10 @@ pub struct RunConfig {
     /// Write the variables the run ended with as an environment file.
     #[serde(default, skip_serializing_if = "is_false")]
     pub export_environment: bool,
+    /// Add `traceparent` and `x-rigel-run-id` headers to every request so log and trace
+    /// checks can correlate (`pm.logs`, `pm.traces`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub correlate: bool,
 }
 
 impl RunConfig {
@@ -215,6 +219,7 @@ mod tests {
             after_all: Some("hooks/after.py".into()),
             capture: true,
             export_environment: true,
+            correlate: true,
         }
     }
 

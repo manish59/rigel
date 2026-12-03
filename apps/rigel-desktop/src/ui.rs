@@ -754,7 +754,7 @@ pub fn kv_header(cols: &[(KvCol, &str)], p: Palette) -> Div {
 // ---- settings layout ----------------------------------------------------------
 
 /// Width of the control column in a settings row, so every control lines up.
-pub const SETTINGS_CONTROL_W: f32 = 260.0;
+pub const SETTINGS_CONTROL_W: f32 = 220.0;
 
 /// A titled settings group: title and a one-line description. Follow it with
 /// a [`settings_card`] of [`settings_row`]s.

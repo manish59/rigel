@@ -151,7 +151,7 @@ impl HeadersPanel {
             rows: Vec::new(),
             bulk: None,
             bulk_sub: None,
-            show_auto: true,
+            show_auto: false,
             presets_open: false,
             auto: Vec::new(),
             auto_stale: true,
@@ -365,7 +365,7 @@ fn text_button(
 impl Render for HeadersPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        if self.show_auto && self.auto_stale {
+        if self.auto_stale {
             self.auto = auto_preview(&self.draft.read(cx).request);
             self.auto_stale = false;
         }
@@ -656,7 +656,7 @@ impl Render for HeadersPanel {
                             .text_color(p.c(p.faint))
                             .child(if auto_on { "▾" } else { "▸" }),
                     )
-                    .child(label("Automatic headers", p))
+                    .child(label(&format!("{} automatic", self.auto.len()), p))
                     .child(
                         div()
                             .text_size(s(font::XS))
