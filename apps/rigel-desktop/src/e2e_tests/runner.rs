@@ -147,7 +147,6 @@ async fn runner_data_file_with_matching_iterations_passes_and_mismatch_fails_cor
 }
 
 #[gpui::test]
-#[ignore = "BUG: runner panel ignores the data file's row count: RunConfig::to_options passes iterations.max(1) = 1, so a 2-row CSV runs once (the doc says the rows win; the CLI uses 0 = one per row)"]
 async fn runner_data_file_rows_drive_the_iterations(cx: &mut TestAppContext) {
     let app = Fixture::start();
     let mut c = Collection::new();
