@@ -345,6 +345,7 @@ impl Runner {
             status: None,
             status_text: String::new(),
             time_ms: 0,
+            time_us: 0,
             size: 0,
             tests: vec![],
             console: vec![],

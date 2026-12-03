@@ -71,6 +71,8 @@ pub struct Timing {
     pub headers_ms: u64,
     /// Time until the full body was read.
     pub total_ms: u64,
+    /// Same as `total_ms`, in microseconds (0 when the sender does not time it).
+    pub total_us: u64,
     /// DNS lookup.
     pub dns_ms: f64,
     /// TCP connect (including any proxy tunnel setup).
@@ -991,6 +993,7 @@ impl HttpClient {
                 timing: Timing {
                     headers_ms,
                     total_ms: total.as_millis() as u64,
+                    total_us: total.as_micros() as u64,
                     dns_ms: ms(ph.dns),
                     connect_ms: ms(ph.tcp),
                     tls_ms: ms(ph.tls),

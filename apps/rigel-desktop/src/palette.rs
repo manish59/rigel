@@ -83,6 +83,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Runs, w, cx),
     },
     Cmd {
+        title: "Load test: performance test a request, folder or collection",
+        keys: "secondary-alt-L",
+        run: |a, w, cx| a.toggle_tool(Tool::Load, w, cx),
+    },
+    Cmd {
         title: "History: show sent requests",
         keys: "secondary-shift-Y",
         run: |a, w, cx| a.toggle_tool(Tool::History, w, cx),

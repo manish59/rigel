@@ -8,6 +8,7 @@ mod cmd_export;
 mod cmd_git;
 mod cmd_grpc;
 mod cmd_kafka;
+mod cmd_load;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
@@ -76,6 +77,8 @@ struct Cli {
 enum Command {
     /// Run a collection (or one folder/request of it).
     Run(Box<RunArgs>),
+    /// Load-test a request, folder or collection (virtual users, ramps, arrival rate, thresholds).
+    Load(Box<cmd_load::LoadArgs>),
     /// List, show, compare and prune stored runs (`.rigel/runs/`).
     Runs(cmd_runs::RunsArgs),
     /// Trust a collection directory so its scripts and network settings are honored.
@@ -1306,6 +1309,7 @@ async fn main() -> ExitCode {
     let name = command_name(&cli.command);
     let result = match cli.command {
         Command::Run(args) => run(*args, json).await,
+        Command::Load(a) => cmd_load::run(*a, json).await,
         Command::Runs(a) => cmd_runs::run(a, json),
         Command::Trust(a) => cmd_trust::run(a, json),
         Command::New { path, name } => new_collection(&path, name, json).map(|()| true),
@@ -1362,6 +1366,7 @@ async fn main() -> ExitCode {
 fn command_name(c: &Command) -> &'static str {
     match c {
         Command::Run(_) => "run",
+        Command::Load(_) => "load",
         Command::Runs(_) => "runs",
         Command::Trust(_) => "trust",
         Command::Import { .. } => "import",

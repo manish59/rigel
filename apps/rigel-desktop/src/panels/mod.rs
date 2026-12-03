@@ -19,6 +19,7 @@ pub mod history;
 pub mod host;
 pub mod import;
 pub mod inbox;
+pub mod load;
 pub mod protocols;
 pub mod request;
 pub mod response;
