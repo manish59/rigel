@@ -34,11 +34,29 @@ Helpers:
 | `random.choice(list)` | one element, e.g. `random.choice(["a","b"])` |
 | `random.uuid()` | v4-shaped UUID |
 | `faker.name/first_name/last_name/email/address/phone/company()` | built-in word lists |
+| `faker.<name>()` | any `{{$random<Name>}}` dynamic variable: `faker.job_title()` = `faker.jobTitle()` = `{{$randomJobTitle}}`, `faker.ip()` = `{{$randomIP}}` |
 | `now()` | ISO-8601 UTC; `now()\|format("...")` accepts `%Y %y %m %d %H %M %S %f %j %b %B %a %A %s %z %%` |
 | `seq()` | per-run counter starting at 1 |
 | `\|base64`, `\|sha256` | Base64 / lowercase hex digest of the value's text |
+| `\|tojson` | JSON text of a value (strings quoted and escaped, lists, `dict(...)`) |
+| `\|urlencode` | percent-encodes a string (keeps `/`); a `dict(...)` becomes `k=v&k2=v2` |
+| `"%05d"\|format(n)` | printf-style formatting of anything that is not `now()` |
 
 All minijinja built-in filters (`upper`, `lower`, `int`, `join`, ...) are available.
+Dict literals (`{...}`) are only evaluated inside block text; in a plain `{{ }}` use
+`dict(key=value)`.
+
+## Dynamic variables
+
+`{{$name}}` works anywhere a variable does. `rigel_engine::vars::DYNAMIC_NAMES` lists all of
+them (104, the Postman set without the image URLs): `$guid`, `$randomUUID`, `$timestamp`,
+`$isoTimestamp`, `$runId`, and `$random*` for text and numbers, colors, internet (IP, IPv6,
+MAC, password, user agent, semver), names, jobs, phone and address, finance (IBAN with a valid
+check digit, BIC, card mask, currency), business, databases, dates (relative to now), domains,
+emails and usernames, files and MIME types, store products, grammar and lorem ipsum. Emails and
+URLs only use `example.com/.org/.net`; phone numbers use the reserved `555-01xx` range. With a
+seed (`rigel run --seed N`) every value repeats. The tutorial
+[03-fake-data](tutorials/03-fake-data.md) lists each one with sample output.
 Variables named `random`, `faker`, `now` or `seq` do not shadow the helpers.
 
 ## Blocks
