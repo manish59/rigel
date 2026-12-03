@@ -48,9 +48,20 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
 
 ## Install
 
-Pre-built packages (Homebrew, `.deb`, `.rpm`, `.tar.gz`, AppImage, MSI) are planned for the
-first release. For now, install from a clone. You need [Rust](https://rustup.rs) 1.97 or newer
-and CMake (for the Kafka client):
+**macOS and Linux**, prebuilt from the latest GitHub release (no Rust needed):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/get.sh | sh
+```
+
+This installs the desktop app (`~/Applications/Rigel.app` on macOS; an app-menu entry on
+Linux) and the `rigel` CLI to `~/.local/bin`. Every download is checked against the release's
+`SHA256SUMS` first. Options: `sh -s -- --version 0.9.0-beta.1`, `--cli-only`, `--uninstall`.
+**Windows**: download the `.msi` from the [releases page](https://github.com/manish59/rigel/releases).
+Beta builds are not yet signed: Windows SmartScreen shows "More info, Run anyway".
+
+**From source.** You need [Rust](https://rustup.rs) 1.97 or newer and CMake (for the Kafka
+client):
 
 ```sh
 git clone https://github.com/manish59/rigel && cd rigel
