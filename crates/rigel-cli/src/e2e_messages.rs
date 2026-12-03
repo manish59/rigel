@@ -334,7 +334,7 @@ pub(crate) fn apply_inline(kind: &str, m: &serde_json::Map<String, Value>, t: &m
             .map(str::trim)
             .filter(|v| !v.is_empty())
     };
-    let mut set = |t: &mut toml::Table, k: &str, v: &str| {
+    let set = |t: &mut toml::Table, k: &str, v: &str| {
         t.insert(k.to_owned(), toml::Value::String(v.to_owned()));
     };
     if m.get("tls") == Some(&Value::Bool(true)) {

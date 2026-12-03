@@ -133,6 +133,7 @@ impl TestsView {
     }
 
     /// The results shown (all, ignoring the filter).
+    #[cfg(test)]
     pub fn results(&self) -> &[TestResult] {
         &self.model.results
     }

@@ -304,6 +304,8 @@ async fn publish(
     .await
 }
 
+// One argument per wait option; a struct would only be built at the single call site.
+#[allow(clippy::too_many_arguments)]
 async fn wait_n(
     sv: &Services,
     source: String,

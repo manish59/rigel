@@ -256,64 +256,6 @@ const OUTSIDE_NOTE: &str = "This file is outside the collection. Enable \"allow 
 
 // ---- small widgets ------------------------------------------------------------
 
-pub(crate) fn checkbox(
-    id: &'static str,
-    text: &'static str,
-    on: bool,
-    p: Palette,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(s(8.))
-        .h(s(28.))
-        .cursor_pointer()
-        .tab_index(0)
-        .text_size(s(font::M))
-        .text_color(p.c(p.text))
-        .child(
-            div()
-                .size(s(16.))
-                .flex_none()
-                .rounded(s(4.))
-                .border_1()
-                .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
-                .when(on, |d| d.bg(p.c(p.accent)))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(s(10.))
-                .text_color(p.c(p.on_accent))
-                .child(if on { "✓" } else { "" }),
-        )
-        .child(text)
-}
-
-pub(crate) fn chip(
-    id: impl Into<gpui::ElementId>,
-    text: &'static str,
-    on: bool,
-    p: Palette,
-) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .h(s(26.))
-        .px(s(10.))
-        .rounded(s(radius::M))
-        .border_1()
-        .border_color(if on { p.c(p.accent) } else { p.c(p.border) })
-        .text_size(s(font::S))
-        .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
-        .when(on, |d| d.bg(p.c(p.raised)))
-        .cursor_pointer()
-        .tab_index(0)
-        .focus(move |st| st.border_color(p.c(p.accent)))
-        .child(text)
-}
-
 pub(crate) fn well(input: &Entity<InputState>, p: Palette, mono: bool) -> gpui::Div {
     div()
         .flex_1()
@@ -332,17 +274,6 @@ pub(crate) fn well(input: &Entity<InputState>, p: Palette, mono: bool) -> gpui::
                 .bordered(false)
                 .focus_bordered(false),
         )
-}
-
-pub(crate) fn row(name: &'static str, p: Palette) -> gpui::Div {
-    div().flex().items_center().gap(s(10.)).min_h(s(34.)).child(
-        div()
-            .w(s(150.))
-            .flex_none()
-            .text_size(s(font::S))
-            .text_color(p.c(p.muted))
-            .child(name),
-    )
 }
 
 pub(crate) fn hint(text: String, color: u32, p: Palette) -> gpui::Div {

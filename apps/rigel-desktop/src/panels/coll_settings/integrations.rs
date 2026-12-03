@@ -507,7 +507,7 @@ mod tests {
             .build()
             .unwrap();
         let _g = rt.enter();
-        let c = rigel_model::Collection::default();
+        let c = crate::exec::skeleton(dir.path(), None);
         assert!(service(dir.path(), &c, None, &VarMap::new(), "r").is_none());
         let b = free_item(dir.path(), FileKind::Browser);
         save(dir.path(), &b, config::template(FileKind::Browser)).unwrap();
