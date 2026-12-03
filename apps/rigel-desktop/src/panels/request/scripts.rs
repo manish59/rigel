@@ -15,7 +15,6 @@ use rigel_model::{Request, Script, ScriptLang};
 use super::{PanelCtx, PanelDef};
 use crate::model::{Draft, DraftEvent};
 use crate::theme::{font, pal, radius, s};
-use crate::ui::label;
 use crate::widgets::editor::{CodeEditor, Edited};
 
 pub mod api;
@@ -99,7 +98,12 @@ pub struct ScriptsPanel {
     /// Language of the pre-request and post-response scripts.
     langs: (ScriptLang, ScriptLang),
     popup: Option<Popup>,
-    snippets_open: bool,
+    /// Side panel choice made with the toggle; `None` follows the width.
+    side_pref: Option<bool>,
+    /// Last measured container width (px).
+    avail: Option<f32>,
+    /// The language dropdown is open.
+    lang_menu_open: bool,
     /// Sidebar mode (snippets, assertion builder, helpers).
     side: side::Side,
     assert: side::AssertForm,
@@ -157,7 +161,9 @@ impl ScriptsPanel {
             post,
             langs,
             popup: None,
-            snippets_open: true,
+            side_pref: None,
+            avail: None,
+            lang_menu_open: false,
             side: match demo.as_str() {
                 "assert" => side::Side::Assert,
                 "helpers" => side::Side::Helpers,
@@ -319,142 +325,183 @@ impl ScriptsPanel {
 impl Render for ScriptsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let has = |w: Which| match w {
-            Which::Pre => !self.pre.read(cx).text().trim().is_empty(),
-            Which::Post => !self.post.read(cx).text().trim().is_empty(),
-        };
-        let tab = |id: &'static str, text: &'static str, w: Which| {
+        let this = cx.entity();
+        let avail = self
+            .avail
+            .unwrap_or_else(|| f32::from(window.viewport_size().width));
+        let layout = side_layout(avail, self.side_pref);
+        let cur_lang = self.lang(self.which);
+
+        // Row 1: phase tabs (may clip) and the compact tool group (never shrinks).
+        let phase_tab = |id: &'static str, text: &'static str, w: Which| {
             let on = self.which == w && !self.show_vars;
-            let dot = has(w);
-            div()
-                .id(id)
-                .h(s(26.))
-                .px(s(10.))
-                .flex()
-                .items_center()
-                .gap(s(6.))
-                .rounded(s(6.))
-                .cursor_pointer()
-                .text_size(s(font::S))
-                .border_1()
-                .border_color(gpui::Hsla::transparent_black())
-                .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                .when(!on, |d| {
-                    d.text_color(p.c(p.muted))
-                        .hover(move |h| h.text_color(p.c(p.text)))
-                })
-                .focus(move |st| st.border_color(p.c(p.accent)))
-                .tab_index(0)
+            let dot = !match w {
+                Which::Pre => self.pre.read(cx).text(),
+                Which::Post => self.post.read(cx).text(),
+            }
+            .trim()
+            .is_empty();
+            crate::ui::tab(id, text, on, None, p)
+                .flex_none()
                 .on_click(cx.listener(move |this, _, _, cx| this.set_which(w, cx)))
-                .child(text)
                 .when(dot, |d| {
                     d.child(div().size(s(6.)).rounded_full().bg(p.c(p.accent)))
                 })
         };
-        let toggle = div()
-            .id("snippets-toggle")
-            .h(s(26.))
-            .px(s(10.))
+        let tabs = div()
             .flex()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .rounded(s(6.))
-            .cursor_pointer()
-            .text_size(s(font::S))
-            .text_color(p.c(p.muted))
-            .hover(move |h| h.text_color(p.c(p.text)).bg(p.c(p.raised)))
-            .focus(move |st| st.border_color(p.c(p.accent)))
-            .tab_index(0)
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.snippets_open = !this.snippets_open;
-                cx.notify();
-            }))
-            .child(if self.snippets_open {
-                "Hide snippets"
-            } else {
-                "Snippets"
-            });
-        let cur_lang = self.lang(self.which);
-        let lang_pill = |id: &'static str, text: &'static str, l: ScriptLang| {
-            let on = cur_lang == l;
-            div()
-                .id(id)
-                .h(s(22.))
-                .px(s(8.))
-                .flex()
-                .items_center()
-                .rounded(s(5.))
-                .cursor_pointer()
-                .text_size(s(font::XS))
-                .when(on, |d| d.bg(p.c(p.accent)).text_color(p.c(p.on_accent)))
-                .when(!on, |d| {
-                    d.text_color(p.c(p.muted))
-                        .hover(move |h| h.text_color(p.c(p.text)).bg(p.c(p.raised)))
-                })
-                .focus(move |st| st.border_1().border_color(p.c(p.accent)))
-                .tab_index(0)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_lang(l, cx)))
-                .child(text)
-        };
-        let bar = div()
-            .flex()
-            .items_center()
-            .flex_none()
-            .gap(s(4.))
-            .child(tab("script-pre", self.labels.0, Which::Pre))
-            .child(tab("script-post", self.labels.1, Which::Post))
+            .overflow_hidden()
+            .child(phase_tab("script-pre", self.labels.0, Which::Pre))
+            .child(phase_tab("script-post", self.labels.1, Which::Post))
             .children((!self.labeled).then(|| {
-                let on = self.show_vars;
                 let n = self.draft.read(cx).request.extract.len();
-                div()
-                    .id("script-vars")
-                    .h(s(26.))
-                    .px(s(10.))
-                    .flex()
-                    .items_center()
-                    .gap(s(6.))
-                    .rounded(s(6.))
-                    .cursor_pointer()
-                    .text_size(s(font::S))
-                    .border_1()
-                    .border_color(gpui::Hsla::transparent_black())
-                    .when(on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                    .when(!on, |d| {
-                        d.text_color(p.c(p.muted))
-                            .hover(move |h| h.text_color(p.c(p.text)))
-                    })
-                    .focus(move |st| st.border_color(p.c(p.accent)))
-                    .tab_index(0)
+                crate::ui::tab("script-vars", "Variables", self.show_vars, Some(n), p)
+                    .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_vars = true;
                         cx.notify();
                     }))
-                    .child("Variables")
-                    .when(n > 0, |d| {
-                        d.child(div().size(s(6.)).rounded_full().bg(p.c(p.accent)))
-                    })
+            }));
+
+        let lang_open = self.lang_menu_open;
+        let lang_pill = div()
+            .id("script-lang")
+            .debug_selector(|| "script-lang".into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s(4.))
+            .h(s(26.))
+            .px(s(8.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(if lang_open {
+                p.c(p.accent)
+            } else {
+                p.c(p.border)
+            })
+            .bg(p.c(p.panel))
+            .cursor_pointer()
+            .text_size(s(font::S))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(p.c(p.text))
+            .hover(move |h| h.border_color(p.c(p.accent)))
+            .focus(move |st| st.border_color(p.c(p.accent)))
+            .tab_index(0)
+            .tooltip(crate::ui::tip("Script language"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.lang_menu_open = !this.lang_menu_open;
+                cx.notify();
             }))
-            .child(div().flex_1())
-            .child(label("Language", p))
-            .child(lang_pill("lang-js", "JavaScript", ScriptLang::Js))
-            .child(lang_pill("lang-py", "Python", ScriptLang::Python))
+            .child(lang_short(cur_lang))
+            .child(crate::ui::icon("chevron-down", 13.0, p.c(p.muted)));
+        let lang_menu = lang_open.then(|| {
+            let mut list = div()
+                .absolute()
+                .top(s(30.))
+                .right(gpui::px(0.))
+                .w(s(160.))
+                .p(s(4.))
+                .rounded(s(radius::L))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.lang_menu_open = false;
+                    cx.notify();
+                }));
+            for (i, l) in [ScriptLang::Js, ScriptLang::Python].into_iter().enumerate() {
+                let check = (l == cur_lang).then_some("check");
+                list = list.child(
+                    crate::ui::menu_item(
+                        ("script-lang-item", i),
+                        check,
+                        lang_long(l),
+                        None,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.lang_menu_open = false;
+                        this.set_lang(l, cx);
+                    })),
+                );
+            }
+            gpui::deferred(list).with_priority(10)
+        });
+        let side_on = layout != SideLayout::Hidden;
+        let tools = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s(4.))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .child(lang_pill)
+                    .children(lang_menu),
+            )
             .child(
                 crate::ui::icon_btn(
                     "script-find",
-                    "Find / replace",
-                    "Find and replace in this script (Cmd+F, Cmd+Opt+F)",
+                    "@search",
+                    format!(
+                        "Find and replace in this script ({}F)",
+                        crate::ui::mod_key()
+                    ),
                     p,
                 )
+                .debug_selector(|| "script-find".into())
+                .flex_none()
                 .on_click(cx.listener(|this, _, window, cx| {
                     let ed = this.input(this.which).clone();
                     ed.update(cx, |e, cx| e.open_replace(window, cx));
                 })),
             )
-            .child(toggle);
+            .child(
+                crate::ui::icon_btn(
+                    "snippets-toggle",
+                    if side_on {
+                        "@panel-right-close"
+                    } else {
+                        "@panel-right-open"
+                    },
+                    if side_on {
+                        "Hide the side panel"
+                    } else {
+                        "Show snippets, assertions and helpers"
+                    },
+                    p,
+                )
+                .debug_selector(|| "snippets-toggle".into())
+                .flex_none()
+                .when(side_on, |d| d.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.side_pref = Some(!side_on);
+                    cx.notify();
+                })),
+            );
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(s(8.))
+            .h(s(34.))
+            .border_b_1()
+            .border_color(p.c(p.hairline))
+            .child(tabs)
+            .child(tools);
 
         let editor = div()
             .relative()
             .flex_1()
-            .min_w_0()
+            .min_w(s(EDITOR_MIN_W))
             .min_h_0()
             .rounded(s(radius::M))
             .bg(p.c(p.panel))
@@ -508,7 +555,7 @@ impl Render for ScriptsPanel {
                     .children(rows)
             }));
 
-        let sidebar = self.snippets_open.then(|| {
+        let sidebar = side_on.then(|| {
             let items = snippets::for_phase(self.which.phase(), cur_lang)
                 .into_iter()
                 .enumerate()
@@ -533,19 +580,8 @@ impl Render for ScriptsPanel {
             let snippets_col = div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
                 .gap(s(4.))
-                .child(label("Snippets", p))
-                .child(
-                    div()
-                        .id("script-snippets")
-                        .flex()
-                        .flex_col()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .children(items),
-                )
+                .child(div().id("script-snippets").flex().flex_col().children(items))
                 .child(
                     div()
                         .pt(s(6.))
@@ -563,28 +599,88 @@ impl Render for ScriptsPanel {
                 side::Side::Assert => self.assert_side(p, cx),
                 side::Side::Helpers => self.helpers_side(p, cx),
             };
-            div()
+            let side_ix = match self.side {
+                side::Side::Snippets => 0,
+                side::Side::Assert => 1,
+                side::Side::Helpers => 2,
+            };
+            let seg_this = this.clone();
+            let panel = div()
                 .flex()
                 .flex_col()
                 .flex_none()
-                .w(s(268.))
+                .w(s(SIDE_W))
                 .min_h_0()
                 .gap(s(8.))
-                .child(self.side_tabs(p, cx))
+                .p(s(10.))
+                .rounded(s(radius::M))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
                 .child(
-                    div()
-                        .id("side-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(body),
+                    div().flex().flex_none().child(crate::ui::segmented(
+                        "side-seg",
+                        &["Snippets", "Assert", "Helpers"],
+                        side_ix,
+                        p,
+                        move |i, _, cx| {
+                            let m = [
+                                side::Side::Snippets,
+                                side::Side::Assert,
+                                side::Side::Helpers,
+                            ][i.min(2)];
+                            seg_this.update(cx, |t, cx| t.set_side(m, cx));
+                        },
+                    )),
                 )
+                .child(
+                    div().flex_1().min_h_0().child(crate::ui::vscroll(
+                        "side-scroll",
+                        window,
+                        cx,
+                        div().flex().flex_col().pr(s(6.)).pb(s(4.)).child(body),
+                    )),
+                );
+            if layout == SideLayout::Overlay {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .bottom_0()
+                    .flex()
+                    .occlude()
+                    .shadow_lg()
+                    .child(panel)
+            } else {
+                panel
+            }
         });
 
+        let measure = {
+            let entity = this.clone();
+            gpui::canvas(
+                move |bounds, window, cx| {
+                    let w = f32::from(bounds.size.width);
+                    if side_collapsed(w) != side_collapsed(avail) {
+                        let entity = entity.clone();
+                        window.defer(cx, move |_, cx| {
+                            entity.update(cx, |t, cx| {
+                                t.avail = Some(w);
+                                cx.notify();
+                            });
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full()
+        };
         let main = if self.show_vars {
             self.vars_tab(p, window, cx)
         } else {
             div()
+                .relative()
                 .flex()
                 .flex_1()
                 .min_h_0()
@@ -594,13 +690,65 @@ impl Render for ScriptsPanel {
                 .into_any_element()
         };
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .p(s(14.))
-            .gap(s(8.))
+            .gap(s(10.))
+            .child(measure)
             .child(bar)
             .child(main)
+    }
+}
+
+/// Width of the side panel (Snippets / Assert / Helpers).
+const SIDE_W: f32 = 296.;
+/// Minimum width of the editor card.
+const EDITOR_MIN_W: f32 = 320.;
+/// Below this panel width the side panel starts hidden and opens as an overlay.
+const SIDE_COLLAPSE_W: f32 = 760.;
+
+/// How the side panel is shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SideLayout {
+    /// Not shown.
+    Hidden,
+    /// Docked beside the editor.
+    Docked,
+    /// Floating over the editor (narrow containers).
+    Overlay,
+}
+
+/// Whether a container `avail` px wide is too narrow to dock the side panel.
+fn side_collapsed(avail: f32) -> bool {
+    avail < SIDE_COLLAPSE_W
+}
+
+/// Side panel placement: `pref` is the user's toggle choice, if any; without
+/// one the panel is docked on wide containers and hidden on narrow ones.
+fn side_layout(avail: f32, pref: Option<bool>) -> SideLayout {
+    match (
+        pref.unwrap_or(!side_collapsed(avail)),
+        side_collapsed(avail),
+    ) {
+        (false, _) => SideLayout::Hidden,
+        (true, false) => SideLayout::Docked,
+        (true, true) => SideLayout::Overlay,
+    }
+}
+
+fn lang_short(l: ScriptLang) -> &'static str {
+    match l {
+        ScriptLang::Js => "JS",
+        ScriptLang::Python => "Py",
+    }
+}
+
+fn lang_long(l: ScriptLang) -> &'static str {
+    match l {
+        ScriptLang::Js => "JavaScript",
+        ScriptLang::Python => "Python",
     }
 }
 
@@ -673,5 +821,98 @@ mod tests {
         );
         // A caret inside a multi-byte character falls back to a boundary.
         let _ = snippet_insert("é", 1, "x");
+    }
+
+    #[test]
+    fn side_panel_collapses_below_the_threshold() {
+        assert_eq!(side_layout(1000., None), SideLayout::Docked);
+        assert_eq!(side_layout(759., None), SideLayout::Hidden);
+        // The toggle opens it as an overlay when narrow, and hides it when wide.
+        assert_eq!(side_layout(700., Some(true)), SideLayout::Overlay);
+        assert_eq!(side_layout(1000., Some(false)), SideLayout::Hidden);
+        assert_eq!(side_layout(1000., Some(true)), SideLayout::Docked);
+    }
+
+    struct Host(Entity<ScriptsPanel>, f32);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .w(gpui::px(self.1))
+                .h(gpui::px(520.))
+                .child(self.0.clone())
+        }
+    }
+
+    fn open_panel(
+        cx: &mut gpui::TestAppContext,
+        width: f32,
+    ) -> (Entity<ScriptsPanel>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::theme::set_dark(cx, true);
+        });
+        let slot: std::rc::Rc<std::cell::RefCell<Option<Entity<ScriptsPanel>>>> =
+            Default::default();
+        let s2 = slot.clone();
+        let window = cx.add_window(move |window, cx| {
+            let draft = cx.new(|_| Draft::new(Request::default(), false));
+            let panel = cx.new(|cx| ScriptsPanel::new(draft, window, cx));
+            *s2.borrow_mut() = Some(panel.clone());
+            Host(panel, width)
+        });
+        let panel = slot.borrow().clone().unwrap();
+        let vcx = gpui::VisualTestContext::from_window(window.into(), cx).into_mut();
+        vcx.run_until_parked();
+        (panel, vcx)
+    }
+
+    fn header_boxes(cx: &mut gpui::VisualTestContext) -> Vec<gpui::Bounds<gpui::Pixels>> {
+        ["script-lang", "script-find", "snippets-toggle"]
+            .into_iter()
+            .map(|id| {
+                cx.debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{id} not laid out"))
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    async fn header_controls_do_not_overlap_at_700_and_1000(cx: &mut gpui::TestAppContext) {
+        for width in [700., 1000.] {
+            let (_panel, vcx) = open_panel(cx, width);
+            vcx.run_until_parked();
+            let boxes = header_boxes(vcx);
+            for (i, a) in boxes.iter().enumerate() {
+                assert!(a.size.width > gpui::px(0.) && a.size.height > gpui::px(0.));
+                assert!(
+                    a.right() <= gpui::px(width) && a.left() >= gpui::px(0.),
+                    "control {i} leaves the {width}px header"
+                );
+                for b in boxes.iter().skip(i + 1) {
+                    assert!(!a.intersects(b), "header controls overlap at {width}px");
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn language_dropdown_switches_the_script_language(cx: &mut gpui::TestAppContext) {
+        let (panel, vcx) = open_panel(cx, 1000.);
+        assert_eq!(
+            panel.read_with(vcx, |p, _| p.lang(Which::Pre)),
+            ScriptLang::Js
+        );
+        let pill = vcx.debug_bounds("script-lang").unwrap();
+        vcx.simulate_click(pill.center(), gpui::Modifiers::default());
+        assert!(panel.read_with(vcx, |p, _| p.lang_menu_open));
+        // The second menu row is Python.
+        let item = pill.center() + gpui::point(gpui::px(-40.), gpui::px(30. + 4. + 28. + 14.));
+        vcx.simulate_click(item, gpui::Modifiers::default());
+        assert_eq!(
+            panel.read_with(vcx, |p, _| p.lang(Which::Pre)),
+            ScriptLang::Python
+        );
+        assert!(!panel.read_with(vcx, |p, _| p.lang_menu_open));
     }
 }
