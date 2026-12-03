@@ -1,7 +1,6 @@
-//! Saved protocol items: requests of a non-HTTP kind opened in their screen,
-//! edited there and saved back (⌘S) to the same `*.req.toml`.
+//! Saved protocol items: conversions between a request of a non-HTTP kind
+//! and the form types of the protocol views, and starter content for new items.
 
-use gpui::{Context, Window};
 use rigel_model::{
     GrpcSpec, KafkaSpec, KeyValue, MessageFormat as MFormat, MessageSpec, PublishSpec, Request,
     RequestKind, SavedMessage as MMessage,
@@ -11,33 +10,6 @@ use rigel_realtime::model::{
 };
 
 use super::messaging::model::Source;
-use crate::app::AppView;
-use crate::panels::host::Tool;
-
-/// A saved item bound to an open protocol screen.
-pub struct Bound {
-    /// Path of the `*.req.toml`, relative to the collection root.
-    pub path: String,
-    /// Which screen shows it.
-    pub tool: Tool,
-    /// The request as last saved (the screen's edits are compared to it).
-    pub saved: Request,
-}
-
-/// The screen that edits requests of `kind`.
-pub fn tool_for(kind: RequestKind) -> Option<Tool> {
-    Some(match kind {
-        RequestKind::Websocket
-        | RequestKind::Socketio
-        | RequestKind::Sse
-        | RequestKind::GraphqlWs => Tool::Realtime,
-        RequestKind::Grpc => Tool::Grpc,
-        RequestKind::Kafka => Tool::Kafka,
-        RequestKind::Message => Tool::Messaging,
-        RequestKind::Db => Tool::Database,
-        RequestKind::Http | RequestKind::Graphql => return None,
-    })
-}
 
 // ---- realtime -------------------------------------------------------------
 
@@ -226,119 +198,4 @@ pub fn plaintext_secret_warning(r: &Request) -> Option<String> {
     found.then(|| {
         "the password is saved in the file as typed; use a {{variable}} to keep it out".to_owned()
     })
-}
-
-// ---- app glue -------------------------------------------------------------
-
-impl AppView {
-    /// Open the screen for a saved protocol item, bound to `path`.
-    pub fn open_saved_protocol(
-        &mut self,
-        path: &str,
-        req: Request,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(tool) = tool_for(req.kind) else {
-            return;
-        };
-        self.close_tool(cx);
-        self.git_panel = None;
-        if tool == Tool::Database {
-            // The Database window has no per-item binding yet; open it.
-            self.toggle_tool(tool, window, cx);
-            return;
-        }
-        self.open_protocol(tool, window, cx);
-        let p = &mut self.tools.protocols;
-        match tool {
-            Tool::Realtime => {
-                if let Some(v) = p.realtime_view() {
-                    v.update(cx, |v, cx| v.load_request(&req, window, cx));
-                }
-            }
-            Tool::Grpc => {
-                if let Some(v) = p.grpc_view() {
-                    v.update(cx, |v, cx| v.load_request(&req, window, cx));
-                }
-            }
-            Tool::Kafka => {
-                if let Some(v) = p.kafka_view() {
-                    v.update(cx, |v, cx| v.load_request(&req, window, cx));
-                }
-            }
-            Tool::Messaging => {
-                if let Some(v) = p.messaging_view() {
-                    v.update(cx, |v, cx| v.load_request(&req, window, cx));
-                }
-            }
-            _ => {}
-        }
-        self.tools.protocols.bound = Some(Bound {
-            path: path.to_owned(),
-            tool,
-            saved: req,
-        });
-        cx.notify();
-    }
-
-    /// The request the bound screen currently describes.
-    fn bound_current(&self, cx: &gpui::App) -> Option<Request> {
-        let b = self.tools.protocols.bound.as_ref()?;
-        let base = b.saved.clone();
-        let p = &self.tools.protocols;
-        match b.tool {
-            Tool::Realtime => Some(p.realtime_view()?.read(cx).to_request(&base, cx)),
-            Tool::Grpc => Some(p.grpc_view()?.read(cx).to_request(&base, cx)),
-            Tool::Kafka => Some(p.kafka_view()?.read(cx).to_request(&base, cx)),
-            Tool::Messaging => Some(p.messaging_view()?.read(cx).to_request(&base, cx)),
-            _ => None,
-        }
-    }
-
-    /// True when the bound screen has unsaved edits.
-    pub fn bound_dirty(&self, cx: &gpui::App) -> bool {
-        match (self.bound_current(cx), &self.tools.protocols.bound) {
-            (Some(now), Some(b)) => now != b.saved,
-            _ => false,
-        }
-    }
-
-    /// Save the bound item (⌘S in a protocol screen). `false` when none is open.
-    pub fn save_bound(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.tools.open;
-        let Some(b) = self.tools.protocols.bound.as_ref() else {
-            return false;
-        };
-        if open != Some(b.tool) {
-            return false;
-        }
-        let (Some(root), Some(now)) = (self.root().map(|r| r.to_owned()), self.bound_current(cx))
-        else {
-            return false;
-        };
-        let path = self
-            .tools
-            .protocols
-            .bound
-            .as_ref()
-            .map(|b| b.path.clone())
-            .unwrap_or_default();
-        let now_for_warn = now.clone();
-        match rigel_model::fs::save_request(&root.join(&path), &now) {
-            Ok(()) => {
-                if let Some(b) = &mut self.tools.protocols.bound {
-                    b.saved = now;
-                }
-                match plaintext_secret_warning(&now_for_warn) {
-                    Some(w) => self.toast(format!("Saved, but {w}"), cx),
-                    None => self.toast("Saved".to_owned(), cx),
-                }
-                self.revalidate(cx);
-            }
-            Err(e) => self.toast(format!("Could not save: {e}"), cx),
-        }
-        cx.notify();
-        true
-    }
 }

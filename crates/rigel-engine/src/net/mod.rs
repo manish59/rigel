@@ -15,7 +15,7 @@ pub(crate) mod pac;
 pub(crate) mod timing;
 mod tls;
 
-pub use address::{AddressFilter, DenyPrivateAddresses, HostOverride};
+pub use address::{AddressFilter, DenyPrivateAddresses, HostOverride, is_non_public};
 
 /// Does `pattern` (`host`, `*.domain`, `*`, optional `:port`) match `host:port`?
 pub fn host_matches(pattern: &str, host: &str, port: Option<u16>) -> bool {

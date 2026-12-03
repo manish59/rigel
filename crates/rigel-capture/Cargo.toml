@@ -27,3 +27,4 @@ tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", 
 rigel-engine.workspace = true
 rigel-model.workspace = true
 wiremock.workspace = true
+reqwest.workspace = true

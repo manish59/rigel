@@ -9,6 +9,7 @@
 
 pub mod conn;
 pub mod model;
+mod tab;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -121,6 +122,8 @@ pub struct DatabaseView {
     confirm: Entity<InputState>,
     typed: String,
     demo: Option<(String, u8)>,
+    /// Shown in an editor tab (the SQL belongs to the item, not the connection).
+    hosted: bool,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -166,6 +169,7 @@ impl DatabaseView {
             confirm,
             typed: String::new(),
             demo: std::env::var("RIGEL_DB_DEMO").ok().map(|s| (s, 0)),
+            hosted: false,
             _subs: vec![sub, sub2],
         }
     }
@@ -1222,11 +1226,12 @@ impl DatabaseView {
                     .child(c.label.clone()),
             );
         }
+        let hosted = self.hosted;
         div()
             .flex()
             .flex_col()
-            .h(s(210.))
-            .flex_none()
+            .when(!hosted, |d| d.h(s(210.)).flex_none())
+            .when(hosted, |d| d.flex_1().min_h_0())
             .border_b_1()
             .border_color(p.c(p.border))
             .child(toolbar)

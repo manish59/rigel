@@ -82,7 +82,7 @@ impl Default for Settings {
             ui_scale: 1.0,
             split_vertical: true,
             sidebar_w: 272.0,
-            split_ratio: 0.45,
+            split_ratio: 0.55,
             recent: Vec::new(),
             theme: ThemeMode::System,
             allow_outside_files: false,

@@ -6,6 +6,7 @@
 mod bound;
 pub mod model;
 pub mod session;
+mod tab;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -96,6 +97,10 @@ pub struct KafkaView {
     p_subject: Entity<InputState>,
     log: Entity<LogPane>,
     produced: Entity<LogPane>,
+    /// Shown in an editor tab: the topic lives in the request bar.
+    hosted: bool,
+    /// Produce as soon as the connection is up (the bar's Produce button).
+    then_produce: bool,
 }
 
 impl KafkaView {
@@ -168,6 +173,8 @@ impl KafkaView {
             p_subject: form::input(window, cx, "my-topic-value", ""),
             log,
             produced,
+            hosted: false,
+            then_produce: false,
         }
     }
 
@@ -349,12 +356,16 @@ impl KafkaView {
         self.client = Some(client.clone());
         self.state = ConnState::Connecting;
         let job = session::cluster(client);
-        self.fetch(job, cx, |t, r, _| match r {
+        self.fetch(job, cx, |t, r, cx| match r {
             Ok(c) => {
                 t.state = ConnState::Connected;
                 t.cluster = Some(c);
+                if std::mem::take(&mut t.then_produce) {
+                    t.produce(cx);
+                }
             }
             Err(e) => {
+                t.then_produce = false;
                 t.state = ConnState::Failed(e);
                 t.client = None;
             }
@@ -771,9 +782,19 @@ impl KafkaView {
     }
 
     fn consume_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let form = self.consume_panel(cx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(form)
+            .child(div().flex_1().min_h_0().child(self.log.clone()))
+    }
+
+    fn consume_panel(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let from_ix = Start::ALL.iter().position(|f| *f == self.from).unwrap_or(1);
-        let form = div()
+        div()
             .flex()
             .flex_col()
             .gap(s(8.))
@@ -785,11 +806,13 @@ impl KafkaView {
                     .flex()
                     .items_end()
                     .gap(s(8.))
-                    .child(
-                        div()
-                            .w(s(180.))
-                            .child(field("Topic", boxed(&self.topic, p), p)),
-                    )
+                    .when(!self.hosted, |d| {
+                        d.child(
+                            div()
+                                .w(s(180.))
+                                .child(field("Topic", boxed(&self.topic, p), p)),
+                        )
+                    })
                     .child(field(
                         "From",
                         seg(
@@ -881,82 +904,83 @@ impl KafkaView {
                     .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
                         "Never commits offsets; a throwaway group is used unless one is set.",
                     )),
-            );
+            )
+    }
+
+    fn produce_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let form = self.produce_form(cx);
         div()
             .flex()
             .flex_col()
             .size_full()
             .child(form)
-            .child(div().flex_1().min_h_0().child(self.log.clone()))
+            .child(div().flex_1().min_h_0().child(self.produced.clone()))
     }
 
-    fn produce_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+    fn produce_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(s(8.))
-                    .p(s(12.))
-                    .border_b_1()
-                    .border_color(p.c(p.border))
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap(s(8.))
-                            .child(
-                                div()
-                                    .w(s(180.))
-                                    .child(field("Topic", boxed(&self.topic, p), p)),
-                            )
-                            .child(div().flex_1().child(field("Key", boxed(&self.p_key, p), p)))
-                            .child(div().w(s(70.)).child(field(
-                                "Partition",
-                                boxed(&self.p_partition, p),
+        div().flex().flex_col().child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(8.))
+                .p(s(12.))
+                .border_b_1()
+                .border_color(p.c(p.border))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(s(8.))
+                        .when(!self.hosted, |d| {
+                            d.child(div().w(s(180.)).child(field(
+                                "Topic",
+                                boxed(&self.topic, p),
                                 p,
                             )))
-                            .child(div().w(s(60.)).child(field(
-                                "Count",
-                                boxed(&self.p_count, p),
-                                p,
-                            ))),
-                    )
-                    .child(payload_box(
-                        "kafka-value",
-                        &self.p_value,
-                        self.payload_h,
-                        self.vh,
-                        p,
-                        cx,
-                        |v: &mut Self, h| v.payload_h = h,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap(s(8.))
-                            .child(div().flex_1().child(field(
-                                "Headers",
-                                boxed(&self.p_headers, p),
-                                p,
-                            )))
-                            .child(div().flex_1().child(field(
-                                "Schema subject",
-                                boxed(&self.p_subject, p),
-                                p,
-                            )))
-                            .child(
-                                button("kafka-produce", "Produce", true, p)
-                                    .on_click(cx.listener(|this, _, _, cx| this.produce(cx))),
-                            ),
-                    ),
-            )
-            .child(div().flex_1().min_h_0().child(self.produced.clone()))
+                        })
+                        .child(div().flex_1().child(field("Key", boxed(&self.p_key, p), p)))
+                        .child(div().w(s(70.)).child(field(
+                            "Partition",
+                            boxed(&self.p_partition, p),
+                            p,
+                        )))
+                        .child(
+                            div()
+                                .w(s(60.))
+                                .child(field("Count", boxed(&self.p_count, p), p)),
+                        ),
+                )
+                .child(payload_box(
+                    "kafka-value",
+                    &self.p_value,
+                    self.payload_h,
+                    self.vh,
+                    p,
+                    cx,
+                    |v: &mut Self, h| v.payload_h = h,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap(s(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(field("Headers", boxed(&self.p_headers, p), p)),
+                        )
+                        .child(div().flex_1().child(field(
+                            "Schema subject",
+                            boxed(&self.p_subject, p),
+                            p,
+                        )))
+                        .child(
+                            button("kafka-produce", "Produce", true, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.produce(cx))),
+                        ),
+                ),
+        )
     }
 
     fn groups_tab(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {

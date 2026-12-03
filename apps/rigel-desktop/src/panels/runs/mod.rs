@@ -82,6 +82,8 @@ pub enum DetailTab {
     Timeline,
     /// Configuration and environment as run.
     Snapshot,
+    /// Pass rate, p50/p95 and flaky flags across the saved runs.
+    Trends,
 }
 
 /// A stored run, loaded.
@@ -187,6 +189,9 @@ pub struct RunsView {
     pub(crate) detail: Option<Detail>,
     pub(crate) detail_loading: Option<String>,
     pub(crate) detail_tab: DetailTab,
+    /// Trends over recent saved runs of the open run's configuration.
+    pub(crate) trends: Option<Vec<rigel_engine::trends::RequestTrend>>,
+    pub(crate) trends_loading: bool,
     pub(crate) toggled: HashSet<usize>,
     pub(crate) only_failed: bool,
     pub(crate) rows: Vec<model::Row>,
@@ -220,6 +225,8 @@ impl RunsView {
             detail: None,
             detail_loading: None,
             detail_tab: DetailTab::Results,
+            trends: None,
+            trends_loading: false,
             toggled: HashSet::new(),
             only_failed: false,
             rows: Vec::new(),
@@ -395,9 +402,41 @@ impl RunsView {
                         this.rebuild_rows();
                         this.pane = Pane::Detail;
                         this.compare = None;
+                        this.trends = None;
+                        if this.detail_tab == DetailTab::Trends {
+                            this.load_trends(cx);
+                        }
                     }
                     Ok(Err(e)) => this.note(format!("Cannot read the run: {e}"), cx),
                     Err(e) => this.note(format!("Cannot read the run: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Load the trends of the open run's configuration (last 20 saved runs).
+    pub fn load_trends(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(d)) = (self.root(), &self.detail) else {
+            return;
+        };
+        if self.trends_loading {
+            return;
+        }
+        self.trends_loading = true;
+        let config = d.meta.config.clone();
+        let id = d.meta.id.clone();
+        let job = runtime()
+            .spawn_blocking(move || rigel_engine::trends::load(&root, config.as_deref(), 20));
+        cx.spawn(async move |this, cx| {
+            let res = job.await.unwrap_or_default();
+            this.update(cx, |this, cx| {
+                this.trends_loading = false;
+                // A different run was opened meanwhile: its tab reloads.
+                if this.detail.as_ref().map(|d| d.meta.id.as_str()) == Some(id.as_str()) {
+                    this.trends = Some(res);
                 }
                 cx.notify();
             })

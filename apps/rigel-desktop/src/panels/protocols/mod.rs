@@ -20,6 +20,7 @@ pub mod model;
 pub mod picker;
 pub mod pump;
 pub mod realtime;
+pub mod tab;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -45,34 +46,10 @@ pub struct Protocols {
     pub demoed: bool,
     /// Folder the open type picker creates HTTP and GraphQL requests in.
     pub picker: Option<String>,
-    /// The saved item the open screen edits.
-    pub bound: Option<bind::Bound>,
     realtime: Option<Entity<RealtimeView>>,
     grpc: Option<Entity<GrpcView>>,
     kafka: Option<Entity<KafkaView>>,
     messaging: Option<Entity<MessagingView>>,
-}
-
-impl Protocols {
-    /// The Realtime screen, once created.
-    pub fn realtime_view(&self) -> Option<&Entity<RealtimeView>> {
-        self.realtime.as_ref()
-    }
-
-    /// The gRPC screen, once created.
-    pub fn grpc_view(&self) -> Option<&Entity<GrpcView>> {
-        self.grpc.as_ref()
-    }
-
-    /// The Kafka screen, once created.
-    pub fn kafka_view(&self) -> Option<&Entity<KafkaView>> {
-        self.kafka.as_ref()
-    }
-
-    /// The Messaging screen, once created.
-    pub fn messaging_view(&self) -> Option<&Entity<MessagingView>> {
-        self.messaging.as_ref()
-    }
 }
 
 impl AppView {
@@ -159,35 +136,21 @@ impl AppView {
         self.tools.open = Some(tool);
     }
 
-    /// Open the Realtime screen on a fresh connection of `kind`.
+    /// Open a new scratch tab on a fresh connection of `kind`.
     pub(crate) fn new_realtime(
         &mut self,
         kind: realtime::model::Kind,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_tool(cx);
-        self.git_panel = None;
-        self.open_protocol(Tool::Realtime, window, cx);
-        if let Some(v) = self.tools.protocols.realtime.clone() {
-            v.update(cx, |v, cx| v.set_kind(kind, cx));
-        }
-        cx.notify();
-    }
-
-    /// Open the Messaging window on `source`.
-    pub(crate) fn open_messaging(
-        &mut self,
-        source: messaging::model::Source,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.close_tool(cx);
-        self.git_panel = None;
-        self.open_protocol(Tool::Messaging, window, cx);
-        if let Some(v) = self.tools.protocols.messaging.clone() {
-            v.update(cx, |v, cx| v.set_source(source, window, cx));
-        }
+        use rigel_model::RequestKind;
+        let k = match kind {
+            realtime::model::Kind::WebSocket => RequestKind::Websocket,
+            realtime::model::Kind::SocketIo => RequestKind::Socketio,
+            realtime::model::Kind::Sse => RequestKind::Sse,
+            realtime::model::Kind::GraphQl => RequestKind::GraphqlWs,
+        };
+        self.new_scratch_kind(k, None, window, cx);
     }
 
     /// The body of an open protocol window.

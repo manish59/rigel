@@ -28,6 +28,19 @@ enum Load {
     Ready,
 }
 
+/// What the tree tells its host.
+pub enum TreeEvent {
+    /// "Set variable" was pressed on a node.
+    SetVariable {
+        /// JSONPath of the node.
+        path: String,
+        /// Its value as text.
+        value: String,
+    },
+}
+
+impl gpui::EventEmitter<TreeEvent> for TreeView {}
+
 /// The tree view entity.
 pub struct TreeView {
     /// Pretty JSON text (also the JSONPath filter input).
@@ -161,6 +174,15 @@ impl TreeView {
         cx.write_to_clipboard(ClipboardItem::new_string(path_string(segs)));
         self.note = Some("Copied path".into());
         cx.notify();
+    }
+
+    fn set_variable(&mut self, segs: &[Seg], cx: &mut Context<Self>) {
+        if let Some(value) = self.model.as_ref().and_then(|m| m.value_text(segs)) {
+            cx.emit(TreeEvent::SetVariable {
+                path: path_string(segs),
+                value,
+            });
+        }
     }
 
     fn copy_value(&mut self, segs: &[Seg], cx: &mut Context<Self>) {
@@ -300,7 +322,8 @@ fn row_el(
     view: Entity<TreeView>,
 ) -> gpui::AnyElement {
     let segs = r.segs.clone();
-    let (toggle_segs, path_segs, value_segs) = (segs.clone(), segs.clone(), segs);
+    let (toggle_segs, path_segs, value_segs, var_segs) =
+        (segs.clone(), segs.clone(), segs.clone(), segs);
     let expandable = r.expandable();
     let caret = if !expandable {
         " "
@@ -322,7 +345,7 @@ fn row_el(
         _ => r.preview.clone(),
     };
     let is_more = matches!(r.kind, Kind::More(_));
-    let (v1, v2, v3) = (view.clone(), view.clone(), view);
+    let (v1, v2, v3, v4) = (view.clone(), view.clone(), view.clone(), view);
     let chip = |id: &'static str, text: &'static str| {
         div()
             .id((id, ix))
@@ -388,6 +411,15 @@ fn row_el(
                         v2.update(cx, |t, cx| t.copy_path(&path_segs, cx))
                     }))
                 })
+                .when(
+                    !filtered && !matches!(r.kind, Kind::Object(_) | Kind::Array(_)),
+                    |d| {
+                        d.child(chip("tree-sv", "Set variable").on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            v4.update(cx, |t, cx| t.set_variable(&var_segs, cx))
+                        }))
+                    },
+                )
                 .child(chip("tree-cv", "Copy value").on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     v3.update(cx, |t, cx| t.copy_value(&value_segs, cx))

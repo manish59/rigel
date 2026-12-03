@@ -189,6 +189,7 @@ mod tests {
             status: Some(200),
             status_text: "OK".into(),
             time_ms: 42,
+            time_us: 0,
             size: 10,
             tests,
             console: vec![],

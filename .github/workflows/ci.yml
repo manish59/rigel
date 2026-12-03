@@ -43,7 +43,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev
+            libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -52,22 +52,46 @@ jobs:
       - run: cargo test --workspace --locked
 
   windows:
-    # Experimental until the desktop app and Kafka client are verified on Windows.
-    name: build (windows, experimental)
+    # Pure-Rust crates (no gpui, no librdkafka): must build and pass tests.
+    name: build + test (windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # aws-lc-sys / ring / zstd-sys compile C; MSVC builds need NASM for aws-lc.
+      - uses: ilammy/setup-nasm@v1
+      - run: cargo build --workspace --locked --exclude rigel-desktop --exclude rigel-stream
+      - run: cargo test --workspace --locked --exclude rigel-desktop --exclude rigel-stream
+
+  windows-full:
+    # Desktop app + Kafka client on Windows. Not required yet: rigel-stream
+    # builds librdkafka from source with a vendored OpenSSL (needs CMake, Perl
+    # and NASM, all installed here) and the desktop window code has never been
+    # run on Windows. Promote to required once it has been green for a while.
+    name: build desktop + kafka (windows, experimental)
     runs-on: windows-latest
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: ilammy/setup-nasm@v1
+      - uses: shogo82148/actions-setup-perl@v1
       - run: cargo build --workspace --locked
 
   msrv:
-    name: MSRV (1.93)
+    name: MSRV (1.95)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.93
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake pkg-config libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked -p rigel-cli -p rigel-engine -p rigel-model -p rigel-script
 

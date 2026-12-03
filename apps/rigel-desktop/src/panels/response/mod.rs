@@ -24,6 +24,7 @@ pub mod curl;
 pub mod error;
 pub mod headers;
 pub mod preview;
+pub mod setvar;
 pub mod tests;
 pub mod timeline;
 pub mod tree;
@@ -112,6 +113,9 @@ pub struct ResponseView {
     error_details: bool,
     /// Transient message ("Copied", "Saved to ...").
     note: Option<String>,
+    /// The "Set as variable" form, when open.
+    setvar: Option<setvar::SetVarForm>,
+    _tree_sub: Option<gpui::Subscription>,
 }
 
 impl ResponseView {
@@ -129,6 +133,8 @@ impl ResponseView {
             restore: None,
             error_details: false,
             note: None,
+            setvar: None,
+            _tree_sub: None,
         }
     }
 
@@ -356,14 +362,40 @@ impl ResponseView {
             },
             RView::Tree if r.doc.is_json => {
                 let text: Arc<str> = Arc::from(r.doc.text.as_str());
+                if self.tree.is_none() {
+                    let tree = cx.new(|cx| tree::TreeView::new(text, window, cx));
+                    self._tree_sub = Some(cx.subscribe_in(
+                        &tree,
+                        window,
+                        |this: &mut Self, _, ev: &tree::TreeEvent, window, cx| {
+                            let tree::TreeEvent::SetVariable { path, value } = ev;
+                            this.open_set_var(
+                                rigel_model::ExtractFrom::Json,
+                                path.clone(),
+                                value.clone(),
+                                window,
+                                cx,
+                            );
+                        },
+                    ));
+                    self.tree = Some(tree);
+                }
                 self.tree
-                    .get_or_insert_with(|| cx.new(|cx| tree::TreeView::new(text, window, cx)))
                     .clone()
-                    .into_any_element()
+                    .map(|t| t.into_any_element())
+                    .unwrap_or_else(|| div().into_any_element())
             }
             RView::Tree => empty_state("No tree", "Only JSON responses have a tree view.", p)
                 .into_any_element(),
-            RView::Headers => headers::view(&r.headers, p).into_any_element(),
+            RView::Headers => {
+                let me = cx.entity();
+                headers::view(&r.headers, p, move |name, value, window, cx| {
+                    me.update(cx, |v, cx| {
+                        v.open_set_var(rigel_model::ExtractFrom::Header, name, value, window, cx)
+                    })
+                })
+                .into_any_element()
+            }
             RView::Cookies => cookies::view(&r.headers, p),
             RView::Tests => self.tests_view(cx).into_any_element(),
             RView::Timeline => match &r.timeline {
@@ -413,12 +445,14 @@ impl Render for ResponseView {
         match &self.state {
             RespState::Idle => shell.child(empty_state(
                 "Ready when you are",
-                "Press Send (or ⌘↵) to run this request. If the URL uses {{variables}}, pick an environment first.",
+                &crate::ui::plat(
+                    "Press Send (or ⌘↵) to run this request. If the URL uses {{variables}}, pick an environment first.",
+                ),
                 p,
             )),
             RespState::Loading => shell.child(empty_state(
                 "Waiting for response…",
-                "Request in flight. Press ⌘. to cancel.",
+                &crate::ui::plat("Request in flight. Press ⌘. to cancel."),
                 p,
             )),
             RespState::Error(e) => {
@@ -558,9 +592,11 @@ impl Render for ResponseView {
                             ),
                     );
                 let body = self.body(&resp, window, cx);
+                let form = self.set_var_form(p, cx);
                 shell
                     .child(header)
                     .child(div().flex_1().min_h_0().child(body))
+                    .children(form)
             }
         }
     }

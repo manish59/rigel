@@ -392,58 +392,109 @@ impl Render for SettingsPanel {
         let net = st.network.clone().unwrap_or_default();
         let warns = form::warnings(&st);
 
-        let general = div()
+        use crate::ui::{
+            field_box, reset_link, settings_card, settings_group, settings_row, switch,
+        };
+        let timeout_ctl = match self.field(TextTarget::Timeout) {
+            Some(i) => field_box(p)
+                .font_family(font::MONO)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Input::new(i)
+                            .appearance(false)
+                            .bordered(false)
+                            .focus_bordered(false),
+                    ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.faint))
+                        .child("ms"),
+                )
+                .into_any_element(),
+            None => div().into_any_element(),
+        };
+        let redirect_ctl = div()
             .flex()
-            .flex_col()
-            .child(label("Request", p))
-            .child(
-                row("Timeout", p)
-                    .child(
-                        self.field(TextTarget::Timeout)
-                            .map(|i| well(i, p, true).max_w(s(160.)).into_any_element())
-                            .unwrap_or_else(|| div().into_any_element()),
-                    )
-                    .child(
-                        div()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.faint))
-                            .child("ms"),
-                    )
-                    .child(div().flex_1()),
-            )
-            .when_some(self.timeout_err.clone(), |d, e| d.child(hint(e, p.err, p)))
-            .child(
-                checkbox("set-redirects", "Follow redirects", st.follow_redirects, p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.edit(|s| s.follow_redirects = !s.follow_redirects, cx)
-                    }),
-                ),
-            )
-            .child(
-                checkbox("set-verify", "Verify TLS certificates", st.verify_tls, p).on_click(
-                    cx.listener(|this, _, _, cx| this.edit(|s| s.verify_tls = !s.verify_tls, cx)),
-                ),
-            )
-            .when(!st.verify_tls, |d| {
-                d.child(hint(
-                    "Certificates are not checked for this request. Use only for trusted test servers."
-                        .to_owned(),
-                    p.warn,
-                    p,
+            .items_center()
+            .gap(s(8.))
+            .when(!st.follow_redirects, |d| {
+                d.child(reset_link("redir-reset", p).on_click(
+                    cx.listener(|this, _, _, cx| this.edit(|s| s.follow_redirects = true, cx)),
                 ))
-            });
+            })
+            .child(
+                switch("set-redirects", st.follow_redirects, p).on_click(cx.listener(
+                    |this, _, _, cx| this.edit(|s| s.follow_redirects = !s.follow_redirects, cx),
+                )),
+            );
+        let verify_ctl =
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .when(!st.verify_tls, |d| {
+                    d.child(reset_link("verify-reset", p).on_click(
+                        cx.listener(|this, _, _, cx| this.edit(|s| s.verify_tls = true, cx)),
+                    ))
+                })
+                .child(switch("set-verify", st.verify_tls, p).on_click(
+                    cx.listener(|this, _, _, cx| this.edit(|s| s.verify_tls = !s.verify_tls, cx)),
+                ));
+        let timeout_help = self
+            .timeout_err
+            .clone()
+            .unwrap_or_else(|| "Empty means no limit.".to_owned());
+        let general = settings_group("Request", "Behaviour of this request when it is sent.", p)
+            .child(
+                settings_card(p)
+                    .child(settings_row(
+                        "Timeout",
+                        Some(&timeout_help),
+                        true,
+                        timeout_ctl,
+                        p,
+                    ))
+                    .child(settings_row(
+                        "Follow redirects",
+                        Some("Follow 3xx responses automatically."),
+                        false,
+                        redirect_ctl,
+                        p,
+                    ))
+                    .child(settings_row(
+                        "Verify TLS certificates",
+                        Some(if st.verify_tls {
+                            "Reject servers whose certificate cannot be verified."
+                        } else {
+                            "Certificates are not checked. Use only for trusted test servers."
+                        }),
+                        false,
+                        verify_ctl,
+                        p,
+                    )),
+            );
 
-        let override_box = checkbox(
-            "set-override",
-            "Override network settings for this request",
-            over,
+        let override_ctl =
+            switch("set-override", over, p).on_click(cx.listener(|this, _, window, cx| {
+                let on = this.settings(cx).network.is_none();
+                this.edit(|s| form::set_network_override(s, on), cx);
+                this.structure_changed(window, cx);
+            }));
+        let override_box = settings_group(
+            "Network",
+            "Proxy, TLS and HTTP version for this request.",
             p,
         )
-        .on_click(cx.listener(|this, _, window, cx| {
-            let on = this.settings(cx).network.is_none();
-            this.edit(|s| form::set_network_override(s, on), cx);
-            this.structure_changed(window, cx);
-        }));
+        .child(settings_card(p).child(settings_row(
+            "Override network settings",
+            Some("Off uses the app's proxy and TLS defaults (Cmd+,)."),
+            true,
+            override_ctl,
+            p,
+        )));
 
         let network = over.then(|| self.network_section(&net, p, cx));
 
@@ -451,27 +502,11 @@ impl Render for SettingsPanel {
             .id("settings-body")
             .flex()
             .flex_col()
-            .p(s(14.))
-            .gap(s(14.))
+            .max_w(s(820.))
+            .p(s(20.))
+            .gap(s(24.))
             .child(general)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(label("Network", p))
-                    .child(override_box)
-                    .when(!over, |d| {
-                        d.child(
-                            hint(
-                                "Using the app's proxy and TLS defaults (app Settings, Cmd+,)."
-                                    .to_owned(),
-                                p.faint,
-                                p,
-                            )
-                            .pl(s(24.)),
-                        )
-                    }),
-            )
+            .child(override_box)
             .children(network)
             .children(
                 warns

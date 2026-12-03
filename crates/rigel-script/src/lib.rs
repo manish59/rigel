@@ -418,3 +418,80 @@ impl Engines {
             .run_with_host(code, input, limits, host)
     }
 }
+
+/// One `pm.faker` function in the catalog shown by the Scripts helpers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FakerFn {
+    /// JS name (`firstName`); Python uses the snake_case form.
+    pub name: &'static str,
+    /// Example arguments, as written inside the parentheses.
+    pub args: &'static str,
+    /// One-line description.
+    pub doc: &'static str,
+}
+
+const fn fk(name: &'static str, args: &'static str, doc: &'static str) -> FakerFn {
+    FakerFn { name, args, doc }
+}
+
+/// Every `pm.faker` function, identical in JavaScript and Python scripts.
+pub const FAKER_CATALOG: &[FakerFn] = &[
+    fk("int", "1, 100", "Whole number between min and max"),
+    fk("float", "0, 1", "Decimal number between min and max"),
+    fk("bool", "", "true or false"),
+    fk("choice", "['a', 'b', 'c']", "One item of a list"),
+    fk("digits", "6", "A string of n digits"),
+    fk("string", "8", "Random lowercase alphanumeric string"),
+    fk("uuid", "", "Version 4 UUID"),
+    fk("firstName", "", "First name"),
+    fk("lastName", "", "Last name"),
+    fk("name", "", "Full name"),
+    fk("username", "", "User name such as ava.smith42"),
+    fk("email", "", "Email address on example.com"),
+    fk("phone", "", "Phone number"),
+    fk("company", "", "Company name"),
+    fk("city", "", "City"),
+    fk("address", "", "Street address"),
+    fk("word", "", "One word"),
+    fk("words", "3", "n words"),
+    fk("sentence", "", "A sentence"),
+    fk("ip", "", "IPv4 address"),
+    fk("date", "", "Date (YYYY-MM-DD) between 2000 and 2030"),
+];
+
+impl FakerFn {
+    /// Snippet to insert into a script of the given language.
+    pub fn snippet(&self, lang: ScriptLang) -> String {
+        let name = if lang == ScriptLang::Python {
+            let mut out = String::new();
+            for c in self.name.chars() {
+                if c.is_ascii_uppercase() {
+                    out.push('_');
+                    out.push(c.to_ascii_lowercase());
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        } else {
+            self.name.to_owned()
+        };
+        format!("pm.faker.{name}({})", self.args)
+    }
+}
+
+#[cfg(test)]
+mod faker_catalog_tests {
+    use super::*;
+
+    #[test]
+    fn snippets_follow_language_naming() {
+        let f = FAKER_CATALOG
+            .iter()
+            .find(|f| f.name == "firstName")
+            .unwrap();
+        assert_eq!(f.snippet(ScriptLang::Js), "pm.faker.firstName()");
+        assert_eq!(f.snippet(ScriptLang::Python), "pm.faker.first_name()");
+        assert_eq!(FAKER_CATALOG.len(), 21);
+    }
+}

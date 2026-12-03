@@ -21,3 +21,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0010](0010-server-and-enterprise-in-scope.md) | Server and enterprise in scope; desktop-first, lean baseline | accepted |
 | [0011](0011-http3-deferred-until-reqwest-stabilizes.md) | HTTP/3: not enabled until reqwest stabilizes it | accepted |
 | [0013](0013-saved-runs-and-run-history.md) | Saved run configurations and local run history | accepted |
+| [0014](0014-proxy-interceptor-without-mitm.md) | Proxy and interceptor: plain HTTP and tunnels, no man-in-the-middle | accepted |

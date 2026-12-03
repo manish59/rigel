@@ -107,6 +107,8 @@ pub struct RunOptions {
     pub parallel_all: bool,
     /// Run only this slice of the requests (CI sharding).
     pub shard: Option<Shard>,
+    /// Checks every exchange against an API contract (OpenAPI).
+    pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -191,6 +193,7 @@ impl Default for RunOptions {
             db: None,
             messages: None,
             protocols: None,
+            contract: None,
         }
     }
 }
@@ -208,6 +211,9 @@ pub struct RequestResult {
     pub status: Option<u16>,
     pub status_text: String,
     pub time_ms: u64,
+    /// Response time in microseconds (0 when not measured); used by load tests.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub time_us: u64,
     pub size: u64,
     #[serde(default)]
     pub tests: Vec<TestResult>,
@@ -241,6 +247,10 @@ fn one() -> u32 {
 
 fn is_one(n: &u32) -> bool {
     *n == 1
+}
+
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
 }
 
 fn is_false(b: &bool) -> bool {
@@ -459,7 +469,11 @@ impl Runner {
         }
 
         self.http.set_base_dir(opts.base_dir.clone());
-        if let Some(n) = &opts.network {
+        // Explicit options win; otherwise a trusted collection's `[network]` block applies.
+        let collection_net = (opts.trust == Trust::Full)
+            .then_some(collection.meta.network.as_ref())
+            .flatten();
+        if let Some(n) = opts.network.as_ref().or(collection_net) {
             self.http.set_network(n.clone());
         }
         let mut vars = initial_scopes(
@@ -536,6 +550,7 @@ impl Runner {
             log: log.clone(),
             secret_keys: keys.clone(),
             run: scope.clone(),
+            contract: opts.contract.clone(),
         };
         let cancelled = || {
             opts.cancel
@@ -979,6 +994,7 @@ fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> Re
         status: None,
         status_text: String::new(),
         time_ms: 0,
+        time_us: 0,
         size: 0,
         tests: vec![],
         console: vec![],

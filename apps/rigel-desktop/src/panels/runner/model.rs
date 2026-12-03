@@ -78,7 +78,12 @@ impl RunConfig {
             .cloned();
         RunOptions {
             environment,
-            iterations: self.iterations.max(1),
+            // 0 = one iteration per data row (as the CLI); the engine uses 1 when there is no data.
+            iterations: if data.is_empty() {
+                self.iterations.max(1)
+            } else {
+                0
+            },
             data,
             only: self.only.clone(),
             bail: self.bail,
@@ -86,6 +91,7 @@ impl RunConfig {
             base_dir: base_dir.to_path_buf(),
             allow_outside_files,
             trust,
+            contract: crate::panels::spec::logic::contract::current(base_dir),
             ..RunOptions::default()
         }
     }
@@ -493,6 +499,7 @@ mod tests {
             status: Some(200),
             status_text: "OK".into(),
             time_ms: 1500,
+            time_us: 0,
             size: 10,
             tests: vec![TestResult {
                 name: "a <b>".into(),

@@ -348,6 +348,25 @@ module.exports = function (env) {
   const webhook = captureApi("webhook");
   const sms = captureApi("sms");
 
+  // ------------------------------------------------------------ pm.mock
+  // Verify what the mock server received, and make it misbehave. `verify` rejects
+  // (the test fails) with the expected and actual counts when the check does not hold.
+  const mockCall = (op, spec) => {
+    try { return hostCall("capture", { op: op, channel: "mock", spec: spec }); }
+    catch (e) {
+      if (/capture servers are not enabled|unknown capture channel/.test(String(e && e.message))) throw new Error("pm.mock is not enabled (use `rigel run --mock <dir>`)");
+      throw e;
+    }
+  };
+  const mock = {
+    verify: (spec) => deliver(() => { mockCall("verify", spec); return true; }),
+    verifyInOrder: (specs) => deliver(() => { mockCall("verifyOrder", specs); return true; }),
+    calls: (filter) => deliver(() => mockCall("calls", filter)),
+    clear: () => deliver(() => { mockCall("clear"); }),
+    fault: (spec) => deliver(() => { mockCall("fault", spec); }),
+    clearFaults: () => deliver(() => { mockCall("clearFaults"); }),
+  };
+
   // ------------------------------------------------------------ pm.db
   // Rows come back as plain objects. `opts.timeout` is in milliseconds.
   const dbCall = (arg, opts) => {
@@ -451,5 +470,5 @@ module.exports = function (env) {
   // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
 
-  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, db, messages, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

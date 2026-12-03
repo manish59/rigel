@@ -3,8 +3,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, MouseButton, Window, WindowControlArea, deferred,
-    div, px,
+    AnyElement, Context, Decorations, FontWeight, IntoElement, MouseButton, Window,
+    WindowControlArea, deferred, div, px,
 };
 
 use crate::app::{AfterUnsaved, AppView, Confirm, CtxMenu, MenuTarget};
@@ -30,6 +30,7 @@ enum Act {
     CloseOthers(u64),
     Settings(Option<String>),
     Tool(crate::panels::host::Tool),
+    LoadTest(String),
 }
 
 /// Icon for a context-menu action.
@@ -47,6 +48,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::CloseTab(_) | Act::CloseOthers(_) => "x",
         Act::Settings(_) => "settings",
         Act::Tool(_) => "import",
+        Act::LoadTest(_) => "zap",
     }
 }
 
@@ -85,6 +87,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
                 Act::ExportFolder(path.clone()),
                 false,
             ),
+            ("Load test…".into(), Act::LoadTest(path.clone()), false),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -104,6 +107,7 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
                 Act::NewRequest(parent(path)),
                 false,
             ),
+            ("Load test…".into(), Act::LoadTest(path.clone()), false),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
@@ -133,7 +137,11 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
 
 impl AppView {
     /// Render the custom title bar (macOS: traffic lights inset).
-    pub fn render_titlebar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_titlebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let p = pal(cx);
         let inset = if cfg!(target_os = "macos") {
             84.0
@@ -202,7 +210,21 @@ impl AppView {
                             .child(n),
                     )
             }))
-            .child(div().flex_1().h_full())
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    // Windows/Linux: drag by the empty bar, double-click to maximize.
+                    .when(!cfg!(target_os = "macos"), |d| {
+                        d.on_mouse_down(MouseButton::Left, |e, window, _| {
+                            if e.click_count == 2 {
+                                window.zoom_window();
+                            } else if !cfg!(windows) {
+                                window.start_window_move();
+                            }
+                        })
+                    }),
+            )
             .when(has_ws, |d| {
                 d.child(
                     div()
@@ -281,6 +303,68 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
             )
+            .children(self.window_buttons(window, p))
+    }
+
+    /// Minimize / maximize-restore / close, drawn only where the app owns the
+    /// title bar: Windows, and Linux when the compositor wants client-side
+    /// decorations (otherwise the window manager draws its own).
+    fn window_buttons(&self, window: &Window, p: crate::theme::Palette) -> Option<AnyElement> {
+        if cfg!(target_os = "macos") {
+            return None;
+        }
+        let own =
+            cfg!(windows) || matches!(window.window_decorations(), Decorations::Client { .. });
+        if !own {
+            return None;
+        }
+        let max = window.is_maximized();
+        let btn = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(s(40.))
+                .h_full()
+                .cursor_pointer()
+                .text_size(s(font::M))
+                .text_color(p.c(p.muted))
+                .hover(move |h| {
+                    if area == WindowControlArea::Close {
+                        h.bg(gpui::rgb(0xe81123)).text_color(gpui::white())
+                    } else {
+                        h.bg(p.c(p.raised)).text_color(p.c(p.text))
+                    }
+                })
+                .window_control_area(area)
+                // Windows hit-tests the control area natively; elsewhere we act on click.
+                .when(!cfg!(windows), |d| {
+                    d.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, window, _| match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            _ => window.remove_window(),
+                        })
+                })
+                .child(glyph)
+        };
+        Some(
+            div()
+                .flex()
+                .h_full()
+                .flex_none()
+                .ml(s(6.))
+                .mr(s(-12.))
+                .child(btn("win-min", "\u{2013}", WindowControlArea::Min))
+                .child(btn(
+                    "win-max",
+                    if max { "\u{2750}" } else { "\u{25a1}" },
+                    WindowControlArea::Max,
+                ))
+                .child(btn("win-close", "\u{2715}", WindowControlArea::Close))
+                .into_any_element(),
+        )
     }
 
     fn env_popover(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -637,6 +721,7 @@ impl AppView {
             Act::ExportFolder(path) => self.export_folder(&path, cx),
             Act::Open(path) => self.open_request(&path, window, cx),
             Act::Tool(t) => self.toggle_tool(t, window, cx),
+            Act::LoadTest(path) => self.open_load(Some(path), window, cx),
             Act::Settings(folder) => {
                 use crate::panels::coll_settings::model::Target;
                 let t = folder.map_or(Target::Collection, Target::Folder);

@@ -7,15 +7,17 @@
 use std::path::PathBuf;
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, EventEmitter, IntoElement, Subscription, Window, div};
-use gpui_component::input::{InputEvent, InputState};
+use gpui::{Context, Entity, EventEmitter, IntoElement, SharedString, Subscription, Window, div};
+use gpui_component::input::{Input, InputEvent, InputState};
 use rigel_model::{ProxyMode, TlsVersion};
 
 use super::request::settings::form::parse_timeout;
-use super::request::settings::{checkbox, chip, hint, row, small_btn, well};
 use crate::model::{EDITOR_PX_RANGE, ThemeMode};
-use crate::theme::{font, pal, s};
-use crate::ui::{label, vscroll};
+use crate::theme::{font, pal, radius, s};
+use crate::ui::{
+    BtnKind, BtnSize, button, field_box, icon, menu_item, reset_link, select_trigger,
+    settings_card, settings_group, settings_row, switch, vscroll,
+};
 use crate::widgets::file_pick;
 
 pub mod open;
@@ -79,6 +81,8 @@ pub struct AppSettingsView {
     inputs: Vec<(Field, Entity<InputState>, Subscription)>,
     proxy_err: Option<String>,
     timeout_err: Option<String>,
+    section: Section,
+    menu: Option<&'static str>,
 }
 
 impl EventEmitter<AppSettingsEvent> for AppSettingsView {}
@@ -94,6 +98,8 @@ impl AppSettingsView {
             inputs: Vec::new(),
             proxy_err: None,
             timeout_err: None,
+            section: Section::Appearance,
+            menu: None,
         };
         me.rebuild_inputs(window, cx);
         me
@@ -238,174 +244,410 @@ impl AppSettingsView {
     }
 }
 
-impl Render for AppSettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = pal(cx);
-        let pr = self.prefs.clone();
+/// A section of the settings window (left navigation).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Appearance,
+    Network,
+    Security,
+    Requests,
+    Scripting,
+}
 
-        let section = |title: &str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(s(2.))
-                .pt(s(6.))
-                .child(label(title, p))
-        };
-        let field = |f: Field, mono: bool| {
-            self.input(f)
-                .map(|i| well(i, p, mono).into_any_element())
-                .unwrap_or_else(|| div().into_any_element())
-        };
+impl Section {
+    const ALL: [Section; 5] = [
+        Section::Appearance,
+        Section::Network,
+        Section::Security,
+        Section::Requests,
+        Section::Scripting,
+    ];
 
-        let theme_chips = div().flex().gap(s(6.)).children(
-            [
-                ("th-sys", "System", ThemeMode::System),
-                ("th-light", "Light", ThemeMode::Light),
-                ("th-dark", "Dark", ThemeMode::Dark),
-            ]
-            .map(|(id, name, m)| {
-                chip(id, name, self.theme == m, p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.theme = m;
-                    cx.emit(AppSettingsEvent::Theme(m));
+    fn title(self) -> &'static str {
+        match self {
+            Section::Appearance => "Appearance",
+            Section::Network => "Proxy",
+            Section::Security => "TLS and certificates",
+            Section::Requests => "Requests",
+            Section::Scripting => "Scripting",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Section::Appearance => "palette",
+            Section::Network => "network",
+            Section::Security => "shield-check",
+            Section::Requests => "sliders-horizontal",
+            Section::Scripting => "terminal",
+        }
+    }
+}
+
+/// Options of the select menus, by menu key.
+fn menu_options(key: &str) -> &'static [&'static str] {
+    match key {
+        "theme" => &["System", "Light", "Dark"],
+        "proxy" => &["System", "No proxy", "Custom"],
+        _ => &["Default (1.2)", "1.2", "1.3"],
+    }
+}
+
+impl AppSettingsView {
+    fn choose(&mut self, key: &str, ix: usize, cx: &mut Context<Self>) {
+        match key {
+            "theme" => {
+                let m = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark][ix];
+                self.theme = m;
+                cx.emit(AppSettingsEvent::Theme(m));
+                cx.notify();
+            }
+            "proxy" => self.set_mode(
+                [ProxyMode::System, ProxyMode::None, ProxyMode::Custom][ix],
+                cx,
+            ),
+            _ => {
+                self.prefs.min_tls = [None, Some(TlsVersion::V1_2), Some(TlsVersion::V1_3)][ix];
+                self.commit(cx);
+            }
+        }
+    }
+
+    /// A select: trigger plus a floating menu of the key's options.
+    fn select(
+        &self,
+        key: &'static str,
+        current: usize,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let open = self.menu == Some(key);
+        let opts = menu_options(key);
+        let trigger = select_trigger(
+            SharedString::from(format!("sel-{key}")),
+            opts[current],
+            open,
+            p,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.menu = if this.menu == Some(key) {
+                None
+            } else {
+                Some(key)
+            };
+            cx.notify();
+        }));
+        let menu = open.then(|| {
+            let mut list = div()
+                .absolute()
+                .top(s(36.))
+                .left(gpui::px(0.))
+                .w_full()
+                .p(s(4.))
+                .rounded(s(radius::L))
+                .bg(p.c(p.panel))
+                .border_1()
+                .border_color(p.c(p.border))
+                .shadow_lg()
+                .occlude()
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
                     cx.notify();
-                }))
-            }),
-        );
+                }));
+            for (i, name) in opts.iter().enumerate() {
+                let check = (i == current).then_some("check");
+                list = list.child(
+                    menu_item(("selopt", i), check, name, None, false, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.menu = None;
+                            this.choose(key, i, cx);
+                        },
+                    )),
+                );
+            }
+            gpui::deferred(list).with_priority(10)
+        });
+        div()
+            .relative()
+            .w_full()
+            .child(trigger)
+            .children(menu)
+            .into_any_element()
+    }
+
+    fn field_ctl(
+        &self,
+        f: Field,
+        suffix: Option<&'static str>,
+        p: crate::theme::Palette,
+    ) -> gpui::AnyElement {
+        let Some(i) = self.input(f) else {
+            return div().into_any_element();
+        };
+        field_box(p)
+            .font_family(font::MONO)
+            .child(
+                div().flex_1().min_w_0().child(
+                    Input::new(i)
+                        .appearance(false)
+                        .bordered(false)
+                        .focus_bordered(false),
+                ),
+            )
+            .children(suffix.map(|t| {
+                div()
+                    .flex_none()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.faint))
+                    .child(t)
+            }))
+            .into_any_element()
+    }
+
+    fn appearance(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
         let px = self.editor_px;
-        let size_row = div()
+        let theme_ix = match self.theme {
+            ThemeMode::System => 0,
+            ThemeMode::Light => 1,
+            ThemeMode::Dark => 2,
+        };
+        let stepper = div()
             .flex()
             .items_center()
-            .gap(s(6.))
+            .gap(s(8.))
+            .when((px - 13.0).abs() > f32::EPSILON, |d| {
+                d.child(
+                    reset_link("px-reset", p)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_editor_px(13.0, cx))),
+                )
+            })
             .child(
-                small_btn("px-dn", "−", p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_editor_px(px - 1.0, cx))),
+                button(
+                    "px-dn",
+                    "-",
+                    None,
+                    BtnKind::Secondary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_editor_px(px - 1.0, cx))),
             )
             .child(
                 div()
-                    .min_w(s(54.))
+                    .w(s(52.))
                     .text_center()
                     .text_size(s(font::M))
                     .text_color(p.c(p.text))
                     .child(format!("{px:.0} px")),
             )
             .child(
-                small_btn("px-up", "+", p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_editor_px(px + 1.0, cx))),
-            )
-            .child(
-                div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.faint))
-                    .child("Editors and the response viewer (monospace)."),
+                button(
+                    "px-up",
+                    "+",
+                    None,
+                    BtnKind::Secondary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_editor_px(px + 1.0, cx))),
             );
-
-        let appearance = section("Appearance")
-            .child(row("Theme", p).child(theme_chips))
-            .child(row("Editor font size", p).child(size_row));
-
-        let mode_chips = div().flex().gap(s(6.)).children(
-            [
-                ("px-sys", "System", ProxyMode::System),
-                ("px-none", "No proxy", ProxyMode::None),
-                ("px-custom", "Custom", ProxyMode::Custom),
-            ]
-            .map(|(id, name, m)| {
-                chip(id, name, pr.proxy_mode == m, p)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx)))
-            }),
-        );
-        let proxy = section("Proxy")
-            .child(row("Use", p).child(mode_chips))
-            .when(pr.proxy_mode == ProxyMode::System, |d| {
-                d.child(hint(
-                    "Reads HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY from the environment."
-                        .to_owned(),
-                    p.faint,
+        let theme_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .w_full()
+            .when(theme_ix != 0, |d| {
+                d.child(
+                    reset_link("theme-reset", p)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose("theme", 0, cx))),
+                )
+            })
+            .child(self.select("theme", theme_ix, p, cx));
+        settings_group("Appearance", "How Rigel looks on this device.", p).child(
+            settings_card(p)
+                .child(settings_row(
+                    "Theme",
+                    Some("Follow the system or force light or dark."),
+                    true,
+                    theme_ctl,
                     p,
                 ))
+                .child(settings_row(
+                    "Editor font size",
+                    Some("Editors and the response viewer (monospace)."),
+                    false,
+                    stepper,
+                    p,
+                )),
+        )
+    }
+
+    fn proxy_group(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let pr = &self.prefs;
+        let mode_ix = match pr.proxy_mode {
+            ProxyMode::System => 0,
+            ProxyMode::None => 1,
+            ProxyMode::Custom => 2,
+        };
+        let mode_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .w_full()
+            .when(mode_ix != 0, |d| {
+                d.child(
+                    reset_link("proxy-reset", p)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose("proxy", 0, cx))),
+                )
             })
-            .when(pr.proxy_mode == ProxyMode::Custom, |d| {
-                d.child(row("Proxy URL", p).child(field(Field::ProxyUrl, true)))
-                    .when_some(self.proxy_err.clone(), |d, e| d.child(hint(e, p.err, p)))
-            })
-            .child(row("Bypass hosts", p).child(field(Field::NoProxy, true)))
-            .child(hint(
-                "Proxy credentials: put them in the URL of a request-level override, not here."
-                    .to_owned(),
-                p.faint,
+            .child(self.select("proxy", mode_ix, p, cx));
+        let mut card = settings_card(p).child(settings_row(
+            "Proxy",
+            Some(if pr.proxy_mode == ProxyMode::System {
+                "Reads HTTP_PROXY, HTTPS_PROXY, ALL_PROXY and NO_PROXY."
+            } else {
+                "Where requests are sent through."
+            }),
+            true,
+            mode_ctl,
+            p,
+        ));
+        if pr.proxy_mode == ProxyMode::Custom {
+            let help = self
+                .proxy_err
+                .clone()
+                .unwrap_or_else(|| "http://, https://, socks5:// or socks5h://".to_owned());
+            card = card.child(settings_row(
+                "Proxy URL",
+                Some(&help),
+                false,
+                self.field_ctl(Field::ProxyUrl, None, p),
                 p,
             ));
+        }
+        card = card.child(settings_row(
+            "Bypass hosts",
+            Some("Comma separated hosts, suffixes or CIDRs. Credentials go in the URL of a request override."),
+            false,
+            self.field_ctl(Field::NoProxy, None, p),
+            p,
+        ));
+        settings_group("Proxy", "Route traffic through a proxy server.", p).child(card)
+    }
 
-        let min_chips = div().flex().gap(s(6.)).children(
-            [
-                ("tls-def", "Default (1.2)", None),
-                ("tls-12", "1.2", Some(TlsVersion::V1_2)),
-                ("tls-13", "1.3", Some(TlsVersion::V1_3)),
-            ]
-            .map(|(id, name, v)| {
-                chip(id, name, pr.min_tls == v, p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.prefs.min_tls = v;
-                    this.commit(cx);
-                }))
-            }),
-        );
-        let cas = pr.ca_bundles.iter().enumerate().map(|(i, path)| {
-            div()
-                .flex()
-                .items_center()
-                .gap(s(8.))
-                .min_h(s(30.))
-                .child(crate::panels::request::settings::path_chip(path.clone(), p))
-                .child(small_btn(("ca-rm", i), "Remove", p).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if i < this.prefs.ca_bundles.len() {
-                            this.prefs.ca_bundles.remove(i);
-                        }
-                        this.commit(cx);
-                    },
-                )))
-        });
-        let tls = section("TLS and CA certificates")
-            .child(
-                checkbox("verify-tls", "Verify server certificates", pr.verify_tls, p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.prefs.verify_tls = !this.prefs.verify_tls;
-                        this.commit(cx);
-                    }),
-                ),
-            )
+    fn tls_group(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let pr = &self.prefs;
+        let tls_ix = match pr.min_tls {
+            None => 0,
+            Some(TlsVersion::V1_2) => 1,
+            Some(_) => 2,
+        };
+        let verify_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
             .when(!pr.verify_tls, |d| {
-                d.child(hint(
-                    "Unsafe: every request skips certificate checks. Prefer adding a CA bundle."
-                        .to_owned(),
-                    p.warn,
+                d.child(
+                    reset_link("verify-reset", p).on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.verify_tls = true;
+                        this.commit(cx);
+                    })),
+                )
+            })
+            .child(switch("verify-tls", pr.verify_tls, p).on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.prefs.verify_tls = !this.prefs.verify_tls;
+                    this.commit(cx);
+                },
+            )));
+        let min_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .w_full()
+            .when(tls_ix != 0, |d| {
+                d.child(
+                    reset_link("tls-reset", p)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose("tls", 0, cx))),
+                )
+            })
+            .child(self.select("tls", tls_ix, p, cx));
+        let cas = pr.ca_bundles.iter().enumerate().map(|(i, path)| {
+            settings_row(
+                "CA bundle",
+                Some(path),
+                false,
+                button(
+                    ("ca-rm", i),
+                    "Remove",
+                    None,
+                    BtnKind::Secondary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if i < this.prefs.ca_bundles.len() {
+                        this.prefs.ca_bundles.remove(i);
+                    }
+                    this.commit(cx);
+                })),
+                p,
+            )
+        });
+        let replace = switch("ca-replace", pr.replace_system_roots, p).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.prefs.replace_system_roots = !this.prefs.replace_system_roots;
+                this.commit(cx);
+            },
+        ));
+        let tls = settings_group("TLS", "Certificate checks and trusted authorities.", p).child(
+            settings_card(p)
+                .child(settings_row(
+                    "Verify server certificates",
+                    Some(if pr.verify_tls {
+                        "Reject servers whose certificate cannot be verified."
+                    } else {
+                        "Unsafe: every request skips certificate checks."
+                    }),
+                    true,
+                    verify_ctl,
                     p,
                 ))
-            })
-            .child(row("Lowest TLS version", p).child(min_chips))
-            .child(div().flex().flex_col().children(cas))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s(10.))
-                    .child(
-                        small_btn("ca-add", "Add CA bundle (PEM)...", p)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Ca, cx))),
+                .child(settings_row(
+                    "Lowest TLS version",
+                    Some("Refuse connections below this version."),
+                    false,
+                    min_ctl,
+                    p,
+                ))
+                .children(cas)
+                .child(settings_row(
+                    "Trust only added bundles",
+                    Some("Ignore the system root store."),
+                    false,
+                    replace,
+                    p,
+                ))
+                .child(settings_row(
+                    "Add CA bundle",
+                    Some("A PEM file with extra trusted authorities."),
+                    false,
+                    button(
+                        "ca-add",
+                        "Choose file...",
+                        Some("plus"),
+                        BtnKind::Secondary,
+                        BtnSize::Lg,
+                        false,
+                        p,
                     )
-                    .child(
-                        checkbox(
-                            "ca-replace",
-                            "Trust only these bundles",
-                            pr.replace_system_roots,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.prefs.replace_system_roots = !this.prefs.replace_system_roots;
-                            this.commit(cx);
-                        })),
-                    ),
-            );
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(Pick::Ca, cx))),
+                    p,
+                )),
+        );
 
         let certs = pr.client_certs.iter().enumerate().map(|(i, c)| {
             let name = |s: &str| {
@@ -414,127 +656,289 @@ impl Render for AppSettingsView {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| s.to_owned())
             };
-            div()
-                .flex()
-                .flex_col()
-                .gap(s(4.))
-                .py(s(6.))
-                .border_b_1()
-                .border_color(p.c(p.border))
-                .child(row("Host", p).child(field(Field::CertHost(i), true)))
-                .child(
-                    row("Certificate", p)
-                        .child(crate::panels::request::settings::path_chip(
-                            if c.cert_path.is_empty() {
-                                "Not chosen".to_owned()
-                            } else {
-                                name(&c.cert_path)
-                            },
-                            p,
-                        ))
-                        .child(small_btn(("cert-pick", i), "Choose...", p).on_click(
-                            cx.listener(move |this, _, _, cx| this.pick(Pick::Cert(i), cx)),
-                        )),
-                )
-                .child(
-                    row("Private key", p)
-                        .child(crate::panels::request::settings::path_chip(
-                            c.key_path
-                                .as_deref()
-                                .map(name)
-                                .unwrap_or_else(|| "None (PKCS#12 bundle)".to_owned()),
-                            p,
-                        ))
-                        .child(small_btn(("key-pick", i), "Choose...", p).on_click(
-                            cx.listener(move |this, _, _, cx| this.pick(Pick::Key(i), cx)),
-                        ))
-                        .child(small_btn(("cert-rm", i), "Remove", p).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                if i < this.prefs.client_certs.len() {
-                                    this.prefs.client_certs.remove(i);
-                                }
-                                this.rebuild_inputs(window, cx);
-                                this.commit(cx);
-                            },
-                        ))),
-                )
+            let cert = if c.cert_path.is_empty() {
+                "Not chosen".to_owned()
+            } else {
+                name(&c.cert_path)
+            };
+            let key = c
+                .key_path
+                .as_deref()
+                .map(name)
+                .unwrap_or_else(|| "None (PKCS#12 bundle)".to_owned());
+            settings_card(p)
+                .mb(s(12.))
+                .child(settings_row(
+                    "Host",
+                    Some("Pattern such as *.example.com"),
+                    true,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .w_full()
+                        .child(self.field_ctl(Field::CertHost(i), None, p)),
+                    p,
+                ))
+                .child(settings_row(
+                    "Certificate",
+                    Some(&cert),
+                    false,
+                    button(
+                        ("cert-pick", i),
+                        "Choose...",
+                        None,
+                        BtnKind::Secondary,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(Pick::Cert(i), cx))),
+                    p,
+                ))
+                .child(settings_row(
+                    "Private key",
+                    Some(&key),
+                    false,
+                    button(
+                        ("key-pick", i),
+                        "Choose...",
+                        None,
+                        BtnKind::Secondary,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(Pick::Key(i), cx))),
+                    p,
+                ))
+                .child(settings_row(
+                    "Remove",
+                    None,
+                    false,
+                    button(
+                        ("cert-rm", i),
+                        "Remove certificate",
+                        None,
+                        BtnKind::Danger,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if i < this.prefs.client_certs.len() {
+                            this.prefs.client_certs.remove(i);
+                        }
+                        this.rebuild_inputs(window, cx);
+                        this.commit(cx);
+                    })),
+                    p,
+                ))
         });
-        let client_certs = section("Client certificates (mTLS)")
-            .children(certs)
-            .child(div().flex().pt(s(4.)).child(
-                small_btn("cert-add", "Add client certificate", p).on_click(cx.listener(
+        let mtls = settings_group(
+            "Client certificates (mTLS)",
+            "Present a certificate to hosts that ask for one. Key passphrases are never stored here.",
+            p,
+        )
+        .children(certs)
+        .child(
+            div().flex().child(
+                button(
+                    "cert-add",
+                    "Add client certificate",
+                    Some("plus"),
+                    BtnKind::Secondary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.prefs.client_certs.push(CertPref {
+                        host: "*".into(),
+                        ..CertPref::default()
+                    });
+                    this.rebuild_inputs(window, cx);
+                    this.commit(cx);
+                })),
+            ),
+        );
+        div().flex().flex_col().gap(s(28.)).child(tls).child(mtls)
+    }
+
+    fn requests_group(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let pr = &self.prefs;
+        let timeout_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .w_full()
+            .when(pr.timeout_ms.is_some(), |d| {
+                d.child(reset_link("timeout-reset", p).on_click(cx.listener(
                     |this, _, window, cx| {
-                        this.prefs.client_certs.push(CertPref {
-                            host: "*".into(),
-                            ..CertPref::default()
-                        });
+                        this.prefs.timeout_ms = None;
+                        this.timeout_err = None;
                         this.rebuild_inputs(window, cx);
                         this.commit(cx);
                     },
+                )))
+            })
+            .child(self.field_ctl(Field::Timeout, Some("ms"), p));
+        let redirect_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .when(!pr.follow_redirects, |d| {
+                d.child(
+                    reset_link("redir-reset", p).on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.follow_redirects = true;
+                        this.commit(cx);
+                    })),
+                )
+            })
+            .child(
+                switch("follow-redirects", pr.follow_redirects, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.prefs.follow_redirects = !this.prefs.follow_redirects;
+                        this.commit(cx);
+                    },
                 )),
-            ))
-            .child(hint(
-                "Key passphrases are never stored here; set them on the request.".to_owned(),
-                p.faint,
-                p,
-            ));
-
-        let requests = section("Requests")
-            .child(
-                row("Default timeout (ms)", p)
-                    .child(field(Field::Timeout, true).into_any_element()),
-            )
-            .when_some(self.timeout_err.clone(), |d, e| d.child(hint(e, p.err, p)))
-            .child(
-                checkbox(
-                    "follow-redirects",
-                    "Follow redirects",
-                    pr.follow_redirects,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.prefs.follow_redirects = !this.prefs.follow_redirects;
-                    this.commit(cx);
-                })),
-            )
-            .child(hint(
-                "Applies to requests that do not set their own timeout or redirect handling."
-                    .to_owned(),
-                p.faint,
-                p,
-            ))
-            .child(
-                checkbox(
-                    "allow-outside",
-                    "Allow files outside the collection (uploads, certificates)",
-                    self.allow_outside,
-                    p,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.allow_outside = !this.allow_outside;
-                    cx.emit(AppSettingsEvent::AllowOutside(this.allow_outside));
-                    cx.notify();
-                })),
             );
+        let outside_ctl = div()
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .when(self.allow_outside, |d| {
+                d.child(
+                    reset_link("outside-reset", p).on_click(cx.listener(|this, _, _, cx| {
+                        this.allow_outside = false;
+                        cx.emit(AppSettingsEvent::AllowOutside(false));
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                switch("allow-outside", self.allow_outside, p).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.allow_outside = !this.allow_outside;
+                        cx.emit(AppSettingsEvent::AllowOutside(this.allow_outside));
+                        cx.notify();
+                    },
+                )),
+            );
+        let timeout_help = self.timeout_err.clone().unwrap_or_else(|| {
+            "Applies to requests that do not set their own. Empty means no limit.".to_owned()
+        });
+        settings_group("Requests", "Defaults for every request you send.", p).child(
+            settings_card(p)
+                .child(settings_row(
+                    "Default timeout",
+                    Some(&timeout_help),
+                    true,
+                    timeout_ctl,
+                    p,
+                ))
+                .child(settings_row(
+                    "Follow redirects",
+                    Some("Applies to requests that do not set their own redirect handling."),
+                    false,
+                    redirect_ctl,
+                    p,
+                ))
+                .child(settings_row(
+                    "Allow files outside the collection",
+                    Some("Uploads and certificates may then be read from any path."),
+                    false,
+                    outside_ctl,
+                    p,
+                )),
+        )
+    }
+}
+
+impl Render for AppSettingsView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal(cx);
+        let nav = div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(s(210.))
+            .h_full()
+            .gap(s(2.))
+            .p(s(12.))
+            .border_r_1()
+            .border_color(p.c(p.border))
+            .bg(p.c(p.raised).opacity(0.5))
+            .children(Section::ALL.into_iter().enumerate().map(|(i, sec)| {
+                let on = self.section == sec;
+                div()
+                    .id(("set-nav", i))
+                    .flex()
+                    .items_center()
+                    .gap(s(10.))
+                    .h(s(32.))
+                    .px(s(10.))
+                    .rounded(s(radius::M))
+                    .cursor_pointer()
+                    .text_size(s(font::M))
+                    .tab_index(0)
+                    .when(on, |d| {
+                        d.bg(p.c(p.panel))
+                            .text_color(p.c(p.text))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                    })
+                    .when(!on, |d| {
+                        d.text_color(p.c(p.muted))
+                            .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section = sec;
+                        this.menu = None;
+                        cx.notify();
+                    }))
+                    .child(icon(
+                        sec.icon(),
+                        15.0,
+                        if on { p.c(p.accent) } else { p.c(p.muted) },
+                    ))
+                    .child(sec.title())
+            }));
 
         let python = if cfg!(feature = "python") {
-            "Python scripts are on in this build (choose the language per script on the Scripts tab)."
+            "Python scripts are on in this build. Choose the language per script on the Scripts tab."
         } else {
             "This build has no Python support. Rebuild with the `python` feature to run Python scripts."
         };
-        let scripting = section("Scripting").child(hint(python.to_owned(), p.muted, p));
-
+        let body: gpui::AnyElement = match self.section {
+            Section::Appearance => self.appearance(p, cx).into_any_element(),
+            Section::Network => self.proxy_group(p, cx).into_any_element(),
+            Section::Security => self.tls_group(p, cx).into_any_element(),
+            Section::Requests => self.requests_group(p, cx).into_any_element(),
+            Section::Scripting => {
+                settings_group("Scripting", "Script languages available in this build.", p)
+                    .child(settings_card(p).child(settings_row(
+                        "Languages",
+                        Some(python),
+                        true,
+                        div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
+                            if cfg!(feature = "python") {
+                                "JavaScript, Python"
+                            } else {
+                                "JavaScript"
+                            },
+                        ),
+                        p,
+                    )))
+                    .into_any_element()
+            }
+        };
         let content = div()
             .flex()
             .flex_col()
-            .p(s(16.))
-            .gap(s(12.))
-            .child(appearance)
-            .child(proxy)
-            .child(tls)
-            .child(client_certs)
-            .child(requests)
-            .child(scripting);
+            .w_full()
+            .max_w(s(820.))
+            .p(s(24.))
+            .child(body);
 
         div()
             .flex()
@@ -545,10 +949,12 @@ impl Render for AppSettingsView {
                     .flex()
                     .items_center()
                     .flex_none()
-                    .h(s(40.))
+                    .h(s(48.))
                     .px(s(16.))
+                    .gap(s(10.))
                     .border_b_1()
                     .border_color(p.c(p.border))
+                    .child(icon("settings", 16.0, p.c(p.muted)))
                     .child(
                         div()
                             .flex_1()
@@ -558,15 +964,25 @@ impl Render for AppSettingsView {
                             .child("Settings"),
                     )
                     .child(
-                        small_btn("app-settings-close", "Close", p)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(AppSettingsEvent::Close))),
+                        button(
+                            "app-settings-close",
+                            "Close",
+                            None,
+                            BtnKind::Secondary,
+                            BtnSize::Md,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(AppSettingsEvent::Close))),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(vscroll(
-                "app-settings-scroll",
-                window,
-                cx,
-                content,
-            )))
+            .child(div().flex().flex_1().min_h_0().child(nav).child(
+                div().flex_1().min_w_0().h_full().child(vscroll(
+                    "app-settings-scroll",
+                    window,
+                    cx,
+                    content,
+                )),
+            ))
     }
 }

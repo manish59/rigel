@@ -502,9 +502,13 @@ impl StreamClient for KafkaClient {
             (None, false) => Self::scratch_group(),
         };
         let consumer = self.consumer(&group)?;
+        // Dropping this future (an aborted task, a cancelled wait) must stop the poll loop,
+        // otherwise the blocking thread polls forever and the process cannot exit.
+        let cancel = Arc::new(AtomicBool::new(false));
+        let _guard = CancelOnDrop(cancel.clone());
         tokio::task::spawn_blocking(move || {
             prime_oauth(&consumer);
-            consume_blocking(&consumer, &spec, handler)
+            consume_blocking(&consumer, &spec, handler, &cancel)
         })
         .await
         .context("consume task panicked")?
@@ -666,10 +670,20 @@ async fn finish(f: DeliveryFuture) -> Result<ProduceReport> {
     }
 }
 
+/// Sets the flag when dropped.
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 fn consume_blocking(
     consumer: &BaseConsumer<KafkaCtx>,
     spec: &ConsumeSpec,
     mut handler: MessageHandler,
+    cancel: &AtomicBool,
 ) -> Result<ConsumeSummary> {
     let topic = spec.destination.as_str();
     let md = consumer
@@ -747,6 +761,9 @@ fn consume_blocking(
     let mut summary = ConsumeSummary::default();
     let mut last: std::collections::BTreeMap<i32, i64> = Default::default();
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let wait = match deadline {
             Some(d) => {
                 let now = Instant::now();

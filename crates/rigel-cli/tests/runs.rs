@@ -110,7 +110,7 @@ async fn config_run_saves_a_record_and_runs_lists_shows_compares_prunes() {
     }
     assert_eq!(
         std::fs::read_to_string(dir.path().join(".rigel/.gitignore")).unwrap(),
-        "*\n"
+        "*\n!.gitignore\n!policy.toml\n!scan-ignore\n"
     );
 
     // A second run with a failing change (`--env-var` overrides the config).

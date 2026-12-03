@@ -8,6 +8,12 @@
 //! (`delay_ms`). Anything else gets a `404` with a JSON hint listing near
 //! matches.
 
+mod service;
+mod traffic;
+
+pub use service::MockHandler;
+pub use traffic::{Call, Expect, Fault, FaultRule, Outcome, Times, Traffic, path_matches};
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -45,10 +51,28 @@ struct Route {
     body: Vec<u8>,
 }
 
+/// One served route, for listings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteInfo {
+    /// Upper-case method.
+    pub method: String,
+    /// Path with `:param` segments.
+    pub path: String,
+    /// Name of the request the example belongs to.
+    pub request: String,
+    /// Example name.
+    pub example: String,
+    /// Status the example answers with.
+    pub status: u16,
+    /// Delay before answering, in milliseconds.
+    pub delay_ms: Option<u64>,
+}
+
 /// A compiled set of routes built from a collection's examples.
 #[derive(Debug)]
 pub struct Mock {
     routes: Vec<Route>,
+    traffic: Arc<Traffic>,
 }
 
 /// The path part of a request URL: scheme/host/`{{base}}` and query removed.
@@ -101,7 +125,30 @@ impl Mock {
     pub fn new(collection: &Collection, root: &Path) -> Self {
         let mut routes = Vec::new();
         collect(&collection.root.items, root, &mut routes);
-        Self { routes }
+        Self {
+            routes,
+            traffic: Arc::new(Traffic::default()),
+        }
+    }
+
+    /// Shared call log and fault rules; keep it to verify calls after `router`/`serve`.
+    pub fn traffic(&self) -> Arc<Traffic> {
+        self.traffic.clone()
+    }
+
+    /// Method, path and request/example names of every route, for display.
+    pub fn routes(&self) -> Vec<RouteInfo> {
+        self.routes
+            .iter()
+            .map(|r| RouteInfo {
+                method: r.method.clone(),
+                path: r.display_path.clone(),
+                request: r.request_name.clone(),
+                example: r.example.name.clone(),
+                status: r.example.status,
+                delay_ms: r.example.delay_ms,
+            })
+            .collect()
     }
 
     /// Number of routes (examples) served.
@@ -204,26 +251,94 @@ async fn handle(
     method: Method,
     uri: Uri,
     headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
     let path = uri.path();
-    let Some(route) = mock.find(method.as_str(), path, uri.query().unwrap_or(""), &headers) else {
+    let query = uri.query().unwrap_or("");
+    let route = mock.find(method.as_str(), path, query, &headers);
+    let fault = mock.traffic.plan(method.as_str(), path);
+    let (response, status) = respond(&mock, route, &fault, method.as_str(), path).await;
+    let hdrs = headers
+        .iter()
+        .map(|(k, v)| {
+            (
+                k.as_str().to_owned(),
+                String::from_utf8_lossy(v.as_bytes()).into_owned(),
+            )
+        })
+        .collect();
+    mock.traffic.record(
+        (method.as_str(), path, query),
+        hdrs,
+        &body,
+        Outcome {
+            matched: route.map(|r| format!("{} / {}", r.request_name, r.example.name)),
+            status,
+            fault: fault.as_ref().map(Fault::label),
+        },
+    );
+    response
+}
+
+/// Build the reply for a request, applying `fault`; also returns the status sent.
+async fn respond(
+    mock: &Mock,
+    route: Option<&Route>,
+    fault: &Option<Fault>,
+    method: &str,
+    path: &str,
+) -> (Response, u16) {
+    if let Some(Fault::Latency(d)) = fault {
+        tokio::time::sleep(*d).await;
+    }
+    match fault {
+        Some(Fault::Drop) => {
+            // The body stream fails at once, so hyper aborts the connection.
+            let body = Body::from_stream(futures_util::stream::once(async {
+                Err::<axum::body::Bytes, std::io::Error>(std::io::Error::other(
+                    "connection dropped",
+                ))
+            }));
+            return (Response::new(body), 0);
+        }
+        Some(Fault::Status(s)) => {
+            let code = StatusCode::from_u16(*s).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            let mut r = Response::new(Body::empty());
+            *r.status_mut() = code;
+            return (r, code.as_u16());
+        }
+        Some(Fault::Garbage) => {
+            let junk: Vec<u8> = (0..96u32)
+                .map(|i| (i.wrapping_mul(167).wrapping_add(13) & 0xff) as u8)
+                .collect();
+            let r = Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(junk))
+                .unwrap_or_default();
+            return (r, 200);
+        }
+        _ => {}
+    }
+    let Some(route) = route else {
         let body = json!({
             "error": "no mock example matches this request",
-            "method": method.as_str(),
+            "method": method,
             "path": path,
-            "near_matches": mock.near(method.as_str(), path),
+            "near_matches": mock.near(method, path),
         });
-        return Response::builder()
+        let r = Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .unwrap_or_default();
+        return (r, 404);
     };
     if let Some(ms) = route.example.delay_ms {
         tokio::time::sleep(Duration::from_millis(ms)).await;
     }
-    let mut b = Response::builder()
-        .status(StatusCode::from_u16(route.example.status).unwrap_or(StatusCode::OK));
+    let status = StatusCode::from_u16(route.example.status).unwrap_or(StatusCode::OK);
+    let mut b = Response::builder().status(status);
     let mut has_ct = false;
     for h in route.example.headers.iter().filter(|h| h.enabled) {
         let lower = h.key.to_ascii_lowercase();
@@ -244,7 +359,28 @@ async fn handle(
     if !has_ct && let Some(ct) = &route.example.content_type {
         b = b.header(header::CONTENT_TYPE, ct.as_str());
     }
-    b.body(Body::from(route.body.clone())).unwrap_or_default()
+    let body = match fault {
+        Some(Fault::SlowBody(pause)) => slow_body(route.body.clone(), *pause),
+        _ => Body::from(route.body.clone()),
+    };
+    (b.body(body).unwrap_or_default(), status.as_u16())
+}
+
+/// The body in 4-byte chunks with `pause` between them (the length stays known).
+fn slow_body(data: Vec<u8>, pause: Duration) -> Body {
+    const CHUNK: usize = 4;
+    let stream = futures_util::stream::unfold((data, 0usize), move |(data, at)| async move {
+        if at >= data.len() {
+            return None;
+        }
+        if at > 0 {
+            tokio::time::sleep(pause).await;
+        }
+        let end = (at + CHUNK).min(data.len());
+        let chunk = axum::body::Bytes::copy_from_slice(&data[at..end]);
+        Some((Ok::<_, std::io::Error>(chunk), (data, end)))
+    });
+    Body::from_stream(stream)
 }
 
 /// Bind `addr` and serve `mock` until the process ends; `ready` gets the bound address.
@@ -388,5 +524,134 @@ mod tests {
         assert_eq!(url_path("{{base}}/a/b?x=1"), "/a/b");
         assert_eq!(url_path("https://h.io:8/a/"), "/a");
         assert_eq!(url_path("https://h.io"), "/");
+    }
+
+    async fn start_traffic(c: &Collection) -> (String, Arc<Traffic>) {
+        let mock = Mock::new(c, Path::new("."));
+        let traffic = mock.traffic();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, mock.router()).await.unwrap() });
+        (format!("http://{addr}"), traffic)
+    }
+
+    fn simple() -> Collection {
+        let mut a = Request::new("A", "GET", "/a");
+        a.examples
+            .push(ex("ok", 200, "hello world, this is a body"));
+        let mut b = Request::new("B", "POST", "/b");
+        b.examples.push(ex("ok", 201, "{}"));
+        collection(vec![a, b])
+    }
+
+    #[tokio::test]
+    async fn verify_counts_and_order() {
+        let (base, t) = start_traffic(&simple()).await;
+        let c = reqwest::Client::new();
+        c.get(format!("{base}/a?x=1")).send().await.unwrap();
+        c.post(format!("{base}/b"))
+            .body("payload-1")
+            .send()
+            .await
+            .unwrap();
+        c.get(format!("{base}/a")).send().await.unwrap();
+        let e = |v: serde_json::Value| Expect::from_json(&v).unwrap();
+        assert!(
+            t.verify(&[e(json!({"method":"GET","path":"/a","times":2}))])
+                .is_ok()
+        );
+        assert!(
+            t.verify(&[e(
+                json!({"method":"GET","path":"/a","query":{"x":"1"},"times":1})
+            )])
+            .is_ok()
+        );
+        assert!(
+            t.verify(&[e(json!({"path":"/b","bodyContains":"payload"}))])
+                .is_ok()
+        );
+        assert!(t.verify(&[e(json!({"path":"/zzz","never":true}))]).is_ok());
+        let err = t
+            .verify(&[e(json!({"method":"GET","path":"/a","times":3}))])
+            .unwrap_err();
+        assert!(
+            err.contains("exactly 3 time(s), but it was called 2"),
+            "{err}"
+        );
+        assert!(t.verify(&[e(json!({"path":"/a","never":true}))]).is_err());
+        assert!(
+            t.verify(&[e(json!({"path":"/b","bodyContains":"nope"}))])
+                .is_err()
+        );
+        // Order: a, b, a is a subsequence; b before the first a is not.
+        let ord = |names: &[&str]| -> Vec<Expect> {
+            names.iter().map(|p| e(json!({"path": p}))).collect()
+        };
+        assert!(t.verify_in_order(&ord(&["/a", "/b", "/a"])).is_ok());
+        assert!(t.verify_in_order(&ord(&["/b", "/a", "/a"])).is_err());
+        assert!(t.verify_in_order(&ord(&["/b", "/b"])).is_err());
+        t.clear_calls();
+        assert!(
+            t.verify(&[e(json!({"path":"/a"}))])
+                .unwrap_err()
+                .contains("no calls")
+        );
+    }
+
+    #[test]
+    fn fault_spec_parsing() {
+        let r = FaultRule::parse("GET /users/*=status:503@2").unwrap();
+        assert_eq!(r.fault, Fault::Status(503));
+        assert_eq!(r.times, Some(2));
+        assert_eq!(r.method.as_deref(), Some("GET"));
+        assert!(r.matches("GET", "/users/9/x"));
+        assert!(!r.matches("POST", "/users/9"));
+        assert_eq!(FaultRule::parse("*=drop").unwrap().path, None);
+        assert!(FaultRule::parse("/a=latency").is_err());
+        assert!(FaultRule::parse("/a=status:99").is_err());
+        assert!(FaultRule::parse("/a=wat").is_err());
+        assert!(FaultRule::parse("nonsense").is_err());
+    }
+
+    #[tokio::test]
+    async fn faults_change_the_reply() {
+        let (base, t) = start_traffic(&simple()).await;
+        let url = format!("{base}/a");
+        // Error status, first two calls only.
+        t.add_fault(FaultRule::parse("/a=status:503@2").unwrap());
+        assert_eq!(reqwest::get(&url).await.unwrap().status(), 503);
+        assert_eq!(reqwest::get(&url).await.unwrap().status(), 503);
+        assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
+        t.clear_faults();
+        // Latency.
+        t.add_fault(FaultRule::parse("/a=latency:150").unwrap());
+        let start = std::time::Instant::now();
+        assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
+        assert!(start.elapsed() >= Duration::from_millis(150));
+        t.clear_faults();
+        // Garbage body is not the example body.
+        t.add_fault(FaultRule::parse("/a=garbage").unwrap());
+        let body = reqwest::get(&url).await.unwrap().bytes().await.unwrap();
+        assert_ne!(&body[..], b"hello world, this is a body");
+        assert!(serde_json::from_slice::<serde_json::Value>(&body).is_err());
+        t.clear_faults();
+        // Slow body takes at least (chunks - 1) pauses but arrives intact.
+        t.add_fault(FaultRule::parse("/a=slow:40").unwrap());
+        let start = std::time::Instant::now();
+        let body = reqwest::get(&url).await.unwrap().text().await.unwrap();
+        assert_eq!(body, "hello world, this is a body");
+        assert!(start.elapsed() >= Duration::from_millis(80));
+        t.clear_faults();
+        // Dropped connection: the client sees an error, not a complete response.
+        t.add_fault(FaultRule::parse("/a=drop").unwrap());
+        let res = reqwest::get(&url).await;
+        let failed = match res {
+            Err(_) => true,
+            Ok(r) => r.bytes().await.is_err(),
+        };
+        assert!(failed, "client should see a broken connection");
+        let last = t.calls().pop().unwrap();
+        assert_eq!(last.fault.as_deref(), Some("drop"));
+        assert_eq!(last.status, 0);
     }
 }

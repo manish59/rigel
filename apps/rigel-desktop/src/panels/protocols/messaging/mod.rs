@@ -7,6 +7,7 @@ mod bound;
 pub mod demo;
 pub mod model;
 pub mod session;
+mod tab;
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, FontWeight, IntoElement, Subscription, Window, div};
@@ -80,6 +81,8 @@ pub struct MessagingView {
     sent: Entity<LogPane>,
     out: Entity<LogPane>,
     _enter: Subscription,
+    /// Shown in an editor tab: the target lives in the request bar.
+    hosted: bool,
 }
 
 impl MessagingView {
@@ -146,6 +149,7 @@ impl MessagingView {
             sent,
             out,
             _enter: enter,
+            hosted: false,
         };
         v.relabel(window, cx);
         v
@@ -486,15 +490,18 @@ impl MessagingView {
     fn publish_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let fmt = FORMATS.map(|(n, _)| n);
+        let hosted = self.hosted;
         let mut top = div()
             .flex()
             .items_end()
             .gap(s(8.))
-            .child(
-                div()
-                    .flex_1()
-                    .child(field("Publish to", boxed(&self.target, p), p)),
-            )
+            .when(!hosted, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .child(field("Publish to", boxed(&self.target, p), p)),
+                )
+            })
             .child(field(
                 "Format",
                 seg(
@@ -537,8 +544,7 @@ impl MessagingView {
                     .flex_col()
                     .gap(s(8.))
                     .p(s(12.))
-                    .border_b_1()
-                    .border_color(p.c(p.border))
+                    .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
                     .child(top)
                     .child(field(
                         "Payload",
@@ -561,7 +567,9 @@ impl MessagingView {
                         ),
                     ),
             )
-            .child(div().flex_1().min_h_0().child(self.sent.clone()))
+            .when(!hosted, |d| {
+                d.child(div().flex_1().min_h_0().child(self.sent.clone()))
+            })
     }
 
     fn subscribe_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -591,7 +599,9 @@ impl MessagingView {
                             .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     }),
             )
-            .child(div().flex_1().min_h_0().child(self.log.clone()))
+            .when(!self.hosted, |d| {
+                d.child(div().flex_1().min_h_0().child(self.log.clone()))
+            })
     }
 
     fn console_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
@@ -645,7 +655,9 @@ impl MessagingView {
                         "Read-only: commands that may change data are refused."
                     }),
             )
-            .child(div().flex_1().min_h_0().child(self.out.clone()))
+            .when(!self.hosted, |d| {
+                d.child(div().flex_1().min_h_0().child(self.out.clone()))
+            })
     }
 }
 
