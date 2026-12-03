@@ -1492,6 +1492,24 @@ fn cell(input: &Entity<InputState>, on: bool, p: Palette) -> Div {
         )
 }
 
+/// Most bytes scanned for a line count: `summarize` runs every frame, so it must not
+/// walk a multi-megabyte body each time.
+const LINE_SCAN_CAP: usize = 256 * 1024;
+
+/// Line count of `text` as a label; counts at most [`LINE_SCAN_CAP`] bytes and
+/// shows `N+` when the body is longer.
+fn line_count_label(text: &str) -> String {
+    let head = &text.as_bytes()[..text.len().min(LINE_SCAN_CAP)];
+    let mut n = head.iter().filter(|&&b| b == b'\n').count();
+    let tail_line = head.last().is_some_and(|&b| b != b'\n');
+    n += usize::from(tail_line);
+    if text.len() > LINE_SCAN_CAP {
+        format!("{n}+")
+    } else {
+        n.to_string()
+    }
+}
+
 /// One-line description of a body, e.g.
 /// `form-data · 3 fields · 1 file: avatar.png (24 KB)`.
 pub fn summarize(body: &Body, root: Option<&Path>) -> String {
@@ -1518,7 +1536,7 @@ pub fn summarize(body: &Body, root: Option<&Path>) -> String {
         ),
         Body::Json { text } => format!(
             "json · {} lines · {}",
-            text.lines().count(),
+            line_count_label(text),
             human_size(text.len() as u64)
         ),
         Body::FormUrlencoded { fields } => {
@@ -1553,7 +1571,7 @@ pub fn summarize(body: &Body, root: Option<&Path>) -> String {
             }
             s
         }
-        Body::Graphql { query, .. } => format!("graphql · {} lines", query.lines().count()),
+        Body::Graphql { query, .. } => format!("graphql · {} lines", line_count_label(query)),
         Body::Binary { path, content_type } => format!(
             "binary · file: {}{}",
             file_label(path),
@@ -1659,6 +1677,17 @@ impl Render for BodyPanel {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_count_is_bounded_and_matches_lines_for_small_bodies() {
+        use super::{LINE_SCAN_CAP, line_count_label};
+        for t in ["", "a", "a\n", "a\nb", "a\nb\n\nc"] {
+            assert_eq!(line_count_label(t), t.lines().count().to_string(), "{t:?}");
+        }
+        let big = "x\n".repeat(LINE_SCAN_CAP);
+        let label = line_count_label(&big);
+        assert!(label.ends_with('+'), "{label}");
+        assert!(label.trim_end_matches('+').parse::<usize>().unwrap() <= LINE_SCAN_CAP);
+    }
     use super::*;
 
     #[test]

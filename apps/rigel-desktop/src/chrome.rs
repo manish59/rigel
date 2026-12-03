@@ -765,17 +765,11 @@ impl AppView {
             } => (
                 format!("Delete {}?", if *is_folder { "folder" } else { "request" }),
                 {
-                    let prefix = format!("{path}/");
-                    let unsaved = self
-                        .tabs
-                        .iter()
-                        .filter(|t| {
-                            t.dirty
-                                && t.src.as_deref().is_some_and(|s| {
-                                    s == path || (*is_folder && s.starts_with(&prefix))
-                                })
-                        })
-                        .count();
+                    let unsaved = unsaved_under(
+                        self.tabs.iter().map(|t| (t.src.as_deref(), t.dirty)),
+                        path,
+                        *is_folder,
+                    );
                     format!(
                         "“{label}” will be removed from disk{}. This cannot be undone.{}",
                         if *is_folder {
@@ -952,4 +946,43 @@ impl AppView {
 
 fn vars_empty(e: Option<&rigel_model::Environment>) -> bool {
     e.is_none_or(|e| e.variables.iter().all(|v| !v.enabled))
+}
+
+/// Open tabs with unsaved edits that deleting `path` (a request, or a folder with
+/// everything inside) would discard. Tabs are `(source path, dirty)`.
+pub fn unsaved_under<'a>(
+    tabs: impl Iterator<Item = (Option<&'a str>, bool)>,
+    path: &str,
+    is_folder: bool,
+) -> usize {
+    let prefix = format!("{path}/");
+    tabs.filter(|(src, dirty)| {
+        *dirty && src.is_some_and(|s| s == path || (is_folder && s.starts_with(&prefix)))
+    })
+    .count()
+}
+
+#[cfg(test)]
+mod delete_warning_tests {
+    use super::unsaved_under;
+
+    #[test]
+    fn delete_counts_only_dirty_tabs_inside_the_target() {
+        let tabs = || {
+            vec![
+                (Some("f/a.req.toml"), true),
+                (Some("f/b.req.toml"), false),
+                (Some("fx/c.req.toml"), true),
+                (None, true),
+            ]
+            .into_iter()
+        };
+        // Folder: only the dirty tab inside `f/` (not the `fx/` sibling, not scratch tabs).
+        assert_eq!(unsaved_under(tabs(), "f", true), 1);
+        // A single request.
+        assert_eq!(unsaved_under(tabs(), "f/a.req.toml", false), 1);
+        assert_eq!(unsaved_under(tabs(), "f/b.req.toml", false), 0);
+        // A request path is not treated as a folder prefix.
+        assert_eq!(unsaved_under(tabs(), "f", false), 0);
+    }
 }
