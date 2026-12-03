@@ -151,8 +151,9 @@ impl AssertForm {
                     if !["string", "number", "boolean", "object", "array", "null"]
                         .contains(&t.as_str())
                     {
-                        return Err("Type is one of string, number, boolean, object, array, null"
-                            .into());
+                        return Err(
+                            "Type is one of string, number, boolean, object, array, null".into(),
+                        );
                     }
                     Check::Type(t)
                 }
@@ -218,7 +219,10 @@ impl Helpers {
 
     /// Draw a fresh sample of every faker function.
     fn reroll(&mut self) {
-        self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.seed = self
+            .seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         let mut code = String::new();
         for (i, f) in FAKER_CATALOG.iter().enumerate() {
             code.push_str(&format!(
@@ -293,7 +297,12 @@ impl ScriptsPanel {
     }
 
     /// Insert `code` into the script being edited.
-    pub(super) fn insert_text(&mut self, code: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn insert_text(
+        &mut self,
+        code: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = self.input(self.which).clone();
         input.update(cx, |ed, cx| {
             let text = ed.text();
@@ -346,31 +355,41 @@ impl ScriptsPanel {
     pub(super) fn assert_side(&mut self, p: Palette, cx: &mut Context<Self>) -> Div {
         let f = &self.assert;
         let kind = f.kind;
-        let kinds = div().flex().flex_wrap().gap(s(4.)).children(KINDS.iter().map(|(k, t)| {
-            let k = *k;
-            opt(("assert-kind", k as usize), t, kind == k, p).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.assert.kind = k;
-                    this.assert.op = 0;
-                    let hint = this.assert.primary_hint();
-                    this.assert.primary.update(cx, |i, cx| {
-                        i.set_value("", window, cx);
-                        i.set_placeholder(hint, window, cx);
-                    });
-                    this.assert.note = None;
-                    cx.notify();
-                },
-            ))
-        }));
+        let kinds = div()
+            .flex()
+            .flex_wrap()
+            .gap(s(4.))
+            .children(KINDS.iter().map(|(k, t)| {
+                let k = *k;
+                opt(("assert-kind", k as usize), t, kind == k, p).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.assert.kind = k;
+                        this.assert.op = 0;
+                        let hint = this.assert.primary_hint();
+                        this.assert.primary.update(cx, |i, cx| {
+                            i.set_value("", window, cx);
+                            i.set_placeholder(hint, window, cx);
+                        });
+                        this.assert.note = None;
+                        cx.notify();
+                    },
+                ))
+            }));
         let ops = f.ops();
         let op = f.op;
         let ops_row = (!ops.is_empty()).then(|| {
-            div().flex().flex_wrap().gap(s(4.)).children(ops.iter().enumerate().map(|(i, t)| {
-                opt(("assert-op", i), t, op == i, p).on_click(cx.listener(move |this, _, _, cx| {
-                    this.assert.op = i;
-                    cx.notify();
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(s(4.))
+                .children(ops.iter().enumerate().map(|(i, t)| {
+                    opt(("assert-op", i), t, op == i, p).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.assert.op = i;
+                            cx.notify();
+                        },
+                    ))
                 }))
-            }))
         });
         let show_primary = f.kind != Kind::Body;
         let show_value = f.needs_value();
@@ -420,15 +439,18 @@ impl ScriptsPanel {
             .children(show_primary.then(|| field(p, &self.assert.primary)))
             .children(show_value.then(|| field(p, &self.assert.value)))
             .child(
-                button("assert-add", "Add to post-response", Some("plus"), BtnKind::Primary, BtnSize::Lg, false, p)
-                    .on_click(cx.listener(|this, _, _, cx| this.add_assertion(cx))),
+                button(
+                    "assert-add",
+                    "Add to post-response",
+                    Some("plus"),
+                    BtnKind::Primary,
+                    BtnSize::Lg,
+                    false,
+                    p,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.add_assertion(cx))),
             )
-            .children(note.map(|n| {
-                div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.err))
-                    .child(n)
-            }))
+            .children(note.map(|n| div().text_size(s(font::S)).text_color(p.c(p.err)).child(n)))
             .child(label("In this script", p))
             .child(
                 div()
@@ -518,41 +540,41 @@ impl ScriptsPanel {
             )
             .child(label("TOTP generator", p))
             .child(field(p, &self.helpers.totp_secret))
-            .children(totp.map(|r| match r {
-                Ok((code, left)) => div()
-                    .id("totp-code")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(s(8.))
-                    .child(
-                        div()
-                            .font_family(font::MONO)
-                            .text_size(s(font::L))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.c(p.text))
-                            .child(code),
-                    )
-                    .child(
-                        div()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.faint))
-                            .child(format!("{left}s left")),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        opt("totp-insert", "Insert", false, p).on_click(cx.listener(
+            .children(totp.map(|r| {
+                match r {
+                    Ok((code, left)) => div()
+                        .id("totp-code")
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(
+                            div()
+                                .font_family(font::MONO)
+                                .text_size(s(font::L))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.c(p.text))
+                                .child(code),
+                        )
+                        .child(
+                            div()
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.faint))
+                                .child(format!("{left}s left")),
+                        )
+                        .child(div().flex_1())
+                        .child(opt("totp-insert", "Insert", false, p).on_click(cx.listener(
                             move |this, _, window, cx| {
                                 this.insert_text(totp_snippet.clone(), window, cx)
                             },
-                        )),
-                    )
-                    .into_any_element(),
-                Err(e) => div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.err))
-                    .child(e)
-                    .into_any_element(),
+                        )))
+                        .into_any_element(),
+                    Err(e) => div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.err))
+                        .child(e)
+                        .into_any_element(),
+                }
             }))
             .child(label("Capture", p))
             .child(
@@ -571,7 +593,12 @@ impl ScriptsPanel {
                         );
                         cx.notify();
                     }))
-                    .child(opt("auto-capture-pill", if capture_on { "On" } else { "Off" }, capture_on, p))
+                    .child(opt(
+                        "auto-capture-pill",
+                        if capture_on { "On" } else { "Off" },
+                        capture_on,
+                        p,
+                    ))
                     .child("Start capture when a script uses pm.mail, pm.webhook or pm.sms"),
             )
     }
@@ -587,9 +614,8 @@ impl ScriptsPanel {
             ]
             .into_iter()
             .map(|(m, t)| {
-                opt(("side-tab", m as usize), t, side == m, p).on_click(cx.listener(
-                    move |this, _, _, cx| this.set_side(m, cx),
-                ))
+                opt(("side-tab", m as usize), t, side == m, p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_side(m, cx)))
             }),
         )
     }

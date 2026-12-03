@@ -411,12 +411,15 @@ fn row_el(
                         v2.update(cx, |t, cx| t.copy_path(&path_segs, cx))
                     }))
                 })
-                .when(!filtered && !matches!(r.kind, Kind::Object(_) | Kind::Array(_)), |d| {
-                    d.child(chip("tree-sv", "Set variable").on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        v4.update(cx, |t, cx| t.set_variable(&var_segs, cx))
-                    }))
-                })
+                .when(
+                    !filtered && !matches!(r.kind, Kind::Object(_) | Kind::Array(_)),
+                    |d| {
+                        d.child(chip("tree-sv", "Set variable").on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            v4.update(cx, |t, cx| t.set_variable(&var_segs, cx))
+                        }))
+                    },
+                )
                 .child(chip("tree-cv", "Copy value").on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     v3.update(cx, |t, cx| t.copy_value(&value_segs, cx))

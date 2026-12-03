@@ -77,6 +77,7 @@ impl RunnerView {
         default_env: Option<String>,
     ) -> Self {
         let folders = model::folder_choices(&collection);
+        let base_dir_for_scan = base_dir.clone();
         Self {
             collection,
             base_dir,
@@ -95,11 +96,19 @@ impl RunnerView {
             note: None,
             scroll: UniformListScrollHandle::new(),
             options: options::Options::default(),
-            options_open: false,
+            options_open: std::env::var("RIGEL_DEMO_RUNNER").is_ok_and(|v| v == "options"),
             seed_input: None,
             overrides_input: None,
-            mode: options_ui::Mode::default(),
-            tests: Vec::new(),
+            mode: if std::env::var("RIGEL_DEMO_RUNNER").is_ok_and(|v| v == "tests") {
+                options_ui::Mode::Tests
+            } else {
+                options_ui::Mode::default()
+            },
+            tests: if std::env::var("RIGEL_DEMO_RUNNER").is_ok_and(|v| v == "tests") {
+                tests_mode::discover(&base_dir_for_scan)
+            } else {
+                Vec::new()
+            },
             trend_hint: None,
         }
     }
@@ -207,8 +216,7 @@ impl RunnerView {
             }
             // Held until the run ends; dropping it stops the capture servers.
             let _capture = if options.capture {
-                match tokio::runtime::Handle::current()
-                    .block_on(options_ui::start_capture(&mut base))
+                match tokio::runtime::Handle::current().block_on(options::start_capture(&mut base))
                 {
                     Ok(c) => Some(c),
                     Err(e) => {
@@ -283,38 +291,17 @@ impl RunnerView {
                                 ..Default::default()
                             };
                             if let Ok(meta) = w.finish(&s, &info) {
-                                let dir = rigel_engine::run_store::record_file(
-                                    &base_dir, &meta.id, "report",
-                                )
-                                .parent()
-                                .map(std::path::Path::to_path_buf);
-                                if let Some(dir) = dir {
-                                    match options::write_reports(&s, &options.reporters, &dir) {
-                                        Ok(names) if !names.is_empty() => {
-                                            let _ = tx.send(Msg::Note(format!(
-                                                "Wrote {} to {}",
-                                                names.join(", "),
-                                                dir.display()
-                                            )));
-                                        }
-                                        Ok(_) => {}
-                                        Err(e) => {
-                                            let _ = tx.send(Msg::Note(format!(
-                                                "Reports failed: {e}"
-                                            )));
-                                        }
-                                    }
+                                for n in options::finish_outputs(
+                                    &s,
+                                    &options.reporters,
+                                    options.export_env,
+                                    &base_dir,
+                                    &meta.id,
+                                    base.environment.as_ref(),
+                                ) {
+                                    let _ = tx.send(Msg::Note(n));
                                 }
                             }
-                        }
-                        if options.export_env {
-                            let dir = base_dir.join(".rigel").join("exported");
-                            let template = base.environment.as_ref();
-                            let note = match options::export_environment(&s, template, &dir) {
-                                Ok(p) => format!("Exported environment to {}", p.display()),
-                                Err(e) => format!("Environment export failed: {e}"),
-                            };
-                            let _ = tx.send(Msg::Note(note));
                         }
                         let trends = rigel_engine::trends::load(&base_dir, None, 20);
                         if let Some(h) = rigel_engine::trends::hint(&trends) {
@@ -816,12 +803,11 @@ impl RunnerView {
                             .map(|n| div().text_color(p.c(p.faint)).child(n)),
                     ),
             )
-            .children(self.trend_hint.clone().map(|h| {
-                div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.warn))
-                    .child(h)
-            }))
+            .children(
+                self.trend_hint
+                    .clone()
+                    .map(|h| div().text_size(s(font::S)).text_color(p.c(p.warn)).child(h)),
+            )
     }
 }
 

@@ -486,7 +486,10 @@ mod faker_catalog_tests {
 
     #[test]
     fn snippets_follow_language_naming() {
-        let f = FAKER_CATALOG.iter().find(|f| f.name == "firstName").unwrap();
+        let f = FAKER_CATALOG
+            .iter()
+            .find(|f| f.name == "firstName")
+            .unwrap();
         assert_eq!(f.snippet(ScriptLang::Js), "pm.faker.firstName()");
         assert_eq!(f.snippet(ScriptLang::Python), "pm.faker.first_name()");
         assert_eq!(FAKER_CATALOG.len(), 21);

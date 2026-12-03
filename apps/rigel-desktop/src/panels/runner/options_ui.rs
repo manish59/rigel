@@ -1,12 +1,10 @@
 //! Runner window sections: the extra options and the code-first tests list.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{Context, Div, Entity, FontWeight, Window, div};
 use gpui_component::input::InputState;
-use rigel_engine::runner::RunOptions;
 
 use super::RunnerView;
 use super::options::{self, REPORTERS};
@@ -24,22 +22,6 @@ pub enum Mode {
     Collection,
     /// Code-first test files.
     Tests,
-}
-
-/// Start the capture servers for a run and hand scripts their service.
-pub async fn start_capture(opts: &mut RunOptions) -> Result<rigel_capture::Capture, String> {
-    let cap = rigel_capture::Capture::start(rigel_capture::CaptureOptions {
-        smtp: Some(rigel_capture::DEFAULT_SMTP),
-        http: Some(rigel_capture::DEFAULT_HTTP),
-        allow_remote: false,
-        ..Default::default()
-    })
-    .await
-    .map_err(|e| format!("Cannot start the capture servers: {e:#}"))?;
-    let id = rigel_capture::new_run_id();
-    opts.capture = Some(cap.handler(Some(id.clone())) as Arc<dyn rigel_script::CaptureService>);
-    opts.run_id = Some(id);
-    Ok(cap)
 }
 
 impl RunnerView {
@@ -93,14 +75,12 @@ impl RunnerView {
             .flex()
             .items_center()
             .gap(s(6.))
-            .child(
-                icon_btn((id, 0usize), "-", "Less", p).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        step(&mut this.options, -1);
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(icon_btn((id, 0usize), "-", "Less", p).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    step(&mut this.options, -1);
+                    cx.notify();
+                },
+            )))
             .child(
                 div()
                     .min_w(s(48.))
@@ -108,14 +88,12 @@ impl RunnerView {
                     .text_color(p.c(p.text))
                     .child(value),
             )
-            .child(
-                icon_btn((id, 1usize), "+", "More", p).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        step(&mut this.options, 1);
-                        cx.notify();
-                    },
-                )),
-            )
+            .child(icon_btn((id, 1usize), "+", "More", p).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    step(&mut this.options, 1);
+                    cx.notify();
+                },
+            )))
     }
 
     /// The extra options section.
@@ -155,9 +133,7 @@ impl RunnerView {
         } else {
             "off".to_owned()
         };
-        let retries = o
-            .retries
-            .map_or("default".to_owned(), |r| r.to_string());
+        let retries = o.retries.map_or("default".to_owned(), |r| r.to_string());
         let (cap, exp) = (o.capture, o.export_env);
         let reps = o.reporters.clone();
         div()
@@ -166,26 +142,22 @@ impl RunnerView {
             .gap(s(8.))
             .child(row("Seed").child(div().flex_1().child(field(p, &seed_in))))
             .child(row("Overrides").child(div().flex_1().child(field(p, &ov_in))))
-            .child(row("Parallel").child(self.stepper(
-                "opt-par",
-                parallel,
-                p,
-                cx,
-                |o, d| {
+            .child(
+                row("Parallel").child(self.stepper("opt-par", parallel, p, cx, |o, d| {
                     let v = (o.parallel as i32 + d).clamp(0, 32);
-                    o.parallel = if v == 1 { if d > 0 { 2 } else { 0 } } else { v as usize };
-                },
-            )))
-            .child(row("Retries").child(self.stepper(
-                "opt-ret",
-                retries,
-                p,
-                cx,
-                |o, d| {
+                    o.parallel = if v == 1 {
+                        if d > 0 { 2 } else { 0 }
+                    } else {
+                        v as usize
+                    };
+                })),
+            )
+            .child(
+                row("Retries").child(self.stepper("opt-ret", retries, p, cx, |o, d| {
                     let v = o.retries.map_or(-1, i64::from) + i64::from(d);
                     o.retries = (v >= 0).then_some(v.min(10) as u32);
-                },
-            )))
+                })),
+            )
             .child(
                 row("Hooks")
                     .child(
@@ -213,15 +185,14 @@ impl RunnerView {
                         ))
                     })),
             )
-            .child(
-                row("Capture").child(
-                    Self::chip("opt-capture", "Start mail, webhook and SMS capture", cap, p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.options.capture = !this.options.capture;
-                            cx.notify();
-                        })),
+            .child(row("Capture").child(
+                Self::chip("opt-capture", "Start mail, webhook and SMS capture", cap, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.options.capture = !this.options.capture;
+                        cx.notify();
+                    }),
                 ),
-            )
+            ))
             .child(
                 row("Reporters")
                     .children(REPORTERS.iter().map(|(key, name)| {
@@ -255,15 +226,14 @@ impl RunnerView {
                             .child("written next to the run record"),
                     ),
             )
-            .child(
-                row("Environment").child(
-                    Self::chip("opt-export", "Export variables the run ended with", exp, p)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.options.export_env = !this.options.export_env;
-                            cx.notify();
-                        })),
+            .child(row("Environment").child(
+                Self::chip("opt-export", "Export variables the run ended with", exp, p).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.options.export_env = !this.options.export_env;
+                        cx.notify();
+                    }),
                 ),
-            )
+            ))
     }
 
     /// Mode switch: collection requests or code-first tests.
@@ -335,9 +305,7 @@ impl RunnerView {
                 .child(
                     Self::chip("test-run-one", "Run", false, p)
                         .when(running, |d| d.opacity(0.4))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.start_tests(Some(i), cx)
-                        })),
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_tests(Some(i), cx))),
                 )
         });
         div()
@@ -442,7 +410,7 @@ impl RunnerView {
             let _ = tx.send(super::Msg::Started(n));
             tokio::runtime::Handle::current().block_on(async move {
                 let _cap = if capture {
-                    match start_capture(&mut base).await {
+                    match options::start_capture(&mut base).await {
                         Ok(c) => Some(c),
                         Err(e) => {
                             let _ = tx.send(super::Msg::Error(e));

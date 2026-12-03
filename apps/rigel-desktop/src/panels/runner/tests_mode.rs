@@ -16,7 +16,11 @@ pub struct TestEntry {
 
 /// Directories never searched.
 fn skipped(name: &str) -> bool {
-    name.starts_with('.') || matches!(name, "node_modules" | "target" | "runs" | "venv" | "__pycache__")
+    name.starts_with('.')
+        || matches!(
+            name,
+            "node_modules" | "target" | "runs" | "venv" | "__pycache__"
+        )
 }
 
 /// Every test file below `root`, sorted by path. Symlinks are not followed.
@@ -25,7 +29,9 @@ pub fn discover(root: &Path) -> Vec<TestEntry> {
         if depth > 8 {
             return;
         }
-        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        let Ok(rd) = std::fs::read_dir(dir) else {
+            return;
+        };
         let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -95,7 +101,10 @@ mod tests {
         w("a.test.mjs");
         let found = discover(d.path());
         let rels: Vec<_> = found.iter().map(|e| e.rel.as_str()).collect();
-        assert_eq!(rels, ["a.test.mjs", "tests/db_test.py", "tests/login.test.js"]);
+        assert_eq!(
+            rels,
+            ["a.test.mjs", "tests/db_test.py", "tests/login.test.js"]
+        );
         assert!(found[1].python);
         assert!(!found[2].python);
         let refs: Vec<&TestEntry> = found.iter().collect();

@@ -134,6 +134,12 @@ impl RunsView {
                             t.open_run(&id, cx);
                         }
                     }
+                    "trends" => {
+                        if let Some(id) = t.all_runs.first().map(|m| m.id.clone()) {
+                            t.detail_tab = super::DetailTab::Trends;
+                            t.open_run(&id, cx);
+                        }
+                    }
                     "compare" => {
                         let ids: Vec<String> = t
                             .all_runs

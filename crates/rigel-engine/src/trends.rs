@@ -116,7 +116,10 @@ pub fn hint(trends: &[RequestTrend]) -> Option<String> {
     }
     let flaky: Vec<&RequestTrend> = trends.iter().filter(|t| t.flaky).collect();
     let broken = trends.iter().filter(|t| !t.flaky && t.passed == 0).count();
-    let slowest = trends.iter().max_by_key(|t| t.p95_ms).filter(|t| t.p95_ms >= 500);
+    let slowest = trends
+        .iter()
+        .max_by_key(|t| t.p95_ms)
+        .filter(|t| t.p95_ms >= 500);
     let mut parts = vec![];
     if let Some(f) = flaky.first() {
         parts.push(format!(
@@ -136,7 +139,10 @@ pub fn hint(trends: &[RequestTrend]) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    Some(format!("Last {runs} runs: {}. See Runs > Trends.", parts.join("; ")))
+    Some(format!(
+        "Last {runs} runs: {}. See Runs > Trends.",
+        parts.join("; ")
+    ))
 }
 
 /// Trends over the newest `limit` saved runs of the collection at `root`
@@ -260,7 +266,9 @@ mod tests {
         assert!(h.contains("1 flaky"), "{h}");
         assert!(h.contains("1 failing in every run"), "{h}");
         assert!(h.contains("p95 900"), "{h}");
-        let calm: Vec<RunSummary> = (0..3).map(|_| run(vec![result("a", 5, true, false)])).collect();
+        let calm: Vec<RunSummary> = (0..3)
+            .map(|_| run(vec![result("a", 5, true, false)]))
+            .collect();
         assert_eq!(hint(&compute(&calm)), None);
         assert_eq!(hint(&compute(&calm[..1])), None);
     }

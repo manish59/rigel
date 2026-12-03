@@ -23,8 +23,8 @@ pub mod secret_refs;
 pub mod single;
 pub mod soap;
 pub mod steps;
-pub mod trends;
 pub mod template;
+pub mod trends;
 pub mod vars;
 
 pub use codefirst::TestFile;

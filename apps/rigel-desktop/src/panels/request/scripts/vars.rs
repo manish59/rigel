@@ -59,11 +59,15 @@ impl ScriptsPanel {
             i
         });
         let sub = |input: &Entity<InputState>, cx: &mut Context<Self>| {
-            cx.subscribe_in(input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    this.commit_rules(cx);
-                }
-            })
+            cx.subscribe_in(
+                input,
+                window,
+                |this: &mut Self, _, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        this.commit_rules(cx);
+                    }
+                },
+            )
         };
         let subs = [sub(&name, cx), sub(&path, cx)];
         RuleRow {
@@ -120,7 +124,12 @@ impl ScriptsPanel {
     }
 
     /// The Variables tab body.
-    pub(super) fn vars_tab(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    pub(super) fn vars_tab(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         self.sync_rows(window, cx);
         let rules = self.rules(cx);
         let cards = rules.iter().enumerate().map(|(i, r)| {
@@ -141,9 +150,10 @@ impl ScriptsPanel {
                         .flex()
                         .gap(s(8.))
                         .child(div().w(s(200.)).flex_none().child(field(p, &row.name)))
-                        .children((from != ExtractFrom::Status).then(|| {
-                            div().flex_1().min_w_0().child(field(p, &row.path))
-                        })),
+                        .children(
+                            (from != ExtractFrom::Status)
+                                .then(|| div().flex_1().min_w_0().child(field(p, &row.path))),
+                        ),
                 )
                 .child(
                     div()
@@ -158,7 +168,9 @@ impl ScriptsPanel {
                                     this.edit_rule(i, cx, |r| r.from = f);
                                     let hint = path_hint(f);
                                     if let Some(row) = this.rows.get(i) {
-                                        row.path.update(cx, |inp, cx| inp.set_placeholder(hint, window, cx));
+                                        row.path.update(cx, |inp, cx| {
+                                            inp.set_placeholder(hint, window, cx)
+                                        });
                                     }
                                 }),
                             )
@@ -173,19 +185,17 @@ impl ScriptsPanel {
                             )
                         }))
                         .child(div().flex_1())
-                        .child(
-                            opt(("ex-del", i), "Remove", false, p).on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.commit_rules(cx);
-                                    let mut rules = this.rules(cx);
-                                    if i < rules.len() {
-                                        rules.remove(i);
-                                        this.rows.remove(i);
-                                    }
-                                    this.store_rules(rules, cx);
-                                },
-                            )),
-                        ),
+                        .child(opt(("ex-del", i), "Remove", false, p).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.commit_rules(cx);
+                                let mut rules = this.rules(cx);
+                                if i < rules.len() {
+                                    rules.remove(i);
+                                    this.rows.remove(i);
+                                }
+                                this.store_rules(rules, cx);
+                            },
+                        ))),
                 )
         });
         div()

@@ -143,19 +143,29 @@ impl ScriptsPanel {
         ];
         let assert = side::AssertForm::new(window, cx);
         let helpers = side::Helpers::new(window, cx);
+        // Screenshot runs: `RIGEL_DEMO_SCRIPTS=assert|helpers|vars|post`.
+        let demo = std::env::var("RIGEL_DEMO_SCRIPTS").unwrap_or_default();
         Self {
             draft,
-            which: Which::Pre,
+            which: if demo == "assert" || demo == "post" {
+                Which::Post
+            } else {
+                Which::Pre
+            },
             labels: ("Pre-request", "Post-response"),
             pre,
             post,
             langs,
             popup: None,
             snippets_open: true,
-            side: side::Side::Snippets,
+            side: match demo.as_str() {
+                "assert" => side::Side::Assert,
+                "helpers" => side::Side::Helpers,
+                _ => side::Side::Snippets,
+            },
             assert,
             helpers,
-            show_vars: false,
+            show_vars: demo == "vars",
             rows: Vec::new(),
             labeled: false,
             _subs: subs,
@@ -561,7 +571,14 @@ impl Render for ScriptsPanel {
                 .min_h_0()
                 .gap(s(8.))
                 .child(self.side_tabs(p, cx))
-                .child(body)
+                .child(
+                    div()
+                        .id("side-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(body),
+                )
         });
 
         let main = if self.show_vars {

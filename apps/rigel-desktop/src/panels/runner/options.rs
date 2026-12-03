@@ -37,7 +37,11 @@ pub struct Options {
 /// Parse `a=1, b=two` (commas or new lines) into variable overrides.
 pub fn parse_overrides(text: &str) -> Result<VarMap, String> {
     let mut out = VarMap::new();
-    for part in text.split([',', '\n']).map(str::trim).filter(|p| !p.is_empty()) {
+    for part in text
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
         let (k, v) = part
             .split_once('=')
             .ok_or_else(|| format!("{part:?} is not key=value"))?;
@@ -117,6 +121,7 @@ impl Options {
     }
 
     /// Read back from a saved run configuration.
+    #[cfg(test)]
     pub fn from_config(cfg: &RunConfig, root: &Path) -> Self {
         Self {
             seed: cfg.seed.map(|s| s.to_string()).unwrap_or_default(),
@@ -140,6 +145,59 @@ impl Options {
     pub fn is_set(&self) -> bool {
         *self != Self::default()
     }
+}
+
+/// Start the capture servers for a run and hand scripts their service. The
+/// returned handle keeps the servers up; drop it to stop them.
+pub async fn start_capture(opts: &mut RunOptions) -> Result<rigel_capture::Capture, String> {
+    let cap = rigel_capture::Capture::start(rigel_capture::CaptureOptions {
+        smtp: Some(rigel_capture::DEFAULT_SMTP),
+        http: Some(rigel_capture::DEFAULT_HTTP),
+        allow_remote: false,
+        ..Default::default()
+    })
+    .await
+    .map_err(|e| format!("Cannot start the capture servers: {e:#}"))?;
+    let id = rigel_capture::new_run_id();
+    opts.capture =
+        Some(cap.handler(Some(id.clone())) as std::sync::Arc<dyn rigel_script::CaptureService>);
+    opts.run_id = Some(id);
+    Ok(cap)
+}
+
+/// Reports next to the run record and the environment export, as asked.
+/// Returns one status line per thing written or failed.
+pub fn finish_outputs(
+    summary: &RunSummary,
+    reporters: &[String],
+    export_env: bool,
+    root: &Path,
+    run_id: &str,
+    template: Option<&Environment>,
+) -> Vec<String> {
+    let mut notes = vec![];
+    if !reporters.is_empty() {
+        let dir = rigel_engine::run_store::record_file(root, run_id, "report")
+            .parent()
+            .map(Path::to_path_buf);
+        if let Some(dir) = dir {
+            match write_reports(summary, reporters, &dir) {
+                Ok(n) if !n.is_empty() => {
+                    notes.push(format!("Wrote {} to {}", n.join(", "), dir.display()));
+                }
+                Ok(_) => {}
+                Err(e) => notes.push(format!("Reports failed: {e}")),
+            }
+        }
+    }
+    if export_env {
+        let dir = root.join(".rigel").join("exported");
+        notes.push(match export_environment(summary, template, &dir) {
+            Ok(p) => format!("Exported environment to {}", p.display()),
+            Err(e) => format!("Environment export failed: {e}"),
+        });
+    }
+    notes
 }
 
 /// Write the chosen reporters into `dir`; returns the file names written.
@@ -190,7 +248,8 @@ pub fn export_environment(
             .map(|(k, v)| Variable {
                 key: k.clone(),
                 value: v.clone(),
-                secret: template.is_some_and(|t| t.variables.iter().any(|x| x.key == *k && x.secret)),
+                secret: template
+                    .is_some_and(|t| t.variables.iter().any(|x| x.key == *k && x.secret)),
                 enabled: true,
                 ..Default::default()
             })

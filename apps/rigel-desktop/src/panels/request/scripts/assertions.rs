@@ -123,6 +123,7 @@ pub fn parse_value(text: &str) -> Value {
 }
 
 /// Show a value the way [`parse_value`] reads it back.
+#[cfg(test)]
 pub fn show_value(v: &Value) -> String {
     match v {
         Value::String(s) if serde_json::from_str::<Value>(s.trim()).is_err() => s.clone(),
@@ -208,6 +209,7 @@ pub fn render(a: &Assertion) -> String {
 }
 
 /// Every assertion in `a`, one block each, separated by blank lines.
+#[cfg(test)]
 pub fn render_all(list: &[Assertion]) -> String {
     list.iter().map(render).collect::<Vec<_>>().join("\n\n")
 }
@@ -414,11 +416,19 @@ mod tests {
         let text = render_all(&list);
         let found = parse(&text);
         assert_eq!(
-            found.iter().map(|f| f.assertion.clone()).collect::<Vec<_>>(),
+            found
+                .iter()
+                .map(|f| f.assertion.clone())
+                .collect::<Vec<_>>(),
             list
         );
         // Re-rendering the parsed list is byte-identical.
-        let again = render_all(&found.iter().map(|f| f.assertion.clone()).collect::<Vec<_>>());
+        let again = render_all(
+            &found
+                .iter()
+                .map(|f| f.assertion.clone())
+                .collect::<Vec<_>>(),
+        );
         assert_eq!(again, text);
     }
 

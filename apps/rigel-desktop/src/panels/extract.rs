@@ -129,7 +129,9 @@ impl AppView {
                 return "Open a collection first".into();
             };
             let active = ws.active_env;
-            let env = active.and_then(|i| ws.envs.get_mut(i)).map(|e| &mut e.variables);
+            let env = active
+                .and_then(|i| ws.envs.get_mut(i))
+                .map(|e| &mut e.variables);
             apply(sets, &mut self.env_panel.globals, &mut ws.vars, env)
         };
         cx.notify();
@@ -210,7 +212,8 @@ impl AppView {
                     break;
                 }
             }
-            this.update_in(cx, |this, window, cx| this.send(window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.send(window, cx))
+                .ok();
         })
         .detach();
         true

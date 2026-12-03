@@ -181,12 +181,14 @@ impl ResponseView {
                                 scope == sc,
                                 p,
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(f) = &mut this.setvar {
-                                    f.scope = sc;
-                                }
-                                cx.notify();
-                            }))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(f) = &mut this.setvar {
+                                        f.scope = sc;
+                                    }
+                                    cx.notify();
+                                },
+                            ))
                         })),
                 )
                 .child(
@@ -212,26 +214,37 @@ impl ResponseView {
                         ))
                         .child("Keep as a rule on this request (runs on every send)"),
                 )
-                .children(err.map(|e| {
-                    div()
-                        .text_size(s(font::S))
-                        .text_color(p.c(p.err))
-                        .child(e)
-                }))
+                .children(err.map(|e| div().text_size(s(font::S)).text_color(p.c(p.err)).child(e)))
                 .child(
                     div()
                         .flex()
                         .gap(s(8.))
                         .child(
-                            button("setvar-apply", "Set variable", None, BtnKind::Primary, BtnSize::Lg, false, p)
-                                .on_click(cx.listener(|this, _, _, cx| this.apply_set_var(cx))),
+                            button(
+                                "setvar-apply",
+                                "Set variable",
+                                None,
+                                BtnKind::Primary,
+                                BtnSize::Lg,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.apply_set_var(cx))),
                         )
                         .child(
-                            button("setvar-cancel", "Cancel", None, BtnKind::Secondary, BtnSize::Lg, false, p)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.setvar = None;
-                                    cx.notify();
-                                })),
+                            button(
+                                "setvar-cancel",
+                                "Cancel",
+                                None,
+                                BtnKind::Secondary,
+                                BtnSize::Lg,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.setvar = None;
+                                cx.notify();
+                            })),
                         ),
                 ),
         )

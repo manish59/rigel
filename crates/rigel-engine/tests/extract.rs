@@ -5,8 +5,7 @@ use std::path::Path;
 use rigel_engine::{RunOptions, Runner};
 use rigel_model::fs::{load_collection, save_collection_meta, save_request};
 use rigel_model::{
-    Auth, CollectionMeta, Extract, ExtractFrom, ExtractScope, KeyValue, Request, Script,
-    ScriptLang,
+    Auth, CollectionMeta, Extract, ExtractFrom, ExtractScope, KeyValue, Request, Script, ScriptLang,
 };
 use rigel_script::TestStatus;
 use wiremock::matchers::{header, method, path};
@@ -95,11 +94,7 @@ async fn extracted_token_is_used_by_the_next_request() {
         ..Default::default()
     };
     let sum = Runner::default().run(&c, &o, |_| {}).await;
-    let me = sum
-        .results
-        .iter()
-        .find(|r| r.name == "Me")
-        .expect("Me ran");
+    let me = sum.results.iter().find(|r| r.name == "Me").expect("Me ran");
     assert_eq!(me.status, Some(200), "{me:?}");
     assert_eq!(sum.variables.environment["token"], "S3CRET");
     assert_eq!(sum.variables.collection["trace"], "t-9");

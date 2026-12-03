@@ -115,10 +115,7 @@ pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
                 i = end + 1;
             }
             _ => {
-                let end = p[i..]
-                    .find(['.', '['])
-                    .map(|n| n + i)
-                    .unwrap_or(b.len());
+                let end = p[i..].find(['.', '[']).map(|n| n + i).unwrap_or(b.len());
                 let key = &p[i..end];
                 cur = match cur {
                     Value::Object(m) => m.get(key)?,
@@ -168,11 +165,31 @@ mod tests {
         let mut vars = VariableScopes::default();
         vars.local.insert("token".into(), "stale".into());
         let rules = vec![
-            rule("token", ExtractFrom::Json, "data.token", ExtractScope::Environment),
-            rule("rid", ExtractFrom::Header, "x-request-id", ExtractScope::Collection),
+            rule(
+                "token",
+                ExtractFrom::Json,
+                "data.token",
+                ExtractScope::Environment,
+            ),
+            rule(
+                "rid",
+                ExtractFrom::Header,
+                "x-request-id",
+                ExtractScope::Collection,
+            ),
             rule("code", ExtractFrom::Status, "", ExtractScope::Global),
-            rule("num", ExtractFrom::Regex, r#""n":(\d+)"#, ExtractScope::Environment),
-            rule("missing", ExtractFrom::Json, "data.none", ExtractScope::Environment),
+            rule(
+                "num",
+                ExtractFrom::Regex,
+                r#""n":(\d+)"#,
+                ExtractScope::Environment,
+            ),
+            rule(
+                "missing",
+                ExtractFrom::Json,
+                "data.none",
+                ExtractScope::Environment,
+            ),
         ];
         let body = br#"{"data":{"token":"T0K"},"n":42}"#;
         let out = apply(&rules, 201, &headers, body, &mut vars);
