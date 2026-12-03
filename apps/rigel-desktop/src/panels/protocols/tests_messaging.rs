@@ -75,3 +75,36 @@ fn messaging_body_is_a_multi_line_editor(cx: &mut gpui::TestAppContext) {
     let h = view.read_with(vcx, |v, _| v.payload_height());
     assert!(h == 0.0 || h >= super::form::PAYLOAD_MIN_H);
 }
+
+#[gpui::test]
+fn saved_item_keeps_its_address_and_resolves_variables_at_connect(cx: &mut gpui::TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| MessagingView::new(0, w, cx));
+    let mut req = rigel_model::Request::of_kind("pub", rigel_model::RequestKind::Message);
+    req.message = Some(rigel_model::MessageSpec {
+        source: "nats:orders".into(),
+        address: "{{nats_url}}".into(),
+        user: "svc".into(),
+        secret: "{{nats_token}}".into(),
+        tls: true,
+        publish: Some(rigel_model::PublishSpec {
+            value: "{}".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    view.update_in(vcx, |v, w, cx| v.load_request(&req, w, cx));
+    let back = view.read_with(vcx, |v, cx| v.to_request(&req, cx));
+    assert_eq!(back, req);
+    let mut scopes = rigel_script::VariableScopes::default();
+    scopes
+        .environment
+        .insert("nats_url".into(), "127.0.0.1:4222".into());
+    scopes
+        .environment
+        .insert("nats_token".into(), "tok-1234".into());
+    view.update(vcx, |v, _| v.set_context(scopes));
+    let f = view.read_with(vcx, |v, cx| v.form(cx));
+    assert_eq!(f.addr, "127.0.0.1:4222");
+    assert_eq!(f.secret, "tok-1234");
+    assert!(f.tls);
+}

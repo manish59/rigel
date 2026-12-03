@@ -234,6 +234,27 @@ pub struct KafkaSpec {
     /// Messaging profile (`messaging/<profile>.toml`); empty: `kafka`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
+    /// Bootstrap servers (`host:9092,host2:9092`); `{{variables}}` allowed,
+    /// resolved against the active environment when connecting.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brokers: String,
+    /// Client id sent to the brokers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_id: String,
+    /// SASL mechanism: `plain`, `scram-sha-256`, `scram-sha-512` or
+    /// `oauthbearer`; empty: no SASL.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sasl_mechanism: String,
+    /// SASL user name (`{{variables}}` allowed).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sasl_username: String,
+    /// SASL password or OAuth token. Prefer `{{variable}}` or a secret
+    /// reference (`vault://...`); a literal value is saved as typed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sasl_password: String,
+    /// Connect over TLS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls: bool,
     /// Topic.
     #[serde(default)]
     pub topic: String,
@@ -288,6 +309,26 @@ pub struct MessageSpec {
     /// Messaging profile; empty: the source kind.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
+    /// Address, URL or servers of the source (`{{variables}}` allowed,
+    /// resolved against the active environment when connecting).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
+    /// User name or profile (`{{variables}}` allowed).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub user: String,
+    /// Password, token or connection string. Prefer `{{variable}}` or a
+    /// secret reference; a literal value is saved as typed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub secret: String,
+    /// The source's extra field (database, vhost, region, ...).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra: String,
+    /// Connect over TLS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tls: bool,
+    /// Skip certificate verification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub insecure: bool,
     /// Publish a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish: Option<PublishSpec>,
@@ -369,5 +410,71 @@ impl LegacyConnection {
             }),
             ..crate::Request::new(name, "GET", "")
         }
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use crate::Request;
+
+    #[test]
+    fn kafka_connection_round_trips_through_toml() {
+        let mut r = Request::of_kind("produce", RequestKind::Kafka);
+        r.kafka = Some(KafkaSpec {
+            brokers: "{{kafka_brokers}}".into(),
+            client_id: "rigel".into(),
+            sasl_mechanism: "scram-sha-256".into(),
+            sasl_username: "{{kafka_user}}".into(),
+            sasl_password: "{{kafka_pass}}".into(),
+            tls: true,
+            topic: "orders".into(),
+            ..Default::default()
+        });
+        let text = toml::to_string(&r).unwrap();
+        let back: Request = toml::from_str(&text).unwrap();
+        assert_eq!(back, r);
+        assert!(text.contains("brokers = \"{{kafka_brokers}}\""));
+    }
+
+    #[test]
+    fn message_connection_round_trips_through_toml() {
+        let mut r = Request::of_kind("pub", RequestKind::Message);
+        r.message = Some(MessageSpec {
+            source: "nats:orders".into(),
+            address: "{{nats_url}}".into(),
+            user: "svc".into(),
+            secret: "{{nats_token}}".into(),
+            extra: "vh".into(),
+            tls: true,
+            insecure: true,
+            ..Default::default()
+        });
+        let back: Request = toml::from_str(&toml::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back, r);
+    }
+
+    #[test]
+    fn old_items_without_connection_fields_still_load() {
+        let old = "name = \"p\"\nkind = \"kafka\"\n\n[kafka]\ntopic = \"orders\"\nvalue = \"{}\"\n";
+        let r: Request = toml::from_str(old).unwrap();
+        let k = r.kafka.unwrap();
+        assert_eq!(k.topic, "orders");
+        assert!(k.brokers.is_empty() && !k.tls && k.sasl_mechanism.is_empty());
+        let old = "name = \"m\"\nkind = \"message\"\n\n[message]\nsource = \"redis:q\"\n";
+        let r: Request = toml::from_str(old).unwrap();
+        let m = r.message.unwrap();
+        assert!(m.address.is_empty() && !m.tls);
+    }
+
+    #[test]
+    fn empty_connection_fields_are_not_written() {
+        let mut r = Request::of_kind("p", RequestKind::Kafka);
+        r.kafka = Some(KafkaSpec {
+            topic: "t".into(),
+            ..Default::default()
+        });
+        let text = toml::to_string(&r).unwrap();
+        assert!(!text.contains("brokers") && !text.contains("tls"));
     }
 }

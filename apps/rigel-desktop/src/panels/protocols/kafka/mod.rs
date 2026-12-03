@@ -15,6 +15,7 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, FontWeight, IntoElement, Window, div};
 use gpui_component::input::InputState;
 use rigel_app_core::editor::Language;
+use rigel_script::VariableScopes;
 use rigel_stream::config::KafkaProfile;
 use rigel_stream::kafka::{ClusterInfo, GroupLag, GroupSummary, KafkaClient, TopicInfo};
 use tokio::sync::mpsc::unbounded_channel;
@@ -53,6 +54,9 @@ pub struct KafkaView {
     insecure: bool,
     sasl: usize,
     brokers: Entity<InputState>,
+    /// Client id of a loaded saved item (not edited in the form).
+    client_id: String,
+    scopes: VariableScopes,
     username: Entity<InputState>,
     secret: Entity<InputState>,
     ca: Entity<InputState>,
@@ -125,7 +129,9 @@ impl KafkaView {
             tls: false,
             insecure: false,
             sasl: 0,
-            brokers: form::input(window, cx, "localhost:9092", ""),
+            brokers: form::input(window, cx, "localhost:9092 or {{kafka_brokers}}", ""),
+            client_id: String::new(),
+            scopes: VariableScopes::default(),
             username: form::input(window, cx, "SASL user", ""),
             secret: form::secret(window, cx, "SASL password / OAuth token"),
             ca: form::input(window, cx, "CA bundle (PEM), optional", ""),
@@ -265,8 +271,14 @@ impl KafkaView {
         cx.notify();
     }
 
-    fn adhoc(&self, cx: &Context<Self>) -> Form {
-        Form {
+    /// Variables of the active environment, applied to the connection at connect time.
+    pub fn set_scopes(&mut self, scopes: VariableScopes) {
+        self.scopes = scopes;
+    }
+
+    pub(in crate::panels::protocols) fn adhoc(&self, cx: &gpui::App) -> Form {
+        let mut f = Form {
+            client_id: self.client_id.clone(),
             brokers: form::text(&self.brokers, cx),
             tls: self.tls,
             insecure: self.insecure,
@@ -275,7 +287,10 @@ impl KafkaView {
             username: form::text(&self.username, cx),
             secret: form::text(&self.secret, cx),
             registry: form::text(&self.registry, cx),
-        }
+        };
+        let scopes = self.scopes.clone();
+        f.resolve(&|t| rigel_engine::interpolate(t, &scopes));
+        f
     }
 
     fn profile(&self, cx: &Context<Self>) -> Result<(KafkaProfile, Vec<String>), String> {
