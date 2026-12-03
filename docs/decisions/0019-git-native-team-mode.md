@@ -1,7 +1,9 @@
-# 0019: Git-native team mode; the team server is optional
+# 0019: Git-native team mode; the team server is paused
 
-**Status:** accepted (2026-12-03). Narrows ADR 0010: the server and enterprise rows stay in the
-catalog, but teams are no longer expected to run a Rigel server to collaborate.
+**Status:** accepted (2026-12-03). Supersedes ADR 0010 for now: work on the team server stops.
+Its existing crates and tests stay in the repository and keep passing, but no new server work is
+done and the server and enterprise rows leave the 1.0 scope. The git host is the shared layer
+(storage, review, history, permissions) between team members.
 
 ## Context
 
@@ -29,31 +31,41 @@ The product rule "integrate, don't rebuild" points the other way.
 - **The desktop app hides git for people who don't use it.** "Propose change" creates a branch,
   commits, pushes and opens a pull request in one action. Reviewers see the per-field request
   diff and can approve, comment or request changes inside Rigel.
-- **Failures become tickets in one click.** From a failed request, test or run, "Create issue"
-  files a ticket in the team's tracker (GitHub Issues or Jira first; GitLab, Linear and Azure
-  Boards later), configured per collection:
-  - The ticket carries the request (method, URL, redacted headers), the response status and a
-    scrubbed body excerpt, the failed assertions, the environment *name* (never values), a
-    `curl` reproduction, the run id and the Rigel version. Everything passes through the secret
-    scanner, and the user sees a preview before anything is created.
-  - Auth: the GitHub sign-in Rigel already has; Jira Cloud with an API token or OAuth 2.0
-    (stored in the OS keychain), Jira Data Center with a personal access token.
-  - Duplicates: a fingerprint of request and failure is stored in the ticket; if an open ticket
-    has it, Rigel offers to comment on that ticket instead of opening a new one.
-  - The ticket link is stored with the run and shown on the request.
-  - Without credentials, Rigel falls back to opening the tracker's new-issue page prefilled.
+- **Failures become tickets in one click, through a request in the collection.** Rigel builds no
+  tracker integrations. A collection names one of its own requests as its ticket request in
+  `rigel.toml`:
+
+  ```toml
+  [issues]
+  create = "tickets/create-jira-issue.req.toml"  # the request Rigel sends
+  key    = "$.key"                                # JSONPath of the ticket id in the response
+  link   = "https://acme.atlassian.net/browse/{{ticket.key}}"
+  find   = "tickets/find-open-issue.req.toml"    # optional duplicate check
+  ```
+
+  - "Create issue" on a failed request, test or run renders that request with `{{issue.title}}`,
+    `{{issue.description}}` (request, redacted headers, status, scrubbed body excerpt, failed
+    assertions, a `curl` reproduction, run id, Rigel version), `{{issue.labels}}` and
+    `{{issue.fingerprint}}`. All of it passes through the secret scanner, and environment values
+    are never included. The user sees the rendered request before it is sent.
+  - Any tracker with a REST API works: Jira, GitHub, GitLab, Linear, ServiceNow, Azure Boards, an
+    internal system. Auth is the request's own auth with secrets from the environment or keychain.
+  - Rigel ships templates that add a working ticket request for common trackers (Jira Cloud,
+    Jira Data Center, GitHub Issues, GitLab Issues).
+  - With `find`, Rigel searches by fingerprint first and offers to comment on an open ticket
+    instead of creating a duplicate.
+  - The ticket key and link are stored with the run and shown on the request.
 - **CI is the git host's CI**: a Rigel GitHub Action (and GitLab template) runs collections on
   pull requests and posts the result as a check and a comment.
-- **The team server becomes optional**: it is for what git cannot do, such as dashboards across
-  many repositories, monitoring inside private networks and a central secret broker. It is built
-  when a company needs those, not before.
+- **The team server is paused.** Dashboards across many repositories, monitoring inside private
+  networks or a central secret broker would justify reviving it, if a company needs them.
 
 ## Consequences
 
 - The near-term "team" backlog becomes: Propose change (one click), PR review actions in the
-  app, CODEOWNERS view, pre-commit secret check, Create issue (GitHub, Jira), the Rigel GitHub
-  Action. Server rows such as web UI, sync, comments, review, history and notifications move
-  behind real demand.
+  app, CODEOWNERS view, pre-commit secret check, Create issue (a ticket request plus templates),
+  the Rigel GitHub Action. Server and enterprise rows (`srv.*`, `ent.*`, `gui.team-client`,
+  `gui.server-account`, `gui.remote-runs`) leave the 1.0 scope.
 - Real-time co-editing is out of scope; pull requests are the collaboration model.
 - Teams on other git hosts get git-level collaboration everywhere, and PR and issue features as
   each host is supported.
