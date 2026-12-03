@@ -20,7 +20,13 @@ sha1 = "0.11.0"
 sha2 = "0.11"
 rustpython-vm = { version = "0.6.0", default-features = false, features = ["compiler"], optional = true }
 
+# rustpython-host_env 0.6 compiles its Windows `wmi` module against its `ctypes` module even
+# when `ctypes` is off (upstream bug), so Windows builds enable it. This only builds the module;
+# it does not enable rustpython-vm's `host_env` feature, so the sandbox gains no OS access.
+[target.'cfg(windows)'.dependencies]
+rustpython-host_env = { version = "0.6.0", default-features = false, features = ["ctypes"], optional = true }
+
 [features]
 default = []
 # Sandboxed Python scripts (RustPython, no stdlib/os/socket modules).
-python = ["dep:rustpython-vm"]
+python = ["dep:rustpython-vm", "dep:rustpython-host_env"]
