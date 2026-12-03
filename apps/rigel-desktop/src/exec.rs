@@ -57,6 +57,8 @@ pub struct Resp {
     pub visualizer: Option<Visualizer>,
     /// Phase timings, redirect target and script steps (the Timeline tab).
     pub timeline: Option<Box<crate::panels::response::timeline::Timeline>>,
+    /// Variable scopes after extraction rules and scripts ran.
+    pub vars: Option<Box<VariableScopes>>,
 }
 
 /// Where a request is in its life.
@@ -101,6 +103,8 @@ pub struct Env {
     pub guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
     /// Resolves `vault://` and friends in secret variables (full trust only).
     pub secret_resolver: Option<Arc<dyn rigel_engine::SecretResolver>>,
+    /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
+    pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
 }
 
 /// The shared script engines.
@@ -133,6 +137,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         tokens: Some(env.tokens.clone()),
         guard: env.guard.clone(),
         secret_resolver: env.secret_resolver.clone(),
+        capture: env.capture.clone(),
         contract: crate::panels::spec::logic::contract::current(&env.base_dir),
         ..SendOptions::default()
     };
@@ -206,6 +211,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         tests: out.result.tests,
         console,
         visualizer: out.visualizer,
+        vars: Some(Box::new(out.variables)),
     })
 }
 

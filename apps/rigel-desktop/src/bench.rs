@@ -151,6 +151,7 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
                         console: vec![],
                         visualizer: None,
                         timeline: None,
+                        vars: None,
                     })),
                     cx,
                 )
@@ -198,6 +199,7 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
             environment: None,
             guard: None,
             secret_resolver: None,
+            capture: None,
         })
         .ok()?;
     let job = runtime().spawn(async move {

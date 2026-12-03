@@ -5,6 +5,7 @@
 //! as they are: they edit a throwaway [`Draft`], and [`model`] folds it back
 //! into `rigel.toml` / `folder.toml` on save.
 
+pub mod fixtures;
 pub mod model;
 
 use std::path::PathBuf;
@@ -37,6 +38,7 @@ enum Tab {
     Variables,
     Scripts,
     Hooks,
+    Fixtures,
     Network,
 }
 
@@ -48,6 +50,7 @@ impl Tab {
             Tab::Variables => "Variables",
             Tab::Scripts => "Scripts",
             Tab::Hooks => "Setup / teardown",
+            Tab::Fixtures => "Fixtures",
             Tab::Network => "Network",
         }
     }
@@ -66,6 +69,7 @@ pub struct CollSettingsView {
     scripts: AnyView,
     hook_scripts: AnyView,
     network: AnyView,
+    fixtures: Entity<fixtures::FixturesView>,
     tab: Tab,
     status: Option<String>,
     saving: bool,
@@ -94,6 +98,7 @@ impl CollSettingsView {
         let scripts = (scripts::DEF.build)(&ctx(&main), window, cx);
         let hook_scripts = scripts::build_labeled(&ctx(&hooks), ("Setup", "Teardown"), window, cx);
         let network = (settings::DEF.build)(&ctx(&main), window, cx);
+        let fixtures = cx.new(|_| fixtures::FixturesView::new(root.clone()));
         let name_text = settings.name.clone();
         let desc_text = settings.description.clone();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text));
@@ -102,6 +107,7 @@ impl CollSettingsView {
                 .placeholder("What this collection is for")
                 .default_value(desc_text)
         });
+        let is_collection = target == Target::Collection;
         Self {
             root,
             target,
@@ -114,7 +120,14 @@ impl CollSettingsView {
             scripts,
             hook_scripts,
             network,
-            tab: Tab::Overview,
+            fixtures,
+            tab: if std::env::var("RIGEL_DEMO_SETTINGS").is_ok_and(|v| v == "fixtures")
+                && is_collection
+            {
+                Tab::Fixtures
+            } else {
+                Tab::Overview
+            },
             status: None,
             saving: false,
         }
@@ -128,6 +141,7 @@ impl CollSettingsView {
                 Tab::Variables,
                 Tab::Scripts,
                 Tab::Hooks,
+                Tab::Fixtures,
                 Tab::Network,
             ],
             Target::Folder(_) => vec![Tab::Overview, Tab::Auth, Tab::Scripts, Tab::Hooks],
@@ -303,6 +317,10 @@ impl Render for CollSettingsView {
                              even when they fail.",
                 ))
                 .child(div().flex_1().min_h_0().child(self.hook_scripts.clone()))
+                .into_any_element(),
+            Tab::Fixtures => div()
+                .size_full()
+                .child(self.fixtures.clone())
                 .into_any_element(),
             Tab::Network => div()
                 .flex()

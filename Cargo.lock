@@ -8876,6 +8876,7 @@ dependencies = [
  "quick-junit",
  "quick-xml",
  "rcgen",
+ "regex",
  "reqwest 0.13.5",
  "rigel-model",
  "rigel-script",
