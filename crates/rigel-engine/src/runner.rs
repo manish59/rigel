@@ -12,7 +12,7 @@ use rigel_model::{Collection, Environment, Folder, NetworkSettings, RequestItem,
 use rigel_script::{
     ConsoleLine, Engines, Limits, TestResult, TestStatus, VarMap, VariableScopes, Visualizer,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::auth::TokenCache;
 use crate::fixtures::Fixtures;
@@ -44,6 +44,9 @@ pub struct RunOptions {
     pub data: Vec<VarMap>,
     /// Run only this folder or request (matched by path or name).
     pub only: Option<String>,
+    /// Run exactly these folders/requests (paths or names), in this order.
+    /// Used together with `only`, both must match; empty means no restriction.
+    pub selection: Vec<String>,
     /// Stop at the first failed request or test.
     pub bail: bool,
     /// Pause between requests.
@@ -90,6 +93,12 @@ pub struct RunOptions {
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
+    /// Databases behind `pm.db` (the embedder implements it over `rigel-db`).
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    /// Message sources behind `pm.messages`.
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
+    pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Concurrent requests per parallel folder (`0`/`1`: sequential unless a
     /// folder opts in with `parallel = true`, which then uses
     /// [`DEFAULT_PARALLEL`] workers). See [`Runner`] for the merge rule.
@@ -153,6 +162,7 @@ impl Default for RunOptions {
             iterations: 0,
             data: vec![],
             only: None,
+            selection: Vec::new(),
             bail: false,
             delay: None,
             script_limits: Limits::default(),
@@ -178,16 +188,20 @@ impl Default for RunOptions {
             parallel_all: false,
             shard: None,
             trust: Trust::Full,
+            db: None,
+            messages: None,
+            protocols: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RequestResult {
     pub iteration: u32,
     pub path: String,
     pub name: String,
     /// Folder names from the collection root (exclusive) to the request.
+    #[serde(default)]
     pub folders: Vec<String>,
     pub method: String,
     pub url: String,
@@ -195,22 +209,34 @@ pub struct RequestResult {
     pub status_text: String,
     pub time_ms: u64,
     pub size: u64,
+    #[serde(default)]
     pub tests: Vec<TestResult>,
+    #[serde(default)]
     pub console: Vec<ConsoleLine>,
+    #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
     pub skipped: bool,
     /// `pm.visualizer.set` output, if a script set one.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visualizer: Option<Visualizer>,
     /// Times the request was sent (1 unless retried).
-    #[serde(skip_serializing_if = "is_one")]
+    #[serde(default = "one", skip_serializing_if = "is_one")]
     pub attempts: u32,
     /// Passed, but only after a retry.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub flaky: bool,
     /// Failed while quarantined: reported, not counted as a failure.
-    #[serde(skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "is_false")]
     pub quarantined: bool,
+    /// Database queries, message waits, mail/webhook/SMS waits and probes the
+    /// request's scripts performed, in order (the e2e timeline).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::steps::Step>,
+}
+
+fn one() -> u32 {
+    1
 }
 
 fn is_one(n: &u32) -> bool {
@@ -227,7 +253,8 @@ impl RequestResult {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RunStats {
     pub iterations: u32,
     pub requests: usize,
@@ -244,7 +271,7 @@ pub struct RunStats {
     pub hooks_failed: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunSummary {
     pub collection: String,
     pub environment: Option<String>,
@@ -256,8 +283,10 @@ pub struct RunSummary {
     /// Short unique id of the run (`pm.run.id`).
     pub run_id: String,
     /// Every hook that ran, in order.
+    #[serde(default)]
     pub hooks: Vec<HookResult>,
     /// The run was stopped through [`RunOptions::cancel`].
+    #[serde(default)]
     pub cancelled: bool,
     /// Variable state at the end of the run (for `--export-environment`).
     #[serde(skip)]
@@ -403,7 +432,7 @@ impl Runner {
         let log = Arc::new(RuntimeLog::default());
         let keys = Arc::new(secret_keys(collection, opts.environment.as_ref()));
         let started = Instant::now();
-        let flat: Vec<(Vec<&Folder>, &RequestItem)> = collection
+        let mut flat: Vec<(Vec<&Folder>, &RequestItem)> = collection
             .flatten()
             .into_iter()
             .filter(|(_, item)| opts.shard.is_none_or(|sh| sh.contains(&item.path)))
@@ -416,9 +445,25 @@ impl Runner {
                 }
             })
             .collect();
+        if !opts.selection.is_empty() {
+            let rank = |anc: &[&Folder], item: &RequestItem| {
+                opts.selection.iter().position(|sel| {
+                    item.path == *sel
+                        || item.request.name == *sel
+                        || anc.iter().skip(1).any(|f| f.path == *sel || f.name == *sel)
+                })
+            };
+            flat.retain(|(anc, item)| rank(anc, item).is_some());
+            // Stable: requests of one selection entry keep their file order.
+            flat.sort_by_key(|(anc, item)| rank(anc, item));
+        }
 
         self.http.set_base_dir(opts.base_dir.clone());
-        if let Some(n) = &opts.network {
+        // Explicit options win; otherwise a trusted collection's `[network]` block applies.
+        let collection_net = (opts.trust == Trust::Full)
+            .then_some(collection.meta.network.as_ref())
+            .flatten();
+        if let Some(n) = opts.network.as_ref().or(collection_net) {
             self.http.set_network(n.clone());
         }
         let mut vars = initial_scopes(
@@ -435,6 +480,32 @@ impl Runner {
             (n, _) => n,
         };
 
+        let choices = Arc::new(crate::protocol::choices_of(
+            collection,
+            opts.environment.as_ref(),
+        ));
+        for (name, list) in choices.iter() {
+            let Some(value) = vars.resolve(name) else {
+                continue;
+            };
+            let multi = crate::matrix::find_variable(collection, opts.environment.as_ref(), name)
+                .is_some_and(|v| v.multi);
+            let picked: Vec<&str> = if multi {
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .collect()
+            } else {
+                vec![value]
+            };
+            for v in picked.into_iter().filter(|v| !list.iter().any(|c| c == v)) {
+                log.warn(&format!(
+                    "variable `{name}`: `{v}` is not one of its choices ({})",
+                    list.join(", ")
+                ));
+            }
+        }
         let fixtures = Arc::new(Fixtures::new(&opts.base_dir, opts.fixture_data.clone()));
         let scope = RunScope {
             run_id: run_id.clone(),
@@ -460,6 +531,12 @@ impl Runner {
             iteration_count: iterations,
             guard: opts.guard.clone(),
             capture: opts.capture.clone(),
+            db: opts.db.clone(),
+            messages: opts.messages.clone(),
+            protocols: opts.protocols.clone(),
+            choices: choices.clone(),
+            secret_resolver: opts.secret_resolver.clone(),
+            steps: Arc::default(),
             log: log.clone(),
             secret_keys: keys.clone(),
             run: scope.clone(),
@@ -501,6 +578,7 @@ impl Runner {
                     error: Some(e),
                     tests: vec![],
                     console: vec![],
+                    steps: vec![],
                 });
             }
         }
@@ -914,6 +992,7 @@ fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> Re
         attempts: 1,
         flaky: false,
         quarantined: false,
+        steps: vec![],
     }
 }
 

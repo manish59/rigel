@@ -260,30 +260,60 @@ pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
     v.insert(to, it);
 }
 
-/// Case-insensitive subsequence match; returns a score (lower is better) or
-/// `None`. Consecutive and prefix matches score best.
+/// Case-insensitive match; returns a score (lower is better) or `None`.
+/// Ranking: prefix of the text, then prefix of a word, then a contiguous
+/// substring, and only then a subsequence with at most one gap (so "env" does
+/// not match "Zoom in (editor and viewer)").
 pub fn fuzzy(query: &str, hay: &str) -> Option<u32> {
-    if query.is_empty() {
+    let q: String = query
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if q.is_empty() {
         return Some(0);
     }
-    let hay_l: Vec<char> = hay.to_lowercase().chars().collect();
-    let mut score = 0u32;
+    let h = hay.to_lowercase();
+    if h.starts_with(&q) {
+        return Some(0);
+    }
+    let word_start = h
+        .char_indices()
+        .filter(|(i, c)| {
+            *i > 0
+                && h[..*i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|p| !p.is_alphanumeric())
+                && c.is_alphanumeric()
+        })
+        .map(|(i, _)| i)
+        .find(|&i| h[i..].starts_with(&q));
+    if let Some(i) = word_start {
+        return Some(10 + i as u32);
+    }
+    if let Some(i) = h.find(&q) {
+        return Some(40 + i as u32);
+    }
+    let hay_l: Vec<char> = h.chars().collect();
+    let mut gaps = 0u32;
     let mut at = 0usize;
     let mut last: Option<usize> = None;
-    for qc in query.to_lowercase().chars() {
+    let mut first = 0usize;
+    for qc in q.chars() {
         if qc.is_whitespace() {
             continue;
         }
         let i = (at..hay_l.len()).find(|&i| hay_l[i] == qc)?;
-        score += match last {
-            Some(l) if i == l + 1 => 0,
-            Some(_) => 3,
-            None => i as u32,
-        };
+        match last {
+            Some(l) if i == l + 1 => {}
+            Some(_) => gaps += 1,
+            None => first = i,
+        }
         last = Some(i);
         at = i + 1;
     }
-    Some(score)
+    (gaps <= 1).then_some(100 + gaps * 20 + first as u32)
 }
 
 /// Format a byte count for humans.
@@ -639,7 +669,13 @@ mod tests {
         assert_eq!(v, [2, 3, 1, 4]);
         assert!(fuzzy("nr", "New request").is_some());
         assert!(fuzzy("zzz", "New request").is_none());
-        assert!(fuzzy("new", "New request") < fuzzy("nrq", "New request"));
+        assert!(fuzzy("new", "New request") < fuzzy("rq", "New request"));
+        // Word starts rank before weak subsequences, which are dropped.
+        assert!(
+            fuzzy("env", "Switch environment") < fuzzy("sw", "Switch environment").map(|x| x + 50)
+        );
+        assert!(fuzzy("env", "Zoom in (editor and viewer)").is_none());
+        assert_eq!(fuzzy("req", "New request"), Some(14));
         assert_eq!(fuzzy("", "x"), Some(0));
     }
 

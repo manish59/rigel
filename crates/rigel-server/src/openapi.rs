@@ -4,7 +4,7 @@ use axum::Json;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
-use crate::{audit, auth, oidc, orgs, providers, rbac};
+use crate::{audit, auth, jobs, oidc, orgs, providers, rbac};
 
 struct Security;
 
@@ -43,6 +43,12 @@ impl Modify for Security {
         orgs::list_audit, orgs::verify_audit, orgs::export_audit,
         rbac::grants::list_resource_grants, rbac::grants::put_resource_grant, rbac::grants::delete_resource_grant,
         rbac::grants::list_runner_grants, rbac::grants::put_runner_grant, rbac::grants::delete_runner_grant,
+        jobs::api::create_runner_token, jobs::api::list_runners, jobs::api::update_runner, jobs::api::revoke_runner,
+        jobs::api::get_settings, jobs::api::put_settings, jobs::api::put_runner_trust,
+        jobs::api::list_secrets, jobs::api::put_secret, jobs::api::delete_secret,
+        jobs::api::upload_snapshot, jobs::api::submit_job, jobs::api::list_jobs, jobs::api::get_job,
+        jobs::api::cancel_job, jobs::api::job_logs, jobs::api::list_artifacts, jobs::api::download_artifact,
+        jobs::api::list_schedules, jobs::api::create_schedule, jobs::api::delete_schedule,
     ),
     components(schemas(
         auth::SignupReq, auth::UserOut, auth::LoginReq, auth::LoginResp, auth::MeResp, auth::MyOrg,
@@ -51,6 +57,10 @@ impl Modify for Security {
         orgs::OrgOut, orgs::CreateOrgReq, orgs::UpdateOrgReq, orgs::MemberOut, orgs::AddMemberReq, orgs::SetRoleReq,
         orgs::TeamOut, orgs::NameReq, orgs::WorkspaceOut, orgs::CreateWorkspaceReq, orgs::UpdateWorkspaceReq, orgs::GrantReq,
         audit::AuditRecord, audit::VerifyResult, rbac::OrgRole, rbac::WsRole, rbac::Scope, rbac::grants::GrantOut, rbac::grants::GranteeKind, rbac::grants::ResourceGrantReq,
+        jobs::JobOptions, jobs::JobTemplate, jobs::api::RunnerTokenReq, jobs::api::RunnerTokenOut, jobs::api::RunnerOut,
+        jobs::api::UpdateRunnerReq, jobs::api::SettingsBody, jobs::api::RunnerTrustBody, jobs::api::SecretBody,
+        jobs::api::SnapshotOut, jobs::api::SubmitJobReq, jobs::api::JobOut, jobs::api::LogLine, jobs::api::ArtifactOut,
+        jobs::api::CreateScheduleReq, jobs::api::ScheduleOut,
     )),
     modifiers(&Security)
 )]

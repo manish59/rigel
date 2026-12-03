@@ -20,3 +20,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0009](0009-wasm-plugin-system.md) | Extensions as sandboxed WASM plugins | accepted, not built |
 | [0010](0010-server-and-enterprise-in-scope.md) | Server and enterprise in scope; desktop-first, lean baseline | accepted |
 | [0011](0011-http3-deferred-until-reqwest-stabilizes.md) | HTTP/3: not enabled until reqwest stabilizes it | accepted |
+| [0013](0013-saved-runs-and-run-history.md) | Saved run configurations and local run history | accepted |

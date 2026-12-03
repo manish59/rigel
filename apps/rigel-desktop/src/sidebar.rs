@@ -62,6 +62,13 @@ impl AppView {
             .map(|w| w.index.requests().len())
             .unwrap_or(0);
 
+        let query = self.filter.read(cx).value().trim().to_owned();
+        let filtering = !query.is_empty();
+        let shown = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Req { .. }))
+            .count();
         let list = uniform_list(
             "sidebar-rows",
             self.rows.len(),
@@ -82,12 +89,14 @@ impl AppView {
             .h_full()
             .bg(p.c(p.chrome))
             .border_r_1()
-            .border_color(p.c(p.border))
+            .border_color(p.c(p.hairline))
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .justify_between()
+                    .gap_x(s(6.))
                     .px(s(14.))
                     .pt(s(10.))
                     .pb(s(4.))
@@ -95,8 +104,10 @@ impl AppView {
                         div()
                             .flex()
                             .flex_col()
-                            .min_w_0()
-                            .child(label("Collection", p))
+                            .flex_none()
+                            .max_w_full()
+                            .min_w(s(110.))
+                            .child(label("Collection", p).whitespace_nowrap())
                             .child(
                                 div()
                                     .truncate()
@@ -111,20 +122,38 @@ impl AppView {
                             .flex()
                             .gap(s(2.))
                             .child(
-                                icon_btn("sb-new-req", "+ Req", "New request (⌘N)", p).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        let f = this.default_folder();
-                                        this.new_request_in(&f, window, cx)
-                                    }),
-                                ),
+                                icon_btn("sb-import", "@import", "Import a collection (⇧⌘I)", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_tool(
+                                            crate::panels::host::Tool::Import,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
                             )
                             .child(
-                                icon_btn("sb-new-folder", "+ Dir", "New folder (⇧⌘N)", p).on_click(
-                                    cx.listener(|this, _, _, cx| {
+                                icon_btn("sb-settings", "@settings", "Collection settings", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_tool(
+                                            crate::panels::host::Tool::Settings,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                icon_btn("sb-new-req", "@file-plus", "New request (⌘N)", p)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        let f = this.default_folder();
+                                        this.show_type_picker(f, cx)
+                                    })),
+                            )
+                            .child(
+                                icon_btn("sb-new-folder", "@folder-plus", "New folder (⇧⌘N)", p)
+                                    .on_click(cx.listener(|this, _, _, cx| {
                                         let f = this.default_folder();
                                         this.new_folder_in(&f, cx)
-                                    }),
-                                ),
+                                    })),
                             ),
                     ),
             )
@@ -138,6 +167,10 @@ impl AppView {
                         .border_1()
                         .border_color(p.c(p.border))
                         .text_size(s(font::S + 0.5))
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .child(crate::ui::icon("search", 14.0, p.c(p.faint)))
                         .child(
                             Input::new(&self.filter)
                                 .appearance(false)
@@ -166,6 +199,42 @@ impl AppView {
                         }),
                     )
                     .child(list)
+                    .when(filtering && shown == 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .right_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(s(6.))
+                                .p(s(16.))
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.muted))
+                                .child(format!("No requests match \u{201c}{query}\u{201d}"))
+                                .child(
+                                    div()
+                                        .id("sb-clear-filter")
+                                        .px(s(10.))
+                                        .h(s(24.))
+                                        .flex()
+                                        .items_center()
+                                        .rounded(s(radius::M))
+                                        .border_1()
+                                        .border_color(p.c(p.border))
+                                        .cursor_pointer()
+                                        .hover(move |h| h.bg(p.c(p.raised)))
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.filter
+                                                .update(cx, |st, cx| st.set_value("", window, cx));
+                                            cx.notify();
+                                        }))
+                                        .child("Clear filter"),
+                                ),
+                        )
+                    })
                     .vertical_scrollbar(&self.sidebar_scroll),
             )
             .child(
@@ -176,7 +245,11 @@ impl AppView {
                     .border_color(p.c(p.border))
                     .text_size(s(font::XS))
                     .text_color(p.c(p.faint))
-                    .child(format!("{count} requests")),
+                    .child(if filtering {
+                        format!("{shown} of {count} requests")
+                    } else {
+                        format!("{count} requests")
+                    }),
             )
     }
 
@@ -189,9 +262,14 @@ impl AppView {
         let renaming = self
             .rename
             .as_ref()
-            .filter(|r| r.path == row.path)
+            .filter(|r| r.tab.is_none() && r.path == row.path)
             .map(|r| r.input.clone());
         let selected = !is_folder && active_src == row.path;
+        // The row a context menu belongs to stays highlighted while it is open.
+        let menu_target = matches!(
+            self.menu.as_ref().map(|m| &m.target),
+            Some(MenuTarget::Row { path, .. }) if *path == row.path
+        );
         let drag = DragRow {
             path: row.path.clone(),
             is_folder,
@@ -203,16 +281,39 @@ impl AppView {
             .id(("row", ix))
             .flex()
             .items_center()
-            .h(s(28.))
+            .h(s(crate::theme::row_h()))
             .pl(pad)
             .pr(s(8.))
-            .gap(s(7.))
+            .gap(s(6.))
             .rounded(s(radius::M))
             .cursor_pointer()
             .text_size(s(font::M))
             .border_1()
             .border_color(gpui::Hsla::transparent_black())
-            .when(selected, |d| d.bg(p.c(p.raised)))
+            .relative()
+            .children((0..row.depth).map(|d| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(s(6. + d as f32 * 14. + 7.))
+                    .w(px(1.))
+                    .bg(p.c(p.hairline))
+            }))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(0.))
+                        .top(s(5.))
+                        .bottom(s(5.))
+                        .w(s(2.))
+                        .rounded_full()
+                        .bg(p.c(p.accent)),
+                )
+            })
+            .when(selected || menu_target, |d| d.bg(p.c(p.raised)))
+            .when(menu_target, |d| d.border_1().border_color(p.c(p.accent)))
             .hover(move |d| d.bg(p.c(p.raised)))
             .focus(move |d| d.border_color(p.c(p.accent)))
             .tab_index(0)
@@ -239,7 +340,11 @@ impl AppView {
         let label_el: AnyElement = match renaming {
             Some(input) => div()
                 .flex_1()
-                .h(s(22.))
+                .w_full()
+                .min_w(s(140.))
+                .flex()
+                .items_center()
+                .h(s(24.))
                 .px(s(4.))
                 .rounded(s(4.))
                 .bg(p.c(p.panel))
@@ -247,6 +352,7 @@ impl AppView {
                 .border_color(p.c(p.accent))
                 .child(
                     Input::new(&input)
+                        .w_full()
                         .appearance(false)
                         .bordered(false)
                         .focus_bordered(false),
@@ -274,13 +380,20 @@ impl AppView {
                     this.rebuild_rows(cx);
                     cx.notify();
                 }))
-                .child(
-                    div()
-                        .w(s(10.))
-                        .text_size(s(9.))
-                        .text_color(p.c(p.faint))
-                        .child(if *open { "▼" } else { "▶" }),
-                )
+                .child(crate::ui::icon(
+                    if *open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
+                    13.0,
+                    p.c(p.faint),
+                ))
+                .child(crate::ui::icon(
+                    if *open { "folder-open" } else { "folder" },
+                    15.0,
+                    p.c(p.muted),
+                ))
                 .child(label_el)
                 .child(
                     div()
@@ -374,6 +487,13 @@ impl AppView {
         let text = row.label.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
         input.update(cx, |s, cx| s.focus(window, cx));
+        // Select the whole default name so typing replaces it.
+        // Select the text now (works when started during render) and again on the next
+        // frame, when a field started from a click is first in the tree.
+        window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        });
         let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
             _ => {}
@@ -382,6 +502,37 @@ impl AppView {
             path: path.to_owned(),
             is_folder,
             input,
+            tab: None,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Begin renaming the request shown in tab `id`, editing the name in the tab itself.
+    /// Saved requests are renamed on disk; scratch tabs only change their title.
+    pub fn start_tab_rename(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.iter().find(|t| t.id == id) else {
+            return;
+        };
+        let text = tab.title.clone();
+        let path = tab.src.clone().unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
+        input.update(cx, |s, cx| s.focus(window, cx));
+        // Select the text now (works when started during render) and again on the next
+        // frame, when a field started from a click is first in the tree.
+        window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        });
+        let sub = cx.subscribe(&input, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+            InputEvent::PressEnter { .. } | InputEvent::Blur => this.commit_rename(cx),
+            _ => {}
+        });
+        self.rename = Some(Rename {
+            path,
+            is_folder: false,
+            input,
+            tab: Some(id),
             _sub: sub,
         });
         cx.notify();
@@ -391,10 +542,52 @@ impl AppView {
     pub fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.rename.take() else { return };
         let name = r.input.read(cx).value().trim().to_owned();
+        if let Some(id) = r.tab {
+            let current = self
+                .tabs
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.title.clone());
+            if name.is_empty() || current.as_deref() == Some(name.as_str()) {
+                cx.notify();
+                return;
+            }
+            if r.path.is_empty() {
+                // Scratch request: only the title changes.
+                if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+                    t.title = name.clone();
+                    if let Some(l) = &t.live {
+                        l.draft.update(cx, |d, _| d.request.name = name.clone());
+                    }
+                }
+                cx.notify();
+                return;
+            }
+        }
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };
-        if name.is_empty() {
+        // Siblings: rows with the same parent, except the one being renamed.
+        let parent = r.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("");
+        let siblings: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|o| {
+                o.path != r.path && o.path.rsplit_once('/').map(|(p, _)| p).unwrap_or("") == parent
+            })
+            .map(|o| o.label.as_str())
+            .collect();
+        let unchanged = self
+            .rows
+            .iter()
+            .any(|o| o.path == r.path && o.label == name);
+        if !unchanged && let Err(e) = ops::validate_name(&name, &siblings) {
+            // Keep the field open on the same text so the user can fix it.
+            self.rename = Some(r);
+            self.toast(e, cx);
+            return;
+        }
+        if unchanged {
             cx.notify();
             return;
         }

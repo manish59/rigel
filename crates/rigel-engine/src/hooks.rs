@@ -20,13 +20,13 @@ use rigel_script::{
     ConsoleLine, Engines, Phase, ScriptInfo, ScriptInput, ScriptRequest, TestResult, TestStatus,
     VariableScopes,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::http::HttpClient;
 use crate::single::{ExecParams, run_script};
 
 /// Which hook ran.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookKind {
     /// Run-level, before everything.
@@ -40,7 +40,7 @@ pub enum HookKind {
 }
 
 /// Outcome of one hook execution.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HookResult {
     /// Which hook.
     pub kind: HookKind,
@@ -53,15 +53,36 @@ pub struct HookResult {
     /// Script error, if any.
     pub error: Option<String>,
     /// `pm.test` results recorded by the hook.
+    #[serde(default)]
     pub tests: Vec<TestResult>,
     /// Console output.
+    #[serde(default)]
     pub console: Vec<ConsoleLine>,
+    /// Database, message and mail steps the hook performed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<crate::steps::Step>,
 }
 
 /// Run one hook script. `vars` is updated so hooks can pass data (created
 /// ids, tokens) to requests and to teardown.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_hook(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    kind: HookKind,
+    scope: &str,
+    script: &Script,
+    vars: &mut VariableScopes,
+    iteration: u32,
+    p: &ExecParams<'_>,
+) -> HookResult {
+    let mut out = run_hook_inner(http, engines, kind, scope, script, vars, iteration, p).await;
+    out.steps = p.steps.take();
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_hook_inner(
     http: &HttpClient,
     engines: &Arc<Engines>,
     kind: HookKind,
@@ -80,6 +101,7 @@ pub(crate) async fn run_hook(
         run_id: p.run.run_id.clone(),
         seed: p.run.seed,
         stream: 0,
+        choices: (*p.choices).clone(),
     };
     let input = Arc::new(ScriptInput {
         phase: Phase::PreRequest,
@@ -99,6 +121,7 @@ pub(crate) async fn run_hook(
         error: None,
         tests: vec![],
         console: vec![],
+        steps: vec![],
     };
     if !p.run_scripts {
         p.log.warn(crate::single::SCRIPTS_SKIPPED);

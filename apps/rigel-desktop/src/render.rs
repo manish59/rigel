@@ -2,7 +2,8 @@
 
 use gpui::prelude::*;
 use gpui::{
-    Context, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Window, canvas, div, relative,
+    Context, FontWeight, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, Window, canvas,
+    div, relative,
 };
 
 use gpui_component::PixelsExt as _;
@@ -10,11 +11,15 @@ use gpui_component::PixelsExt as _;
 use crate::actions::*;
 use crate::app::{AppView, DragKind, RENDERS};
 use crate::panels::host::Tool;
-use crate::theme::{font, pal, s};
+use crate::theme::{font, pal, radius, s};
 use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tools.protocols.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.close_tool(cx) {
             window.focus(&self.focus);
             return;
@@ -55,6 +60,7 @@ impl AppView {
 
     fn render_center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = pal(cx);
+        let banner = self.render_trust_banner(cx);
         let tabs = self.render_tabs(cx).into_any_element();
         let body = if self.tabs.is_empty() {
             div()
@@ -96,6 +102,7 @@ impl AppView {
                 .flex_none()
                 .when(vertical, |d| d.h(s(7.)).w_full().cursor_row_resize())
                 .when(!vertical, |d| d.w(s(7.)).h_full().cursor_col_resize())
+                .relative()
                 .flex()
                 .items_center()
                 .justify_center()
@@ -106,11 +113,24 @@ impl AppView {
                         cx.notify();
                     }),
                 )
+                .hover(move |d| d.bg(p.c(p.accent).opacity(0.14)))
+                .tooltip(crate::ui::tip(
+                    "Drag to resize the request and response panes",
+                ))
                 .child(
                     div()
                         .bg(p.c(p.border))
                         .when(vertical, |d| d.h(gpui::px(1.)).w_full())
                         .when(!vertical, |d| d.w(gpui::px(1.)).h_full()),
+                )
+                .child(
+                    // A visible grip so the handle can be found.
+                    div()
+                        .absolute()
+                        .rounded_full()
+                        .bg(p.c(p.faint))
+                        .when(vertical, |d| d.w(s(36.)).h(s(3.)))
+                        .when(!vertical, |d| d.h(s(36.)).w(s(3.))),
                 );
             div()
                 .relative()
@@ -150,9 +170,67 @@ impl AppView {
             .flex_1()
             .min_w_0()
             .h_full()
+            .children(banner)
             .child(tabs)
             .child(body)
             .into_any_element()
+    }
+}
+
+impl AppView {
+    /// Restricted-mode banner with the "Trust this collection" button.
+    fn render_trust_banner(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        self.ws.as_ref().filter(|w| w.trust.show_banner())?;
+        let p = pal(cx);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .flex_none()
+                .gap(s(10.))
+                .px(s(12.))
+                .py(s(6.))
+                .bg(p.c(p.warn).opacity(0.14))
+                .border_b_1()
+                .border_color(p.c(p.warn).opacity(0.5))
+                .text_size(s(font::S))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_color(p.c(p.text))
+                        .child(crate::trust::BANNER),
+                )
+                .child(
+                    div()
+                        .id("trust-btn")
+                        .flex_none()
+                        .px(s(10.))
+                        .py(s(3.))
+                        .rounded(s(radius::S))
+                        .cursor_pointer()
+                        .bg(p.c(p.accent))
+                        .text_color(p.c(p.on_accent))
+                        .font_weight(FontWeight::MEDIUM)
+                        .hover(move |st| st.bg(p.c(p.accent_hi)))
+                        .on_click(cx.listener(|this, _, _, cx| this.trust_workspace(cx)))
+                        .child(crate::trust::TRUST_BUTTON),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The user clicked "Trust this collection".
+    fn trust_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.ws.as_mut() else { return };
+        match ws.trust.trust_now() {
+            Ok(()) => self.toast(
+                "Collection trusted: scripts and request settings are active",
+                cx,
+            ),
+            Err(e) => self.toast(format!("Cannot trust this collection: {e}"), cx),
+        }
+        cx.notify();
     }
 }
 
@@ -161,6 +239,7 @@ impl Render for AppView {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hook_startup(window);
         self.demo_open_tool(window, cx);
+        self.demo_hooks(window, cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
         }
@@ -224,16 +303,17 @@ impl Render for AppView {
             .text_color(p.c(p.text))
             .font_family(".SystemUIFont")
             .text_size(s(font::M))
+            .on_drop(
+                cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                    this.import_dropped(paths.paths(), window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_quit(cx)))
             .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
-            .on_action(cx.listener(|this, _: &NewRequest, w, cx| {
-                if this.ws.is_some() {
-                    let f = this.default_folder();
-                    this.new_request_in(&f, w, cx)
-                } else {
-                    this.new_scratch(w, cx)
-                }
+            .on_action(cx.listener(|this, _: &NewRequest, _w, cx| {
+                let f = this.default_folder();
+                this.show_type_picker(f, cx)
             }))
             .on_action(cx.listener(|this, _: &NewFolder, _, cx| {
                 let f = this.default_folder();
@@ -273,7 +353,12 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &OpenPalette, w, cx| this.open_palette(w, cx)))
             .on_action(cx.listener(|this, _: &FindInResponse, w, cx| this.find_in_response(w, cx)))
             .on_action(cx.listener(|this, _: &Escape, w, cx| this.escape(w, cx)))
+            .on_action(|_: &ZoomWindow, w: &mut Window, _: &mut gpui::App| w.zoom_window())
+            .on_action(|_: &ToggleFullScreen, w: &mut Window, _: &mut gpui::App| {
+                w.toggle_fullscreen()
+            })
             .on_action(cx.listener(|t, _: &ToggleRunner, w, cx| t.toggle_tool(Tool::Runner, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleRuns, w, cx| t.toggle_tool(Tool::Runs, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleHistory, w, cx| t.toggle_tool(Tool::History, w, cx)),
             )
@@ -285,6 +370,30 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
             )
+            .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
+            )
+            .on_action(
+                cx.listener(|t, _: &ToggleRealtime, w, cx| t.toggle_tool(Tool::Realtime, w, cx)),
+            )
+            .on_action(cx.listener(|t, _: &ToggleGrpc, w, cx| t.toggle_tool(Tool::Grpc, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleKafka, w, cx| t.toggle_tool(Tool::Kafka, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleMessaging, w, cx| t.toggle_tool(Tool::Messaging, w, cx)),
+            )
+            .on_action(
+                cx.listener(|t, _: &ToggleExamples, w, cx| t.toggle_tool(Tool::Examples, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &SaveExample, _, cx| this.save_response_as_example(cx)),
+            )
+            .on_action(
+                cx.listener(|t, _: &OpenAppSettings, w, cx| {
+                    t.toggle_tool(Tool::AppSettings, w, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CopyAsCurl, _, cx| this.copy_active_as_curl(cx)))
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
@@ -354,6 +463,17 @@ impl Render for AppView {
             .children(self.render_github_sheets(cx))
             .children(self.render_tool_window(cx))
             .children(env_overlays)
+            .children(self.toast.clone().map(|msg| {
+                let p = crate::theme::pal(cx);
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .right(crate::theme::s(16.))
+                        .bottom(crate::theme::s(38.))
+                        .child(crate::ui::toast(&msg, crate::ui::is_error_msg(&msg), p)),
+                )
+                .with_priority(90)
+            }))
     }
 }
 
@@ -392,24 +512,176 @@ impl AppView {
         if STEP.fetch_add(1, Ordering::Relaxed) != 0 {
             return;
         }
+        // Screenshot runs: `RIGEL_DEMO_AUTH=<scheme label>` sets the auth scheme and
+        // `RIGEL_DEMO_PANEL=<n>` opens that request panel (1 = Authorization).
+        if let Ok(kind) = std::env::var("RIGEL_DEMO_AUTH")
+            && let Some(k) = crate::panels::request::auth::form::KINDS
+                .iter()
+                .find(|k| k.label().eq_ignore_ascii_case(&kind))
+            && let Some(live) = self.active_live()
+        {
+            let blank = k.blank();
+            live.draft.update(cx, |d, _| d.request.auth = blank);
+        }
+        if let Some(ix) = std::env::var("RIGEL_DEMO_PANEL")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            self.set_panel(ix, window, cx);
+        }
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
         }
+        if name == "none" {
+            return;
+        }
+        if name == "picker" {
+            cx.spawn_in(window, async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2500))
+                    .await;
+                this.update(cx, |this, cx| this.show_type_picker(String::new(), cx))
+                    .ok();
+            })
+            .detach();
+            return;
+        }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
+            "runs" => Tool::Runs,
             "history" => Tool::History,
             "console" => Tool::Console,
             "import" => Tool::Import,
             "export" => Tool::Export,
+            "inbox" => Tool::Inbox,
+            "examples" => Tool::Examples,
+            "settings" => Tool::Settings,
+            "app-settings" => Tool::AppSettings,
+            "database" => Tool::Database,
+            "realtime" => Tool::Realtime,
+            "grpc" => Tool::Grpc,
+            "kafka" => Tool::Kafka,
+            "messaging" => Tool::Messaging,
             _ => Tool::Codegen,
         };
-        cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(2500))
-                .await;
-            this.update_in(cx, |this, window, cx| this.toggle_tool(tool, window, cx))
-                .ok();
-        })
-        .detach();
+        // Open right away: a window hidden behind others stops drawing, so a
+        // delayed open may never reach the screen in a screenshot run.
+        self.toggle_tool(tool, window, cx);
+    }
+}
+
+impl AppView {
+    /// Demo/screenshot runs only. `RIGEL_DEMO_TABS=n` opens `n` tabs (requests,
+    /// then scratch tabs); `RIGEL_DEMO_ACTION=rename|delete-confirm|settings`
+    /// puts the UI into that state once the collection has loaded.
+    fn demo_hooks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if !self.ephemeral || self.ws.is_none() || self.rows.is_empty() {
+            return;
+        }
+        let tabs = std::env::var("RIGEL_DEMO_TABS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok());
+        let action = std::env::var("RIGEL_DEMO_ACTION").ok();
+        let body_demo = std::env::var("RIGEL_DEMO_BODY").ok();
+        if (tabs.is_none() && action.is_none() && body_demo.is_none())
+            || DONE.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let reqs: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, crate::app::RowKind::Req { .. }))
+            .map(|r| r.path.clone())
+            .collect();
+        if let Some(n) = tabs {
+            for i in 0..n {
+                match reqs.get(i) {
+                    Some(path) => self.open_request(path, window, cx),
+                    None => self.new_scratch(window, cx),
+                }
+            }
+        }
+        let first = reqs.first().cloned();
+        if let (Some(kind), Some(path)) = (body_demo.as_deref(), first.as_deref()) {
+            self.open_request(path, window, cx);
+            self.demo_body(kind, window, cx);
+        }
+        match (action.as_deref(), first) {
+            (Some("rename"), Some(path)) => self.start_rename(&path, window, cx),
+            (Some("delete-confirm"), Some(path)) => self.ask_delete(&path, false, cx),
+            (Some("settings"), _) => self.toggle_tool(Tool::Settings, window, cx),
+            (Some("context-menu"), Some(path)) => {
+                self.menu = Some(crate::app::CtxMenu {
+                    pos: gpui::point(gpui::px(120.), gpui::px(150.)),
+                    target: crate::app::MenuTarget::Row {
+                        path,
+                        is_folder: false,
+                    },
+                });
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+}
+
+impl AppView {
+    /// `RIGEL_DEMO_BODY=formdata|urlencoded|raw|binary`: fill the active
+    /// request with a sample body of that kind and show the Body panel.
+    fn demo_body(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use rigel_model::{Body, KeyValue, MultipartPart};
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let files = root.join("files");
+        let _ = std::fs::create_dir_all(&files);
+        let _ = std::fs::write(files.join("avatar.png"), vec![0u8; 24 * 1024]);
+        let _ = std::fs::write(files.join("report.pdf"), vec![0u8; 3 * 1024 * 1024]);
+        let _ = std::fs::write(files.join("notes.txt"), b"hello");
+        let body = match kind {
+            "urlencoded" => Body::FormUrlencoded {
+                fields: vec![
+                    KeyValue::new("q", "rust & gpui"),
+                    KeyValue::new("redirect", "https://example.com/a?b=c"),
+                    KeyValue::new("plain", "value"),
+                ],
+            },
+            "raw" => Body::Raw {
+                text: "id,name\n1,Ada\n2,Grace\n".into(),
+                content_type: Some("text/csv".into()),
+            },
+            "binary" => Body::Binary {
+                path: "files/report.pdf".into(),
+                content_type: Some("application/pdf".into()),
+            },
+            _ => {
+                let mut meta = MultipartPart::text("metadata", "{\"user\": \"ada\"}");
+                meta.content_type = Some("application/json".into());
+                meta.description = Some("Sent as JSON".into());
+                let mut docs = MultipartPart::file("documents", "files/report.pdf");
+                docs.more_files = vec!["files/avatar.png".into(), "files/missing.bin".into()];
+                let mut avatar = MultipartPart::file("avatar", "files/avatar.png");
+                avatar.file_name = Some("me.png".into());
+                avatar.content_type = Some("image/png".into());
+                let mut off = MultipartPart::text("debug", "1");
+                off.enabled = false;
+                Body::Multipart {
+                    parts: vec![
+                        MultipartPart::text("title", "Quarterly report"),
+                        meta,
+                        docs,
+                        avatar,
+                        off,
+                    ],
+                }
+            }
+        };
+        if let Some(live) = self.tabs.get(self.active).and_then(|t| t.live.as_ref()) {
+            live.draft.update(cx, |d, _| d.request.body = body);
+        }
+        self.set_panel(3, window, cx);
     }
 }

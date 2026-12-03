@@ -164,6 +164,36 @@ impl AppView {
         .detach();
     }
 
+    /// A file or folder dropped on the window: open a folder as a collection,
+    /// import a file (format detected) into a fresh workspace.
+    pub fn import_dropped(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(path) = paths.first().cloned() else {
+            return;
+        };
+        if path.is_dir() {
+            self.open_workspace(path, window, cx);
+            return;
+        }
+        let job = runtime().spawn_blocking(move || {
+            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            import_into_workspace(&text, None)
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(root) => this.open_workspace(root, window, cx),
+                Err(e) => this.toast(format!("Cannot import the dropped file: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Import a cURL command from the clipboard.
     pub fn import_curl_clipboard(&mut self, cx: &mut Context<Self>) {
         let text = cx
@@ -199,12 +229,19 @@ impl AppView {
     pub fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let action = |id: &'static str, title: &'static str, sub: &'static str| {
+            let ic = match id {
+                "w-open" => "folder-open",
+                "w-postman" => "download",
+                "w-curl" => "terminal",
+                _ => "import",
+            };
             div()
                 .id(id)
                 .flex()
                 .flex_col()
                 .gap(s(2.))
-                .w(s(250.))
+                .w(s(265.))
+                .h(s(84.))
                 .px(s(14.))
                 .py(s(12.))
                 .rounded(s(radius::L))
@@ -217,9 +254,13 @@ impl AppView {
                 .tab_index(0)
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
                         .text_size(s(font::M))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.c(p.text))
+                        .child(crate::ui::icon(ic, 16.0, p.c(p.accent)))
                         .child(title),
                 )
                 .child(
@@ -249,6 +290,7 @@ impl AppView {
                 .hover(move |h| h.bg(p.c(p.raised)))
                 .focus(move |h| h.bg(p.c(p.raised)))
                 .tab_index(0)
+                .tooltip(crate::ui::tip(full.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_workspace(pp.clone(), window, cx)
                 }))
@@ -280,7 +322,7 @@ impl AppView {
                     .flex()
                     .flex_col()
                     .gap(s(22.))
-                    .w(s(540.))
+                    .w(s(550.))
                     .child(
                         div()
                             .flex()
@@ -289,14 +331,12 @@ impl AppView {
                             .child(
                                 div()
                                     .size(s(46.))
-                                    .rounded_full()
+                                    .rounded(s(12.))
                                     .bg(p.c(p.accent))
-                                    .text_color(p.c(p.on_accent))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .text_size(s(26.))
-                                    .child("✦"),
+                                    .child(crate::ui::icon("star", 26.0, p.c(p.on_accent))),
                             )
                             .child(
                                 div()
@@ -333,6 +373,12 @@ impl AppView {
                             .child(
                                 action("w-curl", "Import cURL", "From the clipboard, as a new collection")
                                     .on_click(cx.listener(|this, _, _, cx| this.import_curl_clipboard(cx))),
+                            )
+                            .child(
+                                action("w-import", "Import OpenAPI, HAR…", "Paste or choose a spec, HAR or other format")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
+                                    })),
                             ),
                     )
                     .child(
@@ -362,22 +408,16 @@ impl AppView {
                                             ),
                                     )
                                     .child(
-                                        div()
-                                            .id("w-clone")
-                                            .flex()
-                                            .items_center()
-                                            .h(s(34.))
-                                            .px(s(16.))
-                                            .rounded(s(radius::M))
-                                            .bg(p.c(p.accent))
-                                            .text_color(p.c(p.on_accent))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .cursor_pointer()
-                                            .hover(move |h| h.bg(p.c(p.accent_hi)))
-                                            .focus(move |h| h.bg(p.c(p.accent_hi)))
-                                            .tab_index(0)
-                                            .on_click(cx.listener(|this, _, window, cx| this.clone_from_input(window, cx)))
-                                            .child("Clone"),
+                                        crate::ui::button(
+                                            "w-clone",
+                                            "Clone",
+                                            Some("git-branch"),
+                                            crate::ui::BtnKind::Primary,
+                                            crate::ui::BtnSize::Lg,
+                                            false,
+                                            p,
+                                        )
+                                        .on_click(cx.listener(|this, _, window, cx| this.clone_from_input(window, cx))),
                                     ),
                             ),
                     )

@@ -26,6 +26,7 @@ fn collection(dir: &Path, base: &str, reference: &str) {
                 value: String::new(),
                 secret: true,
                 enabled: true,
+                ..Default::default()
             }],
             auth: Auth::Bearer {
                 token: "{{token}}".into(),
@@ -248,4 +249,72 @@ async fn untrusted_run_refuses_references() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(all.contains("not trusted") && !all.contains(VALUE), "{all}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn send_resolves_references_masks_output_and_refuses_untrusted() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/me"))
+        .and(header("authorization", format!("Bearer {VALUE}").as_str()))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("x-echo", VALUE)
+                .set_body_string(format!("{{\"echo\":\"{VALUE}\"}}")),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), &server.uri(), "env://RIGEL_CLI_TEST_TOKEN");
+    let f = dir.path().join("me.req.toml").display().to_string();
+    let env = vec![("RIGEL_CLI_TEST_TOKEN", VALUE)];
+
+    // Trusted, no scripts: the reference resolves (the mock only matches the real value).
+    let out = rigel(
+        vec![
+            s("send"),
+            f.clone(),
+            s("--trust"),
+            s("--no-scripts"),
+            s("--verbose"),
+            s("--json"),
+        ],
+        env.clone(),
+    )
+    .await;
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{all}");
+    assert!(all.contains("\"status\": 200"), "{all}");
+    assert!(!all.contains(VALUE), "send leaked the secret:\n{all}");
+
+    // Plain (non-JSON) output masks body and headers too.
+    let out = rigel(
+        vec![
+            s("send"),
+            f.clone(),
+            s("--trust"),
+            s("--no-scripts"),
+            s("--verbose"),
+        ],
+        env.clone(),
+    )
+    .await;
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "{all}");
+    assert!(!all.contains(VALUE), "send leaked the secret:\n{all}");
+    assert!(all.contains("x-echo"), "{all}");
+
+    // Untrusted collection: references are not fetched; the send is refused.
+    let out = rigel(vec![s("send"), f, s("--no-interactive")], env).await;
+    assert!(!out.status.success());
+    assert!(!String::from_utf8_lossy(&out.stdout).contains(VALUE));
 }

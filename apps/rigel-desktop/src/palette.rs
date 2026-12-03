@@ -9,6 +9,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use crate::app::AppView;
 use crate::model::fuzzy;
 use crate::panels::host::Tool;
+use crate::panels::protocols::realtime::model::Kind as RealtimeKind;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::kbd;
 
@@ -26,6 +27,19 @@ pub struct Cmd {
 
 /// Every shell command. Add new ones here to expose them in the palette.
 pub const COMMANDS: &[Cmd] = &[
+    Cmd {
+        title: "Toggle compact / comfortable density",
+        keys: "",
+        run: |_, _, cx| {
+            use crate::theme::{Density, density, set_density};
+            set_density(if density() == Density::Compact {
+                Density::Comfortable
+            } else {
+                Density::Compact
+            });
+            cx.notify();
+        },
+    },
     Cmd {
         title: "Open folder…",
         keys: "secondary-O",
@@ -63,6 +77,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Runner, w, cx),
     },
     Cmd {
+        title: "Runs: saved runs and history",
+        keys: "secondary-alt-U",
+        run: |a, w, cx| a.toggle_tool(Tool::Runs, w, cx),
+    },
+    Cmd {
         title: "History: show sent requests",
         keys: "secondary-shift-Y",
         run: |a, w, cx| a.toggle_tool(Tool::History, w, cx),
@@ -71,6 +90,21 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Console: show",
         keys: "secondary-alt-C",
         run: |a, w, cx| a.toggle_tool(Tool::Console, w, cx),
+    },
+    Cmd {
+        title: "Collection: settings",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Settings, w, cx),
+    },
+    Cmd {
+        title: "Capture: open inbox",
+        keys: "secondary-alt-M",
+        run: |a, w, cx| a.toggle_tool(Tool::Inbox, w, cx),
+    },
+    Cmd {
+        title: "Examples: show saved examples",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Examples, w, cx),
     },
     Cmd {
         title: "Import collection…",
@@ -86,6 +120,16 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Generate code for this request…",
         keys: "secondary-shift-C",
         run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
+    },
+    Cmd {
+        title: "Settings…",
+        keys: "secondary-,",
+        run: |a, w, cx| a.toggle_tool(Tool::AppSettings, w, cx),
+    },
+    Cmd {
+        title: "Copy request as cURL",
+        keys: "",
+        run: |a, _, cx| a.copy_active_as_curl(cx),
     },
     Cmd {
         title: "Git: toggle panel",
@@ -252,6 +296,51 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, _, cx| a.close_workspace(cx),
     },
     Cmd {
+        title: "Open Database",
+        keys: "secondary-alt-D",
+        run: |a, w, cx| a.toggle_tool(Tool::Database, w, cx),
+    },
+    Cmd {
+        title: "Realtime: open",
+        keys: "secondary-alt-W",
+        run: |a, w, cx| a.toggle_tool(Tool::Realtime, w, cx),
+    },
+    Cmd {
+        title: "New WebSocket request",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::WebSocket, w, cx),
+    },
+    Cmd {
+        title: "New Socket.IO request",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::SocketIo, w, cx),
+    },
+    Cmd {
+        title: "New SSE stream",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::Sse, w, cx),
+    },
+    Cmd {
+        title: "New GraphQL subscription",
+        keys: "",
+        run: |a, w, cx| a.new_realtime(RealtimeKind::GraphQl, w, cx),
+    },
+    Cmd {
+        title: "New gRPC request",
+        keys: "secondary-alt-G",
+        run: |a, w, cx| a.toggle_tool(Tool::Grpc, w, cx),
+    },
+    Cmd {
+        title: "Open Kafka",
+        keys: "secondary-alt-K",
+        run: |a, w, cx| a.toggle_tool(Tool::Kafka, w, cx),
+    },
+    Cmd {
+        title: "Open Messaging (Redis, MQTT, AMQP, NATS, SQS…)",
+        keys: "secondary-alt-Q",
+        run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),
+    },
+    Cmd {
         title: "Quit Rigel",
         keys: "secondary-Q",
         run: |a, _, cx| a.request_quit(cx),
@@ -360,7 +449,18 @@ impl AppView {
                     }
                     this.run_selected(window, cx);
                 }))
-                .child(div().child(c.title))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(10.))
+                        .child(crate::ui::icon(
+                            cmd_icon(c.title),
+                            15.0,
+                            if on { p.c(p.accent) } else { p.c(p.faint) },
+                        ))
+                        .child(div().child(c.title)),
+                )
                 .child(div().flex().gap(s(4.)).children(shortcut_chips(c.keys, p)))
         });
         Some(
@@ -422,10 +522,12 @@ impl AppView {
                                     .px(s(16.))
                                     .flex()
                                     .items_center()
+                                    .gap(s(10.))
                                     .border_b_1()
-                                    .border_color(p.c(p.border))
+                                    .border_color(p.c(p.hairline))
                                     .text_size(s(font::L))
                                     .font_weight(FontWeight::MEDIUM)
+                                    .child(crate::ui::icon("search", 17.0, p.c(p.faint)))
                                     .child(
                                         Input::new(&input)
                                             .appearance(false)
@@ -441,6 +543,18 @@ impl AppView {
                                     .p(s(6.))
                                     .overflow_y_scroll()
                                     .children(rows)
+                                    .when(n > 12, |d| {
+                                        d.child(
+                                            div()
+                                                .px(s(12.))
+                                                .py(s(6.))
+                                                .text_size(s(font::XS))
+                                                .text_color(p.c(p.faint))
+                                                .child(format!(
+                                                    "Showing 12 of {n} commands. Type to narrow."
+                                                )),
+                                        )
+                                    })
                                     .when(n == 0, |d| {
                                         d.child(
                                             div()
@@ -485,6 +599,61 @@ impl AppView {
         if let Some(l) = self.active_live() {
             l.resp.clone().update(cx, |r, cx| r.find(window, cx));
         }
+    }
+}
+
+/// Icon for a palette command, from keywords in its title.
+fn cmd_icon(title: &str) -> &'static str {
+    let t = title.to_lowercase();
+    let has = |k: &str| t.contains(k);
+    if has("send") {
+        "send"
+    } else if has("import") {
+        "import"
+    } else if has("export") {
+        "upload"
+    } else if has("setting") || has("preferences") {
+        "settings"
+    } else if has("theme") || has("dark") || has("light") {
+        "sun"
+    } else if has("folder") {
+        "folder-plus"
+    } else if has("tab") {
+        "panel-top"
+    } else if has("request") {
+        "file-plus"
+    } else if has("history") {
+        "history"
+    } else if has("database") || has("sql") {
+        "database"
+    } else if has("kafka") || has("queue") {
+        "layers"
+    } else if has("runner") || has("run") {
+        "play"
+    } else if has("console") || has("terminal") {
+        "terminal"
+    } else if has("cookie") {
+        "cookie"
+    } else if has("environment") || has("env") {
+        "globe"
+    } else if has("find") || has("search") {
+        "search"
+    } else if has("copy") {
+        "copy"
+    } else if has("save") {
+        "save"
+    } else if has("zoom") {
+        "maximize"
+    } else if has("websocket") || has("realtime") || has("sse") {
+        "plug"
+    } else if has("grpc") {
+        "server"
+    } else if has("trust") {
+        "shield-check"
+    } else if has("branch") || has("git") {
+        "git-branch"
+    } else {
+        "command"
     }
 }
 

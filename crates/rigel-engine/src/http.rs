@@ -28,13 +28,39 @@ pub enum PreparedBody {
     None,
     Bytes(Bytes),
     Multipart(Vec<PreparedPart>),
+    /// A file streamed from disk as the whole body.
+    File {
+        path: PathBuf,
+        len: u64,
+    },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One `multipart/form-data` part. File parts leave `value` empty and are
+/// streamed from `path` at send time.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PreparedPart {
     pub key: String,
     pub value: Bytes,
     pub file_name: Option<String>,
+    /// Per-part `Content-Type` (files default to the extension's type).
+    pub content_type: Option<String>,
+    /// Extra per-part headers.
+    pub headers: Vec<(String, String)>,
+    /// Source file, streamed lazily.
+    pub path: Option<PathBuf>,
+    /// File size in bytes (0 for text parts).
+    pub len: u64,
+}
+
+impl PreparedPart {
+    /// Payload size in bytes.
+    pub fn size(&self) -> u64 {
+        if self.path.is_some() {
+            self.len
+        } else {
+            self.value.len() as u64
+        }
+    }
 }
 
 /// Where a request's time went. Phase values are milliseconds with
@@ -238,13 +264,6 @@ async fn resolve_upload(
     Ok(resolved)
 }
 
-async fn read_upload(path: &Path) -> Result<Bytes, HttpError> {
-    tokio::fs::read(path)
-        .await
-        .map(Bytes::from)
-        .map_err(|e| HttpError::Invalid(format!("cannot read {}: {e}", path.display())))
-}
-
 /// Resolve variables, apply auth and encode the body.
 ///
 /// `view` is the (possibly script-modified) [`script_view`] of `req`;
@@ -335,14 +354,26 @@ pub async fn prepare(
 
     let script_body = view.body.as_deref();
     let body = match &req.body {
-        Body::None => PreparedBody::None,
-        Body::Raw { text, content_type } => {
-            if let Some(ct) = content_type {
+        // A pre-request script may add a body to a request that has none.
+        Body::None => match script_body {
+            Some(text) => {
                 set_default_header(
                     &mut headers,
                     &req.settings.disabled_auto_headers,
                     "Content-Type",
-                    &i(ct),
+                    "text/plain",
+                );
+                PreparedBody::Bytes(i(text).into_bytes().into())
+            }
+            None => PreparedBody::None,
+        },
+        Body::Raw { text, content_type } => {
+            if let Some(ct) = content_type.as_deref().map(&i).filter(|c| !c.is_empty()) {
+                set_default_header(
+                    &mut headers,
+                    &req.settings.disabled_auto_headers,
+                    "Content-Type",
+                    &ct,
                 );
             } else {
                 set_default_header(
@@ -396,35 +427,67 @@ pub async fn prepare(
         Body::Multipart { parts } => {
             let mut out = Vec::new();
             for p in parts.iter().filter(|p| p.enabled) {
-                match &p.file {
-                    Some(file) => {
-                        let path = resolve_upload(base_dir, &i(file), allow_outside_files).await?;
-                        let value = read_upload(&path).await?;
-                        let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                        out.push(PreparedPart {
-                            key: i(&p.key),
-                            value,
-                            file_name,
-                        });
-                    }
-                    None => out.push(PreparedPart {
+                let ct = p.content_type.as_deref().map(&i).filter(|c| !c.is_empty());
+                let headers: Vec<(String, String)> = p
+                    .headers
+                    .iter()
+                    .filter(|h| h.enabled && !h.key.trim().is_empty())
+                    .map(|h| (i(&h.key), i(&h.value)))
+                    .collect();
+                let mut files = p.all_files().peekable();
+                if files.peek().is_none() {
+                    out.push(PreparedPart {
                         key: i(&p.key),
                         value: i(&p.value).into_bytes().into(),
-                        file_name: None,
-                    }),
+                        content_type: ct,
+                        headers,
+                        ..PreparedPart::default()
+                    });
+                    continue;
+                }
+                let override_name = p.file_name.as_deref().map(&i).filter(|n| !n.is_empty());
+                for file in files {
+                    let path = resolve_upload(base_dir, &i(file), allow_outside_files).await?;
+                    let len = tokio::fs::metadata(&path)
+                        .await
+                        .map_err(|e| {
+                            HttpError::Invalid(format!("cannot read {}: {e}", path.display()))
+                        })?
+                        .len();
+                    let file_name = override_name
+                        .clone()
+                        .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    out.push(PreparedPart {
+                        key: i(&p.key),
+                        value: Bytes::new(),
+                        file_name,
+                        content_type: ct.clone(),
+                        headers: headers.clone(),
+                        path: Some(path),
+                        len,
+                    });
                 }
             }
             PreparedBody::Multipart(out)
         }
-        Body::Binary { path } => {
+        Body::Binary { path, content_type } => {
             let path = resolve_upload(base_dir, &i(path), allow_outside_files).await?;
+            let ct = content_type
+                .as_deref()
+                .map(&i)
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
             set_default_header(
                 &mut headers,
                 &req.settings.disabled_auto_headers,
                 "Content-Type",
-                "application/octet-stream",
+                &ct,
             );
-            PreparedBody::Bytes(read_upload(&path).await?)
+            let len = tokio::fs::metadata(&path)
+                .await
+                .map_err(|e| HttpError::Invalid(format!("cannot read {}: {e}", path.display())))?
+                .len();
+            PreparedBody::File { path, len }
         }
     };
 
@@ -808,17 +871,24 @@ impl HttpClient {
                         builder = match &req.body {
                             PreparedBody::None => builder,
                             PreparedBody::Bytes(b) => builder.body(b.clone()),
+                            PreparedBody::File { path, len } => builder
+                                .header(reqwest::header::CONTENT_LENGTH, *len)
+                                .body(crate::multipart::file_body(path.clone())),
                             PreparedBody::Multipart(parts) => {
-                                let mut form = reqwest::multipart::Form::new();
-                                for p in parts {
-                                    let mut part =
-                                        reqwest::multipart::Part::stream(p.value.clone());
-                                    if let Some(name) = &p.file_name {
-                                        part = part.file_name(name.clone());
-                                    }
-                                    form = form.part(p.key.clone(), part);
-                                }
-                                builder.multipart(form)
+                                let user_ct = headers
+                                    .iter()
+                                    .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+                                    .and_then(|h| crate::multipart::boundary_of(&h.value));
+                                let boundary =
+                                    user_ct.unwrap_or_else(crate::multipart::new_boundary);
+                                let (segs, len) = crate::multipart::layout(&boundary, parts);
+                                builder
+                                    .header(
+                                        reqwest::header::CONTENT_TYPE,
+                                        format!("multipart/form-data; boundary={boundary}"),
+                                    )
+                                    .header(reqwest::header::CONTENT_LENGTH, len)
+                                    .body(crate::multipart::body(segs))
                             }
                         };
                     }
@@ -1130,19 +1200,14 @@ mod tests {
         assert_eq!(v["variables"]["n"], "Ada Lovelace");
 
         r.body = Body::Multipart {
-            parts: vec![MultipartPart {
-                key: "k".into(),
-                value: "{{token}}".into(),
-                file: None,
-                enabled: true,
-            }],
+            parts: vec![MultipartPart::text("k", "{{token}}")],
         };
         assert_eq!(
             prep(&r, &Auth::None).await.body,
             PreparedBody::Multipart(vec![PreparedPart {
                 key: "k".into(),
                 value: Bytes::from_static(b"t0k"),
-                file_name: None
+                ..PreparedPart::default()
             }])
         );
     }
@@ -1175,12 +1240,7 @@ mod tests {
 
     fn multipart_file(f: &str) -> Body {
         Body::Multipart {
-            parts: vec![MultipartPart {
-                key: "f".into(),
-                value: String::new(),
-                file: Some(f.into()),
-                enabled: true,
-            }],
+            parts: vec![MultipartPart::file("f", f)],
         }
     }
 
@@ -1199,7 +1259,8 @@ mod tests {
         let PreparedBody::Multipart(parts) = p.body else {
             panic!()
         };
-        assert_eq!(&parts[0].value[..], b"fine");
+        assert_eq!(parts[0].len, 4);
+        assert_eq!(parts[0].file_name.as_deref(), Some("ok.txt"));
 
         // parent traversal, absolute path, binary body: all rejected
         let abs = outer
@@ -1212,17 +1273,31 @@ mod tests {
                 .await
                 .unwrap_err();
             assert!(matches!(e, HttpError::Invalid(_)), "{f}");
-            let e = prep_files(&base, Body::Binary { path: f.into() }, false)
-                .await
-                .unwrap_err();
+            let e = prep_files(
+                &base,
+                Body::Binary {
+                    path: f.into(),
+                    content_type: None,
+                },
+                false,
+            )
+            .await
+            .unwrap_err();
             assert!(matches!(e, HttpError::Invalid(_)), "{f}");
         }
 
         // override allows it
-        let (p, _) = prep_files(&base, Body::Binary { path: abs }, true)
-            .await
-            .unwrap();
-        assert_eq!(p.body, PreparedBody::Bytes(Bytes::from_static(b"nope")));
+        let (p, _) = prep_files(
+            &base,
+            Body::Binary {
+                path: abs,
+                content_type: None,
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(p.body, PreparedBody::File { len: 4, .. }));
     }
 
     #[cfg(unix)]
@@ -1237,6 +1312,7 @@ mod tests {
             &base,
             Body::Binary {
                 path: "link".into(),
+                content_type: None,
             },
             false,
         )

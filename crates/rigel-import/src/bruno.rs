@@ -112,6 +112,7 @@ fn env(blocks: &[Block], name: String) -> Environment {
             value,
             secret: false,
             enabled,
+            ..Default::default()
         })
         .collect();
     for b in blocks.iter().filter(|b| b.name == "vars:secret") {
@@ -130,6 +131,7 @@ fn env(blocks: &[Block], name: String) -> Environment {
                 value: String::new(),
                 secret: true,
                 enabled,
+                ..Default::default()
             });
         }
     }
@@ -553,6 +555,7 @@ impl Cx {
                             value: if file.is_some() { String::new() } else { value },
                             file,
                             enabled,
+                            ..MultipartPart::text("", "")
                         }
                     })
                     .collect();
@@ -567,7 +570,10 @@ impl Cx {
                     })
                 });
                 match path {
-                    Some(path) => Body::Binary { path },
+                    Some(path) => Body::Binary {
+                        path,
+                        content_type: None,
+                    },
                     None => {
                         self.warnings
                             .push(format!("{label}: file body has no path, body dropped"));

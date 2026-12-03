@@ -74,6 +74,7 @@ const finish = (function () {
     if (Array.isArray(v)) return "array";
     if (v instanceof RegExp) return "regexp";
     if (v instanceof Date) return "date";
+    if (typeof v === "object") return Object.prototype.toString.call(v).slice(8, -1).toLowerCase();
     return typeof v;
   }
 
@@ -156,7 +157,7 @@ const finish = (function () {
     }
   }
 
-  const CHAINS = ["to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does", "still"];
+  const CHAINS = ["to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same", "but", "does", "still", "also", "it"];
 
   function Assertion(obj, flags) {
     this._obj = obj;
@@ -178,6 +179,9 @@ const finish = (function () {
   Object.defineProperty(Assertion.prototype, "any", { get() { this._any = true; return this; } });
   Object.defineProperty(Assertion.prototype, "nested", { get() { this._nested = true; return this; } });
   Object.defineProperty(Assertion.prototype, "all", { get() { this._any = false; return this; } });
+  Object.defineProperty(Assertion.prototype, "ordered", { get() { this._ordered = true; return this; } });
+  Object.defineProperty(Assertion.prototype, "own", { get() { this._own = true; return this; } });
+  Object.defineProperty(Assertion.prototype, "itself", { get() { this._itself = true; return this; } });
 
   Assertion.prototype._assert = function (cond, msg, negMsg) {
     const pass = this._neg ? !cond : !!cond;
@@ -203,7 +207,8 @@ const finish = (function () {
       `expected ${e(this._obj)} to not deeply equal ${e(v)}`);
   };
 
-  function numOf(a) { return a._len ? (a._obj == null ? undefined : a._obj.length) : a._obj; }
+  function lenOf(o) { return o == null ? undefined : o instanceof Set || o instanceof Map ? o.size : o.length; }
+  function numOf(a) { return a._len ? lenOf(a._obj) : a._obj; }
   function above(n) { return this._assert(numOf(this) > n, `expected ${e(numOf(this))} to be above ${e(n)}`, `expected ${e(numOf(this))} to be at most ${e(n)}`); }
   function below(n) { return this._assert(numOf(this) < n, `expected ${e(numOf(this))} to be below ${e(n)}`, `expected ${e(numOf(this))} to be at least ${e(n)}`); }
   function least(n) { return this._assert(numOf(this) >= n, `expected ${e(numOf(this))} to be at least ${e(n)}`, `expected ${e(numOf(this))} to be below ${e(n)}`); }
@@ -221,18 +226,26 @@ const finish = (function () {
     return this._assert(Math.abs(o - v) <= delta, `expected ${e(o)} to be close to ${v} ±${delta}`, `expected ${e(o)} to not be close to ${v} ±${delta}`);
   };
 
-  P.a = P.an = function (type) {
+  function aFn(type) {
     const t = typeOf(this._obj);
     const want = String(type).toLowerCase();
     return this._assert(t === want, `expected ${e(this._obj)} to be a ${want} but got ${t}`, `expected ${e(this._obj)} to not be a ${want}`);
-  };
+  }
+  for (const n of ["a", "an"]) Object.defineProperty(P, n, { get() { return callable(this, aFn); } });
 
   function include(v) {
     const o = this._obj;
     let ok;
     if (typeof o === "string") ok = o.includes(v);
     else if (Array.isArray(o)) ok = o.some((x) => (typeof v === "object" ? deepEqual(x, v) : x === v));
-    else if (o && typeof o === "object" && v && typeof v === "object") ok = Object.keys(v).every((k) => deepEqual(o[k], v[k]));
+    else if (o instanceof Set) ok = o.has(v) || (this._deep && [...o].some((x) => deepEqual(x, v)));
+    else if (o instanceof Map) ok = [...o.values()].some((x) => x === v || (this._deep && deepEqual(x, v)));
+    else if (o && typeof o === "object" && v && typeof v === "object") {
+      ok = Object.keys(v).every((k) => {
+        if (this._nested) { const r = nestedGet(o, k); return r.has && deepEqual(r.val, v[k]); }
+        return deepEqual(o[k], v[k]);
+      });
+    }
     else ok = false;
     return this._assert(ok, `expected ${e(o)} to include ${e(v)}`, `expected ${e(o)} to not include ${e(v)}`);
   }
@@ -248,20 +261,24 @@ const finish = (function () {
     Object.defineProperty(P, n, { get() { this._include = true; return callable(this, include); } });
   }
 
+  function nestedGet(o, name) {
+    const parts = String(name).replace(/\[(\d+)\]/g, ".$1").split(".");
+    let cur = o;
+    for (const part of parts) {
+      if (cur === null || cur === undefined || !(part in Object(cur))) return { has: false, val: undefined };
+      cur = cur[part];
+    }
+    return { has: true, val: cur };
+  }
   P.property = function (name, value) {
     const o = this._obj;
     let has, val;
     if (this._nested) {
-      const parts = String(name).replace(/\[(\d+)\]/g, ".$1").split(".");
-      let cur = o;
-      has = true;
-      for (const part of parts) {
-        if (cur === null || cur === undefined || !(part in Object(cur))) { has = false; break; }
-        cur = cur[part];
-      }
-      val = cur;
+      const r = nestedGet(o, name);
+      has = r.has;
+      val = r.val;
     } else {
-      has = o !== null && o !== undefined && name in Object(o);
+      has = o !== null && o !== undefined && (this._own ? Object.prototype.hasOwnProperty.call(o, name) : name in Object(o));
       val = has ? o[name] : undefined;
     }
     if (arguments.length > 1) {
@@ -280,11 +297,10 @@ const finish = (function () {
   };
 
   function lengthOf(n) {
-    const len = this._obj == null ? undefined : this._obj.length;
+    const len = lenOf(this._obj);
     return this._assert(len === n, `expected ${e(this._obj)} to have length ${n} but got ${len}`, `expected ${e(this._obj)} to not have length ${n}`);
   }
-  P.lengthOf = lengthOf;
-  Object.defineProperty(P, "length", { get() { this._len = true; return callable(this, lengthOf); } });
+  for (const n of ["length", "lengthOf"]) Object.defineProperty(P, n, { get() { this._len = true; return callable(this, lengthOf); } });
 
   P.match = P.matches = function (re) {
     return this._assert(re.test(String(this._obj)), `expected ${e(this._obj)} to match ${re}`, `expected ${e(this._obj)} not to match ${re}`);
@@ -311,12 +327,42 @@ const finish = (function () {
 
   P.members = function (list) {
     const o = this._obj;
-    const ok = Array.isArray(o) && (this._include || o.length === list.length) && list.every((x) => o.some((y) => deepEqual(x, y)));
+    let ok = Array.isArray(o);
+    if (ok && this._ordered) {
+      ok = this._include ? list.length <= o.length && list.every((x, i) => deepEqual(o[i], x)) : o.length === list.length && list.every((x, i) => deepEqual(o[i], x));
+    } else if (ok) {
+      ok = list.every((x) => o.some((y) => deepEqual(x, y))) && (this._include || (o.length === list.length && o.every((y) => list.some((x) => deepEqual(x, y)))));
+    }
     return this._assert(ok, `expected ${e(o)} to have ${this._include ? "members including" : "the same members as"} ${e(list)}`, `expected ${e(o)} to not have the same members as ${e(list)}`);
   };
 
   P.satisfy = P.satisfies = function (fn) {
     return this._assert(fn(this._obj), `expected ${e(this._obj)} to satisfy ${fn}`, `expected ${e(this._obj)} to not satisfy ${fn}`);
+  };
+
+  P.respondTo = P.respondsTo = function (m) {
+    const o = this._obj;
+    const target = this._itself || typeof o !== "function" ? o : o.prototype;
+    return this._assert(target != null && typeof target[m] === "function", `expected ${e(o)} to respond to ${e(m)}`, `expected ${e(o)} to not respond to ${e(m)}`);
+  };
+
+  // increase / decrease / change (+ .by): `expect(fn).to.increase(obj, "prop")`.
+  function changeAssert(word, test) {
+    return function (subject, prop) {
+      const read = typeof subject === "function" && prop === undefined ? subject : () => subject[prop];
+      const before = read();
+      this._obj();
+      const after = read();
+      this._delta = Math.abs(after - before);
+      this._byOk = true;
+      return this._assert(test(before, after), `expected the value to ${word} (${e(before)} -> ${e(after)})`, `expected the value to not ${word} (${e(before)} -> ${e(after)})`);
+    };
+  }
+  P.increase = P.increases = changeAssert("increase", (a, b) => b > a);
+  P.decrease = P.decreases = changeAssert("decrease", (a, b) => b < a);
+  P.change = P.changes = changeAssert("change", (a, b) => a !== b);
+  P.by = function (n) {
+    return this._assert(this._delta === n, `expected the change to be by ${e(n)} but it was ${e(this._delta)}`, `expected the change to not be by ${e(n)}`);
   };
 
   P.instanceOf = P.instanceof = function (ctor) {
@@ -399,6 +445,12 @@ const finish = (function () {
       withBody: { get() { if (!r.body) throw new AssertionError("expected response to have a body"); return true; } },
       json: { get() { try { JSON.parse(r.body); } catch (_) { throw new AssertionError("expected response body to be valid JSON"); } return true; } },
     });
+    const itemsOf = (k) => {
+      try {
+        if (!hasParsed) { parsed = JSON.parse(r.body); hasParsed = true; }
+        return parsed && isArray(parsed[k]) ? parsed[k] : [];
+      } catch (_) { return []; }
+    };
     const res = {
       code: r.code,
       status: r.status,
@@ -406,6 +458,10 @@ const finish = (function () {
       timings: r.timings || null,
       responseSize: r.size,
       headers: headerList(r.headers, true),
+      // Non-HTTP items (websocket, grpc, kafka, message, db) expose their
+      // received messages / rows; the body is `{ messages: [...] }` or `{ rows: [...] }`.
+      get messages() { return itemsOf("messages"); },
+      get rows() { return itemsOf("rows"); },
       text: () => r.body,
       json: () => {
         if (!hasParsed) { parsed = JSON.parse(r.body); hasParsed = true; }
@@ -544,8 +600,12 @@ const finish = (function () {
     get url() { return extras().urlObject(); },
     set url(u) { req.url = String(u); },
     headers: headerList(req.headers, false),
-    get body() {
-      return { mode: "raw", raw: req.body, toString: () => req.body || "", update: (b) => { req.body = toStr(b); } };
+    body: {
+      mode: "raw",
+      get raw() { return req.body; },
+      set raw(b) { req.body = toStr(b); },
+      toString: () => req.body || "",
+      update: (b) => { req.body = typeof b === "object" && b !== null && b.raw !== undefined ? toStr(b.raw) : toStr(b); },
     },
     addHeader: (h) => { req.headers.push({ key: String(h.key), value: toStr(h.value) }); },
     removeHeader: (k) => { request.headers.remove(k); },
@@ -574,13 +634,49 @@ const finish = (function () {
   const variables = scope("local");
   variables.get = (k) => resolveVar(k);
   variables.has = (k) => resolveVar(k) !== undefined;
+  variables.choices = (k) => {
+    const c = input.info.choices && input.info.choices[String(k)];
+    return c ? c.slice() : [];
+  };
   variables.toObject = () => Object.assign({}, state.vars.globals, state.vars.collection, state.vars.environment, state.vars.data, state.vars.local);
 
   // ---------------------------------------------------------------- require
   const ALIASES = { "csv-parse": "csv-parse/lib/sync", "cryptojs": "crypto-js" };
   const libCache = {};
+  // Collection script library: `require("./lib/x")` reads `scripts/lib/x.js`
+  // through the host (confined to the collection), cached per run.
+  function requireLocal(name, fromDir) {
+    const parts = [];
+    for (const seg of (fromDir ? fromDir + "/" + name : name).split("/")) {
+      if (seg === "" || seg === ".") continue;
+      if (seg === "..") {
+        if (!parts.length) throw new Error(`module '${name}' is outside the collection's script library`);
+        parts.pop();
+      } else parts.push(seg);
+    }
+    let path = parts.join("/");
+    if (!/\.js$/.test(path)) path += ".js";
+    const key = "@" + path;
+    const hit = libCache[key];
+    if (hit) return hit.exports;
+    const r = jsonParse(nativeHost("library", jsonStringify({ path: path })));
+    if (r.error !== undefined) throw new Error(r.error);
+    const dir = path.split("/").slice(0, -1).join("/");
+    const m = { exports: {} };
+    libCache[key] = m;
+    const req = (n) => (/^\.{1,2}\//.test(String(n)) ? requireLocal(String(n), dir) : requireLib(n));
+    try {
+      new Function("module", "exports", "require", r.ok).call(m.exports, m, m.exports, req);
+    } catch (err) {
+      delete libCache[key];
+      throw err;
+    }
+    return m.exports;
+  }
+
   function requireLib(name) {
     name = String(name);
+    if (/^\.{1,2}\//.test(name) || name.startsWith("lib/")) return requireLocal(name, "");
     if (name.startsWith("rigel:")) throw new Error(`module '${name}' is not available in Rigel's script sandbox`);
     if (name === "atob") return globalThis.atob;
     if (name === "btoa") return globalThis.btoa;
@@ -613,10 +709,13 @@ const finish = (function () {
     sendRequest: (r, cb) => extras().sendRequest(r, cb),
     get __rigel() { return extras().rigelApi; },
     get mail() { return extras().mail; },
+    get vault() { return extras().vault; },
     get dns() { return extras().dns; },
     get tcp() { return extras().tcp; },
     get tls() { return extras().tls; },
     get jwt() { return extras().jwt; },
+    get db() { return extras().db; },
+    get messages() { return extras().messages; },
     get webhook() { return extras().webhook; },
     get sms() { return extras().sms; },
     eventually: (fn, o) => extras().eventually(fn, o),

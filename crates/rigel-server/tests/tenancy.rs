@@ -368,6 +368,98 @@ fn cases(w: &World, foreign: bool) -> Vec<Case> {
             o("/audit/export"),
             None,
         ),
+        (
+            M::GET,
+            "/orgs/{org_id}/audit/search",
+            o("/audit/search"),
+            None,
+        ),
+        (
+            M::GET,
+            "/orgs/{org_id}/audit/events",
+            o("/audit/events"),
+            None,
+        ),
+        (M::GET, "/orgs/{org_id}/siem/sinks", o("/siem/sinks"), None),
+        (
+            M::POST,
+            "/orgs/{org_id}/siem/sinks",
+            o("/siem/sinks"),
+            Some(json!({"kind": "otlp", "name": "x", "config": {"url": "https://x.example"}})),
+        ),
+        (
+            M::PATCH,
+            "/orgs/{org_id}/siem/sinks/{sink_id}",
+            o("/siem/sinks/00000000-0000-4000-8000-000000000001"),
+            Some(json!({"enabled": false})),
+        ),
+        (
+            M::DELETE,
+            "/orgs/{org_id}/siem/sinks/{sink_id}",
+            o("/siem/sinks/00000000-0000-4000-8000-000000000001"),
+            None,
+        ),
+        (
+            M::POST,
+            "/orgs/{org_id}/siem/sinks/{sink_id}/test",
+            o("/siem/sinks/00000000-0000-4000-8000-000000000001/test"),
+            None,
+        ),
+        (
+            M::GET,
+            "/orgs/{org_id}/siem/dead-letters",
+            o("/siem/dead-letters"),
+            None,
+        ),
+        (
+            M::POST,
+            "/orgs/{org_id}/siem/dead-letters/requeue",
+            o("/siem/dead-letters/requeue"),
+            Some(json!({})),
+        ),
+        (M::GET, "/orgs/{org_id}/retention", o("/retention"), None),
+        (
+            M::PUT,
+            "/orgs/{org_id}/retention",
+            o("/retention"),
+            Some(json!({"audit_days": 30})),
+        ),
+        (
+            M::PUT,
+            "/orgs/{org_id}/retention/legal-hold",
+            o("/retention/legal-hold"),
+            Some(json!({"reason": "x"})),
+        ),
+        (
+            M::DELETE,
+            "/orgs/{org_id}/retention/legal-hold",
+            o("/retention/legal-hold"),
+            None,
+        ),
+        (
+            M::POST,
+            "/orgs/{org_id}/retention/purge",
+            o("/retention/purge"),
+            None,
+        ),
+        (
+            M::GET,
+            "/orgs/{org_id}/secret-scan/policy",
+            o("/secret-scan/policy"),
+            None,
+        ),
+        (
+            M::PUT,
+            "/orgs/{org_id}/secret-scan/policy",
+            o("/secret-scan/policy"),
+            Some(json!({"mode": "off"})),
+        ),
+        (
+            M::POST,
+            "/orgs/{org_id}/secret-scan",
+            o("/secret-scan"),
+            Some(json!({"files": []})),
+        ),
     ]
 }
 

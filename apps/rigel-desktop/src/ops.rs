@@ -27,6 +27,24 @@ fn guard(rel: &str) -> Res<()> {
     Ok(())
 }
 
+/// Check a display name typed into the inline field: not empty, no characters
+/// that file systems reject, and not already used by a `sibling`.
+pub fn validate_name(name: &str, siblings: &[&str]) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("The name cannot be empty".into());
+    }
+    if let Some(c) = name.chars().find(|c| {
+        c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err(format!("The name cannot contain {c:?}"));
+    }
+    if siblings.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+        return Err(format!("\"{name}\" already exists here"));
+    }
+    Ok(())
+}
+
 fn parent_of(rel: &str) -> &str {
     rel.rsplit_once('/').map(|(p, _)| p).unwrap_or("")
 }
@@ -228,6 +246,15 @@ mod tests {
         let c = rigel_import::empty_collection("T");
         fs::save_collection(d.path(), &c).unwrap();
         d
+    }
+
+    #[test]
+    fn names_are_validated() {
+        assert!(validate_name("Billing", &["Users"]).is_ok());
+        assert!(validate_name("  ", &[]).is_err());
+        assert!(validate_name("a/b", &[]).is_err());
+        assert!(validate_name("a:b", &[]).is_err());
+        assert!(validate_name("users", &["Users"]).is_err());
     }
 
     #[test]

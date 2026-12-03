@@ -4,7 +4,7 @@
 //! Pipeline: pre-request scripts (collection, folders, request), prepare,
 //! auth, send with 401 challenge retry, test scripts.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -76,6 +76,12 @@ pub struct SendOptions {
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Trust level of the collection (default [`Trust::Full`]).
     pub trust: Trust,
+    /// Databases behind `pm.db`.
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    /// Message sources behind `pm.messages`.
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
+    pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
 }
 
 impl Default for SendOptions {
@@ -95,6 +101,9 @@ impl Default for SendOptions {
             tokens: None,
             guard: None,
             capture: None,
+            db: None,
+            messages: None,
+            protocols: None,
             secret_resolver: None,
         }
     }
@@ -221,6 +230,16 @@ impl RuntimeLog {
         }
     }
 
+    /// `s` with every known secret value replaced by `***`.
+    pub(crate) fn scrub(&self, s: &str) -> String {
+        let secrets = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = s.to_owned();
+        for v in secrets.iter().filter(|v| v.len() >= 3) {
+            out = out.replace(v.as_str(), "***");
+        }
+        out
+    }
+
     /// Register a resolved secret value for masking.
     pub(crate) fn add_secret(&self, value: &str) {
         if !value.is_empty() {
@@ -288,7 +307,9 @@ pub fn restricted_file_use(body: &rigel_model::Body) -> Option<&'static str> {
     match body {
         rigel_model::Body::Binary { .. } => Some("binary file body"),
         rigel_model::Body::Multipart { parts }
-            if parts.iter().any(|p| p.enabled && p.file.is_some()) =>
+            if parts
+                .iter()
+                .any(|p| p.enabled && p.all_files().next().is_some()) =>
         {
             Some("file body part")
         }
@@ -354,6 +375,18 @@ pub(crate) struct ExecParams<'a> {
     pub guard: Option<Arc<dyn SendGuard>>,
     /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    /// Databases behind `pm.db`.
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    /// Message sources behind `pm.messages`.
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Backend for non-HTTP items.
+    pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
+    /// Declared choices of choice variables (`pm.variables.choices`).
+    pub choices: Arc<BTreeMap<String, Vec<String>>>,
+    /// Resolver behind `pm.vault.get`.
+    pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
+    /// Steps (db, message, mail, probe calls) the scripts of this request performed.
+    pub steps: Arc<crate::steps::StepSink>,
     pub log: Arc<RuntimeLog>,
     pub secret_keys: Arc<BTreeSet<String>>,
     /// Run id, seed, fixtures and cancellation seen by scripts.
@@ -451,7 +484,10 @@ pub async fn send_one(
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
     http.set_base_dir(opts.base_dir.clone());
-    if let Some(n) = &opts.network {
+    let collection_net = (opts.trust == Trust::Full)
+        .then_some(collection.meta.network.as_ref())
+        .flatten();
+    if let Some(n) = opts.network.as_ref().or(collection_net) {
         http.set_network(n.clone());
     }
     let ancestors = ancestors_of(collection, path);
@@ -495,6 +531,15 @@ pub async fn send_one(
         iteration_count: 1,
         guard: opts.guard.clone(),
         capture: opts.capture.clone(),
+        db: opts.db.clone(),
+        messages: opts.messages.clone(),
+        protocols: opts.protocols.clone(),
+        choices: Arc::new(crate::protocol::choices_of(
+            collection,
+            opts.environment.as_ref(),
+        )),
+        secret_resolver: opts.secret_resolver.clone(),
+        steps: Arc::default(),
         log: log.clone(),
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
         run: RunScope::default(),
@@ -523,6 +568,23 @@ pub(crate) async fn execute_request(
     vars: &mut VariableScopes,
     p: &ExecParams<'_>,
 ) -> Exec {
+    let mut exec =
+        execute_request_inner(http, engines, tokens, ancestors, path, req, vars, p).await;
+    exec.result.steps = p.steps.take();
+    exec
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_request_inner(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    tokens: &TokenCache,
+    ancestors: &[&Folder],
+    path: &str,
+    req: &Request,
+    vars: &mut VariableScopes,
+    p: &ExecParams<'_>,
+) -> Exec {
     let info = ScriptInfo {
         request_name: req.name.clone(),
         request_path: path.to_owned(),
@@ -532,6 +594,7 @@ pub(crate) async fn execute_request(
         run_id: p.run.run_id.clone(),
         seed: p.run.seed,
         stream: 0,
+        choices: (*p.choices).clone(),
     };
     let mut result = RequestResult {
         iteration: p.iteration,
@@ -552,6 +615,7 @@ pub(crate) async fn execute_request(
         attempts: 1,
         flaky: false,
         quarantined: false,
+        steps: vec![],
     };
     p.log.note_secrets(&p.secret_keys, vars);
     let mut next: Option<NextRequest> = None;
@@ -655,53 +719,123 @@ pub(crate) async fn execute_request(
     }
 
     // ---- send
-    let effective_auth = Collection::effective_auth(ancestors, req);
-    let (mut prepared, display_url) = match prepare(
-        req,
-        &view,
-        effective_auth,
-        vars,
-        p.base_dir,
-        p.allow_outside_files,
-    )
-    .await
-    {
-        Ok(x) => x,
-        Err(e) => return fail(result, next, e.to_string()),
-    };
-    let resolved_auth = auth::resolve(effective_auth, vars);
-    let auth_ctx = AuthContext {
-        http,
-        tokens,
-        interactive: p.interactive,
-    };
-    if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
-        return fail(result, next, e.to_string());
-    }
-    result.method = prepared.method.clone();
-    // Report the URL as it was before credentials were added to the query.
-    result.url = display_url;
-
-    let mut response = match guarded_send(http, &prepared, settings, p.guard.as_ref(), &p.log).await
-    {
-        Ok(r) => r,
-        Err(e) => return fail(result, next, e.to_string()),
-    };
-    if response.status == 401 {
-        match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
-            Ok(Some(retry)) => {
-                match guarded_send(http, &retry, settings, p.guard.as_ref(), &p.log).await {
-                    Ok(r) => {
-                        response = r;
-                        prepared = retry;
-                    }
-                    Err(e) => return fail(result, next, e.to_string()),
-                }
+    let (prepared, response) = 'send: {
+        if !req.kind.is_http_like() {
+            if p.trust == Trust::Restricted {
+                return fail(
+                    result,
+                    next,
+                    format!(
+                        "{} item refused: workspace not trusted (run `rigel trust <dir>`)",
+                        req.kind.as_str()
+                    ),
+                );
             }
-            Ok(None) => {}
-            Err(e) => return fail(result, next, e.to_string()),
+            let mut with_auth = req.clone();
+            with_auth.auth = Collection::effective_auth(ancestors, req).clone();
+            let resolved = match crate::protocol::resolve(&with_auth, vars) {
+                Ok(r) => r,
+                Err(e) => return fail(result, next, e),
+            };
+            if let (Some(g), Some(url)) = (&p.guard, resolved.network_url())
+                && let Err(e) = g.check(&req.kind.as_str().to_uppercase(), &url)
+            {
+                return fail(result, next, e);
+            }
+            let sv = crate::protocol::Services {
+                db: p.db.clone(),
+                messages: p.messages.clone(),
+                protocols: p.protocols.clone(),
+                steps: p.steps.clone(),
+                log: p.log.clone(),
+                base_dir: p.base_dir.to_path_buf(),
+            };
+            result.method = req.kind.as_str().to_uppercase();
+            result.url = p.log.scrub(&resolved.target());
+            let started = std::time::Instant::now();
+            let fin = match crate::protocol::run(&resolved, &sv).await {
+                Ok(f) => f,
+                Err(e) => {
+                    result.time_ms = started.elapsed().as_millis() as u64;
+                    return fail(result, next, p.log.scrub(&e));
+                }
+            };
+            let total_ms = started.elapsed().as_millis() as u64;
+            let body = serde_json::to_vec(&fin.body).unwrap_or_default();
+            let timing = crate::http::Timing {
+                total_ms,
+                headers_ms: total_ms,
+                ..Default::default()
+            };
+            let resp = HttpResponse {
+                status: 200,
+                status_text: fin.summary,
+                http_version: String::new(),
+                final_url: fin.target.clone(),
+                headers: vec![Header {
+                    key: "content-type".into(),
+                    value: "application/json".into(),
+                }],
+                body: Bytes::from(body),
+                timing,
+            };
+            let prep = PreparedRequest {
+                method: result.method.clone(),
+                url: result.url.clone(),
+                headers: vec![],
+                body: PreparedBody::None,
+            };
+            break 'send (prep, resp);
         }
-    }
+        let effective_auth = Collection::effective_auth(ancestors, req);
+        let (mut prepared, display_url) = match prepare(
+            req,
+            &view,
+            effective_auth,
+            vars,
+            p.base_dir,
+            p.allow_outside_files,
+        )
+        .await
+        {
+            Ok(x) => x,
+            Err(e) => return fail(result, next, e.to_string()),
+        };
+        let resolved_auth = auth::resolve(effective_auth, vars);
+        let auth_ctx = AuthContext {
+            http,
+            tokens,
+            interactive: p.interactive,
+        };
+        if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
+            return fail(result, next, e.to_string());
+        }
+        result.method = prepared.method.clone();
+        // Report the URL as it was before credentials were added to the query.
+        result.url = display_url;
+
+        let mut response =
+            match guarded_send(http, &prepared, settings, p.guard.as_ref(), &p.log).await {
+                Ok(r) => r,
+                Err(e) => return fail(result, next, e.to_string()),
+            };
+        if response.status == 401 {
+            match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
+                Ok(Some(retry)) => {
+                    match guarded_send(http, &retry, settings, p.guard.as_ref(), &p.log).await {
+                        Ok(r) => {
+                            response = r;
+                            prepared = retry;
+                        }
+                        Err(e) => return fail(result, next, e.to_string()),
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => return fail(result, next, e.to_string()),
+            }
+        }
+        (prepared, response)
+    };
     result.status = Some(response.status);
     result.status_text = response.status_text.clone();
     result.time_ms = response.timing.total_ms;
@@ -802,6 +936,12 @@ pub(crate) async fn run_script(
         handle: tokio::runtime::Handle::current(),
         guard: p.guard.clone(),
         capture: p.capture.clone(),
+        db: p.db.clone(),
+        messages: p.messages.clone(),
+        secret_resolver: p.secret_resolver.clone(),
+        lib_dir: Some(p.base_dir.join("scripts")),
+        steps: p.steps.clone(),
+        trusted: p.trust == Trust::Full,
         log: p.log.clone(),
         fixtures: p.run.fixtures.clone(),
         cancel: p.run.cancel.clone(),
@@ -824,6 +964,15 @@ pub(crate) struct RunnerHost {
     pub(crate) handle: tokio::runtime::Handle,
     pub(crate) guard: Option<Arc<dyn SendGuard>>,
     pub(crate) capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    pub(crate) db: Option<Arc<dyn rigel_script::DbService>>,
+    pub(crate) messages: Option<Arc<dyn rigel_script::MessageService>>,
+    /// Resolver behind `pm.vault.get`.
+    pub(crate) secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
+    /// Root of the collection's script library (`<collection>/scripts`).
+    pub(crate) lib_dir: Option<PathBuf>,
+    pub(crate) steps: Arc<crate::steps::StepSink>,
+    /// False for a restricted (untrusted) collection: db and messages are refused.
+    pub(crate) trusted: bool,
     pub(crate) log: Arc<RuntimeLog>,
     pub(crate) fixtures: Option<Arc<crate::fixtures::Fixtures>>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
@@ -882,8 +1031,26 @@ impl ScriptHost for RunnerHost {
         arg: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, String> {
-        self.handle
-            .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
+        let op = text_of(&arg, "op");
+        let target = match op.as_str() {
+            "dns" => format!("{} {}", text_of(&arg, "name"), text_of(&arg, "type")),
+            _ => format!(
+                "{}:{}",
+                text_of(&arg, "host"),
+                arg.get("port").and_then(|p| p.as_u64()).unwrap_or(0)
+            ),
+        };
+        self.steps.time(
+            &op.clone(),
+            "probe",
+            target,
+            &|s| self.log.scrub(s),
+            || {
+                self.handle
+                    .block_on(crate::checks::probe(arg, self.guard.as_ref(), timeout))
+            },
+            |_| "ok".into(),
+        )
     }
 
     fn rigel(
@@ -902,10 +1069,131 @@ impl ScriptHost for RunnerHost {
         arg: serde_json::Value,
         timeout: Duration,
     ) -> Result<serde_json::Value, String> {
-        match &self.capture {
-            Some(c) => c.call(arg, timeout),
-            None => Err("capture servers are not enabled (use `rigel run --capture`)".into()),
+        let channel = text_of(&arg, "channel");
+        let op = text_of(&arg, "op");
+        let target = arg
+            .get("filter")
+            .filter(|f| !f.is_null())
+            .map_or_else(String::new, |f| f.to_string());
+        self.steps.time(
+            &channel,
+            &op,
+            target,
+            &|s| self.log.scrub(s),
+            || match &self.capture {
+                Some(c) => c.call(arg, timeout),
+                None => Err("capture servers are not enabled (use `rigel run --capture`)".into()),
+            },
+            |v| match v {
+                serde_json::Value::Array(a) => format!("{} item(s)", a.len()),
+                serde_json::Value::Null => "ok".into(),
+                _ => "received".into(),
+            },
+        )
+    }
+
+    fn db(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String> {
+        let op = text_of(&arg, "op");
+        let name = match op.as_str() {
+            "nosql" => text_of(&arg, "nosql_op"),
+            _ => op.clone(),
+        };
+        let mut target = text_of(&arg, "conn");
+        for k in ["sql", "target"] {
+            let t = text_of(&arg, k);
+            if !t.is_empty() {
+                // Statement text, never parameter values.
+                target = format!("{target}: {t}");
+            }
         }
+        self.steps.time(
+            "db",
+            &name,
+            target,
+            &|s| self.log.scrub(s),
+            || {
+                if !self.trusted {
+                    return Err("pm.db is refused: the collection is not trusted".into());
+                }
+                match &self.db {
+                    Some(d) => d.call(arg, timeout),
+                    None => {
+                        Err("pm.db is not available: no databases are enabled for this run".into())
+                    }
+                }
+            },
+            |v| match v {
+                serde_json::Value::Array(a) => format!("{} row(s)", a.len()),
+                serde_json::Value::Object(_) => "1 row".into(),
+                serde_json::Value::Number(n) => format!("{n} row(s) affected"),
+                _ => "ok".into(),
+            },
+        )
+    }
+
+    fn vault(&self, name: &str) -> Result<String, String> {
+        if !self.trusted {
+            return Err("pm.vault is refused: the collection is not trusted".into());
+        }
+        let Some(resolver) = &self.secret_resolver else {
+            return Err("pm.vault is not available: no secret resolver is configured".into());
+        };
+        if !crate::secret_refs::is_reference(name) {
+            return Err(format!(
+                "pm.vault.get expects a secret reference such as `vault://kv/app#token` (got `{name}`)"
+            ));
+        }
+        let value = self
+            .handle
+            .block_on(resolver.resolve(name.trim()))
+            .map_err(|e| format!("cannot resolve `{name}`: {e}"))?;
+        // Masked in console, test output and reports from here on.
+        self.log.add_secret(&value);
+        Ok(value)
+    }
+
+    fn library(&self, path: &str) -> Result<String, String> {
+        let Some(dir) = &self.lib_dir else {
+            return Err("the script library is not available here".into());
+        };
+        crate::script_lib::read(dir, path)
+    }
+
+    fn messages(
+        &self,
+        arg: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let op = text_of(&arg, "op");
+        // Errors come back to the script (and its test result), so mask secrets there too.
+        let res = self.steps.time(
+            "messages",
+            &op,
+            text_of(&arg, "source"),
+            &|s| self.log.scrub(s),
+            || {
+                if !self.trusted {
+                    return Err("pm.messages is refused: the collection is not trusted".into());
+                }
+                match &self.messages {
+                    Some(m) => m.call(arg, timeout),
+                    None => Err(
+                        "pm.messages is not available: no message sources are enabled for this run"
+                            .into(),
+                    ),
+                }
+            },
+            |v| match v.get("key").and_then(|k| k.as_str()) {
+                _ if op == "publish" => match (v.get("partition"), v.get("offset")) {
+                    (Some(p), Some(o)) => format!("published (partition {p}, offset {o})"),
+                    _ => "published".into(),
+                },
+                Some(k) if !k.is_empty() => format!("matched (key {k})"),
+                _ if op == "wait" => "matched".into(),
+                _ => "ok".into(),
+            },
+        );
+        res.map_err(|e| self.log.scrub(&e))
     }
 
     fn sleep(&self, d: Duration) -> Result<(), String> {
@@ -976,6 +1264,13 @@ impl ScriptHost for RunnerHost {
         }
         Ok(())
     }
+}
+
+fn text_of(v: &serde_json::Value, key: &str) -> String {
+    v.get(key)
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_owned()
 }
 
 fn flow_of(next: Option<NextRequest>) -> Flow {

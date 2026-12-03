@@ -1,4 +1,4 @@
-//! Tool windows: Runner, History, Console, Import, Export and Codegen.
+//! Tool windows: Runner, History, Console, Import, Export, Codegen, Inbox and Examples.
 //!
 //! Each opens from a palette command (and a key binding) as a modal sheet or a
 //! right-side drawer over the main layout, one at a time. The state lives in
@@ -12,11 +12,17 @@ use rigel_app_core::state::history::{History, ResponseMeta, Source};
 use rigel_model::{Collection, Request};
 
 use super::codegen::{CodegenEvent, CodegenView};
+use super::coll_settings::{CollSettingsEvent, CollSettingsView, model::Target};
 use super::console::ConsoleView;
+use super::database::DatabaseView;
+use super::examples::{ExamplesEvent, ExamplesView};
 use super::export::{ExportEvent, ExportView};
 use super::history::{HistoryEvent, HistoryView};
 use super::import::{ImportEvent, ImportView};
+use super::inbox::InboxView;
+use super::protocols::Protocols;
 use super::runner::RunnerView;
+use super::runs::{RunsContext, RunsView};
 use crate::app::AppView;
 use crate::exec::{self, RespState, runtime};
 use crate::theme::{font, pal, radius, s};
@@ -30,6 +36,8 @@ const HISTORY_CAP: usize = 1000;
 pub enum Tool {
     /// Collection runner (sheet).
     Runner,
+    /// Saved run configurations, run history and comparison (sheet).
+    Runs,
     /// Sent-request history (drawer).
     History,
     /// Console (drawer).
@@ -40,34 +48,69 @@ pub enum Tool {
     Export,
     /// Code generation (sheet).
     Codegen,
+    /// Capture inbox: mail, webhooks and SMS from the app under test (sheet).
+    Inbox,
+    /// Saved examples of the active request (drawer).
+    Examples,
+    /// Collection or folder settings (sheet).
+    Settings,
+    /// Database window: connections, schema, SQL, results (sheet).
+    Database,
+    /// App settings: appearance, proxy, TLS, certificates, defaults (sheet).
+    AppSettings,
+    /// Realtime: WebSocket, Socket.IO, SSE, GraphQL subscriptions (sheet).
+    Realtime,
+    /// gRPC client (sheet).
+    Grpc,
+    /// Kafka: topics, consume, produce, lag (sheet).
+    Kafka,
+    /// Messaging: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub, Service Bus (sheet).
+    Messaging,
 }
 
 impl Tool {
     fn title(self) -> &'static str {
         match self {
             Tool::Runner => "Collection runner",
+            Tool::Runs => "Runs",
             Tool::History => "History",
             Tool::Console => "Console",
             Tool::Import => "Import",
             Tool::Export => "Export",
             Tool::Codegen => "Generate code",
+            Tool::Inbox => "Capture inbox",
+            Tool::Examples => "Saved examples",
+            Tool::Settings => "Settings",
+            Tool::AppSettings => "App settings",
+            Tool::Database => "Database",
+            Tool::Realtime => "Realtime",
+            Tool::Grpc => "gRPC",
+            Tool::Kafka => "Kafka",
+            Tool::Messaging => "Messaging",
         }
     }
 
     /// Sheets are centered and modal; drawers hug the right edge.
     fn is_sheet(self) -> bool {
-        !matches!(self, Tool::History | Tool::Console)
+        !matches!(self, Tool::History | Tool::Console | Tool::Examples)
     }
 
     /// Width in px and optional height as a fraction of the window.
     fn size(self) -> (f32, Option<f32>) {
         match self {
             Tool::Runner => (980.0, Some(0.86)),
+            Tool::Runs => (1320.0, Some(0.9)),
             Tool::Import => (620.0, None),
             Tool::Export => (460.0, None),
             Tool::Codegen => (760.0, Some(0.8)),
             Tool::History => (400.0, None),
             Tool::Console => (480.0, None),
+            Tool::Inbox => (980.0, Some(0.8)),
+            Tool::Examples => (560.0, None),
+            Tool::Settings => (820.0, Some(0.8)),
+            Tool::AppSettings => (720.0, Some(0.86)),
+            Tool::Database => (1240.0, Some(0.9)),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => (1180.0, Some(0.9)),
         }
     }
 }
@@ -83,7 +126,18 @@ pub struct Tools {
     import: Option<Entity<ImportView>>,
     export: Option<Entity<ExportView>>,
     codegen: Option<Entity<CodegenView>>,
-    sub: Option<Subscription>,
+    examples: Option<Entity<ExamplesView>>,
+    coll_settings: Option<Entity<CollSettingsView>>,
+    pub(crate) app_settings: Option<Entity<super::app_settings::AppSettingsView>>,
+    /// Capture inbox; lives for the whole session so the servers keep running.
+    pub inbox: Entity<InboxView>,
+    /// Database window; lives for the whole session so connections stay open.
+    pub database: Entity<DatabaseView>,
+    /// Runs window; lives for the whole session so a run keeps going when it is closed.
+    pub runs: Entity<RunsView>,
+    /// Realtime, gRPC, Kafka and Messaging screens (created on first open, kept for the session).
+    pub protocols: Protocols,
+    pub(crate) sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
 }
@@ -99,6 +153,13 @@ impl Tools {
             import: None,
             export: None,
             codegen: None,
+            examples: None,
+            coll_settings: None,
+            app_settings: None,
+            inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
+            database: cx.new(|cx| DatabaseView::new(window, cx)),
+            runs: cx.new(|cx| RunsView::new(window, cx)),
+            protocols: Protocols::default(),
             sub: None,
             loading: false,
         }
@@ -111,7 +172,7 @@ pub fn new_history() -> History {
 }
 
 /// Local UTC offset in minutes (0 where unknown).
-fn tz_offset_min() -> i32 {
+pub(crate) fn tz_offset_min() -> i32 {
     #[cfg(unix)]
     {
         // SAFETY: `localtime_r` writes only into the zeroed `tm` we pass.
@@ -138,12 +199,15 @@ impl AppView {
 
     /// Close the open tool window. True if one was open (Escape handling).
     pub fn close_tool(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = self.tools.open.take().is_some();
+        let was = self.tools.open.take().is_some() | self.tools.protocols.picker.take().is_some();
         self.tools.runner = None;
         self.tools.history_view = None;
         self.tools.import = None;
         self.tools.export = None;
         self.tools.codegen = None;
+        self.tools.examples = None;
+        self.tools.coll_settings = None;
+        self.tools.app_settings = None;
         self.tools.sub = None;
         if was {
             cx.notify();
@@ -157,12 +221,20 @@ impl AppView {
             self.close_tool(cx);
             return;
         }
-        let needs_ws = matches!(tool, Tool::Runner | Tool::Export | Tool::Codegen);
+        let needs_ws = matches!(
+            tool,
+            Tool::Runner
+                | Tool::Runs
+                | Tool::Export
+                | Tool::Codegen
+                | Tool::Settings
+                | Tool::Database
+        );
         if needs_ws && self.ws.is_none() {
             self.toast("Open a collection first", cx);
             return;
         }
-        if tool == Tool::Codegen && self.active_live().is_none() {
+        if matches!(tool, Tool::Codegen | Tool::Examples) && self.active_live().is_none() {
             self.toast("Open a request first", cx);
             return;
         }
@@ -176,9 +248,55 @@ impl AppView {
             Tool::History => self.open_history(window, cx),
             Tool::Import => self.open_import(window, cx),
             Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
+            Tool::Runs => self.open_runs(cx),
             Tool::Codegen => self.open_codegen(window, cx),
+            Tool::Inbox => self.tools.open = Some(Tool::Inbox),
+            Tool::Examples => self.open_examples(window, cx),
+            Tool::Settings => self.open_coll_settings(Target::Collection, window, cx),
+            Tool::AppSettings => self.open_app_settings(window, cx),
+            Tool::Database => self.open_database(cx),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
+                self.open_protocol(tool, window, cx)
+            }
         }
         cx.notify();
+    }
+
+    /// Open the Runs window on the active collection.
+    fn open_runs(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.ws.as_ref() else { return };
+        let ctx = RunsContext {
+            root: ws.root.clone(),
+            allow_outside: self.settings.allow_outside_files,
+            trust: ws.trust.level(),
+            env_name: ws
+                .active_env
+                .and_then(|i| ws.envs.get(i))
+                .map(|e| e.name.clone()),
+        };
+        self.tools.runs.update(cx, |v, cx| v.set_context(ctx, cx));
+        self.tools.open = Some(Tool::Runs);
+    }
+
+    /// Open the Database window on the active collection and environment.
+    fn open_database(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let env = self.active_env_color();
+        let production = env.as_ref().is_some_and(|(name, c)| {
+            super::database::conn::is_production(name, *c == Some(super::env::color::EnvColor::Red))
+        });
+        let ctx = super::database::conn::DbContext {
+            root,
+            scopes: self.scopes(),
+            env_name: env.map(|(n, _)| n),
+            production,
+        };
+        self.tools
+            .database
+            .update(cx, |v, cx| v.set_context(ctx, cx));
+        self.tools.open = Some(Tool::Database);
     }
 
     fn open_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,12 +326,125 @@ impl AppView {
         self.tools.open = Some(Tool::History);
     }
 
+    /// Open the settings sheet for the collection or one of its folders.
+    pub fn open_coll_settings(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            self.toast("Open a collection first", cx);
+            return;
+        };
+        if self.tools.loading {
+            return;
+        }
+        self.tools.loading = true;
+        let (r2, t2) = (root.clone(), target.clone());
+        let job = runtime().spawn_blocking(move || super::coll_settings::model::load(&r2, &t2));
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| {
+                this.tools.loading = false;
+                let settings = match res {
+                    Ok(s) => s,
+                    Err(e) => {
+                        this.toast(format!("Cannot read the settings: {e}"), cx);
+                        return;
+                    }
+                };
+                this.close_tool(cx);
+                let view = cx.new(|cx| CollSettingsView::new(root, target, settings, window, cx));
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, ev: &CollSettingsEvent, window, cx| match ev {
+                        CollSettingsEvent::Close => {
+                            this.close_tool(cx);
+                        }
+                        CollSettingsEvent::EditVariables => {
+                            this.close_tool(cx);
+                            this.open_env_editor(window, cx);
+                        }
+                        CollSettingsEvent::Saved(target, name) => {
+                            this.after_settings_saved(target, name, window, cx)
+                        }
+                    },
+                ));
+                this.tools.coll_settings = Some(view);
+                this.tools.open = Some(Tool::Settings);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Settings were written: refresh the name and rebuild request panels so
+    /// the auth "inherit" preview reads the new chain. Sends and runs read
+    /// the files afresh, so they already see the new auth and scripts.
+    fn after_settings_saved(
+        &mut self,
+        target: &Target,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *target == Target::Collection && !name.trim().is_empty() {
+            if let Some(ws) = self.ws.as_mut() {
+                ws.index.collection_name = name.trim().to_owned();
+            }
+            window.set_window_title(&format!("{} — Rigel", name.trim()));
+        }
+        for t in &mut self.tabs {
+            if let Some(live) = t.live.as_mut() {
+                for p in &mut live.panels {
+                    *p = None;
+                }
+            }
+        }
+        self.toast("Settings saved", cx);
+        cx.notify();
+    }
+
+    fn open_examples(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live) = self.active_live() else {
+            return;
+        };
+        let draft = live.draft.clone();
+        let list = draft.read(cx).request.examples.clone();
+        let view = cx.new(|cx| ExamplesView::new(window, cx));
+        view.update(cx, |v, cx| v.set_examples(list, window, cx));
+        self.tools.sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            move |_: &mut Self, _, ev: &ExamplesEvent, _, cx| match ev {
+                ExamplesEvent::Changed(list) => {
+                    let list = list.clone();
+                    draft.update(cx, |d, cx| {
+                        d.request.examples = list;
+                        d.dirty = true;
+                        cx.emit(crate::model::DraftEvent::Edited);
+                        cx.notify();
+                    });
+                }
+            },
+        ));
+        self.tools.examples = Some(view);
+        self.tools.open = Some(Tool::Examples);
+    }
+
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .ws
             .as_ref()
+            .filter(|_| !self.ephemeral)
             .and_then(|w| w.root.parent().map(|p| p.to_owned()))
-            .or_else(|| directories::UserDirs::new().map(|d| d.home_dir().to_owned()))
+            .or_else(|| {
+                directories::UserDirs::new()
+                    .map(|d| d.document_dir().unwrap_or_else(|| d.home_dir()).to_owned())
+            })
             .unwrap_or_else(std::env::temp_dir);
         let view = cx.new(|cx| ImportView::new(target, window, cx));
         self.tools.sub = Some(cx.subscribe_in(
@@ -234,6 +465,42 @@ impl AppView {
         self.tools.open = Some(Tool::Import);
     }
 
+    /// Context menu "Export folder…": export one folder as a Postman collection.
+    pub fn export_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let folder = folder.to_owned();
+        let dir = directories::UserDirs::new()
+            .and_then(|d| d.document_dir().map(|p| p.to_owned()))
+            .unwrap_or_else(std::env::temp_dir);
+        let rx = cx.prompt_for_new_path(&dir, None);
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let job = runtime().spawn_blocking(move || {
+                let c = rigel_model::fs::load_collection(&root).map_err(|e| e.to_string())?;
+                let sub = crate::panels::export::logic::subtree(&c, &folder)
+                    .ok_or_else(|| "folder not found".to_owned())?;
+                let out = crate::panels::export::logic::export(
+                    &sub,
+                    crate::panels::export::logic::Format::Postman,
+                );
+                std::fs::write(&path, out.text.as_bytes()).map_err(|e| e.to_string())?;
+                Ok::<_, String>(path)
+            });
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| {
+                let msg = match res {
+                    Ok(p) => format!("Exported folder to {}", p.display()),
+                    Err(e) => format!("Export failed: {e}"),
+                };
+                this.toast(msg, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Runner and Export need the whole collection: load it off the UI thread.
     fn open_with_collection(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
@@ -245,6 +512,11 @@ impl AppView {
             .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
             .map(|e| e.name.clone());
         let allow = self.settings.allow_outside_files;
+        let trust = self
+            .ws
+            .as_ref()
+            .map(|w| w.trust.level())
+            .unwrap_or_default();
         self.tools.loading = true;
         let r2 = root.clone();
         let job = runtime().spawn_blocking(move || rigel_model::fs::load_collection(&r2));
@@ -265,7 +537,8 @@ impl AppView {
                 this.close_tool(cx);
                 if tool == Tool::Runner {
                     let c = Arc::new(c);
-                    this.tools.runner = Some(cx.new(|_| RunnerView::new(c, root, allow, env_name)));
+                    this.tools.runner =
+                        Some(cx.new(|_| RunnerView::new(c, root, allow, trust, env_name)));
                 } else {
                     let view = cx.new(|_| ExportView::new(c));
                     this.tools.sub = Some(cx.subscribe_in(
@@ -377,19 +650,45 @@ impl AppView {
 
     /// The open tool window (with a scrim for sheets).
     pub fn render_tool_window(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(picker) = self.render_type_picker(cx) {
+            return Some(picker);
+        }
         let tool = self.tools.open?;
         self.sync_codegen(cx);
         let p = pal(cx);
         let body: AnyElement = match tool {
             Tool::Runner => self.tools.runner.clone()?.into_any_element(),
+            Tool::Runs => self.tools.runs.clone().into_any_element(),
             Tool::History => self.tools.history_view.clone()?.into_any_element(),
             Tool::Console => self.tools.console.clone().into_any_element(),
             Tool::Import => self.tools.import.clone()?.into_any_element(),
             Tool::Export => self.tools.export.clone()?.into_any_element(),
             Tool::Codegen => self.tools.codegen.clone()?.into_any_element(),
+            Tool::Inbox => self.tools.inbox.clone().into_any_element(),
+            Tool::Examples => self.tools.examples.clone()?.into_any_element(),
+            Tool::Settings => self.tools.coll_settings.clone()?.into_any_element(),
+            Tool::AppSettings => self.tools.app_settings.clone()?.into_any_element(),
+            Tool::Database => self.tools.database.clone().into_any_element(),
+            Tool::Realtime | Tool::Grpc | Tool::Kafka | Tool::Messaging => {
+                self.protocol_body(tool)?
+            }
         };
         // Import, Export and Codegen carry their own Close button.
-        let own_close = matches!(tool, Tool::Import | Tool::Export | Tool::Codegen);
+        let own_close = matches!(
+            tool,
+            Tool::Import | Tool::Export | Tool::Codegen | Tool::Settings | Tool::AppSettings
+        );
+        // A screen bound to a saved item shows its name and a dirty dot.
+        let title: gpui::SharedString = match &self.tools.protocols.bound {
+            Some(b) if Some(b.tool) == self.tools.open => format!(
+                "{} · {}{}",
+                tool.title(),
+                b.saved.name,
+                if self.bound_dirty(cx) { " ●" } else { "" }
+            )
+            .into(),
+            _ => tool.title().into(),
+        };
         let bar = (!own_close).then(|| {
             div()
                 .flex()
@@ -400,16 +699,31 @@ impl AppView {
                 .gap(s(8.))
                 .border_b_1()
                 .border_color(p.c(p.border))
+                .child(crate::ui::icon(
+                    match tool {
+                        Tool::Database => "database",
+                        Tool::Realtime => "plug",
+                        Tool::Messaging => "radio",
+                        Tool::Kafka => "layers",
+                        Tool::Grpc => "server",
+                        Tool::History => "history",
+                        Tool::Console => "terminal",
+                        Tool::Runner => "play",
+                        _ => "panel-top",
+                    },
+                    16.0,
+                    p.c(p.muted),
+                ))
                 .child(
                     div()
                         .flex_1()
                         .text_size(s(font::M))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(tool.title()),
+                        .child(title),
                 )
                 .child(kbd("Esc", p))
                 .child(
-                    icon_btn("tool-close", "Close", "Close (Esc)", p).on_click(cx.listener(
+                    icon_btn("tool-close", "@x", "Close (Esc)", p).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.close_tool(cx);
                         },

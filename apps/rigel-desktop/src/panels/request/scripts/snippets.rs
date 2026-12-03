@@ -1,4 +1,6 @@
-//! Ready-made script snippets for the sidebar.
+//! Ready-made script snippets for the sidebar (JavaScript and Python).
+
+use rigel_model::ScriptLang;
 
 /// Which phase a snippet suits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,10 +22,26 @@ pub struct Snippet {
     pub code: &'static str,
     /// Where it makes sense.
     pub phase: Phase,
+    /// Language the code is written in.
+    pub lang: ScriptLang,
 }
 
 const fn sn(title: &'static str, phase: Phase, code: &'static str) -> Snippet {
-    Snippet { title, code, phase }
+    Snippet {
+        title,
+        code,
+        phase,
+        lang: ScriptLang::Js,
+    }
+}
+
+const fn py(title: &'static str, phase: Phase, code: &'static str) -> Snippet {
+    Snippet {
+        title,
+        code,
+        phase,
+        lang: ScriptLang::Python,
+    }
 }
 
 /// All snippets.
@@ -40,14 +58,35 @@ pub const SNIPPETS: &[Snippet] = &[
     sn("Send a request first", Phase::Pre, "pm.sendRequest(\"{{base_url}}/health\", (err, res) => {\n  if (err) { console.error(err); return; }\n  pm.environment.set(\"health\", res.code);\n});"),
     sn("Skip this request", Phase::Pre, "if (!pm.environment.get(\"token\")) {\n  pm.execution.skipRequest();\n}"),
     sn("Log a value", Phase::Any, "console.log(pm.response.json());"),
+    sn("Query the database (pm.db)", Phase::Post, "const row = pm.db.one(\"app\", \"SELECT status FROM orders WHERE id = $1\", [pm.response.json().id]);\npm.test(\"Order row is stored\", () => {\n  pm.expect(row.status).to.equal(\"created\");\n});"),
+    sn("Wait for a message (pm.messages.waitFor)", Phase::Post, "const msg = pm.messages.waitFor({ source: \"orders\", match: { key: pm.response.json().id } }, { timeout: 5000 });\npm.test(\"Event was published\", () => {\n  pm.expect(msg).to.exist;\n});"),
+    sn("Publish a message (pm.messages.publish)", Phase::Pre, "pm.messages.publish({ source: \"orders\", key: \"order-1\", value: JSON.stringify({ id: 1 }) });"),
+    sn("Wait for an email (pm.mail.waitFor)", Phase::Post, "const mail = pm.mail.waitFor({ to: pm.environment.get(\"email\") }, { timeout: 10000 });\npm.test(\"Welcome email arrived\", () => {\n  pm.expect(mail.subject).to.include(\"Welcome\");\n});"),
+    py("Status is 200", Phase::Post, "def check_status():\n    pm.response.to.have.status(200)\npm.test(\"Status is 200\", check_status)"),
+    py("Response time under 500 ms", Phase::Post, "def check_time():\n    pm.expect(pm.response.response_time).to.be.below(500)\npm.test(\"Response time is under 500 ms\", check_time)"),
+    py("Body has JSON field", Phase::Post, "def check_body():\n    body = pm.response.json()\n    pm.expect(body).to.have.property(\"id\")\npm.test(\"Body has id\", check_body)"),
+    py("Set env var from JSON", Phase::Post, "pm.environment.set(\"token\", pm.response.json()[\"token\"])"),
+    py("Query the database (pm.db)", Phase::Post, "row = pm.db.one(\"app\", \"SELECT status FROM orders WHERE id = $1\", [pm.response.json()[\"id\"]])\ndef check_row():\n    pm.expect(row[\"status\"]).to.equal(\"created\")\npm.test(\"Order row is stored\", check_row)"),
+    py("Wait for a message (pm.messages.wait_for)", Phase::Post, "msg = pm.messages.wait_for(source=\"orders\", match={\"key\": pm.response.json()[\"id\"]}, timeout=5000)\ndef check_msg():\n    pm.expect(msg).to.exist\npm.test(\"Event was published\", check_msg)"),
+    py("Listen to a source first (pm.messages.listen)", Phase::Pre, "pm.messages.listen(\"orders\")"),
+    py("Wait for an email (pm.mail.wait_for)", Phase::Post, "mail = pm.mail.wait_for({\"to\": pm.environment.get(\"email\")}, timeout=10000)\ndef check_mail():\n    pm.expect(mail.subject).to.include(\"Welcome\")\npm.test(\"Welcome email arrived\", check_mail)"),
+    py("Skip this request", Phase::Pre, "if not pm.environment.get(\"token\"):\n    pm.execution.skip_request()"),
+    py("Log a value", Phase::Any, "print(pm.response.json())"),
 ];
 
-/// Snippets to list for a phase (phase-specific first, then `Any`).
-pub fn for_phase(phase: Phase) -> Vec<&'static Snippet> {
+/// Snippets to list for a phase and language (phase-specific first, then `Any`).
+pub fn for_phase(phase: Phase, lang: ScriptLang) -> Vec<&'static Snippet> {
+    let mine = |s: &&Snippet| s.lang == lang;
     SNIPPETS
         .iter()
+        .filter(mine)
         .filter(|s| s.phase == phase)
-        .chain(SNIPPETS.iter().filter(|s| s.phase == Phase::Any))
+        .chain(
+            SNIPPETS
+                .iter()
+                .filter(mine)
+                .filter(|s| s.phase == Phase::Any),
+        )
         .collect()
 }
 
@@ -86,19 +125,40 @@ mod tests {
 
     #[test]
     fn phase_filtering() {
-        let pre = for_phase(Phase::Pre);
+        let pre = for_phase(Phase::Pre, ScriptLang::Js);
         assert!(pre.iter().all(|s| s.phase != Phase::Post));
         assert!(pre.iter().any(|s| s.title == "Skip this request"));
-        let post = for_phase(Phase::Post);
+        let post = for_phase(Phase::Post, ScriptLang::Js);
         assert!(post.iter().any(|s| s.title == "Set env var from JSON"));
         assert!(post.iter().all(|s| s.phase != Phase::Pre));
+    }
+
+    #[test]
+    fn python_snippets_exist_and_look_like_python() {
+        let post = for_phase(Phase::Post, ScriptLang::Python);
+        for want in ["pm.db", "pm.messages", "pm.mail", "Status is 200"] {
+            assert!(post.iter().any(|s| s.title.contains(want)), "{want}");
+        }
+        for s in post {
+            assert!(
+                !s.code.contains("=>") && !s.code.contains("const "),
+                "{}",
+                s.title
+            );
+        }
+        let js = for_phase(Phase::Post, ScriptLang::Js);
+        assert!(js.iter().any(|s| s.code.contains("pm.messages.waitFor")));
+        assert!(js.iter().any(|s| s.code.contains("pm.mail.waitFor")));
+        assert!(js.iter().any(|s| s.code.contains("pm.db.")));
+        let pre = for_phase(Phase::Pre, ScriptLang::Js);
+        assert!(pre.iter().any(|s| s.code.contains("messages.publish")));
     }
 
     #[test]
     fn titles_unique_and_code_nonempty() {
         let mut seen = std::collections::HashSet::new();
         for s in SNIPPETS {
-            assert!(seen.insert(s.title));
+            assert!(seen.insert((s.title, s.lang)));
             assert!(!s.code.trim().is_empty());
         }
     }

@@ -40,6 +40,9 @@ aws-lc-rs = "1"
 x509-parser = { version = "0.18", default-features = false }
 aes-gcm = "0.10"
 url.workspace = true
+rigel-secretscan = { path = "../rigel-secretscan" }
+rustls.workspace = true
+rustls-native-certs.workspace = true
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
 
@@ -50,3 +53,5 @@ jsonwebtoken = { version = ">=10.3", default-features = false, features = ["use_
 tower = { version = "0.5", features = ["util"] }
 tempfile.workspace = true
 rcgen = "0.14"
+rigel-runner = { path = "../rigel-runner" }
+rigel-model.workspace = true

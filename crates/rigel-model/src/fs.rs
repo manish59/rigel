@@ -27,6 +27,9 @@ pub const FOLDER_FILE: &str = "folder.toml";
 pub const ENV_DIR: &str = "environments";
 pub const REQUEST_EXT: &str = ".req.toml";
 
+/// Extension of the earlier realtime connection files, still read.
+pub const LEGACY_WS_EXT: &str = ".ws.toml";
+
 #[derive(Debug, Error)]
 pub enum FsError {
     #[error("{path}: {source}")]
@@ -167,6 +170,16 @@ fn sorted_entries(dir: &Path) -> Result<Vec<PathBuf>, FsError> {
     Ok(paths)
 }
 
+fn has_run_configs(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.filter_map(|e| e.ok()).any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .ends_with(crate::run_config::RUN_EXT)
+        })
+    })
+}
+
 fn rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
@@ -202,12 +215,23 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
             if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
                 continue;
             }
+            // `runs/` holds saved run configurations, not requests.
+            if is_root && name == crate::run_config::RUNS_DIR && has_run_configs(&path) {
+                continue;
+            }
             items.push(Item::Folder(load_folder(root, &path, false)?));
         } else if name.ends_with(REQUEST_EXT) {
             let request: Request = parse(&path)?;
             items.push(Item::Request(RequestItem {
                 path: rel(root, &path),
                 request,
+            }));
+        } else if name.ends_with(LEGACY_WS_EXT) {
+            let legacy: crate::kinds::LegacyConnection = parse(&path)?;
+            let stem = name.trim_end_matches(LEGACY_WS_EXT);
+            items.push(Item::Request(RequestItem {
+                path: rel(root, &path),
+                request: legacy.into_request(stem),
             }));
         }
     }
@@ -268,8 +292,58 @@ pub fn save_folder_meta(folder_dir: &Path, meta: &FolderMeta) -> Result<(), FsEr
 }
 
 /// Write a request to `path` (a `.req.toml` file).
+///
+/// A legacy `*.ws.toml` path is migrated: the request is written beside it as
+/// `*.req.toml` and the old file is removed.
 pub fn save_request(path: &Path, request: &Request) -> Result<(), FsError> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if let Some(stem) = name.strip_suffix(LEGACY_WS_EXT) {
+        write(
+            &path.with_file_name(format!("{stem}{REQUEST_EXT}")),
+            request,
+        )?;
+        let _ = std::fs::remove_file(path);
+        return Ok(());
+    }
     write(path, request)
+}
+
+/// Convert every legacy `*.ws.toml` under `root` to a `*.req.toml` request.
+/// Returns how many files were migrated. Existing `*.req.toml` files win.
+pub fn migrate_legacy_realtime(root: &Path) -> Result<usize, FsError> {
+    fn walk(dir: &Path, n: &mut usize) -> Result<(), FsError> {
+        for path in sorted_entries(dir)? {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            if name.starts_with('.') || name == "target" || name == "node_modules" {
+                continue;
+            }
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                walk(&path, n)?;
+            } else if let Some(stem) = name.strip_suffix(LEGACY_WS_EXT) {
+                let dest = path.with_file_name(format!("{stem}{REQUEST_EXT}"));
+                if dest.exists() {
+                    continue;
+                }
+                let legacy: crate::kinds::LegacyConnection = parse(&path)?;
+                write(&dest, &legacy.into_request(stem))?;
+                std::fs::remove_file(&path).map_err(|source| FsError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                *n += 1;
+            }
+        }
+        Ok(())
+    }
+    let mut n = 0;
+    walk(root, &mut n)?;
+    Ok(n)
 }
 
 /// Write an environment to `<root>/environments/<slug>.toml`. Secret values
@@ -388,6 +462,7 @@ mod tests {
                     value: "http://x".into(),
                     secret: false,
                     enabled: true,
+                    ..Default::default()
                 }],
                 auth: Auth::Bearer {
                     token: "{{token}}".into(),
@@ -437,6 +512,7 @@ mod tests {
                     value: "s3cret".into(),
                     secret: true,
                     enabled: true,
+                    ..Default::default()
                 }],
             },
         )
@@ -533,6 +609,7 @@ mod tests {
             value: v.into(),
             secret: true,
             enabled: true,
+            ..Default::default()
         };
         let meta = CollectionMeta {
             network: Default::default(),
@@ -568,6 +645,7 @@ mod tests {
                     value: "hunter2".into(),
                     secret: true,
                     enabled: true,
+                    ..Default::default()
                 },
                 Variable {
                     description: Default::default(),
@@ -575,6 +653,7 @@ mod tests {
                     value: "visible".into(),
                     secret: false,
                     enabled: true,
+                    ..Default::default()
                 },
             ],
             auth: Auth::None,
@@ -586,7 +665,7 @@ mod tests {
         assert!(text.contains("visible"));
     }
 
-    fn empty_collection(items: Vec<Item>, environments: Vec<Environment>) -> Collection {
+    pub(super) fn empty_collection(items: Vec<Item>, environments: Vec<Environment>) -> Collection {
         Collection {
             meta: CollectionMeta {
                 network: Default::default(),
@@ -651,6 +730,7 @@ mod tests {
                 value: v.into(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             }],
         };
         let c = empty_collection(vec![], vec![env("Prod (EU)", "1"), env("prod-eu", "2")]);
@@ -732,6 +812,7 @@ mod wave7_tests {
                 secret: false,
                 enabled: true,
                 description: Some("the key".into()),
+                ..Default::default()
             }],
         };
         let p = save_environment(root, &env).unwrap();
@@ -757,6 +838,171 @@ mod wave7_tests {
         save_collection_meta(root, &meta).unwrap();
         let back: CollectionMeta = parse(&root.join(COLLECTION_FILE)).unwrap();
         assert_eq!(back, meta);
+    }
+
+    #[test]
+    fn every_kind_round_trips() {
+        use crate::*;
+        let dir = tempfile::tempdir().unwrap();
+        let mut items = vec![];
+        for kind in [
+            RequestKind::Websocket,
+            RequestKind::Socketio,
+            RequestKind::Sse,
+            RequestKind::GraphqlWs,
+            RequestKind::Grpc,
+            RequestKind::Kafka,
+            RequestKind::Message,
+            RequestKind::Db,
+            RequestKind::Graphql,
+        ] {
+            let mut r = Request::of_kind(format!("item {}", kind.as_str()), kind);
+            if let Some(w) = &mut r.websocket {
+                w.url = "wss://{{host}}/ws".into();
+                w.headers = vec![KeyValue::new("X-A", "1")];
+                w.messages = vec![SavedMessage {
+                    name: "hi".into(),
+                    format: MessageFormat::Json,
+                    body: "{\"a\":1}".into(),
+                    event: None,
+                }];
+                w.collect_secs = Some(3);
+            }
+            if let Some(g) = &mut r.grpc {
+                g.target = "localhost:50051".into();
+                g.service = "pkg.Svc".into();
+                g.method = "Get".into();
+                g.reflection = true;
+                g.metadata = vec![KeyValue::new("authorization", "Bearer x")];
+                g.message = "{\"id\":1}".into();
+            }
+            if let Some(k) = &mut r.kafka {
+                k.topic = "orders".into();
+                k.consume = Some(ConsumeSpec {
+                    from: "earliest".into(),
+                    filter: Some(MessageMatch {
+                        key: Some("k".into()),
+                        ..Default::default()
+                    }),
+                    limit: 2,
+                    timeout_ms: 500,
+                });
+            }
+            if let Some(m) = &mut r.message {
+                m.source = "kafka:orders".into();
+                m.publish = Some(PublishSpec {
+                    value: "{}".into(),
+                    ..Default::default()
+                });
+            }
+            if let Some(d) = &mut r.db {
+                d.connection = "main".into();
+                d.sql = "select 1".into();
+                d.params = vec!["{{id}}".into()];
+            }
+            items.push(Item::Request(RequestItem {
+                path: String::new(),
+                request: r,
+            }));
+        }
+        let c = super::tests::empty_collection(items.clone(), vec![]);
+        save_collection(dir.path(), &c).unwrap();
+        let back = load_collection(dir.path()).unwrap();
+        let flat = back.flatten();
+        assert_eq!(flat.len(), 9);
+        for (orig, (_, got)) in items.iter().zip(flat.iter()) {
+            let Item::Request(o) = orig else { panic!() };
+            let mut want = o.request.clone();
+            want.seq = got.request.seq;
+            assert_eq!(want, got.request, "{}", o.request.name);
+        }
+        let text = std::fs::read_to_string(dir.path().join("item-grpc.req.toml")).unwrap();
+        assert!(
+            text.contains("kind = \"grpc\"") && text.contains("[grpc]"),
+            "{text}"
+        );
+        let text = std::fs::read_to_string(dir.path().join("item-graphql-ws.req.toml")).unwrap();
+        assert!(text.contains("kind = \"graphql-ws\""), "{text}");
+    }
+
+    #[test]
+    fn http_files_have_no_kind_and_old_files_load_as_http() {
+        let text = toml::to_string_pretty(&Request::new("A", "GET", "u")).unwrap();
+        assert!(!text.contains("kind"), "{text}");
+        let r: Request = toml::from_str("name = \"A\"\nmethod = \"GET\"\nurl = \"u\"\n").unwrap();
+        assert_eq!(r.kind, crate::RequestKind::Http);
+        assert!(r.websocket.is_none());
+        // A realtime request needs no method or top-level URL.
+        let r: Request =
+            toml::from_str("name = \"W\"\nkind = \"websocket\"\n[websocket]\nurl = \"ws://x\"\n")
+                .unwrap();
+        assert_eq!(r.target(), "ws://x");
+    }
+
+    #[test]
+    fn legacy_ws_files_load_save_and_migrate() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("rigel.toml"), "name = \"C\"\n").unwrap();
+        std::fs::create_dir(dir.path().join("realtime")).unwrap();
+        let legacy = dir.path().join("realtime/chat.ws.toml");
+        std::fs::write(
+            &legacy,
+            "name = \"Chat\"\nkind = \"socket_io\"\nurl = \"{{h}}/chat\"\nnamespace = \"/c\"\n\n[[messages]]\nname = \"hello\"\nformat = \"json\"\nbody = \"[1]\"\nevent = \"say\"\n",
+        )
+        .unwrap();
+        let c = load_collection(dir.path()).unwrap();
+        let flat = c.flatten();
+        assert_eq!(flat.len(), 1);
+        let req = &flat[0].1.request;
+        assert_eq!(req.kind, crate::RequestKind::Socketio);
+        assert_eq!(req.name, "Chat");
+        let w = req.websocket.as_ref().unwrap();
+        assert_eq!(w.namespace.as_deref(), Some("/c"));
+        assert_eq!(w.messages[0].event.as_deref(), Some("say"));
+        // Saving to the legacy path migrates it.
+        save_request(&legacy, req).unwrap();
+        assert!(!legacy.exists());
+        let c = load_collection(dir.path()).unwrap();
+        assert_eq!(c.flatten()[0].1.path, "realtime/chat.req.toml");
+        assert_eq!(&c.flatten()[0].1.request.websocket, &Some(w.clone()));
+        // Bulk migration.
+        std::fs::write(
+            dir.path().join("realtime/other.ws.toml"),
+            "name = \"O\"\nurl = \"ws://o\"\n",
+        )
+        .unwrap();
+        assert_eq!(migrate_legacy_realtime(dir.path()).unwrap(), 1);
+        assert!(dir.path().join("realtime/other.req.toml").exists());
+        assert_eq!(migrate_legacy_realtime(dir.path()).unwrap(), 0);
+    }
+
+    #[test]
+    fn choice_variables_round_trip() {
+        let v = Variable {
+            key: "base".into(),
+            value: "dev,staging".into(),
+            choices: vec!["dev".into(), "staging".into(), "prod".into()],
+            multi: true,
+            ..Default::default()
+        };
+        let text = toml::to_string_pretty(&v).unwrap();
+        assert!(
+            text.contains("choices") && text.contains("multi = true"),
+            "{text}"
+        );
+        let back: Variable = toml::from_str(&text).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(back.selected(), vec!["dev", "staging"]);
+        assert!(!back.outside_choices());
+        let plain: Variable = toml::from_str("key = \"k\"\nvalue = \"a,b\"\n").unwrap();
+        assert_eq!(plain.selected(), vec!["a,b"]);
+        assert!(!toml::to_string_pretty(&plain).unwrap().contains("choices"));
+        let off = Variable {
+            value: "x".into(),
+            choices: vec!["a".into()],
+            ..Default::default()
+        };
+        assert!(off.outside_choices());
     }
 
     #[test]

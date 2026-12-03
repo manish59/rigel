@@ -1,0 +1,40 @@
+//! Test-only accessors for the end-to-end suite (`crate::e2e_tests`): they
+//! expose what a user sees (tree, grid, status line) without changing behaviour.
+
+use gpui::Context;
+
+use super::{DatabaseView, Level};
+
+impl DatabaseView {
+    /// Click a connection in the tree.
+    pub(crate) fn e2e_connect(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.click_connection(name, cx);
+    }
+    /// Type `sql` into the editor and run every statement.
+    pub(crate) fn e2e_run(&mut self, sql: &str, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.set_text(sql, cx));
+        self.run(true, cx);
+    }
+    /// Labels of the schema tree rows.
+    pub(crate) fn e2e_tree(&self) -> Vec<String> {
+        self.tree.iter().map(|r| r.label.clone()).collect()
+    }
+    /// Result grid as rows of debug-formatted cells.
+    pub(crate) fn e2e_rows(&self) -> Vec<Vec<String>> {
+        self.grid
+            .rows
+            .iter()
+            .map(|r| r.iter().map(|v| format!("{v:?}")).collect())
+            .collect()
+    }
+    /// Whether a statement is still running.
+    pub(crate) fn e2e_running(&self) -> bool {
+        self.running.is_some()
+    }
+    /// The status line and whether it is an error.
+    pub(crate) fn e2e_status(&self) -> Option<(String, bool)> {
+        self.status
+            .as_ref()
+            .map(|(m, l)| (m.clone(), *l == Level::Error))
+    }
+}

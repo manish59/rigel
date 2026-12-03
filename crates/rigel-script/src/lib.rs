@@ -8,6 +8,8 @@
 pub mod codefirst;
 pub mod js;
 pub mod otp;
+#[cfg(feature = "python")]
+pub mod python;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,6 +103,9 @@ pub struct ScriptInfo {
     /// draw different but reproducible values.
     #[serde(default)]
     pub stream: u64,
+    /// Declared choices of choice variables, by name (`pm.variables.choices`).
+    #[serde(default)]
+    pub choices: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -280,6 +285,16 @@ pub trait ScriptHost: Send + Sync {
     ) -> Result<serde_json::Value, String> {
         Err("rigel.send is only available in `rigel test` files".into())
     }
+    /// A secret by name for `pm.vault.get` (resolved by the run's secret resolver).
+    /// Scripts must not log the value; the runner masks it in reports.
+    fn vault(&self, _name: &str) -> Result<String, String> {
+        Err("pm.vault is not available here".into())
+    }
+    /// Source of the collection script library file `path` (`lib/x.js`), for
+    /// `require("./lib/x")`. Resolved inside the collection only.
+    fn library(&self, _path: &str) -> Result<String, String> {
+        Err("the script library is not available here".into())
+    }
     /// Capture-server call behind `pm.mail`, `pm.webhook` and `pm.sms`; may block
     /// up to `timeout` (the script's remaining time).
     fn capture(
@@ -289,6 +304,32 @@ pub trait ScriptHost: Send + Sync {
     ) -> Result<serde_json::Value, String> {
         Err("capture servers are not enabled (use `rigel run --capture`)".into())
     }
+    /// Database call behind `pm.db` (`{op: "query"|"one"|"exec"|"nosql", conn, ...}`);
+    /// may block up to `timeout`.
+    fn db(&self, _arg: serde_json::Value, _timeout: Duration) -> Result<serde_json::Value, String> {
+        Err("pm.db is not available here (databases are not enabled for this run)".into())
+    }
+    /// Message-wait call behind `pm.messages` (`{op: "waitFor"|"listen", source, ...}`);
+    /// may block up to `timeout`.
+    fn messages(
+        &self,
+        _arg: serde_json::Value,
+        _timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        Err("pm.messages is not available here (messaging is not enabled for this run)".into())
+    }
+}
+
+/// Backend for `pm.db` (implemented by the embedder over `rigel-db`).
+pub trait DbService: Send + Sync + std::fmt::Debug {
+    /// Handle one script call; blocks up to `timeout`.
+    fn call(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String>;
+}
+
+/// Backend for `pm.messages` (implemented by the embedder over `rigel-queues`).
+pub trait MessageService: Send + Sync + std::fmt::Debug {
+    /// Handle one script call; blocks up to `timeout`.
+    fn call(&self, arg: serde_json::Value, timeout: Duration) -> Result<serde_json::Value, String>;
 }
 
 /// Backend for `pm.mail` / `pm.webhook` / `pm.sms` (implemented by `rigel-capture`).
@@ -331,7 +372,11 @@ pub struct Engines {
 impl Default for Engines {
     fn default() -> Self {
         Self {
-            engines: vec![Box::new(js::QuickJsEngine)],
+            engines: vec![
+                Box::new(js::QuickJsEngine),
+                #[cfg(feature = "python")]
+                Box::new(python::PythonEngine),
+            ],
         }
     }
 }

@@ -27,7 +27,7 @@ fn write_collection(root: &Path) {
             name: "E2E".into(),
             format: 1,
             description: None,
-            variables: vec![Variable { description: Default::default(), key: "api".into(), value: "{{base}}/api".into(), secret: false, enabled: true }],
+            variables: vec![Variable { description: Default::default(), key: "api".into(), value: "{{base}}/api".into(), secret: false, enabled: true, ..Default::default() }],
             auth: Auth::Bearer { token: "{{token}}".into() },
             scripts: Scripts {
                 pre_request: js("pm.collectionVariables.set('calls', Number(pm.collectionVariables.get('calls') || 0) + 1);"),
@@ -128,6 +128,7 @@ async fn runs_collection_end_to_end() {
                 value: server.uri(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             }],
         }),
         data: vec![row("ada"), row("grace")],

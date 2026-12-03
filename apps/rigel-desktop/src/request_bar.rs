@@ -240,9 +240,7 @@ impl AppView {
                                             .text_color(p.c(p.method(&method)))
                                             .child(method.clone()),
                                     )
-                                    .child(
-                                        div().text_size(s(8.)).text_color(p.c(p.faint)).child("▼"),
-                                    ),
+                                    .child(crate::ui::icon("chevron-down", 13.0, p.c(p.faint))),
                             )
                             .children(menu),
                     )
@@ -299,6 +297,15 @@ impl AppView {
                             this.send(window, cx)
                         }
                     }))
+                    .child(crate::ui::icon(
+                        if loading { "circle-stop" } else { "send" },
+                        15.0,
+                        if loading {
+                            p.c(p.err)
+                        } else {
+                            p.c(p.on_accent)
+                        },
+                    ))
                     .child(if loading { "Cancel" } else { "Send" })
                     .when(!loading, |d| {
                         d.child(
@@ -326,6 +333,12 @@ impl AppView {
                 ))
         });
 
+        let var_names = {
+            let d = draft.read(cx);
+            crate::varpop::request_var_names(&d.request, &url_text)
+        };
+        let var_bar = self.render_var_bar(&var_names, cx);
+
         let tabs = PANELS.iter().enumerate().map(|(i, def)| {
             let on = i == panel_ix;
             let badge = badges[i].clone();
@@ -345,6 +358,7 @@ impl AppView {
                     gpui::Hsla::transparent_black()
                 })
                 .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
+                .font_weight(FontWeight::MEDIUM)
                 .when(!on, |d| d.hover(move |h| h.text_color(p.c(p.text))))
                 .focus(move |h| h.bg(p.c(p.raised)))
                 .tab_index(0)
@@ -356,7 +370,7 @@ impl AppView {
                         .rounded(s(8.))
                         .bg(p.c(p.raised))
                         .text_size(s(font::XS))
-                        .text_color(p.c(p.accent))
+                        .text_color(p.c(p.muted))
                         .child(b)
                 }))
         });
@@ -368,13 +382,14 @@ impl AppView {
             .min_h_0()
             .child(bar)
             .children(warn)
+            .children(var_bar)
             .child(
                 div()
                     .flex()
                     .flex_none()
                     .px(s(10.))
                     .border_b_1()
-                    .border_color(p.c(p.border))
+                    .border_color(p.c(p.hairline))
                     .children(tabs),
             )
             .child(div().flex_1().min_h_0().child(panel))

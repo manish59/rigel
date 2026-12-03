@@ -65,6 +65,23 @@ pub fn export(c: &Collection, format: Format) -> Output {
     }
 }
 
+/// A collection holding only the folder at `path` (its items become the root),
+/// with the same environments, or `None` when no such folder exists.
+pub fn subtree(c: &Collection, path: &str) -> Option<Collection> {
+    fn find<'a>(f: &'a rigel_model::Folder, path: &str) -> Option<&'a rigel_model::Folder> {
+        f.items.iter().find_map(|i| match i {
+            rigel_model::Item::Folder(sub) if sub.path == path => Some(sub),
+            rigel_model::Item::Folder(sub) => find(sub, path),
+            _ => None,
+        })
+    }
+    let folder = find(&c.root, path)?.clone();
+    let mut out = c.clone();
+    out.meta.name = folder.name.clone();
+    out.root = folder;
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +116,26 @@ mod tests {
             .collect();
         assert_eq!(a, b);
         assert_eq!(a.len(), 2);
+    }
+
+    #[test]
+    fn subtree_exports_one_folder() {
+        let c = sample();
+        let folder_path = c
+            .root
+            .items
+            .iter()
+            .find_map(|i| match i {
+                rigel_model::Item::Folder(f) => Some(f.path.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let sub = subtree(&c, &folder_path).unwrap();
+        assert_eq!(sub.meta.name, "Users");
+        assert_eq!(sub.flatten().len(), 1);
+        assert!(subtree(&c, "nope").is_none());
+        let out = export(&sub, Format::Postman);
+        assert_eq!(out.file_name, "users.postman_collection.json");
     }
 
     #[test]

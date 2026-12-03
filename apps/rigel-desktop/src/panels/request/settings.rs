@@ -9,7 +9,7 @@ use gpui::{AnyElement, AnyView, App, Context, Entity, IntoElement, Subscription,
 use gpui_component::input::{Input, InputEvent, InputState};
 use rigel_model::{HttpVersion, ProxyMode, RequestSettings, TlsVersion};
 
-mod form;
+pub mod form;
 
 use form::{PathTarget, TextTarget};
 
@@ -89,7 +89,7 @@ impl SettingsPanel {
         let mut specs: Vec<(TextTarget, &'static str, String, bool)> = vec![
             (
                 TextTarget::Timeout,
-                "Default (no limit set)",
+                "No limit",
                 st.timeout_ms.map(|t| t.to_string()).unwrap_or_default(),
                 false,
             ),
@@ -253,7 +253,7 @@ const OUTSIDE_NOTE: &str = "This file is outside the collection. Enable \"allow 
 
 // ---- small widgets ------------------------------------------------------------
 
-fn checkbox(
+pub(crate) fn checkbox(
     id: &'static str,
     text: &'static str,
     on: bool,
@@ -287,7 +287,7 @@ fn checkbox(
         .child(text)
 }
 
-fn chip(
+pub(crate) fn chip(
     id: impl Into<gpui::ElementId>,
     text: &'static str,
     on: bool,
@@ -311,7 +311,7 @@ fn chip(
         .child(text)
 }
 
-fn well(input: &Entity<InputState>, p: Palette, mono: bool) -> gpui::Div {
+pub(crate) fn well(input: &Entity<InputState>, p: Palette, mono: bool) -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()
@@ -331,7 +331,7 @@ fn well(input: &Entity<InputState>, p: Palette, mono: bool) -> gpui::Div {
         )
 }
 
-fn row(name: &'static str, p: Palette) -> gpui::Div {
+pub(crate) fn row(name: &'static str, p: Palette) -> gpui::Div {
     div().flex().items_center().gap(s(10.)).min_h(s(34.)).child(
         div()
             .w(s(150.))
@@ -342,7 +342,7 @@ fn row(name: &'static str, p: Palette) -> gpui::Div {
     )
 }
 
-fn hint(text: String, color: u32, p: Palette) -> gpui::Div {
+pub(crate) fn hint(text: String, color: u32, p: Palette) -> gpui::Div {
     div()
         .text_size(s(font::S))
         .text_color(p.c(color))
@@ -350,7 +350,7 @@ fn hint(text: String, color: u32, p: Palette) -> gpui::Div {
         .pl(s(160.))
 }
 
-fn path_chip(text: String, p: Palette) -> gpui::Div {
+pub(crate) fn path_chip(text: String, p: Palette) -> gpui::Div {
     div()
         .flex_1()
         .min_w_0()
@@ -361,7 +361,7 @@ fn path_chip(text: String, p: Palette) -> gpui::Div {
         .child(text)
 }
 
-fn small_btn(
+pub(crate) fn small_btn(
     id: impl Into<gpui::ElementId>,
     text: &'static str,
     p: Palette,
@@ -385,7 +385,7 @@ fn small_btn(
 }
 
 impl Render for SettingsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let st = self.settings(cx);
         let over = st.network.is_some();
@@ -397,11 +397,19 @@ impl Render for SettingsPanel {
             .flex_col()
             .child(label("Request", p))
             .child(
-                row("Timeout (ms)", p).child(
-                    self.field(TextTarget::Timeout)
-                        .map(|i| well(i, p, true).max_w(s(200.)).into_any_element())
-                        .unwrap_or_else(|| div().into_any_element()),
-                ),
+                row("Timeout", p)
+                    .child(
+                        self.field(TextTarget::Timeout)
+                            .map(|i| well(i, p, true).max_w(s(160.)).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("ms"),
+                    )
+                    .child(div().flex_1()),
             )
             .when_some(self.timeout_err.clone(), |d, e| d.child(hint(e, p.err, p)))
             .child(
@@ -439,12 +447,10 @@ impl Render for SettingsPanel {
 
         let network = over.then(|| self.network_section(&net, p, cx));
 
-        div()
-            .id("settings-scroll")
+        let content = div()
+            .id("settings-body")
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_y_scroll()
             .p(s(14.))
             .gap(s(14.))
             .child(general)
@@ -455,11 +461,15 @@ impl Render for SettingsPanel {
                     .child(label("Network", p))
                     .child(override_box)
                     .when(!over, |d| {
-                        d.child(hint(
-                            "Using the app's proxy and TLS defaults.".to_owned(),
-                            p.faint,
-                            p,
-                        ))
+                        d.child(
+                            hint(
+                                "Using the app's proxy and TLS defaults (app Settings, Cmd+,)."
+                                    .to_owned(),
+                                p.faint,
+                                p,
+                            )
+                            .pl(s(24.)),
+                        )
                     }),
             )
             .children(network)
@@ -467,7 +477,8 @@ impl Render for SettingsPanel {
                 warns
                     .into_iter()
                     .map(|w| hint(format!("Warning: {w}"), p.warn, p).pl(s(0.))),
-            )
+            );
+        crate::ui::vscroll("settings-scroll", window, cx, content)
     }
 }
 

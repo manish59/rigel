@@ -153,7 +153,7 @@ pub fn apply(cfg: &OAuth1Auth, req: &mut PreparedRequest) -> Result<(), AuthErro
         let ok = match &req.body {
             PreparedBody::None => true,
             PreparedBody::Bytes(b) => form || b.is_empty(),
-            PreparedBody::Multipart(_) => false,
+            PreparedBody::Multipart(_) | PreparedBody::File { .. } => false,
         };
         if !ok {
             return Err(AuthError::Config(

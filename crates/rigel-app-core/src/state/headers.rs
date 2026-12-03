@@ -195,12 +195,19 @@ pub fn auto_headers(input: &PreviewInput<'_>) -> Vec<AutoHeader> {
             content_type
                 .as_deref()
                 .map(i)
+                .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| "text/plain".to_owned()),
         ),
         Body::Json { .. } | Body::Graphql { .. } => Some("application/json".to_owned()),
         Body::FormUrlencoded { .. } => Some("application/x-www-form-urlencoded".to_owned()),
         Body::Multipart { .. } => Some("multipart/form-data; boundary=<calculated>".to_owned()),
-        Body::Binary { .. } => Some("application/octet-stream".to_owned()),
+        Body::Binary { content_type, .. } => Some(
+            content_type
+                .as_deref()
+                .map(i)
+                .filter(|c| !c.is_empty())
+                .unwrap_or_else(|| "application/octet-stream".to_owned()),
+        ),
     };
     if let Some(ct) = content_type {
         raw.push(("Content-Type".into(), ct, AutoHeaderSource::Body));

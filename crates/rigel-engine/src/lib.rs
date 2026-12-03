@@ -9,20 +9,30 @@ pub mod graphql;
 pub mod history;
 pub mod hooks;
 pub mod http;
+pub mod matrix;
+pub mod multipart;
 pub mod net;
+pub mod protocol;
+pub mod report_html;
+pub mod report_junit;
+pub mod run_store;
 pub mod runner;
+pub mod script_lib;
 pub mod secret_refs;
 pub mod single;
 pub mod soap;
+pub mod steps;
 pub mod template;
 pub mod vars;
 
 pub use codefirst::TestFile;
 pub use hooks::{HookKind, HookResult};
 pub use http::{HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest};
+pub use protocol::{ProtocolCall, ProtocolOutput, ProtocolService};
 pub use runner::{RequestResult, RunOptions, RunStats, RunSummary, Runner, Shard, shard_of};
 pub use secret_refs::{ResolveFuture, SecretResolver, is_reference};
 pub use single::{
     FullResponse, SCRIPTS_SKIPPED, SendOptions, SendOutcome, Trust, restricted_file_use, send_one,
 };
+pub use steps::Step;
 pub use vars::interpolate;

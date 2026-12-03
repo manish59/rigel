@@ -1,0 +1,6 @@
+# The app's own database. Writes are off unless `allow_writes` is set; the teardown
+# deletes the test user, so this connection allows them. `pm.db` still refuses writes
+# in a production environment unless the run has --allow-prod-writes.
+kind = "sqlite"
+database = "{{db_path}}"
+allow_writes = true

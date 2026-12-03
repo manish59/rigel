@@ -141,15 +141,28 @@ pub(crate) fn rust_reqwest(n: &Norm, o: &CodegenOptions) -> String {
         out.push_str(&format!("{i1}let form = reqwest::multipart::Form::new()"));
         for p in parts {
             match &p.kind {
-                PartKind::Text(v) => {
-                    out.push_str(&format!("\n{i2}.text({}, {})", s(&p.key), s(v)))
+                PartKind::Text(v) => match &p.content_type {
+                    Some(ct) => out.push_str(&format!(
+                        "\n{i2}.part(\n{i3}{},\n{i3}reqwest::multipart::Part::text({}).mime_str({})?,\n{i2})",
+                        s(&p.key),
+                        s(v),
+                        s(ct)
+                    )),
+                    None => out.push_str(&format!("\n{i2}.text({}, {})", s(&p.key), s(v))),
+                },
+                PartKind::File(path) => {
+                    let mime = p
+                        .content_type
+                        .as_deref()
+                        .map(|ct| format!(".mime_str({})?", s(ct)))
+                        .unwrap_or_default();
+                    out.push_str(&format!(
+                        "\n{i2}.part(\n{i3}{},\n{i3}reqwest::multipart::Part::bytes(std::fs::read({})?).file_name({}){mime},\n{i2})",
+                        s(&p.key),
+                        s(path),
+                        s(path)
+                    ))
                 }
-                PartKind::File(path) => out.push_str(&format!(
-                    "\n{i2}.part(\n{i3}{},\n{i3}reqwest::multipart::Part::bytes(std::fs::read({})?).file_name({}),\n{i2})",
-                    s(&p.key),
-                    s(path),
-                    s(path)
-                )),
             }
         }
         out.push_str(";\n");

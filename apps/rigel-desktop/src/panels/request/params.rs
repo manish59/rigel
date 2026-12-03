@@ -10,7 +10,7 @@ use rigel_model::KeyValue;
 use super::{PanelCtx, PanelDef, count_badge};
 use crate::model::{Draft, DraftEvent};
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{icon_btn, label};
+use crate::ui::{KvCol, icon_btn, kv_col, kv_header, label};
 
 /// Registration entry for this panel.
 pub const DEF: PanelDef = PanelDef {
@@ -162,42 +162,72 @@ impl ParamsPanel {
 }
 
 impl Render for ParamsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let rows = self.rows.iter().enumerate().map(|(i, r)| {
-            let on = r.enabled;
-            div()
-                .flex()
-                .items_center()
-                .gap(s(8.))
-                .h(s(34.))
-                .child(
-                    div()
-                        .id(("param-on", i))
-                        .size(s(16.))
-                        .flex_none()
-                        .rounded(s(4.))
-                        .border_1()
-                        .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
-                        .when(on, |d| d.bg(p.c(p.accent)))
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(s(10.))
-                        .text_color(p.c(p.on_accent))
-                        .tab_index(0)
-                        .focus(move |st| st.border_color(p.c(p.text)))
-                        .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
-                        .child(if on { "✓" } else { "" }),
-                )
-                .child(cell(&r.key, on, p, true))
-                .child(cell(&r.value, on, p, false))
-                .child(
-                    icon_btn(("param-del", i), "✕", "Remove", p)
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
-                )
-        });
+        let rows: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let on = r.enabled;
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .h(s(34.))
+                    .child(
+                        div()
+                            .id(("param-on", i))
+                            .size(s(16.))
+                            .flex_none()
+                            .rounded(s(4.))
+                            .border_1()
+                            .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
+                            .when(on, |d| d.bg(p.c(p.accent)))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(s(10.))
+                            .text_color(p.c(p.on_accent))
+                            .tab_index(0)
+                            .focus(move |st| st.border_color(p.c(p.text)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
+                            .child(if on { "✓" } else { "" }),
+                    )
+                    .child(cell(&r.key, on, p, KvCol::Key))
+                    .child(cell(&r.value, on, p, KvCol::Value))
+                    .child(
+                        icon_btn(("param-del", i), "✕", "Remove", p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
+                    )
+            })
+            .collect();
+        let add = div()
+            .id("param-add")
+            .flex()
+            .items_center()
+            .w(s(130.))
+            .h(s(28.))
+            .mt(s(4.))
+            .px(s(10.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(p.c(p.border))
+            .text_size(s(font::S))
+            .text_color(p.c(p.muted))
+            .cursor_pointer()
+            .hover(move |st| st.bg(p.c(p.raised)).text_color(p.c(p.text)))
+            .focus(move |st| st.border_color(p.c(p.accent)))
+            .tab_index(0)
+            .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx)))
+            .child("+ Add parameter");
+        let scroll = crate::ui::vscroll(
+            "param-scroll",
+            window,
+            cx,
+            div().flex().flex_col().children(rows).child(add),
+        );
         div()
             .flex()
             .flex_col()
@@ -205,35 +235,11 @@ impl Render for ParamsPanel {
             .p(s(14.))
             .gap(s(6.))
             .child(label("Query parameters", p))
-            .child(
-                div()
-                    .id("param-rows")
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .child(
-                div()
-                    .id("param-add")
-                    .flex()
-                    .items_center()
-                    .w(s(130.))
-                    .h(s(28.))
-                    .px(s(10.))
-                    .rounded(s(radius::M))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .cursor_pointer()
-                    .hover(move |st| st.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                    .focus(move |st| st.border_color(p.c(p.accent)))
-                    .tab_index(0)
-                    .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx)))
-                    .child("+ Add parameter"),
-            )
+            .child(kv_header(
+                &[(KvCol::Key, "Key"), (KvCol::Value, "Value")],
+                p,
+            ))
+            .child(div().flex_1().min_h_0().child(scroll))
     }
 }
 
@@ -241,11 +247,9 @@ fn cell(
     input: &Entity<InputState>,
     on: bool,
     p: crate::theme::Palette,
-    key: bool,
+    col: KvCol,
 ) -> impl IntoElement {
-    div()
-        .flex_1()
-        .min_w_0()
+    kv_col(div(), col)
         .h(s(30.))
         .px(s(8.))
         .rounded(s(radius::M))
@@ -255,7 +259,6 @@ fn cell(
         .font_family(crate::theme::font::MONO)
         .text_size(s(font::S + 0.5))
         .when(!on, |d| d.opacity(0.55))
-        .when(key, |d| d.max_w(s(260.)))
         .child(
             Input::new(input)
                 .appearance(false)

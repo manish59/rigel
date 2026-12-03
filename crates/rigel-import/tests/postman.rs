@@ -214,25 +214,30 @@ fn v21_bodies() {
                     key: "title".into(),
                     value: "Hi".into(),
                     file: None,
-                    enabled: true
+                    enabled: true,
+                    ..MultipartPart::text("", "")
                 },
                 MultipartPart {
                     key: "avatar".into(),
                     value: String::new(),
                     file: Some("files/a.png".into()),
-                    enabled: true
+                    enabled: true,
+                    ..MultipartPart::text("", "")
                 },
                 MultipartPart {
                     key: "docs".into(),
                     value: String::new(),
                     file: Some("files/1.pdf".into()),
-                    enabled: true
+                    enabled: true,
+                    more_files: vec!["files/2.pdf".into()],
+                    ..MultipartPart::text("", "")
                 },
                 MultipartPart {
                     key: "off".into(),
                     value: "x".into(),
                     file: None,
-                    enabled: false
+                    enabled: false,
+                    ..MultipartPart::text("", "")
                 },
             ]
         }
@@ -247,7 +252,8 @@ fn v21_bodies() {
     assert_eq!(
         req(&c, "Binary").body,
         Body::Binary {
-            path: "files/blob.bin".into()
+            path: "files/blob.bin".into(),
+            content_type: None,
         }
     );
     assert_eq!(req(&c, "Disabled body").body, Body::None);
@@ -338,7 +344,6 @@ fn v21_auth_and_warnings() {
     assert!(has("OAuth2 code") && has("custom_grant"));
     assert!(has("JWT RS256") && has("EdDSA"));
     assert!(has("Kerberos") && has("kerberos"));
-    assert!(has("Multipart") && has("docs"));
     assert!(has("folder \"Users\"") && has("description"));
 }
 
@@ -642,4 +647,21 @@ fn path_variables_are_imported() {
         ("id", "42")
     );
     assert!(!r.request.path_vars[1].enabled);
+}
+
+#[test]
+fn formdata_content_type_description_and_many_files() {
+    let json = r#"{"info":{"name":"X","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+      "item":[{"name":"Up","request":{"method":"POST","url":"http://h/u","body":{"mode":"formdata","formdata":[
+        {"key":"meta","type":"text","value":"{}","contentType":"application/json","description":"the meta"},
+        {"key":"docs","type":"file","src":["a.pdf","b.pdf","c.pdf"],"disabled":true}]}}}]}"#;
+    let c = PostmanImporter.import(json).unwrap().collection;
+    let Body::Multipart { parts } = req(&c, "Up").body else {
+        panic!()
+    };
+    assert_eq!(parts[0].content_type.as_deref(), Some("application/json"));
+    assert_eq!(parts[0].description.as_deref(), Some("the meta"));
+    assert_eq!(parts[1].file.as_deref(), Some("a.pdf"));
+    assert_eq!(parts[1].more_files, ["b.pdf", "c.pdf"]);
+    assert!(!parts[1].enabled);
 }

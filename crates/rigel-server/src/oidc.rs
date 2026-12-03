@@ -641,6 +641,7 @@ pub async fn callback(
         sub,
         email,
         display,
+        claims,
         ..
     } = verified;
 
@@ -677,6 +678,11 @@ pub async fn callback(
         )
         .await?;
         slot.update(|a| a.action = Some("auth.login.oidc".into()));
+        // Group sync from the verified ID-token claims (login only, never connect).
+        if let Some(path) = crate::identity::oidc_presets::groups_claim(&st, org).await? {
+            let names = crate::identity::oidc_presets::extract_groups(&claims, &path);
+            crate::identity::groups::sync_external(&st.db, org, uid, "oidc", &names).await?;
+        }
         uid
     };
     let (sid, _csrf) =
@@ -702,6 +708,8 @@ pub(crate) struct Verified {
     pub(crate) display: String,
     /// Google Workspace domain (`hd`), if the token carries one.
     pub(crate) hd: Option<String>,
+    /// The verified ID-token payload (for group claims).
+    pub(crate) claims: serde_json::Value,
 }
 
 /// How an Entra ID (Microsoft) token's email is judged.
@@ -852,6 +860,7 @@ pub(crate) async fn exchange_and_verify(
         email,
         display,
         hd,
+        claims: extra,
     })
 }
 
@@ -1233,6 +1242,7 @@ mod tests {
             email: email.into(),
             display: "n".into(),
             hd: hd.map(str::to_string),
+            claims: serde_json::Value::Null,
         };
         let g = "https://accounts.google.com";
         assert!(idp_binding_ok(g, &v("a@acme.com", Some("acme.com"))).is_ok());

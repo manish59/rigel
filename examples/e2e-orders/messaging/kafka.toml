@@ -1,0 +1,6 @@
+# One broker for both `kafka:orders` (the test publishes) and `kafka:order-events` (the app
+# publishes). Secrets go in `*_env` keys naming environment variables.
+brokers = "localhost:9092"
+# Set to false on a profile that points at a shared or production cluster: tests then
+# cannot publish through it.
+allow_publish = true

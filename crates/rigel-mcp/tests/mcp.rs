@@ -322,6 +322,7 @@ async fn secret_from_env_var_is_masked_too() {
             value: String::new(),
             secret: true,
             enabled: true,
+            ..Default::default()
         }],
     };
     rigel_model::fs::save_environment(&f.root, &env).unwrap();
@@ -618,6 +619,7 @@ fn ref_env(f: &Fixture) {
             value: "env://RIGEL_MCP_REF_VALUE".into(),
             secret: true,
             enabled: true,
+            ..Default::default()
         }],
     };
     // References are not secret values, so saving keeps them.

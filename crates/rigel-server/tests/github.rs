@@ -1608,7 +1608,8 @@ gh_test!(f13_invitations_need_a_verified_email, async {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
 });
 
-// Upgrade lock-out (write half): with org SSO off server-wide, enforcement cannot be enabled.
+// Upgrade lock-out: with org SSO off server-wide a stored `enforce_sso` is inert and owners
+// can switch it off; it cannot be switched on.
 gh_test!(
     upgrade_lockout_enforcement_is_ignored_when_org_sso_is_off,
     async {
@@ -1616,6 +1617,25 @@ gh_test!(
         w.set("a", user(1, "a", "a@x.com"));
         let s = w.session("a").await;
         let org = w.t.create_org(&s, "acme").await;
+        let pool = sqlx::PgPool::connect(&w.t.db_url).await.unwrap();
+        sqlx::query("UPDATE orgs SET enforce_sso = true")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            w.t.get(&format!("/api/v1/orgs/{org}/members"), &s)
+                .await
+                .status,
+            StatusCode::OK
+        );
+        let r =
+            w.t.patch(
+                &format!("/api/v1/orgs/{org}"),
+                &s,
+                json!({"enforce_sso": false}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
         let r =
             w.t.patch(
                 &format!("/api/v1/orgs/{org}"),

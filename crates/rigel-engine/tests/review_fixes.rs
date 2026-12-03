@@ -103,6 +103,7 @@ async fn collection_overrides_fill_secret_variables() {
             value: String::new(),
             secret: true,
             enabled: true,
+            ..Default::default()
         }],
         Auth::None,
         vec![r],

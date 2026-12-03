@@ -170,3 +170,27 @@ TR runs early: right after the current lanes, before more script-facing features
   statements are prepared before the first runs. Execute statements one by one.
 - `rigel send` does not resolve `vault://`-style secret references yet (TODO in `cmd_send.rs`).
 - `send_limit_and_deadline_apply` (engine `tests/script_host.rs`) is flaky on loaded machines.
+
+All four fixed: `pm.request.body.update/raw` now change the sent body (also when the request has no body);
+`rigel db query --file` splits statements (dialect-aware) and runs them one by one (`--all-results`);
+`rigel send` resolves and masks secret references; `send_limit_applies` / `send_deadline_applies` replace the
+flaky combined test (the 500 ms script deadline had denied extra sends under load).
+
+## Bugs found by the E2E suite (2026-12-02)
+
+All five are fixed (2026-12-02); their tests are no longer ignored.
+
+1. FIXED `net.collection-settings`: `[network]` in `rigel.toml` (proxy, TLS, CA bundles) is never applied by
+   `rigel run`: `RunOptions.network` stays `None` (`crates/rigel-cli/src/main.rs` ~624).
+   Repro: `cargo test -p rigel-cli --test e2e_settings -- --ignored collection_level_network`.
+2. FIXED `runner.folder-select`: `rigel run --folder no-such-folder` runs nothing and exits 0 (green). Should be an error.
+   Repro: `cargo test -p rigel-cli --test e2e_negative_space -- --ignored selecting_a_folder`.
+3. FIXED `runner.data`: `rigel run -d empty.csv` (header only) runs nothing and exits 0. Should be an error.
+4. FIXED `script.unhandled-rejection`: `Promise.reject(...)` outside `pm.test` is swallowed; the run is green.
+5. FIXED `desktop.runner-data`: the runner panel ignores the data file's row count. `RunConfig::to_options`
+   passes `iterations.max(1)`, so a 2-row CSV runs once (the CLI passes 0 = one per row).
+   Repro: `cargo test -p rigel-desktop -- --ignored runner_data_file_rows_drive`.
+
+Observations: config errors (missing collection, bad TOML, policy refusal) exit 4, usage errors exit 2, test
+failures and transport errors exit 1 (CLI docs: 0 ok, 1 tests, 2 usage, 3 network/IO, 4 config), which differs from
+the "2 on errors" in the brief. `--parallel 1` is still concurrent for folders with `parallel = true`.

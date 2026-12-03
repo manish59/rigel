@@ -1,0 +1,373 @@
+//! Request kinds beyond plain HTTP and their per-kind sections.
+//!
+//! A `*.req.toml` file may set `kind = "websocket"` (and so on) and carry the
+//! matching table (`[websocket]`, `[grpc]`, `[kafka]`, `[message]`, `[db]`).
+//! A file without `kind` is HTTP, so every older file loads unchanged.
+
+use serde::{Deserialize, Serialize};
+
+use crate::KeyValue;
+
+/// What a saved request does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestKind {
+    /// Plain HTTP (the default).
+    #[default]
+    Http,
+    /// GraphQL over HTTP (uses `body = graphql`).
+    Graphql,
+    /// WebSocket (`[websocket]`).
+    Websocket,
+    /// Socket.IO v4 (`[websocket]`).
+    Socketio,
+    /// Server-Sent Events (`[websocket]`).
+    Sse,
+    /// GraphQL subscriptions over graphql-transport-ws (`[websocket]`).
+    GraphqlWs,
+    /// gRPC call (`[grpc]`).
+    Grpc,
+    /// Kafka produce or consume (`[kafka]`).
+    Kafka,
+    /// Queue/topic publish or wait (`[message]`).
+    Message,
+    /// Database query (`[db]`).
+    Db,
+}
+
+impl RequestKind {
+    /// True for plain HTTP.
+    pub fn is_http(&self) -> bool {
+        *self == Self::Http
+    }
+
+    /// True when the kind is sent over HTTP by the regular request pipeline.
+    pub fn is_http_like(&self) -> bool {
+        matches!(self, Self::Http | Self::Graphql)
+    }
+
+    /// Short badge for the sidebar (`WS`, `SSE`, `gRPC`, ...); `None` for HTTP kinds.
+    pub fn badge(&self) -> Option<&'static str> {
+        Some(match self {
+            Self::Http | Self::Graphql => return None,
+            Self::Websocket => "WS",
+            Self::Socketio => "SIO",
+            Self::Sse => "SSE",
+            Self::GraphqlWs => "GQL-WS",
+            Self::Grpc => "gRPC",
+            Self::Kafka => "KAFKA",
+            Self::Message => "MSG",
+            Self::Db => "DB",
+        })
+    }
+
+    /// The name used in files and on the command line.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Graphql => "graphql",
+            Self::Websocket => "websocket",
+            Self::Socketio => "socketio",
+            Self::Sse => "sse",
+            Self::GraphqlWs => "graphql-ws",
+            Self::Grpc => "grpc",
+            Self::Kafka => "kafka",
+            Self::Message => "message",
+            Self::Db => "db",
+        }
+    }
+
+    /// True for the four kinds that use the `[websocket]` section.
+    pub fn is_realtime(&self) -> bool {
+        matches!(
+            self,
+            Self::Websocket | Self::Socketio | Self::Sse | Self::GraphqlWs
+        )
+    }
+}
+
+/// How a saved message body is interpreted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageFormat {
+    /// Text frame.
+    #[default]
+    Text,
+    /// JSON text frame.
+    Json,
+    /// Base64 binary.
+    Base64,
+    /// Hex binary.
+    Hex,
+}
+
+/// A message sent after connecting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedMessage {
+    /// Display name.
+    #[serde(default)]
+    pub name: String,
+    /// Body format.
+    #[serde(default)]
+    pub format: MessageFormat,
+    /// Body (Socket.IO: JSON array of arguments; GraphQL: the query).
+    pub body: String,
+    /// Socket.IO event name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+/// `[websocket]`: WebSocket, Socket.IO, SSE and graphql-ws connections.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebsocketSpec {
+    /// URL (may contain `{{variables}}`).
+    #[serde(default)]
+    pub url: String,
+    /// Handshake headers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// Messages sent in order after connecting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<SavedMessage>,
+    /// Requested subprotocols.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subprotocols: Vec<String>,
+    /// Socket.IO namespace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    /// Skip TLS verification.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub insecure: bool,
+    /// Auto-reconnect (desktop).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reconnect: bool,
+    /// Runner: seconds to keep listening after the last send (default 2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collect_secs: Option<u32>,
+    /// Runner: stop early once this many messages arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect_messages: Option<u32>,
+}
+
+/// `[grpc]`: one gRPC call.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrpcSpec {
+    /// `host:port` (or URL).
+    #[serde(default)]
+    pub target: String,
+    /// Fully-qualified service name.
+    #[serde(default)]
+    pub service: String,
+    /// Method name.
+    #[serde(default)]
+    pub method: String,
+    /// `.proto` file (relative to the collection) used instead of reflection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proto: Option<String>,
+    /// Discover the schema with server reflection.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub reflection: bool,
+    /// Call metadata (headers).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metadata: Vec<KeyValue>,
+    /// Request message as JSON (streaming: one JSON value per line).
+    #[serde(default)]
+    pub message: String,
+    /// Use TLS.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub tls: bool,
+    /// Skip TLS verification.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub insecure: bool,
+    /// Deadline in milliseconds (0: default).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub timeout_ms: u64,
+}
+
+/// A message filter shared by Kafka consume and message wait.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageMatch {
+    /// Exact key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Body must contain this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_contains: Option<String>,
+    /// JSON path (`$.a.b`) the body must equal `json_value` at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_path: Option<String>,
+    /// Expected value at `json_path` (JSON text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_value: Option<String>,
+}
+
+/// Where a Kafka consume starts and what it keeps.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsumeSpec {
+    /// `earliest`, `latest` or an offset.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// Message filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<MessageMatch>,
+    /// Messages to collect (default 1).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub limit: u32,
+    /// Give up after this many milliseconds (0: default).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub timeout_ms: u64,
+}
+
+/// `[kafka]`: produce (`topic`, `key`, `value`, `headers`) or consume (`consume`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KafkaSpec {
+    /// Messaging profile (`messaging/<profile>.toml`); empty: `kafka`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+    /// Topic.
+    #[serde(default)]
+    pub topic: String,
+    /// Record key (produce).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// Record value (produce).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+    /// Record headers (produce).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// When set the item consumes instead of producing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consume: Option<ConsumeSpec>,
+}
+
+/// `[message].publish`: send one message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishSpec {
+    /// Payload.
+    #[serde(default)]
+    pub value: String,
+    /// Key (where the system has one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
+    /// Headers / attributes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+}
+
+/// `[message].wait`: wait for a matching message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitSpec {
+    /// Where to start reading (`earliest` / `latest`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub from: String,
+    /// Filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<MessageMatch>,
+    /// Give up after this many milliseconds (0: default).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub timeout_ms: u64,
+}
+
+/// `[message]`: publish to or wait on a queue/topic (`kind:target`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageSpec {
+    /// `kafka:orders`, `sqs:queue`, `redis:chan`, `mqtt:topic`, ...
+    #[serde(default)]
+    pub source: String,
+    /// Messaging profile; empty: the source kind.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub profile: String,
+    /// Publish a message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publish: Option<PublishSpec>,
+    /// Wait for a message (used when `publish` is absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<WaitSpec>,
+}
+
+/// `[db]`: one query against a connection from `databases/`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbSpec {
+    /// Connection name (`databases/<name>.toml`).
+    #[serde(default)]
+    pub connection: String,
+    /// Statement.
+    #[serde(default)]
+    pub sql: String,
+    /// Positional parameters (strings; `{{variables}}` allowed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Legacy `*.ws.toml`
+// ---------------------------------------------------------------------------
+
+/// The earlier `*.ws.toml` connection file, read for compatibility.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct LegacyConnection {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub insecure: bool,
+    #[serde(default)]
+    pub reconnect: bool,
+    #[serde(default)]
+    pub subprotocols: Vec<String>,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub auth: crate::Auth,
+    #[serde(default)]
+    pub headers: Vec<KeyValue>,
+    #[serde(default)]
+    pub messages: Vec<SavedMessage>,
+}
+
+impl LegacyConnection {
+    /// Convert to a request in the new format.
+    pub(crate) fn into_request(self, fallback_name: &str) -> crate::Request {
+        let kind = match self.kind.as_str() {
+            "sse" => RequestKind::Sse,
+            "socket_io" | "socketio" => RequestKind::Socketio,
+            "graphql_ws" | "graphql-ws" => RequestKind::GraphqlWs,
+            _ => RequestKind::Websocket,
+        };
+        let name = if self.name.is_empty() {
+            fallback_name.to_owned()
+        } else {
+            self.name
+        };
+        crate::Request {
+            kind,
+            auth: self.auth,
+            url: self.url.clone(),
+            websocket: Some(WebsocketSpec {
+                url: self.url,
+                headers: self.headers,
+                messages: self.messages,
+                subprotocols: self.subprotocols,
+                namespace: self.namespace,
+                insecure: self.insecure,
+                reconnect: self.reconnect,
+                ..Default::default()
+            }),
+            ..crate::Request::new(name, "GET", "")
+        }
+    }
+}

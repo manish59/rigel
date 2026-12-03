@@ -18,3 +18,9 @@ getrandom.workspace = true
 hmac = "0.13"
 sha1 = "0.11.0"
 sha2 = "0.11"
+rustpython-vm = { version = "0.4.0", default-features = false, features = ["compiler"], optional = true }
+
+[features]
+default = []
+# Sandboxed Python scripts (RustPython, no stdlib/os/socket modules).
+python = ["dep:rustpython-vm"]

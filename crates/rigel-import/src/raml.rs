@@ -610,6 +610,7 @@ impl Cx<'_> {
                             value: param_value(p),
                             file: None,
                             enabled: true,
+                            ..MultipartPart::text("", "")
                         })
                         .collect(),
                 };
@@ -844,6 +845,7 @@ fn var(key: &str, value: &str) -> Variable {
         secret: false,
         enabled: true,
         description: None,
+        ..Default::default()
     }
 }
 

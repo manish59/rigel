@@ -641,6 +641,7 @@ impl Conv {
             value: base_var,
             secret: false,
             enabled: true,
+            ..Default::default()
         });
 
         // Collection-level security.
@@ -687,6 +688,7 @@ impl Conv {
                 value: String::new(),
                 secret: *secret,
                 enabled: true,
+                ..Default::default()
             });
         }
         Imported {
@@ -1090,6 +1092,7 @@ impl Conv {
                             },
                             file: file.then(String::new),
                             enabled: required,
+                            ..MultipartPart::text("", "")
                         })
                     })
                     .collect();
@@ -1157,6 +1160,7 @@ impl Conv {
                             value: if is_file { String::new() } else { scalar(v) },
                             file: is_file.then(String::new),
                             enabled: enabled(k),
+                            ..MultipartPart::text("", "")
                         }
                     })
                     .collect();

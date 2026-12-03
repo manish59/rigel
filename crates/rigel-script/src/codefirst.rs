@@ -11,6 +11,25 @@ pub fn is_test_file(name: &str) -> bool {
         .any(|ext| name.ends_with(ext))
 }
 
+/// Whether `name` is a Python code-first test file (`*_test.py`, `test_*.py`).
+pub fn is_python_test_file(name: &str) -> bool {
+    name.ends_with(".py") && (name.ends_with("_test.py") || name.starts_with("test_"))
+}
+
+/// Build the script that runs the Python test file `code`: the file's own code,
+/// then pytest-like discovery of its `test_*` functions. `grep` filters tests by
+/// name (case-insensitive substring); `file` names the file in load errors.
+/// The file's text is left untouched so error line numbers match.
+pub fn wrap_python(code: &str, file: &str, grep: Option<&str>) -> String {
+    // JSON string literals are valid Python string literals; `null` is not `None`.
+    let lit = |v: Option<&str>| match v {
+        Some(s) => serde_json::to_string(s).unwrap_or_else(|_| "None".into()),
+        None => "None".into(),
+    };
+    let (grep, file) = (lit(grep), lit(Some(file)));
+    format!("{code}\n__rigel_codefirst__(globals(), {{\"grep\": {grep}, \"file\": {file}}})\n")
+}
+
 /// Drop single-line `import ... from "rigel"` statements: the API is global.
 /// Lines are blanked, not removed, so error line numbers stay meaningful.
 fn strip_imports(code: &str) -> String {
@@ -51,6 +70,20 @@ mod tests {
         assert!(!s.contains("from \"rigel\""));
         assert!(s.contains("from 'other'"));
         assert_eq!(s.lines().count(), 3);
+    }
+
+    #[test]
+    fn recognizes_python_test_files() {
+        assert!(is_python_test_file("users_test.py"));
+        assert!(is_python_test_file("test_users.py"));
+        assert!(!is_python_test_file("users.py"));
+        assert!(!is_python_test_file("users_test.js"));
+    }
+
+    #[test]
+    fn python_wrapper_keeps_line_numbers() {
+        let w = wrap_python("def test_a():\n    pass", "a_test.py", None);
+        assert!(w.starts_with("def test_a():\n    pass\n__rigel_codefirst__("));
     }
 
     #[test]

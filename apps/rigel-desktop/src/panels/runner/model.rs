@@ -21,6 +21,8 @@ pub struct RunConfig {
     pub delay_ms: u64,
     /// Stop at the first failed request or test.
     pub bail: bool,
+    /// Run once per selected value of every multi-choice variable.
+    pub matrix: bool,
 }
 
 impl Default for RunConfig {
@@ -31,11 +33,24 @@ impl Default for RunConfig {
             iterations: 1,
             delay_ms: 0,
             bail: false,
+            matrix: false,
         }
     }
 }
 
 impl RunConfig {
+    /// The choice-variable combinations a matrix run covers (empty: one plain run).
+    pub fn matrix_combos(&self, collection: &Collection) -> Vec<rigel_engine::matrix::Combo> {
+        if !self.matrix {
+            return vec![];
+        }
+        let env = self
+            .environment
+            .as_ref()
+            .and_then(|n| collection.environments.iter().find(|e| &e.name == n));
+        rigel_engine::matrix::expand(&rigel_engine::matrix::axes_of(collection, env))
+    }
+
     /// Step iterations by `delta`, clamped to `1..=10_000`.
     pub fn step_iterations(&mut self, delta: i32) {
         let v = (self.iterations as i64 + delta as i64).clamp(1, 10_000);
@@ -54,6 +69,7 @@ impl RunConfig {
         data: Vec<VarMap>,
         base_dir: &Path,
         allow_outside_files: bool,
+        trust: rigel_engine::Trust,
     ) -> RunOptions {
         let environment = self
             .environment
@@ -62,13 +78,19 @@ impl RunConfig {
             .cloned();
         RunOptions {
             environment,
-            iterations: self.iterations.max(1),
+            // 0 = one iteration per data row (as the CLI); the engine uses 1 when there is no data.
+            iterations: if data.is_empty() {
+                self.iterations.max(1)
+            } else {
+                0
+            },
             data,
             only: self.only.clone(),
             bail: self.bail,
             delay: (self.delay_ms > 0).then(|| Duration::from_millis(self.delay_ms)),
             base_dir: base_dir.to_path_buf(),
             allow_outside_files,
+            trust,
             ..RunOptions::default()
         }
     }
@@ -493,6 +515,7 @@ mod tests {
             attempts: 1,
             flaky: false,
             quarantined: false,
+            steps: vec![],
         }
     }
 

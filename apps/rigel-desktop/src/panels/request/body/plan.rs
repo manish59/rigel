@@ -16,33 +16,50 @@ pub fn editor_language(l: RawLanguage) -> Language {
         RawLanguage::Xml => Language::Xml,
         RawLanguage::Html => Language::Html,
         RawLanguage::JavaScript => Language::JavaScript,
-        RawLanguage::Text => Language::Text,
+        RawLanguage::Text | RawLanguage::Yaml | RawLanguage::Csv | RawLanguage::Custom => {
+            Language::Text
+        }
     }
 }
 
 /// Short label of a raw language.
 pub fn language_label(l: RawLanguage) -> &'static str {
-    match l {
-        RawLanguage::Json => "JSON",
-        RawLanguage::Xml => "XML",
-        RawLanguage::Html => "HTML",
-        RawLanguage::JavaScript => "JavaScript",
-        RawLanguage::Text => "Text",
-    }
+    l.label()
 }
 
 /// Raw languages the picker offers, in order.
-pub const RAW_LANGUAGES: [RawLanguage; 5] = [
-    RawLanguage::Json,
-    RawLanguage::Xml,
-    RawLanguage::Html,
-    RawLanguage::JavaScript,
-    RawLanguage::Text,
-];
+pub const RAW_LANGUAGES: [RawLanguage; 8] = RawLanguage::ALL;
 
 /// Whether beautify works for this language.
 pub fn can_beautify(l: RawLanguage) -> bool {
     matches!(l, RawLanguage::Json | RawLanguage::Xml | RawLanguage::Html)
+}
+
+/// Largest text the live validity check runs on.
+const VALIDATE_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Validity line for a raw body: `Some((ok, message))` for languages that can
+/// be checked, `None` when there is nothing to say (other languages, empty).
+pub fn validate_raw(lang: RawLanguage, text: &str) -> Option<(bool, String)> {
+    let (l, name) = match lang {
+        RawLanguage::Json => (Language::Json, "JSON"),
+        RawLanguage::Xml => (Language::Xml, "XML"),
+        RawLanguage::Html => (Language::Html, "HTML"),
+        _ => return None,
+    };
+    if text.trim().is_empty() || text.len() > VALIDATE_LIMIT {
+        return None;
+    }
+    Some(
+        match rigel_app_core::editor::format::beautify(
+            l,
+            text,
+            rigel_app_core::editor::Indent::Spaces(2),
+        ) {
+            Ok(_) => (true, format!("Valid {name}")),
+            Err(e) => (false, format!("Invalid {name} at {e}")),
+        },
+    )
 }
 
 /// Replace the text of a raw body in place, keeping its content type.
@@ -60,16 +77,6 @@ pub fn set_raw_text(body: &mut Body, new: String) -> bool {
 /// GraphQL variables as stored: blank means none.
 pub fn graphql_variables(text: &str) -> Option<String> {
     (!text.trim().is_empty()).then(|| text.to_owned())
-}
-
-/// Turn a multipart part into a file part (`true`) or back to a text part.
-/// The text value is kept so toggling back loses nothing.
-pub fn set_part_kind(part: &mut MultipartPart, file: bool) {
-    match (file, part.file.is_some()) {
-        (true, false) => part.file = Some(String::new()),
-        (false, true) => part.file = None,
-        _ => {}
-    }
 }
 
 /// Where a picked file ended up relative to the collection.
@@ -110,9 +117,41 @@ pub fn unresolved_files(parts: &[MultipartPart], root: Option<&Path>) -> usize {
     parts
         .iter()
         .filter(|p| p.enabled)
-        .filter_map(|p| p.file.as_deref())
+        .flat_map(|p| p.all_files())
         .filter(|f| f.is_empty() || file_pick::file_size_label(root, f).is_none())
         .count()
+}
+
+/// A multipart table row's files as the model stores them: the first in
+/// `file` (`Some("")` when it is a file row with nothing chosen yet), the
+/// rest in `more_files`.
+pub fn split_files(is_file: bool, files: &[String]) -> (Option<String>, Vec<String>) {
+    match files.split_first() {
+        Some((first, rest)) => (Some(first.clone()), rest.to_vec()),
+        None if is_file => (Some(String::new()), Vec::new()),
+        None => (None, Vec::new()),
+    }
+}
+
+/// The inverse of [`split_files`]: the files of a part, without the empty
+/// "not chosen yet" placeholder.
+pub fn part_files(part: &MultipartPart) -> Vec<String> {
+    part.all_files()
+        .filter(|f| !f.is_empty())
+        .cloned()
+        .collect()
+}
+
+/// Add `file` to a row's files unless it is already there.
+pub fn add_file(files: &mut Vec<String>, file: String) {
+    if !files.contains(&file) {
+        files.push(file);
+    }
+}
+
+/// `name` of a stored path (last component).
+pub fn base_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
 #[cfg(test)]
@@ -122,12 +161,48 @@ mod tests {
     use rigel_model::KeyValue;
 
     fn part(k: &str, v: &str) -> MultipartPart {
-        MultipartPart {
-            key: k.into(),
-            value: v.into(),
-            file: None,
-            enabled: true,
+        MultipartPart::text(k, v)
+    }
+
+    #[test]
+    fn file_splitting_round_trips() {
+        let files = vec!["a.png".to_owned(), "b.png".to_owned()];
+        let (first, rest) = split_files(true, &files);
+        assert_eq!(first.as_deref(), Some("a.png"));
+        assert_eq!(rest, ["b.png"]);
+        assert_eq!(split_files(true, &[]), (Some(String::new()), vec![]));
+        assert_eq!(split_files(false, &[]), (None, vec![]));
+        let mut p = MultipartPart::file("k", "a.png");
+        p.more_files = vec!["b.png".into()];
+        assert_eq!(part_files(&p), files);
+        assert!(part_files(&MultipartPart::file("k", "")).is_empty());
+        let mut v = vec!["a".to_owned()];
+        add_file(&mut v, "a".into());
+        add_file(&mut v, "b".into());
+        assert_eq!(v, ["a", "b"]);
+        assert_eq!(base_name("x/y\\z.png"), "z.png");
+    }
+
+    #[test]
+    fn raw_validation_reports_position() {
+        assert_eq!(validate_raw(RawLanguage::Text, "x"), None);
+        assert_eq!(validate_raw(RawLanguage::Json, "  "), None);
+        assert_eq!(
+            validate_raw(RawLanguage::Json, r#"{"a": 1}"#),
+            Some((true, "Valid JSON".into()))
+        );
+        let (ok, msg) = validate_raw(RawLanguage::Json, "{\n\"a\": }").unwrap();
+        assert!(!ok && msg.starts_with("Invalid JSON at 2:"), "{msg}");
+        assert!(validate_raw(RawLanguage::Xml, "<a><b></a>").is_some_and(|(ok, _)| !ok));
+    }
+
+    #[test]
+    fn every_raw_language_has_an_editor_language_and_label() {
+        for l in RAW_LANGUAGES {
+            let _ = editor_language(l);
+            assert!(!language_label(l).is_empty());
         }
+        assert!(can_beautify(RawLanguage::Json) && !can_beautify(RawLanguage::Csv));
     }
 
     #[test]
@@ -188,21 +263,8 @@ mod tests {
         assert_eq!(editor_language(RawLanguage::Text), Language::Text);
         assert!(can_beautify(RawLanguage::Xml));
         assert!(!can_beautify(RawLanguage::Text));
-        assert_eq!(RAW_LANGUAGES.len(), 5);
+        assert_eq!(RAW_LANGUAGES.len(), 8);
         assert_eq!(language_label(RawLanguage::JavaScript), "JavaScript");
-    }
-
-    #[test]
-    fn part_kind_toggle_keeps_text() {
-        let mut p = part("f", "hello");
-        set_part_kind(&mut p, true);
-        assert_eq!(p.file.as_deref(), Some(""));
-        p.file = Some("a.png".into());
-        set_part_kind(&mut p, true);
-        assert_eq!(p.file.as_deref(), Some("a.png"));
-        set_part_kind(&mut p, false);
-        assert_eq!(p.file, None);
-        assert_eq!(p.value, "hello");
     }
 
     #[test]

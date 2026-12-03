@@ -176,7 +176,7 @@ impl Render for DocsPanel {
             .border_1()
             .border_color(p.c(p.border))
             .font_family(font::MONO)
-            .text_size(s(font::S + 0.5))
+            .text_size(s(font::S))
             .child(
                 Input::new(&self.input)
                     .h_full()

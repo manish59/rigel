@@ -5,20 +5,34 @@ mod cmd_check;
 mod cmd_codegen;
 mod cmd_db;
 mod cmd_export;
+mod cmd_git;
 mod cmd_grpc;
 mod cmd_kafka;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_plugin;
 mod cmd_policy;
 mod cmd_queues;
+mod cmd_remote;
+mod cmd_runs;
+mod cmd_scan;
 mod cmd_secrets;
 mod cmd_send;
 mod cmd_spec;
 mod cmd_test;
 mod cmd_trust;
 mod cmd_ws;
+mod e2e_db;
+mod e2e_messages;
+mod e2e_protocols;
+mod e2e_publish;
+#[cfg(test)]
+mod e2e_publish_tests;
+#[cfg(test)]
+mod e2e_tests;
 mod json_out;
+mod matrix;
 mod report;
 mod report_html;
 mod report_md;
@@ -62,6 +76,8 @@ struct Cli {
 enum Command {
     /// Run a collection (or one folder/request of it).
     Run(Box<RunArgs>),
+    /// List, show, compare and prune stored runs (`.rigel/runs/`).
+    Runs(cmd_runs::RunsArgs),
     /// Trust a collection directory so its scripts and network settings are honored.
     Trust(cmd_trust::TrustArgs),
     /// Import a Postman collection, cURL command, … into a new collection directory.
@@ -105,6 +121,8 @@ enum Command {
     Mcp(cmd_mcp::McpArgs),
     /// Validate governance policy files and explain what they would block.
     Policy(cmd_policy::PolicyArgs),
+    /// Scan a directory for committed secrets (`rigel scan secrets <dir>`).
+    Scan(cmd_scan::ScanArgs),
     /// Serve a collection's saved examples as a mock HTTP server.
     Mock(cmd_mock::MockArgs),
     /// Lint an OpenAPI/Swagger spec (human, --json or SARIF output).
@@ -141,6 +159,10 @@ enum Command {
     Test(cmd_check::TestArgs),
     /// Databases: list connections, run SQL, show the schema.
     Db(cmd_db::DbArgs),
+    /// WASM plugins: install, list, grant capabilities, remove.
+    Plugin(cmd_plugin::PluginArgs),
+    /// Git: request-level diff, merge with per-field conflicts, pull request review.
+    Git(cmd_git::GitArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -164,6 +186,11 @@ struct RunArgs {
     /// Set an environment variable: KEY=VALUE (repeatable).
     #[arg(long = "env-var", value_name = "KEY=VALUE")]
     env_vars: Vec<String>,
+    /// Run the collection once per value of a choice variable: `NAME=a,b` (or
+    /// `NAME` for the variable's selected values). Repeat for a matrix over
+    /// several variables; results are grouped per combination.
+    #[arg(long = "var", value_name = "NAME=A,B")]
+    matrix_vars: Vec<String>,
     /// Set a global variable: KEY=VALUE (repeatable).
     #[arg(long = "global-var", value_name = "KEY=VALUE")]
     global_vars: Vec<String>,
@@ -232,6 +259,8 @@ struct RunArgs {
     capture: bool,
     #[command(flatten)]
     capture_server: cmd_capture::ServerArgs,
+    #[command(flatten)]
+    e2e: e2e_db::E2eArgs,
     /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
     /// the seed a report printed to reproduce its data (0..2^53).
     #[arg(long, value_name = "N")]
@@ -271,6 +300,29 @@ struct RunArgs {
     shard: Option<String>,
     #[command(flatten)]
     policy: cmd_policy::PolicyOpts,
+    #[command(flatten)]
+    remote: cmd_remote::RemoteOpts,
+    /// Run a saved configuration (`runs/<name>.run.toml`): selection, environment,
+    /// data, pacing, overrides, matrix and reporters. Explicit flags win. Implies
+    /// `--save-results`.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Store this run under `.rigel/runs/` (summary, JUnit, HTML, snapshot) so it
+    /// shows in the desktop app and `rigel runs`.
+    #[arg(long)]
+    save_results: bool,
+    /// With `--config`, do not store the run.
+    #[arg(long, conflicts_with = "save_results")]
+    no_save_results: bool,
+    /// From the saved configuration: ordered folder/request selection.
+    #[arg(skip)]
+    selection: Vec<String>,
+    /// From the saved configuration: matrix rows.
+    #[arg(skip)]
+    matrix: Vec<Vec<(String, String)>>,
+    /// From the saved configuration: its name and file, for the record.
+    #[arg(skip)]
+    saved: Option<(rigel_model::RunConfig, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -304,7 +356,51 @@ fn parse_kv(items: &[String]) -> Result<VarMap> {
         .collect()
 }
 
+/// Fail when `--folder` names nothing in the collection, listing close matches.
+fn check_folder_exists(collection: &rigel_model::Collection, only: Option<&str>) -> Result<()> {
+    let Some(sel) = only else { return Ok(()) };
+    let flat = collection.flatten();
+    let hit = flat.iter().any(|(anc, item)| {
+        item.path == sel
+            || item.request.name == sel
+            || anc.iter().skip(1).any(|f| f.path == sel || f.name == sel)
+    });
+    if hit {
+        return Ok(());
+    }
+    let low = sel.to_ascii_lowercase();
+    let mut near: Vec<String> = flat
+        .iter()
+        .flat_map(|(anc, _)| anc.iter().skip(1).map(|f| f.path.clone()))
+        .filter(|p| {
+            let l = p.to_ascii_lowercase();
+            l.contains(&low) || low.contains(&l)
+        })
+        .collect();
+    near.sort();
+    near.dedup();
+    near.truncate(5);
+    if near.is_empty() {
+        bail!("--folder {sel:?} matches no folder or request in the collection");
+    }
+    bail!(
+        "--folder {sel:?} matches no folder or request in the collection (similar: {})",
+        near.join(", ")
+    )
+}
+
 fn load_data(path: &Path) -> Result<Vec<VarMap>> {
+    let rows = load_data_rows(path)?;
+    if rows.is_empty() {
+        bail!(
+            "data file {} has no rows; nothing would run",
+            path.display()
+        );
+    }
+    Ok(rows)
+}
+
+fn load_data_rows(path: &Path) -> Result<Vec<VarMap>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     if path
@@ -361,9 +457,20 @@ fn secret_env_name(key: &str) -> String {
 
 /// Report path for one collection: unchanged for a single collection, else
 /// `<stem>-<collection dir>.<ext>`.
-fn report_path(base: &Path, dir: &Path, multi: bool) -> PathBuf {
-    if !multi {
+fn report_path(base: &Path, dir: &Path, multi: bool, suffix: &str) -> PathBuf {
+    if !multi && suffix.is_empty() {
         return base.to_owned();
+    }
+    if !multi {
+        let stem = base
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let file = match base.extension() {
+            Some(e) => format!("{stem}{suffix}.{}", e.to_string_lossy()),
+            None => format!("{stem}{suffix}"),
+        };
+        return base.with_file_name(file);
     }
     let name = std::fs::canonicalize(dir)
         .ok()
@@ -374,13 +481,97 @@ fn report_path(base: &Path, dir: &Path, multi: bool) -> PathBuf {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let file = match base.extension() {
-        Some(e) => format!("{stem}-{name}.{}", e.to_string_lossy()),
-        None => format!("{stem}-{name}"),
+        Some(e) => format!("{stem}-{name}{suffix}.{}", e.to_string_lossy()),
+        None => format!("{stem}-{name}{suffix}"),
     };
     base.with_file_name(file)
 }
 
-async fn run(args: RunArgs, json: bool) -> Result<bool> {
+/// Fold a saved configuration into `args`; explicit flags win.
+fn apply_run_config(args: &mut RunArgs, path: &Path) -> Result<()> {
+    let cfg = rigel_model::run_config::load_run_config(path)?;
+    // `<root>/runs/<name>.run.toml`: the collection is two levels up.
+    let root = path
+        .canonicalize()
+        .ok()
+        .and_then(|p| p.parent()?.parent().map(Path::to_path_buf))
+        .filter(|r| r.join(rigel_model::fs::COLLECTION_FILE).is_file());
+    if let Some(root) = root
+        && args.collection.len() == 1
+        && args.collection[0] == Path::new(".")
+    {
+        args.collection[0] = root;
+    }
+    let dir = args.collection[0].clone();
+    if args.environment.is_none() {
+        args.environment = cfg.environment.clone();
+    }
+    if args.iterations == 0 {
+        args.iterations = cfg.iterations;
+    }
+    if args.data.is_none() {
+        args.data = cfg.data_file.as_ref().map(|f| dir.join(f));
+    }
+    if args.folder.is_none() {
+        args.selection = cfg.selection.clone();
+    }
+    if args.delay.is_none() && cfg.delay_ms > 0 {
+        args.delay = Some(cfg.delay_ms);
+    }
+    args.bail |= cfg.bail;
+    if args.retries.is_none() {
+        args.retries = cfg.retries;
+    }
+    if args.timeout_request.is_none() {
+        args.timeout_request = cfg.timeout_ms;
+    }
+    if args.parallel.is_none() {
+        args.parallel = cfg.parallel;
+    }
+    // Config variables first so `--env-var` wins.
+    let mut vars: Vec<String> = cfg
+        .variables
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    vars.append(&mut args.env_vars);
+    args.env_vars = vars;
+    for r in &cfg.reporters {
+        let rep = match r.as_str() {
+            "json" => Reporter::Json,
+            "junit" => Reporter::Junit,
+            "html" => Reporter::Html,
+            "markdown" | "md" => Reporter::Markdown,
+            other => bail!("unknown reporter {other:?} in {}", path.display()),
+        };
+        if !args.reporters.contains(&rep) {
+            args.reporters.push(rep);
+        }
+    }
+    args.matrix = cfg.matrix_combinations();
+    args.saved = Some((cfg, rel_to(&dir, path)));
+    if !args.no_save_results {
+        args.save_results = true;
+    }
+    Ok(())
+}
+
+fn rel_to(root: &Path, path: &Path) -> String {
+    let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    abs.strip_prefix(&root)
+        .unwrap_or(&abs)
+        .to_string_lossy()
+        .into_owned()
+}
+
+async fn run(mut args: RunArgs, json: bool) -> Result<bool> {
+    if let Some(path) = args.config.clone() {
+        apply_run_config(&mut args, &path)?;
+    }
+    if args.remote.remote.is_some() {
+        return cmd_remote::run(&args, json).await;
+    }
     let multi = args.collection.len() > 1;
     if multi && (args.capture || args.export_environment.is_some()) {
         bail!("--capture and --export-environment take a single collection");
@@ -432,7 +623,21 @@ struct Outcome {
 }
 
 async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> Result<Outcome> {
+    if args.matrix_vars.is_empty() {
+        return run_collection_once(args, dir, json, multi, &[]).await;
+    }
+    matrix::run(args, dir, json, multi).await
+}
+
+async fn run_collection_once(
+    args: &RunArgs,
+    dir: &Path,
+    json: bool,
+    multi: bool,
+    pairs: &[(String, String)],
+) -> Result<Outcome> {
     let collection = load_collection(dir)?;
+    let suffix = matrix::suffix(pairs);
 
     let environment = match &args.environment {
         None => None,
@@ -485,7 +690,8 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
             collection_overrides.insert(v.key.clone(), val);
         }
     }
-    let env_vars = parse_kv(&args.env_vars)?;
+    let mut env_vars = parse_kv(&args.env_vars)?;
+    env_vars.extend(pairs.iter().cloned());
     secret_keys.extend(env_vars.keys().cloned());
     overrides.extend(env_vars);
 
@@ -549,7 +755,29 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         ));
     }
 
+    // `pm.db` and `pm.messages`: only when the collection has connections/profiles.
+    let (db_hub, msg_hub) = e2e_db::build_hubs(&e2e_db::HubInputs {
+        dir,
+        collection: &collection,
+        environment: environment.as_ref(),
+        overrides: &overrides,
+        collection_overrides: &collection_overrides,
+        globals: &globals,
+        e2e: &args.e2e,
+        guard: policy_guard
+            .clone()
+            .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+    });
+
+    check_folder_exists(&collection, args.folder.as_deref())?;
     let opts = RunOptions {
+        db: db_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
+        messages: msg_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
+        protocols: Some(std::sync::Arc::new(e2e_protocols::Protocols)),
         secret_resolver: secret_resolver
             .clone()
             .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
@@ -565,6 +793,7 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
             None => vec![],
         },
         only: args.folder.clone(),
+        selection: args.selection.clone(),
         bail: args.bail,
         delay: args.delay.map(Duration::from_millis),
         script_limits: Limits {
@@ -612,6 +841,9 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
     let show_cli = !json && args.reporters.contains(&Reporter::Cli);
     // With several collections, output is printed whole once each finishes.
     let stream = show_cli && !multi;
+    if !pairs.is_empty() && !json {
+        eprintln!("== matrix: {} ==", matrix::label(pairs));
+    }
     if stream {
         printer.header(
             &collection.meta.name,
@@ -628,8 +860,37 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         http.set_max_response_bytes(b);
     }
     let runner = Runner::new(http, Engines::default());
-    let (mut summary, runtime) = runner
-        .run_full(&collection, &opts, |r| {
+    let mut writer = if args.save_results {
+        let secrets: Vec<String> = opts
+            .environment_overrides
+            .iter()
+            .filter(|(k, _)| secret_keys.contains(*k))
+            .map(|(_, v)| v.clone())
+            .collect();
+        match rigel_engine::run_store::RunWriter::begin(
+            dir,
+            args.saved.as_ref().map(|(c, _)| c.name.as_str()),
+            secrets,
+        ) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("warning: cannot store the run: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let combos = if args.matrix.is_empty() {
+        vec![vec![]]
+    } else {
+        args.matrix.clone()
+    };
+    let (mut summary, runtime) =
+        rigel_engine::run_store::run_matrix(&runner, &collection, &opts, &combos, |r| {
+            if let Some(w) = writer.as_mut() {
+                w.push(r);
+            }
             if stream {
                 match &secret_resolver {
                     Some(res) => printer.result(&cmd_secrets::mask_result(
@@ -653,6 +914,13 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         for r in &summary.results {
             printer.result(r);
         }
+    }
+
+    if let Some(h) = &db_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &msg_hub {
+        h.close_all().await;
     }
 
     // Scripts that never ran mean the results are partial, not clean.
@@ -680,6 +948,47 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
         o.insert("incomplete".into(), incomplete.into());
     }
 
+    let mut record: Option<String> = None;
+    if let Some(w) = writer.take() {
+        let info = rigel_engine::run_store::RunInfo {
+            config: args.saved.as_ref().map(|(c, _)| c.clone()),
+            config_file: args.saved.as_ref().map(|(_, f)| f.clone()),
+            environment: environment.clone(),
+            source: "cli".into(),
+            rerun_of: None,
+            overrides: opts
+                .environment_overrides
+                .iter()
+                .filter(|(k, _)| !secret_keys.contains(*k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            secrets: runtime
+                .secrets
+                .iter()
+                .cloned()
+                .chain(
+                    opts.environment_overrides
+                        .iter()
+                        .filter(|(k, _)| secret_keys.contains(*k))
+                        .map(|(_, v)| v.clone()),
+                )
+                .collect(),
+        };
+        match w.finish(&summary, &info) {
+            Ok(meta) => {
+                if !json {
+                    eprintln!("saved run {} (rigel runs show {})", meta.id, meta.id);
+                }
+                record = Some(meta.id);
+            }
+            Err(e) => eprintln!("warning: could not store the run: {e}"),
+        }
+    }
+
+    if let (Some(id), Some(o)) = (&record, summary_json.as_object_mut()) {
+        o.insert("record".into(), id.clone().into());
+    }
+
     let history_dir = dir.join(".rigel").join("history");
     let mut history = (args.history || history_dir.is_dir())
         .then(|| rigel_engine::history::History::load(dir, &summary.collection));
@@ -698,28 +1007,28 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
     }
     if args.reporters.contains(&Reporter::Json) {
         std::fs::write(
-            report_path(&args.report_json, dir, multi),
+            report_path(&args.report_json, dir, multi, &suffix),
             serde_json::to_string_pretty(&summary_json)?,
         )
         .with_context(|| format!("writing {}", args.report_json.display()))?;
     }
     if args.reporters.contains(&Reporter::Junit) {
         std::fs::write(
-            report_path(&args.report_junit, dir, multi),
+            report_path(&args.report_junit, dir, multi, &suffix),
             report::junit(&summary)?,
         )
         .with_context(|| format!("writing {}", args.report_junit.display()))?;
     }
     if args.reporters.contains(&Reporter::Markdown) {
         std::fs::write(
-            report_path(&args.report_markdown, dir, multi),
+            report_path(&args.report_markdown, dir, multi, &suffix),
             report_md::markdown(&summary),
         )
         .with_context(|| format!("writing {}", args.report_markdown.display()))?;
     }
     if args.reporters.contains(&Reporter::Html) {
         std::fs::write(
-            report_path(&args.report_html, dir, multi),
+            report_path(&args.report_html, dir, multi, &suffix),
             report_html::html(&summary),
         )
         .with_context(|| format!("writing {}", args.report_html.display()))?;
@@ -746,6 +1055,7 @@ async fn run_collection(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> 
                     value: v.clone(),
                     secret: secret(k),
                     enabled: true,
+                    ..Default::default()
                 })
                 .collect(),
         };
@@ -800,6 +1110,7 @@ fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
                 value: "https://httpbin.org".into(),
                 secret: false,
                 enabled: true,
+                ..Default::default()
             }],
             auth: rigel_model::Auth::None,
             scripts: Scripts::default(),
@@ -836,6 +1147,7 @@ pm.test("server received our JSON", () => {
 "#);
     save_request(&path.join("examples/post.req.toml"), &post)?;
 
+    std::fs::write(path.join(".gitignore"), ".rigel/\n")?;
     save_environment(
         path,
         &Environment {
@@ -847,6 +1159,7 @@ pm.test("server received our JSON", () => {
                 value: String::new(),
                 secret: true,
                 enabled: true,
+                ..Default::default()
             }],
         },
     )?;
@@ -949,6 +1262,7 @@ async fn main() -> ExitCode {
     let name = command_name(&cli.command);
     let result = match cli.command {
         Command::Run(args) => run(*args, json).await,
+        Command::Runs(a) => cmd_runs::run(a, json),
         Command::Trust(a) => cmd_trust::run(a, json),
         Command::New { path, name } => new_collection(&path, name, json).map(|()| true),
         Command::Import { input, out, format } => {
@@ -966,10 +1280,11 @@ async fn main() -> ExitCode {
         Command::Codegen(a) => cmd_codegen::run(a).await.map(|()| true),
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Policy(a) => cmd_policy::run(a, json),
+        Command::Scan(a) => cmd_scan::run(a, json),
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
-        Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Kafka(a) => cmd_kafka::run(*a).await,
         Command::Capture(a) => cmd_capture::run(a).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
         Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),
@@ -984,6 +1299,8 @@ async fn main() -> ExitCode {
         Command::Test(a) => cmd_check::test(a, json).await,
         Command::Send(a) => cmd_send::run(*a, json).await,
         Command::Db(a) => cmd_db::run(a, json).await,
+        Command::Plugin(a) => cmd_plugin::run(a, json).await,
+        Command::Git(a) => cmd_git::run(a, json).await,
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -1000,6 +1317,7 @@ async fn main() -> ExitCode {
 fn command_name(c: &Command) -> &'static str {
     match c {
         Command::Run(_) => "run",
+        Command::Runs(_) => "runs",
         Command::Trust(_) => "trust",
         Command::Import { .. } => "import",
         Command::Export(_) => "export",
@@ -1017,6 +1335,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Kafka(_) => "kafka",
         Command::Mock(_) => "mock",
         Command::Policy(_) => "policy",
+        Command::Scan(_) => "scan",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
         Command::Capture(_) => "capture",
@@ -1033,5 +1352,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Test(_) => "test",
         Command::Send(_) => "send",
         Command::Db(_) => "db",
+        Command::Plugin(_) => "plugin",
+        Command::Git(_) => "git",
     }
 }

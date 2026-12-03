@@ -82,6 +82,24 @@ external assets, dark and light via `prefers-color-scheme`) to
 failures with test messages, the slowest requests, and every request grouped by
 iteration, with a failures-only filter.
 
+## Saved runs and run history
+
+`runs/<name>.run.toml` stores a repeatable run (selection in order, environment, iterations, data
+file, delay, bail, retries, timeout, parallel, variable overrides, matrix, reporters). Commit it.
+
+```sh
+rigel run --config runs/smoke.run.toml          # explicit flags win; implies --save-results
+rigel run . --save-results                      # store this run under .rigel/runs/ (local, gitignored)
+rigel runs list [--config NAME] [--limit N]     # newest first
+rigel runs show <id|latest>                     # totals, failures, slowest; exit 1 if the run failed
+rigel runs compare <older> <newer>              # newly failing, fixed, timing deltas; exit 1 on regressions
+rigel runs prune [--keep N] [--days N]          # also saves the retention setting
+```
+
+Each record holds `summary.json`, `junit.xml`, `report.html`, `snapshot.json` and `meta.json`.
+`--json` works on every `runs` command, and `rigel run --json` adds a `record` id. The desktop
+app's Runs window (Cmd-Alt-U) reads the same records.
+
 ## Export
 
 `rigel export <collection> --format openapi [-o file]` writes OpenAPI 3.1 JSON.

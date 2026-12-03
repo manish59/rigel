@@ -98,12 +98,8 @@ impl Render for ExportView {
             .flex()
             .flex_col()
             .gap(s(10.))
-            .w(s(460.))
+            .size_full()
             .p(s(16.))
-            .rounded(s(radius::L))
-            .bg(p.c(p.panel))
-            .border_1()
-            .border_color(p.c(p.border))
             .child(
                 div()
                     .text_size(s(font::L))

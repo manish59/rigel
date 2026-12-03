@@ -155,3 +155,54 @@ pm.otp.hotp(secret, counter, { digits: 6, algorithm: "SHA1", encoding: "base32" 
 RFC 6238 / RFC 4226. `secret` is base32 by default (what authenticator apps use; spaces and
 padding are ignored); `encoding` can be `"ascii"` or `"hex"`. `algorithm`: `SHA1`, `SHA256`,
 `SHA512`. `digits` 1-10. Returns a zero-padded string. `timestamp` is in ms (default: now).
+
+## `pm.db`: assert on database state
+
+Connections live in the collection's `databases/<name>.toml` (see `rigel db`). One
+pooled connection per name is opened on first use and closed when the run ends.
+
+```js
+const user = await pm.db.one("app", "SELECT id, verified FROM users WHERE email = $1", [email]);
+const rows = await pm.db.query("app", "SELECT * FROM orders WHERE user_id = $1", [id], { timeout: 2000 });
+const n = await pm.db.exec("app", "DELETE FROM users WHERE email = $1", [email]);
+// NoSQL (mongodb, dynamodb, redis connections):
+await pm.db.find("mongo", "users", { email }, { limit: 1 });
+await pm.db.aggregate("mongo", "orders", [{ $match: { paid: true } }]);
+await pm.db.get("dynamo", "Users", { id: "u1" });
+```
+
+`query` returns an array of row objects; `one` returns the single row and fails on zero or
+several; `exec` returns rows affected. Rules:
+
+- A connection is read-only unless its file sets `allow_writes = true`; writes through
+  `query` are refused the same way.
+- In a production run (environment name contains `prod`, or `--production`) writes are
+  refused unless the run has `--allow-prod-writes`.
+- Untrusted (restricted) collections run no scripts, so `pm.db` is refused there.
+- Statement text is shown in reports (secret values masked); parameters and rows are not.
+
+## `pm.messages`: assert on events
+
+```js
+await pm.messages.listen("kafka:user-events");          // buffer from now on (pre-request)
+const m = await pm.messages.waitFor(
+  { source: "kafka:user-events",
+    match: { json: { path: "$.type", value: "user.verified" }, key: "u1", bodyContains: "x", header: "trace" } },
+  { timeout: 5000 });
+m.json; m.body; m.key; m.headers;
+```
+
+Sources: `kafka:<topic>`, `sqs:<queue url>`, `redis:<stream>` / `redis:stream:<name>` /
+`redis:channel:<name>`, `mqtt:<topic filter>`, `amqp:<queue>`, `nats:<subject>`. `pm.messages.publish` sends to these too (see the testing guide). Connection
+settings come from `messaging/<kind>.toml` (or `messaging/<profile>.toml` with
+`{ source, profile }`); secrets are `*_env` keys naming environment variables and literal
+secrets are rejected. A source opened once keeps buffering for the rest of the run.
+
+## One report
+
+Every request (and hook) in the JSON report carries `steps`: the database queries,
+message waits, mail/webhook/SMS waits and DNS/TCP/TLS probes its scripts performed, each
+with `kind`, `name`, `target`, `at_ms`, `duration_ms`, `ok` and a short `outcome`. The HTML
+report renders them as an "End-to-end timeline" and the JUnit report as `system-out`.
+Message bodies, mail contents, rows and parameters are never recorded, and known secret
+values are masked. See `examples/e2e-signup`.

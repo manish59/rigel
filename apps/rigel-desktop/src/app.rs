@@ -53,6 +53,8 @@ pub struct Workspace {
     pub branch: Option<String>,
     /// Collection variables from `rigel.toml`.
     pub vars: Vec<Variable>,
+    /// Workspace trust (restricted until the user trusts the collection).
+    pub trust: crate::trust::WorkspaceTrust,
 }
 
 /// Live (materialized) state of a tab; created when it first becomes active.
@@ -193,6 +195,8 @@ pub struct Rename {
     pub is_folder: bool,
     /// Text input.
     pub input: Entity<InputState>,
+    /// Tab whose title shows the field (`None`: the sidebar row shows it).
+    pub tab: Option<u64>,
     pub(crate) _sub: Subscription,
 }
 
@@ -286,6 +290,10 @@ pub struct AppView {
     pub(crate) ephemeral: bool,
     /// Scroll the active tab into view on the next render.
     pub(crate) reveal_tab: bool,
+    /// The "all tabs" overflow list is open.
+    pub(crate) tab_menu_open: bool,
+    /// The open `{{variable}}` popover.
+    pub(crate) var_pop: Option<crate::varpop::VarPop>,
     /// Environment editor, color bar and production guard.
     pub env_panel: crate::panels::env::EnvHost,
     /// Tool windows (runner, history, console, import, export, codegen).
@@ -427,6 +435,8 @@ impl AppView {
             startup_hooked: false,
             ephemeral,
             reveal_tab: false,
+            tab_menu_open: false,
+            var_pop: None,
             env_panel: Default::default(),
             tools: crate::panels::host::Tools::new(window, cx),
             history: crate::panels::host::new_history(),
@@ -442,6 +452,13 @@ impl AppView {
             async {}
         });
         this._subs.push(quit_sub);
+        if !ephemeral {
+            let prefs = crate::panels::app_settings::prefs::NetPrefs::load(
+                &crate::panels::app_settings::prefs::path(),
+            );
+            this.client.set_network(prefs.to_network());
+            crate::panels::app_settings::prefs::set_current(prefs);
+        }
         this.apply_theme(window, cx);
         if let Some(root) = root {
             this.open_workspace(root, window, cx);
@@ -543,7 +560,10 @@ impl AppView {
         let r2 = root.clone();
         self.open_gen += 1;
         let gen_ = self.open_gen;
+        let ephemeral = self.ephemeral;
         let job = runtime().spawn_blocking(move || {
+            // Earlier `*.ws.toml` connections become ordinary saved items.
+            let _ = rigel_model::fs::migrate_legacy_realtime(&r2);
             let idx = WorkspaceIndex::open(&r2, &cache_dir);
             let mut session = rigel_workspace::load_session(&session_path);
             if session.tabs.is_empty() {
@@ -560,12 +580,17 @@ impl AppView {
             let branch = rigel_vcs::Repo::open(&r2)
                 .ok()
                 .and_then(|r| r.current_branch());
-            (idx, session, envs, vars, branch)
+            let trust = if ephemeral {
+                crate::trust::WorkspaceTrust::session_trusted(&r2)
+            } else {
+                crate::trust::WorkspaceTrust::open(&r2)
+            };
+            (idx, session, envs, vars, branch, trust)
         });
         self.welcome.message = Some(format!("Opening {}…", root.display()));
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok((idx, session, envs, vars, branch)) = job.await else {
+            let Ok((idx, session, envs, vars, branch, trust)) = job.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| match idx {
@@ -589,6 +614,7 @@ impl AppView {
                         active_env: None,
                         branch,
                         vars,
+                        trust,
                     });
                     this.tabs.clear();
                     this.active = 0;
@@ -743,6 +769,15 @@ impl AppView {
                 IndexItem::Folder(sub) => has_match(q, sub),
             })
         }
+        fn count_matches(q: &str, f: &IndexFolder) -> usize {
+            f.items
+                .iter()
+                .map(|i| match i {
+                    IndexItem::Request(r) => usize::from(matches(q, r)),
+                    IndexItem::Folder(sub) => count_matches(q, sub),
+                })
+                .sum()
+        }
         fn walk(
             f: &IndexFolder,
             depth: usize,
@@ -763,7 +798,11 @@ impl AppView {
                             path: sub.path.clone(),
                             kind: RowKind::Folder {
                                 open: is_open,
-                                count: sub.items.len(),
+                                count: if q.is_empty() {
+                                    sub.items.len()
+                                } else {
+                                    count_matches(q, sub)
+                                },
                             },
                         });
                         if is_open {
@@ -827,6 +866,9 @@ impl AppView {
             return;
         };
         match rigel_workspace::load_request(&root.join(path)) {
+            Ok(req) if !req.kind.is_http_like() => {
+                self.open_saved_protocol(path, req, window, cx);
+            }
             Ok(req) => {
                 let ix = self.push_tab(Some(path.to_owned()), req, false);
                 self.activate(ix, window, cx);
@@ -1034,6 +1076,7 @@ impl AppView {
                                 tests: vec![],
                                 console: vec![],
                                 visualizer: None,
+                                timeline: None,
                             })),
                             cx,
                         );
@@ -1181,6 +1224,10 @@ impl AppView {
         let client = self.client.clone();
         let allow_outside_files = self.settings.allow_outside_files;
         let tokens = self.tokens.clone();
+        let trust = self
+            .ws
+            .as_ref()
+            .map_or(rigel_engine::Trust::Full, |w| w.trust.level());
         let tab = &mut self.tabs[ix];
         let id = tab.id;
         let src = tab.src.clone();
@@ -1218,6 +1265,7 @@ impl AppView {
                     collection: Some(ctxinfo.collection),
                     path: src.unwrap_or_default(),
                     run_scripts: true,
+                    trust,
                 }
             },
             req,
@@ -1316,6 +1364,10 @@ impl AppView {
     /// Save the active request to its file.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let _ = window;
+        // A protocol screen bound to a saved item saves that item.
+        if self.save_bound(cx) {
+            return;
+        }
         let ix = self.active;
         if ix >= self.tabs.len() {
             return;
@@ -1589,6 +1641,7 @@ impl AppView {
         if let Some((path, state)) = self.snapshot_session(cx) {
             self.writer.submit(path, state);
         }
+        self.save_ui_state(cx);
     }
 
     /// Snapshot and write synchronously (quit, window close, leaving a collection).
@@ -1654,6 +1707,7 @@ impl AppView {
             let ix = s.active.unwrap_or(0).min(self.tabs.len() - 1);
             // Only the active tab is parsed.
             self.activate(ix, window, cx);
+            self.restore_ui_state(window, cx);
         }
     }
 
@@ -1664,13 +1718,61 @@ impl AppView {
             for seg in rel.split('/').filter(|s| !s.is_empty()) {
                 p.push(seg);
             }
-            cx.reveal_path(&p);
+            self.reveal_in_file_manager(p, cx);
         }
+    }
+
+    /// Show `p` in the platform file manager, off the UI thread; failures toast.
+    fn reveal_in_file_manager(&self, p: PathBuf, cx: &mut Context<Self>) {
+        let job = runtime().spawn_blocking(move || reveal_command(&p).status());
+        cx.spawn(async move |this, cx| {
+            let err = match job.await {
+                Ok(Ok(s)) if s.success() => return,
+                // `explorer` reports success as exit code 1.
+                Ok(Ok(_)) if cfg!(windows) => return,
+                Ok(Ok(s)) => format!("file manager exited with {s}"),
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => e.to_string(),
+            };
+            this.update(cx, |this, cx| {
+                this.toast(format!("Cannot reveal in file manager: {err}"), cx)
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The collection root, if open.
     pub fn root(&self) -> Option<&Path> {
         self.ws.as_ref().map(|w| w.root.as_path())
+    }
+}
+
+/// The command that shows `p` in the platform file manager (selected where
+/// the platform supports it, else its containing folder).
+fn reveal_command(p: &Path) -> std::process::Command {
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = std::process::Command::new("open");
+        c.arg("-R").arg(p);
+        c
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut c = std::process::Command::new("explorer");
+        c.arg(format!("/select,{}", p.display()));
+        c
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let dir = if p.is_dir() {
+            p
+        } else {
+            p.parent().unwrap_or(p)
+        };
+        let mut c = std::process::Command::new("xdg-open");
+        c.arg(dir);
+        c
     }
 }
 

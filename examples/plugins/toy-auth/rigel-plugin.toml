@@ -1,0 +1,9 @@
+id = "toy-auth"
+version = "0.1.0"
+description = "Adds an X-Toy-Signature header derived from a shared secret"
+kinds = ["auth"]
+sha256 = "b6dc62a47fad84df714b4c64d291b624ce5bf2816f9573dd8300ba53120647f6"
+
+[capabilities]
+secrets = ["TOY_AUTH_SECRET"]
+time = true

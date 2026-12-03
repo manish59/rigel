@@ -6,6 +6,15 @@
 //! depend on it cheaply.
 
 pub mod fs;
+pub mod run_config;
+
+pub use run_config::RunConfig;
+pub mod kinds;
+
+pub use kinds::{
+    ConsumeSpec, DbSpec, GrpcSpec, KafkaSpec, MessageFormat, MessageMatch, MessageSpec,
+    PublishSpec, RequestKind, SavedMessage, WaitSpec, WebsocketSpec,
+};
 
 /// URL schemes that mark a variable value as an external secret reference.
 pub const SECRET_REF_SCHEMES: &[&str] =
@@ -108,6 +117,49 @@ pub struct Variable {
     /// Free-text note shown in the variables editor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Allowed values; the UI offers them as a dropdown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
+    /// With `choices`: several may be selected (a run matrix). `value` holds
+    /// the comma-separated selection.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multi: bool,
+}
+
+impl Default for Variable {
+    fn default() -> Self {
+        Self {
+            key: String::new(),
+            value: String::new(),
+            secret: false,
+            enabled: true,
+            description: None,
+            choices: vec![],
+            multi: false,
+        }
+    }
+}
+
+impl Variable {
+    /// The selected values of a choice variable (`value` split on commas),
+    /// or just `value` when it is not a multi-choice variable.
+    pub fn selected(&self) -> Vec<String> {
+        if self.multi && !self.choices.is_empty() {
+            self.value
+                .split(',')
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+                .collect()
+        } else {
+            vec![self.value.clone()]
+        }
+    }
+
+    /// True when `value` is not one of the declared choices (and some are declared).
+    pub fn outside_choices(&self) -> bool {
+        !self.choices.is_empty() && self.selected().iter().any(|v| !self.choices.contains(v))
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -530,6 +582,52 @@ pub struct MultipartPart {
     pub file: Option<String>,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    /// Per-part `Content-Type` (e.g. `application/json` for a text part);
+    /// for files the default is sniffed from the extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// Further files sent under the same key as `file` (one part each).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more_files: Vec<String>,
+    /// Filename sent in `Content-Disposition` instead of the path's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
+    /// Extra headers for this part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<KeyValue>,
+    /// Free-text note shown in the body editor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl MultipartPart {
+    /// A text part with no extras.
+    pub fn text(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            file: None,
+            enabled: true,
+            content_type: None,
+            more_files: Vec::new(),
+            file_name: None,
+            headers: Vec::new(),
+            description: None,
+        }
+    }
+
+    /// A file part with no extras.
+    pub fn file(key: impl Into<String>, path: impl Into<String>) -> Self {
+        Self {
+            file: Some(path.into()),
+            ..Self::text(key, "")
+        }
+    }
+
+    /// Every file path of this part, primary first.
+    pub fn all_files(&self) -> impl Iterator<Item = &String> {
+        self.file.iter().chain(self.more_files.iter())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,6 +661,9 @@ pub enum Body {
     /// File contents sent as the body (path relative to collection root).
     Binary {
         path: String,
+        /// Sent as `Content-Type` (default `application/octet-stream`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content_type: Option<String>,
     },
 }
 
@@ -772,8 +873,13 @@ pub struct Request {
     /// Sort order within its folder. Ties are broken by name.
     #[serde(default)]
     pub seq: u32,
+    /// What the request does (default HTTP); selects the per-kind section below.
+    #[serde(default, skip_serializing_if = "RequestKind::is_http")]
+    pub kind: RequestKind,
+    #[serde(default)]
     pub method: String,
     /// URL without the query string (and never with a `#fragment`).
+    #[serde(default)]
     pub url: String,
     /// Query parameters in **wire form**: keys and values exactly as they
     /// appear in a URL (already percent-encoded). The engine appends them
@@ -800,6 +906,27 @@ pub struct Request {
     /// TOML file; large bodies can be kept beside it via `Example::body_file`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<Example>,
+    /// `[websocket]` section (kinds websocket, socketio, sse, graphql-ws).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub websocket: Option<WebsocketSpec>,
+    /// `[grpc]` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grpc: Option<GrpcSpec>,
+    /// `[kafka]` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kafka: Option<KafkaSpec>,
+    /// `[message]` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageSpec>,
+    /// `[db]` section.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub db: Option<DbSpec>,
+}
+
+impl Default for Request {
+    fn default() -> Self {
+        Self::new("", "GET", "")
+    }
 }
 
 /// A saved example response for a request; also what the mock server serves.
@@ -865,6 +992,75 @@ impl Request {
             settings: RequestSettings::default(),
             docs: None,
             examples: vec![],
+            kind: RequestKind::Http,
+            websocket: None,
+            grpc: None,
+            kafka: None,
+            message: None,
+            db: None,
+        }
+    }
+
+    /// A request of `kind` with an empty section of the right type.
+    pub fn of_kind(name: impl Into<String>, kind: RequestKind) -> Self {
+        let mut r = Self::new(name, "GET", "");
+        r.kind = kind;
+        match kind {
+            RequestKind::Http => {}
+            RequestKind::Graphql => r.method = "POST".into(),
+            RequestKind::Websocket
+            | RequestKind::Socketio
+            | RequestKind::Sse
+            | RequestKind::GraphqlWs => r.websocket = Some(WebsocketSpec::default()),
+            RequestKind::Grpc => r.grpc = Some(GrpcSpec::default()),
+            RequestKind::Kafka => r.kafka = Some(KafkaSpec::default()),
+            RequestKind::Message => r.message = Some(MessageSpec::default()),
+            RequestKind::Db => r.db = Some(DbSpec::default()),
+        }
+        r
+    }
+
+    /// The network address this request connects to (for policy checks):
+    /// the realtime URL or the gRPC target; `None` for kinds that use a
+    /// configured connection (database, Kafka, messages) and plain HTTP.
+    pub fn network_url(&self) -> Option<String> {
+        let u = match self.kind {
+            k if k.is_realtime() => self.target(),
+            RequestKind::Grpc => self.grpc.as_ref()?.target.clone(),
+            _ => return None,
+        };
+        (!u.is_empty()).then_some(u)
+    }
+
+    /// The address to show for this request: the URL, or the kind's target.
+    pub fn target(&self) -> String {
+        match self.kind {
+            RequestKind::Http | RequestKind::Graphql => self.url.clone(),
+            k if k.is_realtime() => self.websocket.as_ref().map_or_else(
+                || self.url.clone(),
+                |w| {
+                    if w.url.is_empty() {
+                        self.url.clone()
+                    } else {
+                        w.url.clone()
+                    }
+                },
+            ),
+            RequestKind::Grpc => self.grpc.as_ref().map_or_else(String::new, |g| {
+                format!("{}/{} @ {}", g.service, g.method, g.target)
+            }),
+            RequestKind::Kafka => self
+                .kafka
+                .as_ref()
+                .map_or_else(String::new, |k| format!("kafka:{}", k.topic)),
+            RequestKind::Message => self
+                .message
+                .as_ref()
+                .map_or_else(String::new, |m| m.source.clone()),
+            _ => self
+                .db
+                .as_ref()
+                .map_or_else(String::new, |d| d.connection.clone()),
         }
     }
 }
@@ -1039,7 +1235,7 @@ impl Collection {
 // Environment
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     pub name: String,
     /// Display colour tag (e.g. `#ff8800`).

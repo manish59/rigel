@@ -39,6 +39,7 @@ pub fn view(headers: &[(String, String)], p: Palette) -> gpui::AnyElement {
     let cookies = parse(headers);
     if cookies.is_empty() {
         return empty_state("No cookies", "This response did not set any cookies.", p)
+            .pt(s(24.))
             .into_any_element();
     }
     div()

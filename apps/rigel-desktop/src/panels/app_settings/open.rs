@@ -1,0 +1,55 @@
+//! Opening the app settings window and applying what it reports.
+
+use gpui::{AppContext as _, Context, Window};
+
+use super::{AppSettingsEvent, AppSettingsInit, AppSettingsView, prefs};
+use crate::app::AppView;
+use crate::panels::host::Tool;
+
+impl AppView {
+    /// Open the app settings sheet.
+    pub fn open_app_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let init = AppSettingsInit {
+            prefs: prefs::current(),
+            theme: self.settings.theme,
+            editor_px: self.settings.editor_px,
+            allow_outside: self.settings.allow_outside_files,
+        };
+        let view = cx.new(|cx| AppSettingsView::new(init, window, cx));
+        self.tools.sub = Some(cx.subscribe_in(
+            &view,
+            window,
+            |this: &mut Self, _, ev: &AppSettingsEvent, window, cx| match ev {
+                AppSettingsEvent::Close => {
+                    this.close_tool(cx);
+                }
+                AppSettingsEvent::Net(p) => this.apply_net_prefs(p.clone(), cx),
+                AppSettingsEvent::Theme(m) => {
+                    this.settings.theme = *m;
+                    this.save_settings();
+                    this.apply_theme(window, cx);
+                }
+                AppSettingsEvent::EditorPx(px) => {
+                    this.settings.editor_px = *px;
+                    this.settings.sanitize();
+                    crate::theme::set_editor_px(this.settings.editor_px);
+                    this.save_settings();
+                    cx.notify();
+                }
+                AppSettingsEvent::AllowOutside(on) => this.set_allow_outside_files(*on, cx),
+            },
+        ));
+        self.tools.app_settings = Some(view);
+        self.tools.open = Some(Tool::AppSettings);
+    }
+
+    /// Persist network preferences and use them for the next send.
+    pub fn apply_net_prefs(&mut self, p: prefs::NetPrefs, cx: &mut Context<Self>) {
+        self.client.set_network(p.to_network());
+        if !self.ephemeral {
+            p.save(&prefs::path());
+        }
+        prefs::set_current(p);
+        cx.notify();
+    }
+}

@@ -1,0 +1,316 @@
+//! Runs window view-model: formatting, the result tree, config text forms,
+//! sparkline data. Pure logic, no gpui, unit tested.
+
+use std::collections::{BTreeMap, HashSet};
+
+use rigel_engine::run_store::{self, RunMeta};
+use rigel_engine::runner::{RequestResult, RunSummary};
+use rigel_model::run_config::RunConfig;
+use rigel_script::TestStatus;
+
+/// `rigel run --config runs/x.run.toml`, for the clipboard.
+pub fn cli_command(config_rel_path: &str) -> String {
+    format!("rigel run --config {config_rel_path}")
+}
+
+/// Human duration: `840 ms`, `3.2 s`, `2 m 05 s`.
+pub fn fmt_duration(ms: u64) -> String {
+    match ms {
+        0..=999 => format!("{ms} ms"),
+        1000..=59_999 => format!("{:.1} s", ms as f64 / 1000.0),
+        _ => format!("{} m {:02} s", ms / 60_000, ms % 60_000 / 1000),
+    }
+}
+
+/// Signed millisecond delta: `+12 ms`, `-1.2 s`.
+pub fn fmt_delta(d: i64) -> String {
+    let sign = if d < 0 { "-" } else { "+" };
+    let a = d.unsigned_abs();
+    if a >= 1000 {
+        format!("{sign}{:.1} s", a as f64 / 1000.0)
+    } else {
+        format!("{sign}{a} ms")
+    }
+}
+
+/// `Today 14:03`, `Yesterday 09:12` or `2026-11-28 17:45` in local time.
+pub fn fmt_when(ms: u64, now_ms: u64, tz_offset_min: i32) -> String {
+    let shift = |t: u64| (t as i64 + tz_offset_min as i64 * 60_000).max(0) as u64;
+    let day = |t: u64| shift(t) / 86_400_000;
+    let (_, _, _, h, mi, _) = run_store::civil(shift(ms));
+    let hm = format!("{h:02}:{mi:02}");
+    match day(now_ms).saturating_sub(day(ms)) {
+        0 => format!("Today {hm}"),
+        1 => format!("Yesterday {hm}"),
+        _ => {
+            let t = run_store::format_time(shift(ms));
+            t[..16].to_owned()
+        }
+    }
+}
+
+/// One bar of the history sparkline.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Bar {
+    /// Height in `0.15..=1.0` (relative duration).
+    pub height: f32,
+    /// The run passed.
+    pub ok: bool,
+}
+
+/// Sparkline of the newest `n` runs, oldest first. `metas` is newest first.
+pub fn sparkline(metas: &[RunMeta], n: usize) -> Vec<Bar> {
+    let take: Vec<&RunMeta> = metas.iter().take(n).collect();
+    let max = take.iter().map(|m| m.duration_ms).max().unwrap_or(1).max(1) as f32;
+    take.iter()
+        .rev()
+        .map(|m| Bar {
+            height: (m.duration_ms as f32 / max).clamp(0.15, 1.0),
+            ok: m.success,
+        })
+        .collect()
+}
+
+/// Pass rate over the metas, as a fraction.
+pub fn pass_rate(metas: &[RunMeta]) -> Option<f32> {
+    (!metas.is_empty())
+        .then(|| metas.iter().filter(|m| m.success).count() as f32 / metas.len() as f32)
+}
+
+/// Unique request paths of failing requests (for "re-run failed only").
+pub fn failed_paths(s: &RunSummary) -> Vec<String> {
+    let mut seen = HashSet::new();
+    s.results
+        .iter()
+        .filter(|r| r.failed())
+        .filter(|r| seen.insert(r.path.clone()))
+        .map(|r| r.path.clone())
+        .collect()
+}
+
+/// A row of the results tree.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Row {
+    /// An iteration header.
+    Iteration {
+        /// Zero-based iteration.
+        n: u32,
+        /// Requests in it.
+        requests: usize,
+        /// Failing requests.
+        failed: usize,
+    },
+    /// A request; `index` points into `RunSummary::results`.
+    Request {
+        /// Result index.
+        index: usize,
+        /// Expanded to show its assertions.
+        open: bool,
+    },
+    /// One assertion of the request at `index`.
+    Test {
+        /// Result index.
+        index: usize,
+        /// Assertion index.
+        test: usize,
+    },
+}
+
+/// Key identifying an expandable request row.
+pub fn row_key(index: usize) -> usize {
+    index
+}
+
+/// Flatten results into rows. Iteration headers only appear when there is more
+/// than one iteration. Failing requests are expanded by default; `toggled`
+/// flips the default for the listed request indexes. `only_failed` hides
+/// passing requests.
+pub fn rows(s: &RunSummary, toggled: &HashSet<usize>, only_failed: bool) -> Vec<Row> {
+    let multi = s.results.iter().any(|r| r.iteration > 0);
+    let mut out = Vec::with_capacity(s.results.len() + 8);
+    let mut cur: Option<u32> = None;
+    for (i, r) in s.results.iter().enumerate() {
+        if only_failed && !r.failed() {
+            continue;
+        }
+        if multi && cur != Some(r.iteration) {
+            cur = Some(r.iteration);
+            let group = s.results.iter().filter(|x| x.iteration == r.iteration);
+            out.push(Row::Iteration {
+                n: r.iteration,
+                requests: group.clone().count(),
+                failed: group.filter(|x| x.failed()).count(),
+            });
+        }
+        let open = r.failed() != toggled.contains(&row_key(i));
+        out.push(Row::Request { index: i, open });
+        if open {
+            for t in 0..r.tests.len() {
+                out.push(Row::Test { index: i, test: t });
+            }
+        }
+    }
+    out
+}
+
+/// Failure explanation of a request: the error or the first failing assertion.
+pub fn failure_text(r: &RequestResult) -> Option<String> {
+    r.error.clone().or_else(|| {
+        r.tests
+            .iter()
+            .find(|t| t.status == TestStatus::Failed)
+            .map(|t| match &t.error {
+                Some(e) => format!("{}: {e}", t.name),
+                None => t.name.clone(),
+            })
+    })
+}
+
+/// `KEY=VALUE` lines to a map (blank lines and `#` comments skipped).
+pub fn parse_kv(text: &str) -> BTreeMap<String, String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+        .filter(|(k, _)| !k.is_empty())
+        .collect()
+}
+
+/// Inverse of [`parse_kv`].
+pub fn format_kv(m: &BTreeMap<String, String>) -> String {
+    m.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `name=a,b,c` lines to a choice-variable matrix.
+pub fn parse_matrix(text: &str) -> BTreeMap<String, Vec<String>> {
+    parse_kv(text)
+        .into_iter()
+        .map(|(k, v)| {
+            (
+                k,
+                v.split(',')
+                    .map(|x| x.trim().to_owned())
+                    .filter(|x| !x.is_empty())
+                    .collect(),
+            )
+        })
+        .filter(|(_, v): &(String, Vec<String>)| !v.is_empty())
+        .collect()
+}
+
+/// Inverse of [`parse_matrix`].
+pub fn format_matrix(m: &BTreeMap<String, Vec<String>>) -> String {
+    m.iter()
+        .map(|(k, v)| format!("{k}={}", v.join(",")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `base`, or `base 2`, `base 3`... so the slug is unused by `existing`.
+pub fn unique_name(existing: &[RunConfig], base: &str) -> String {
+    let taken = |n: &str| {
+        let slug = RunConfig::named(n).slug();
+        existing.iter().any(|c| c.slug() == slug)
+    };
+    if !taken(base) {
+        return base.to_owned();
+    }
+    (2..)
+        .map(|i| format!("{base} {i}"))
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(id: &str, ok: bool, ms: u64) -> RunMeta {
+        RunMeta {
+            id: id.into(),
+            config: Some("c".into()),
+            collection: "x".into(),
+            environment: None,
+            started_ms: 0,
+            duration_ms: ms,
+            success: ok,
+            source: "cli".into(),
+            requests: 1,
+            requests_failed: 0,
+            tests_passed: 1,
+            tests_failed: 0,
+            flaky: 0,
+            iterations: 1,
+            seed: 0,
+            cancelled: false,
+            rerun_of: None,
+        }
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(fmt_duration(840), "840 ms");
+        assert_eq!(fmt_duration(3200), "3.2 s");
+        assert_eq!(fmt_duration(125_000), "2 m 05 s");
+        assert_eq!(fmt_delta(-1200), "-1.2 s");
+        assert_eq!(fmt_delta(12), "+12 ms");
+    }
+
+    #[test]
+    fn when_is_relative() {
+        let day = 86_400_000u64;
+        let now = 100 * day + 14 * 3_600_000;
+        assert_eq!(fmt_when(now - 3_600_000, now, 0), "Today 13:00");
+        assert_eq!(fmt_when(now - day, now, 0), "Yesterday 14:00");
+        assert!(fmt_when(now - 5 * day, now, 0).starts_with("1970-"));
+        // 14:00 UTC is 19:30 at +05:30.
+        assert_eq!(fmt_when(now, now, 330), "Today 19:30");
+    }
+
+    #[test]
+    fn sparkline_is_oldest_first_and_scaled() {
+        let metas = vec![
+            meta("c", true, 100),
+            meta("b", false, 400),
+            meta("a", true, 200),
+        ];
+        let bars = sparkline(&metas, 10);
+        assert_eq!(bars.len(), 3);
+        assert_eq!(bars[0].height, 0.5);
+        assert!(!bars[1].ok);
+        assert_eq!(bars[1].height, 1.0);
+        assert_eq!(pass_rate(&metas), Some(2.0 / 3.0));
+        assert_eq!(pass_rate(&[]), None);
+    }
+
+    #[test]
+    fn kv_and_matrix_forms_round_trip() {
+        let m = parse_kv("# c\na = 1\n\nb=x=y\nbad\n=zz");
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["b"], "x=y");
+        assert_eq!(parse_kv(&format_kv(&m)), m);
+        let x = parse_matrix("region=eu, us\nempty=\n");
+        assert_eq!(x["region"], vec!["eu", "us"]);
+        assert_eq!(x.len(), 1);
+        assert_eq!(parse_matrix(&format_matrix(&x)), x);
+    }
+
+    #[test]
+    fn names_are_unique_by_slug() {
+        let ex = vec![RunConfig::named("Smoke"), RunConfig::named("Smoke 2")];
+        assert_eq!(unique_name(&ex, "Nightly"), "Nightly");
+        assert_eq!(unique_name(&ex, "smoke"), "smoke 3");
+    }
+
+    #[test]
+    fn cli_command_text() {
+        assert_eq!(
+            cli_command("runs/smoke.run.toml"),
+            "rigel run --config runs/smoke.run.toml"
+        );
+    }
+}

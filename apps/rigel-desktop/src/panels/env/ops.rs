@@ -127,6 +127,7 @@ mod tests {
             value: v.into(),
             secret,
             enabled: true,
+            ..Default::default()
         }
     }
 

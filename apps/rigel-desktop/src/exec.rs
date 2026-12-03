@@ -55,6 +55,8 @@ pub struct Resp {
     /// `pm.visualizer.set` output, if a script set one.
     #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
     pub visualizer: Option<Visualizer>,
+    /// Phase timings, redirect target and script steps (the Timeline tab).
+    pub timeline: Option<Box<crate::panels::response::timeline::Timeline>>,
 }
 
 /// Where a request is in its life.
@@ -91,6 +93,8 @@ pub struct Env {
     pub path: String,
     /// Run pre-request and test scripts.
     pub run_scripts: bool,
+    /// Workspace trust level (restricted skips scripts and risky settings).
+    pub trust: rigel_engine::Trust,
 }
 
 /// The shared script engines.
@@ -101,7 +105,9 @@ fn engines() -> &'static Arc<Engines> {
 
 /// Send one request through the engine, then pretty-print and index the body
 /// on a blocking thread.
-pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, String> {
+pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<Resp, String> {
+    // App-wide defaults (timeout, redirects, TLS verify) from the settings window.
+    crate::panels::app_settings::prefs::current().apply_to_request(&mut request);
     let collection = env.collection.clone().unwrap_or_else(|| {
         let mut c = empty_collection();
         c.root.auth = env.inherited_auth.clone();
@@ -117,6 +123,7 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
         allow_outside_files: env.allow_outside_files,
         interactive: false,
         run_scripts: env.run_scripts,
+        trust: env.trust,
         tokens: Some(env.tokens.clone()),
         ..SendOptions::default()
     };
@@ -162,7 +169,24 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
     } else {
         Doc::build(Vec::new(), false)
     };
+    let t = &resp.timings;
+    let timeline = crate::panels::response::timeline::Timeline {
+        phases: crate::panels::response::timeline::Phases {
+            dns: t.dns_ms,
+            connect: t.connect_ms,
+            tls: t.tls_ms,
+            ttfb: t.ttfb_ms,
+            download: t.download_ms,
+            total: resp.time_ms as f64,
+            reused: t.connection_reused,
+        },
+        http_version: resp.http_version.clone(),
+        request_url: request.url.clone(),
+        final_url: resp.final_url.clone(),
+        steps: out.result.steps.clone(),
+    };
     Ok(Resp {
+        timeline: Some(Box::new(timeline)),
         status: resp.status,
         status_text: resp.status_text,
         size,

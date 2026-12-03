@@ -163,6 +163,7 @@ impl Render for TestsView {
                 "Add pm.test(...) calls in the request's Post-response script.",
                 p,
             )
+            .pt(s(24.))
             .into_any_element();
         }
         let counts = self.model.counts();

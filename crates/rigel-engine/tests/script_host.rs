@@ -96,8 +96,45 @@ async fn send_request_feeds_the_main_request_and_shares_cookies() {
     }
 }
 
+/// The per-script `pm.sendRequest` cap. Uses a generous script timeout so a slow or loaded
+/// machine cannot trip the deadline and add denials of its own: only the limit is counted.
 #[tokio::test]
-async fn send_limit_and_deadline_apply() {
+async fn send_limit_applies() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+
+    let mut limited = Request::new("Limited", "GET", format!("{}/ok", server.uri()));
+    limited.scripts.tests = js(&format!(
+        r#"
+        let denied = 0;
+        for (let i = 0; i < 22; i++) pm.sendRequest("{base}/ok", (e) => {{
+            if (e && /limit exceeded/.test(e.message)) denied++;
+        }});
+        pm.test("limit", async () => {{ await null; await null; pm.expect(denied).to.equal(2); }});
+        "#,
+        base = server.uri()
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let col = collection(dir.path(), vec![limited]);
+    let opts = RunOptions {
+        script_limits: Limits {
+            timeout: std::time::Duration::from_secs(60),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let summary = Runner::default().run(&col, &opts, |_| {}).await;
+    let limited = &summary.results[0];
+    assert_eq!(limited.error, None);
+    assert_eq!(limited.tests[0].status, TestStatus::Passed, "{limited:#?}");
+}
+
+/// A slow `pm.sendRequest` is cut off by the script deadline instead of hanging the run.
+#[tokio::test]
+async fn send_deadline_applies() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/slow"))
@@ -109,23 +146,13 @@ async fn send_limit_and_deadline_apply() {
         .mount(&server)
         .await;
 
-    let mut limited = Request::new("Limited", "GET", format!("{}/ok", server.uri()));
-    limited.scripts.tests = js(&format!(
-        r#"
-        let denied = 0;
-        for (let i = 0; i < 22; i++) pm.sendRequest("{base}/ok", (e) => {{ if (e) denied++; }});
-        pm.test("limit", async () => {{ await null; await null; pm.expect(denied).to.equal(2); }});
-        "#,
-        base = server.uri()
-    ));
     let mut slow = Request::new("Slow", "GET", format!("{}/ok", server.uri()));
     slow.scripts.tests = js(&format!(
         r#"pm.sendRequest("{}/slow", (e) => pm.test("timed out", () => pm.expect(e).to.be.ok));"#,
         server.uri()
     ));
-
     let dir = tempfile::tempdir().unwrap();
-    let col = collection(dir.path(), vec![limited, slow]);
+    let col = collection(dir.path(), vec![slow]);
     let opts = RunOptions {
         script_limits: Limits {
             timeout: std::time::Duration::from_millis(500),
@@ -136,10 +163,98 @@ async fn send_limit_and_deadline_apply() {
     let start = std::time::Instant::now();
     let summary = Runner::default().run(&col, &opts, |_| {}).await;
     assert!(start.elapsed() < std::time::Duration::from_secs(4));
-    let limited = &summary.results[0];
-    assert_eq!(limited.error, None);
-    assert_eq!(limited.tests[0].status, TestStatus::Passed, "{limited:#?}");
-    let slow = &summary.results[1];
+    let slow = &summary.results[0];
     assert_eq!(slow.error, None, "{slow:#?}");
     assert_eq!(slow.tests[0].status, TestStatus::Passed, "{slow:#?}");
+}
+
+async fn run_one(req: Request) -> rigel_engine::RunSummary {
+    let dir = tempfile::tempdir().unwrap();
+    let col = collection(dir.path(), vec![req]);
+    Runner::default()
+        .run(&col, &RunOptions::default(), |_| {})
+        .await
+}
+
+#[tokio::test]
+async fn pre_request_body_update_changes_the_sent_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/b"))
+        .and(wiremock::matchers::body_string(r#"{"name":"Ada"}"#))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut req = Request::new("B", "POST", format!("{}/b", server.uri()));
+    req.body = rigel_model::Body::Json {
+        text: r#"{"name":"orig"}"#.into(),
+    };
+    req.scripts.pre_request = js(r#"pm.request.body.update(JSON.stringify({ name: "Ada" }));"#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}
+
+#[tokio::test]
+async fn pre_request_body_raw_assignment_changes_the_sent_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_string("hello"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut req = Request::new("B", "POST", format!("{}/b", server.uri()));
+    req.body = rigel_model::Body::Raw {
+        text: "orig".into(),
+        content_type: None,
+    };
+    req.scripts.pre_request = js(r#"pm.request.body.raw = "hello";"#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}
+
+#[tokio::test]
+async fn pre_request_body_update_works_when_the_request_has_no_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(wiremock::matchers::body_string("made-up"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let req_url = format!("{}/b", server.uri());
+    let mut req = Request::new("B", "POST", req_url);
+    req.scripts.pre_request = js(r#"pm.request.body.update("made-up");"#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
+}
+
+#[tokio::test]
+async fn pre_request_headers_and_url_changes_are_sent() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/new"))
+        .and(header("x-added", "1"))
+        .and(header("x-upserted", "2"))
+        .and(wiremock::matchers::query_param("q", "9"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut req = Request::new("H", "GET", format!("{}/old", server.uri()));
+    req.headers.push(rigel_model::KeyValue {
+        key: "X-Gone".into(),
+        value: "1".into(),
+        enabled: true,
+        description: None,
+    });
+    req.scripts.pre_request = js(r#"
+        pm.request.headers.add({ key: "X-Added", value: "1" });
+        pm.request.headers.upsert({ key: "X-Upserted", value: "2" });
+        pm.request.headers.remove("X-Gone");
+        pm.request.url = pm.request.url.toString().replace("/old", "/new") + "?q=9";
+    "#);
+    let s = run_one(req).await;
+    assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0]);
 }

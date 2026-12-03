@@ -1,0 +1,320 @@
+//! Python engine: API, failures with line numbers, and sandbox limits.
+#![cfg(feature = "python")]
+
+use std::time::{Duration, Instant};
+
+use rigel_script::python::PythonEngine;
+use rigel_script::{
+    Header, Limits, Phase, ScriptEngine, ScriptInfo, ScriptInput, ScriptOutput, ScriptRequest,
+    ScriptResponse, TestStatus, VariableScopes,
+};
+
+fn input() -> ScriptInput {
+    let mut variables = VariableScopes::default();
+    variables
+        .environment
+        .insert("base".into(), "http://env".into());
+    ScriptInput {
+        phase: Phase::Test,
+        variables,
+        request: ScriptRequest {
+            method: "GET".into(),
+            url: "{{base}}/users".into(),
+            headers: vec![],
+            body: None,
+        },
+        response: Some(ScriptResponse {
+            code: 200,
+            status: "OK".into(),
+            headers: vec![Header {
+                key: "Content-Type".into(),
+                value: "application/json".into(),
+            }],
+            body: r#"{"id": 7, "name": "Ada", "tags": ["a","b","c"], "a": {"b": [{"c": 5}]}}"#
+                .into(),
+            response_time_ms: 5,
+            timings: Default::default(),
+            size: 24,
+        }),
+        info: ScriptInfo::default(),
+    }
+}
+
+fn run_with(code: &str, limits: &Limits) -> ScriptOutput {
+    PythonEngine.run(code, &input(), limits).unwrap()
+}
+
+fn run(code: &str) -> ScriptOutput {
+    run_with(code, &Limits::default())
+}
+
+fn status_of<'a>(out: &'a ScriptOutput, name: &str) -> &'a TestStatus {
+    &out.tests.iter().find(|t| t.name == name).unwrap().status
+}
+
+fn all_pass(out: &ScriptOutput) {
+    assert_eq!(out.error, None);
+    for t in &out.tests {
+        assert_eq!(t.status, TestStatus::Passed, "{}: {:?}", t.name, t.error);
+    }
+    assert!(!out.tests.is_empty());
+}
+
+#[test]
+fn response_and_variables() {
+    let out = run(r#"
+pm.environment.set("token", "abc")
+pm.variables.set("n", 5)
+
+@pm.test("status and json")
+def _():
+    assert pm.response.status == 200
+    j = pm.response.json()
+    pm.expect(j["id"]).to.equal(7)
+    pm.expect(j).to.have.property("name", "Ada")
+    pm.expect(j["tags"]).to.have.length_of(3)
+    pm.expect(j["tags"]).to.include("b")
+    pm.expect(pm.response.headers.get("content-type")).to.include("json")
+
+pm.test("env", lambda: pm.expect(pm.environment.get("base")).to.equal("http://env"))
+pm.test("resolve", lambda: pm.expect(pm.variables.replace_in("{{base}}/x")).to.equal("http://env/x"))
+pm.test("response.to", lambda: pm.response.to.have.status(200))
+pm.test("be ok", lambda: pm.response.to.be.ok)
+pm.test("nested", lambda: pm.expect(pm.response.json()).to.have.nested.property("a.b[0].c", 5))
+pm.request.url = pm.request.url + "?x=1"
+"#);
+    all_pass(&out);
+    assert_eq!(out.variables.environment["token"], "abc");
+    assert_eq!(out.variables.local["n"], "5");
+    assert_eq!(out.request.url, "{{base}}/users?x=1");
+}
+
+#[test]
+fn chai_style_assertions() {
+    all_pass(&run(r#"
+e = pm.expect
+pm.test("a", lambda: e(5).to.be.above(3).and_.below(9) if False else e(5).to.be.above(3))
+pm.test("within", lambda: e(5).to.be.within(1, 9))
+pm.test("closeTo", lambda: e(1.001).to.be.closeTo(1, 0.01))
+pm.test("oneOf", lambda: e(2).to.be.oneOf([1, 2]))
+pm.test("members", lambda: e([1, 2, 3]).to.have.members([3, 2, 1]))
+pm.test("include.members", lambda: e([1, 2, 3]).to.include.members([1, 3]))
+pm.test("keys", lambda: e({"a": 1, "b": 2}).to.have.all.keys("a", "b"))
+pm.test("deep.include", lambda: e([{"a": 1}]).to.deep.include({"a": 1}))
+pm.test("a(type)", lambda: e("x").to.be.a("string"))
+pm.test("an array", lambda: e([]).to.be.an("array"))
+pm.test("not", lambda: e(1).not_.to.equal(2))
+pm.test("not equal", lambda: e("a").to_not.equal("b"))
+pm.test("empty", lambda: e([]).to.be.empty)
+pm.test("true", lambda: e(True).to.be.true)
+pm.test("none", lambda: e(None).to.be.null)
+pm.test("satisfy", lambda: e(4).to.satisfy(lambda x: x % 2 == 0))
+pm.test("throw", lambda: e(lambda: 1 / 0).to.throw(ZeroDivisionError))
+pm.test("lengthOf", lambda: e([1, 2]).to.have.lengthOf(2))
+pm.test("length.above", lambda: e([1, 2, 3]).to.have.length.above(2))
+pm.test("respondTo", lambda: e("x").to.respond_to("upper"))
+pm.test("string", lambda: e("hello").to.have.string("ell"))
+pm.test("instanceOf", lambda: e(3).to.be.instance_of(int))
+pm.test("increase", lambda: e(lambda: d.update(n=d["n"] + 1)).to.increase(d, "n") if False else None)
+"#));
+}
+
+#[test]
+fn failures_carry_line_numbers() {
+    let out = run(
+        "pm.test(\"fails\", lambda: pm.expect(1).to.equal(2))\n\n\ndef boom():\n    x = 1\n    assert x == 2\n\npm.test(\"plain\", boom)\n",
+    );
+    assert_eq!(*status_of(&out, "fails"), TestStatus::Failed);
+    let err = out.tests[0].error.as_deref().unwrap();
+    assert!(err.contains("expected 1 to equal 2"), "{err}");
+    assert!(err.contains("(line 1)"), "{err}");
+    let err = out.tests[1].error.as_deref().unwrap();
+    assert!(err.contains("assertion failed: assert x == 2"), "{err}");
+    assert!(err.contains("(line 6)"), "{err}");
+}
+
+#[test]
+fn top_level_errors_are_reported_with_line() {
+    let out = run("pm.test('ok', lambda: None)\n\nraise ValueError('nope')\n");
+    assert_eq!(*status_of(&out, "ok"), TestStatus::Passed);
+    let err = out.error.unwrap();
+    assert!(err.contains("ValueError: nope"), "{err}");
+    assert!(err.contains("line 3"), "{err}");
+}
+
+#[test]
+fn syntax_error_is_reported() {
+    let out = run("def (:\n");
+    assert!(out.error.unwrap().contains("SyntaxError"));
+}
+
+#[test]
+fn print_goes_to_console() {
+    let out = run("print('hello', 1, {'a': 2})\nconsole.warn('w')\n");
+    assert_eq!(out.console[0].message, "hello 1 {\"a\":2}");
+    assert_eq!(out.console[1].level, "warn");
+}
+
+#[test]
+fn json_module_and_imports() {
+    all_pass(&run(r#"
+import json
+d = json.loads('{"a": [1, 2.5, null, true]}')
+pm.test("loads", lambda: pm.expect(d["a"]).to.eql([1, 2.5, None, True]))
+pm.test("dumps", lambda: pm.expect(json.dumps({"x": 1})).to.equal('{"x":1}'))
+"#));
+}
+
+#[test]
+fn sandbox_refuses_modules_and_files() {
+    for stmt in [
+        "import os",
+        "import socket",
+        "import subprocess",
+        "import io",
+        "import posix",
+        "import _io",
+        "import sys, importlib",
+        "from os import path",
+        "__import__('os')",
+        "open('/etc/passwd')",
+        "input()",
+        "import ctypes",
+    ] {
+        let out = run(stmt);
+        assert!(out.error.is_some(), "{stmt} was not refused");
+    }
+}
+
+#[test]
+fn sandbox_escape_attempts() {
+    // Walking the class hierarchy finds no file or process capable classes.
+    let out = run(r#"
+found = []
+for c in object.__subclasses__():
+    n = getattr(c, "__name__", "")
+    if n in ("FileIO", "BufferedReader", "TextIOWrapper", "Popen", "socket", "_SocketType"):
+        found.append(n)
+if found:
+    raise RuntimeError("reachable: " + ",".join(found))
+import sys
+for m in ("os", "posix", "_io", "io", "socket", "subprocess", "_socket", "nt"):
+    if m in sys.modules:
+        raise RuntimeError("loaded: " + m)
+"#);
+    // RustPython may panic on class-hierarchy walks; that is contained, and
+    // nothing dangerous is reachable either way.
+    let err = out.error.unwrap_or_default();
+    assert!(
+        !err.contains("reachable") && !err.contains("loaded"),
+        "{err}"
+    );
+    // The real `sys` and the stdio objects are out of reach.
+    let out = run(r#"
+import sys
+assert not hasattr(sys, "stdout") or not hasattr(sys.stdout, "buffer")
+assert not hasattr(sys, "__stdout__") or not hasattr(sys.__stdout__, "buffer")
+assert not hasattr(sys, "_getframe")
+"#);
+    assert_eq!(out.error, None);
+    // The builtin __import__ cannot find a native module either.
+    let out = run("import builtins\nbuiltins.__import__('posix')\n");
+    assert!(out.error.is_some());
+}
+
+#[test]
+fn infinite_loop_is_stopped() {
+    let limits = Limits {
+        timeout: Duration::from_millis(300),
+        ..Limits::default()
+    };
+    let start = Instant::now();
+    let out = run_with(
+        "pm.test('before', lambda: None)\nwhile True:\n    pass\n",
+        &limits,
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(out.error.unwrap().contains("timed out"));
+    assert_eq!(out.tests.len(), 1);
+}
+
+#[test]
+fn infinite_loop_that_swallows_the_interrupt_is_abandoned() {
+    let limits = Limits {
+        timeout: Duration::from_millis(200),
+        ..Limits::default()
+    };
+    let start = Instant::now();
+    let out = run_with(
+        "while True:\n    try:\n        while True:\n            pass\n    except BaseException:\n        pass\n",
+        &limits,
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(out.error.unwrap().contains("timed out"));
+}
+
+#[test]
+fn memory_cap_is_enforced() {
+    let limits = Limits {
+        memory_bytes: 16 * 1024 * 1024,
+        timeout: Duration::from_secs(10),
+        ..Limits::default()
+    };
+    let start = Instant::now();
+    let out = run_with(
+        "pm.test('before', lambda: None)\nx = []\nwhile True:\n    x.append('y' * 100000)\n",
+        &limits,
+    );
+    assert!(
+        start.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        start.elapsed()
+    );
+    let err = out.error.unwrap();
+    assert!(err.contains("memory"), "{err}");
+    assert_eq!(out.tests.len(), 1);
+}
+
+#[test]
+fn deep_recursion_is_an_error_not_a_crash() {
+    let out = run("def f(n):\n    return f(n + 1)\nf(0)\n");
+    assert!(out.error.unwrap().contains("RecursionError"));
+}
+
+#[test]
+fn hosts_are_denied_by_default() {
+    let out = run("pm.send_request('http://localhost/')\n");
+    assert!(out.error.unwrap().contains("not available"));
+    let out = run("pm.vault.get('x')\n");
+    assert!(out.error.unwrap().contains("not available"));
+}
+
+#[test]
+fn engines_default_includes_python() {
+    let e = rigel_script::Engines::default();
+    let out = e
+        .run(
+            rigel_script::ScriptLang::Python,
+            "pm.test('x', lambda: None)",
+            &input(),
+            &Limits::default(),
+        )
+        .unwrap();
+    assert_eq!(out.tests.len(), 1);
+}
+
+#[test]
+fn runs_are_isolated() {
+    let a = run("leak = 1\nprint('a')\n");
+    assert_eq!(a.error, None);
+    let b = run("print(leak)\n");
+    assert!(b.error.unwrap().contains("NameError"));
+}

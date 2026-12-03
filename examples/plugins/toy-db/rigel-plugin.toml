@@ -1,0 +1,7 @@
+id = "toy-db"
+version = "0.1.0"
+description = "Toy in-memory database driver (kind = toydb)"
+kinds = ["database"]
+sha256 = "15e663a8ca5bbaee717cfa80c1962a34de04c2cd5eb59ea881de8c3f189ec23b"
+
+[capabilities]

@@ -1,0 +1,433 @@
+//! Running saved non-HTTP requests (`kind = "websocket" | "grpc" | "kafka" | "message" | "db" ...`).
+//!
+//! Database, Kafka and message items go through the same backends as `pm.db` and
+//! `pm.messages` (the embedder supplies them in [`RunOptions`](crate::RunOptions)). WebSocket,
+//! Socket.IO, SSE, graphql-ws and gRPC items go through a [`ProtocolService`].
+//!
+//! Every item produces a response body that scripts read with `pm.response`:
+//! `{ "messages": [...] }` for message-like kinds, `{ "rows": [...] }` for databases, plus
+//! kind specific fields (`status` for gRPC). `pm.response.messages` / `pm.response.rows` are
+//! shortcuts for those arrays.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rigel_model::{KeyValue, Request, RequestKind};
+use rigel_script::VariableScopes;
+use serde_json::{Map, Value, json};
+
+use crate::steps::StepSink;
+
+/// Default wait for a message or a collection window when an item sets none.
+pub const DEFAULT_WAIT: Duration = Duration::from_secs(10);
+
+/// What the runner hands a [`ProtocolService`]: the item with `{{variables}}` resolved.
+#[derive(Debug, Clone)]
+pub struct ProtocolCall {
+    /// The request, every string already interpolated.
+    pub request: Request,
+    /// Collection root (for `.proto` files and the like).
+    pub base_dir: PathBuf,
+    /// Upper bound for the whole call.
+    pub timeout: Duration,
+}
+
+/// What a [`ProtocolService`] returns.
+#[derive(Debug, Clone, Default)]
+pub struct ProtocolOutput {
+    /// Received messages, in order (JSON values; text frames as `{ "data": ... }`).
+    pub items: Vec<Value>,
+    /// Extra response fields (gRPC `status`, `headers`, `trailers`; `connected`).
+    pub extra: Map<String, Value>,
+}
+
+/// Boxed future returned by [`ProtocolService::call`].
+pub type ProtocolFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ProtocolOutput, String>> + Send + 'a>>;
+
+/// Backend for the WebSocket, Socket.IO, SSE, graphql-ws and gRPC kinds.
+pub trait ProtocolService: Send + Sync + std::fmt::Debug {
+    /// Run one item. An `Err` is a failed request (connection refused, non-OK gRPC status).
+    fn call(&self, call: ProtocolCall) -> ProtocolFuture<'_>;
+}
+
+/// Everything the engine needs from [`ExecParams`](crate::single) to run an item.
+pub(crate) struct Services {
+    pub db: Option<Arc<dyn rigel_script::DbService>>,
+    pub messages: Option<Arc<dyn rigel_script::MessageService>>,
+    pub protocols: Option<Arc<dyn ProtocolService>>,
+    pub steps: Arc<StepSink>,
+    pub log: Arc<crate::single::RuntimeLog>,
+    pub base_dir: PathBuf,
+}
+
+/// The finished item: response body JSON and a one-line summary.
+pub(crate) struct Finished {
+    pub body: Value,
+    pub summary: String,
+    pub target: String,
+}
+
+/// Interpolate every string of `req` (the items' sections and URL) with `vars`.
+pub(crate) fn resolve(req: &Request, vars: &VariableScopes) -> Result<Request, String> {
+    let mut v = serde_json::to_value(req).map_err(|e| e.to_string())?;
+    walk(&mut v, vars);
+    serde_json::from_value(v).map_err(|e| e.to_string())
+}
+
+fn walk(v: &mut Value, vars: &VariableScopes) {
+    match v {
+        Value::String(s) if s.contains("{{") => *s = crate::vars::interpolate(s, vars),
+        Value::Array(a) => a.iter_mut().for_each(|x| walk(x, vars)),
+        Value::Object(m) => m.values_mut().for_each(|x| walk(x, vars)),
+        _ => {}
+    }
+}
+
+fn headers_json(h: &[KeyValue]) -> Value {
+    let mut m = Map::new();
+    for kv in h.iter().filter(|h| h.enabled && !h.key.is_empty()) {
+        m.insert(kv.key.clone(), Value::String(kv.value.clone()));
+    }
+    Value::Object(m)
+}
+
+fn ms(t: u64, default: Duration) -> Duration {
+    if t == 0 {
+        default
+    } else {
+        Duration::from_millis(t)
+    }
+}
+
+fn match_json(m: &Option<rigel_model::MessageMatch>) -> Value {
+    let Some(m) = m else { return Value::Null };
+    let mut o = Map::new();
+    if let Some(k) = &m.key {
+        o.insert("key".into(), json!(k));
+    }
+    if let Some(b) = &m.body_contains {
+        o.insert("bodyContains".into(), json!(b));
+    }
+    if let Some(p) = &m.json_path {
+        let value = m
+            .json_value
+            .as_deref()
+            .map(|t| serde_json::from_str::<Value>(t).unwrap_or_else(|_| json!(t)))
+            .unwrap_or(Value::Null);
+        o.insert("json".into(), json!({ "path": p, "value": value }));
+    }
+    Value::Object(o)
+}
+
+fn is_write(sql: &str) -> bool {
+    let first = sql
+        .trim_start()
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        first.as_str(),
+        "insert" | "update" | "delete" | "create" | "drop" | "alter" | "truncate" | "replace"
+    )
+}
+
+/// Run `f` on a blocking thread and record it as a step.
+async fn blocking_step<T: Send + 'static>(
+    sv: &Services,
+    kind: &'static str,
+    name: &str,
+    target: String,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+    describe: impl FnOnce(&T) -> String + Send + 'static,
+) -> Result<T, String> {
+    let steps = sv.steps.clone();
+    let log = sv.log.clone();
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        steps.time(kind, &name, target, &|s| log.scrub(s), f, describe)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+/// Run a non-HTTP item. `req` must already be resolved with [`resolve`].
+pub(crate) async fn run(req: &Request, sv: &Services) -> Result<Finished, String> {
+    let target = req.target();
+    match req.kind {
+        RequestKind::Db => run_db(req, sv, target).await,
+        RequestKind::Kafka => run_kafka(req, sv, target).await,
+        RequestKind::Message => run_message(req, sv, target).await,
+        _ => run_protocol(req, sv, target).await,
+    }
+}
+
+async fn run_protocol(req: &Request, sv: &Services, target: String) -> Result<Finished, String> {
+    let svc = sv.protocols.clone().ok_or_else(|| {
+        format!(
+            "{} items are not available in this runner",
+            req.kind.as_str()
+        )
+    })?;
+    let timeout = match req.kind {
+        RequestKind::Grpc => req
+            .grpc
+            .as_ref()
+            .map_or(DEFAULT_WAIT, |g| ms(g.timeout_ms, DEFAULT_WAIT)),
+        _ => {
+            let w = req.websocket.clone().unwrap_or_default();
+            Duration::from_secs(u64::from(w.collect_secs.unwrap_or(2))) + DEFAULT_WAIT
+        }
+    };
+    let start = Instant::now();
+    let res = svc
+        .call(ProtocolCall {
+            request: req.clone(),
+            base_dir: sv.base_dir.clone(),
+            timeout,
+        })
+        .await;
+    sv.steps.record(
+        req.kind.as_str(),
+        "call",
+        sv.log.scrub(&target),
+        start,
+        res.as_ref()
+            .map(|o| format!("{} message(s)", o.items.len()))
+            .map_err(Clone::clone),
+    );
+    let out = res?;
+    let n = out.items.len();
+    let mut body = Map::new();
+    body.insert("kind".into(), json!(req.kind.as_str()));
+    body.insert("messages".into(), Value::Array(out.items));
+    body.insert("count".into(), json!(n));
+    for (k, v) in out.extra {
+        body.insert(k, v);
+    }
+    Ok(Finished {
+        body: Value::Object(body),
+        summary: format!("{n} message(s)"),
+        target,
+    })
+}
+
+async fn run_db(req: &Request, sv: &Services, target: String) -> Result<Finished, String> {
+    let spec = req.db.clone().ok_or("db item has no [db] section")?;
+    let svc = sv.db.clone().ok_or(
+        "no database connections are available in this runner (add databases/<name>.toml)",
+    )?;
+    if spec.connection.is_empty() || spec.sql.trim().is_empty() {
+        return Err("db item needs a connection and a statement".into());
+    }
+    let write = is_write(&spec.sql);
+    let arg = json!({
+        "op": if write { "exec" } else { "query" },
+        "conn": spec.connection,
+        "sql": spec.sql,
+        "params": spec.params,
+        "timeout_ms": DEFAULT_WAIT.as_millis() as u64,
+    });
+    let value = blocking_step(
+        sv,
+        "db",
+        if write { "exec" } else { "query" },
+        format!("{}: {}", spec.connection, spec.sql),
+        move || svc.call(arg, DEFAULT_WAIT),
+        |v| match v {
+            Value::Array(a) => format!("{} row(s)", a.len()),
+            other => format!("{other} row(s) affected"),
+        },
+    )
+    .await?;
+    let (rows, summary, affected) = match value {
+        Value::Array(a) => {
+            let n = a.len();
+            (a, format!("{n} row(s)"), None)
+        }
+        other => (vec![], format!("{other} row(s) affected"), Some(other)),
+    };
+    let n = rows.len();
+    let mut body = Map::new();
+    body.insert("kind".into(), json!("db"));
+    body.insert("rows".into(), Value::Array(rows));
+    body.insert("count".into(), json!(n));
+    if let Some(a) = affected {
+        body.insert("affected".into(), a);
+    }
+    Ok(Finished {
+        body: Value::Object(body),
+        summary,
+        target,
+    })
+}
+
+fn msg_service(sv: &Services) -> Result<Arc<dyn rigel_script::MessageService>, String> {
+    sv.messages.clone().ok_or_else(|| {
+        "no message sources are available in this runner (add messaging/<profile>.toml)".to_owned()
+    })
+}
+
+async fn publish(
+    sv: &Services,
+    source: String,
+    profile: String,
+    value: String,
+    key: String,
+    headers: &[KeyValue],
+) -> Result<Value, String> {
+    let svc = msg_service(sv)?;
+    let mut arg = json!({
+        "op": "publish",
+        "source": source,
+        "profile": profile,
+        "value": value,
+        "headers": headers_json(headers),
+    });
+    if !key.is_empty() {
+        arg["key"] = json!(key);
+    }
+    blocking_step(
+        sv,
+        "messages",
+        "publish",
+        source.clone(),
+        move || svc.call(arg, DEFAULT_WAIT),
+        |_| "published".into(),
+    )
+    .await
+}
+
+async fn wait_n(
+    sv: &Services,
+    source: String,
+    profile: String,
+    from: String,
+    filter: Value,
+    limit: u32,
+    total: Duration,
+) -> Result<Vec<Value>, String> {
+    let svc = msg_service(sv)?;
+    let deadline = Instant::now() + total;
+    let mut out = Vec::new();
+    for _ in 0..limit.max(1) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let mut arg = json!({
+            "op": "wait",
+            "source": source,
+            "profile": profile,
+            "timeout_ms": left.as_millis() as u64,
+        });
+        if !from.is_empty() {
+            arg["from"] = json!(from);
+        }
+        if !filter.is_null() {
+            arg["match"] = filter.clone();
+        }
+        let svc = svc.clone();
+        match blocking_step(
+            sv,
+            "messages",
+            "wait",
+            source.clone(),
+            move || svc.call(arg, left),
+            |_| "matched".into(),
+        )
+        .await
+        {
+            Ok(m) => out.push(m),
+            Err(e) if out.is_empty() => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(out)
+}
+
+fn finish_messages(kind: &str, items: Vec<Value>, target: String) -> Finished {
+    let n = items.len();
+    let mut body = Map::new();
+    body.insert("kind".into(), json!(kind));
+    body.insert("messages".into(), Value::Array(items));
+    body.insert("count".into(), json!(n));
+    Finished {
+        body: Value::Object(body),
+        summary: format!("{n} message(s)"),
+        target,
+    }
+}
+
+async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finished, String> {
+    let k = req
+        .kafka
+        .clone()
+        .ok_or("kafka item has no [kafka] section")?;
+    if k.topic.is_empty() {
+        return Err("kafka item needs a topic".into());
+    }
+    let source = format!("kafka:{}", k.topic);
+    if let Some(c) = &k.consume {
+        let items = wait_n(
+            sv,
+            source,
+            k.profile.clone(),
+            c.from.clone(),
+            match_json(&c.filter),
+            c.limit.max(1),
+            ms(c.timeout_ms, DEFAULT_WAIT),
+        )
+        .await?;
+        return Ok(finish_messages("kafka", items, target));
+    }
+    let sent = publish(sv, source, k.profile, k.value, k.key, &k.headers).await?;
+    Ok(finish_messages("kafka", vec![sent], target))
+}
+
+async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Finished, String> {
+    let m = req
+        .message
+        .clone()
+        .ok_or("message item has no [message] section")?;
+    if m.source.is_empty() {
+        return Err("message item needs a source like `kafka:orders`".into());
+    }
+    if let Some(p) = m.publish {
+        let sent = publish(sv, m.source, m.profile, p.value, p.key, &p.headers).await?;
+        return Ok(finish_messages("message", vec![sent], target));
+    }
+    let w = m.wait.unwrap_or_default();
+    let items = wait_n(
+        sv,
+        m.source,
+        m.profile,
+        w.from,
+        match_json(&w.filter),
+        1,
+        ms(w.timeout_ms, DEFAULT_WAIT),
+    )
+    .await?;
+    Ok(finish_messages("message", items, target))
+}
+
+/// Declared choices of every enabled variable that has some, by name.
+pub fn choices_of(
+    collection: &rigel_model::Collection,
+    env: Option<&rigel_model::Environment>,
+) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let vars = collection
+        .meta
+        .variables
+        .iter()
+        .chain(env.iter().flat_map(|e| e.variables.iter()));
+    for v in vars.filter(|v| v.enabled && !v.choices.is_empty()) {
+        out.insert(v.key.clone(), v.choices.clone());
+    }
+    out
+}

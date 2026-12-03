@@ -11,6 +11,11 @@ publish = false
 name = "rigel-desktop"
 path = "src/main.rs"
 
+[features]
+# Python request scripts (on by default; `--no-default-features` for a lean build).
+default = ["python"]
+python = ["rigel-script/python"]
+
 [dependencies]
 # Pinned exact: this pair builds on stable Rust (see docs/desktop.md).
 # `runtime_shaders` compiles the Metal shaders at first run, so building does
@@ -27,12 +32,21 @@ rigel-vcs.workspace = true
 rigel-secrets.workspace = true
 rigel-app-core.workspace = true
 rigel-codegen.workspace = true
+rigel-capture.workspace = true
+rigel-db.workspace = true
+rigel-db-nosql = { path = "../../crates/rigel-db-nosql" }
+rigel-realtime.workspace = true
+rigel-grpc.workspace = true
+rigel-stream.workspace = true
+rigel-queues.workspace = true
+rigel-messaging.workspace = true
 
 anyhow.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 toml.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "sync"] }
 directories.workspace = true
 url.workspace = true
 # Cookie manager implements reqwest's `CookieStore` (already a workspace dep).
@@ -44,9 +58,14 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+# Local echo servers for the protocol screens (`--scene=...` demos and tests).
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+rigel-testkit = { path = "../../crates/rigel-testkit" }
+gpui = { version = "=0.2.2", features = ["runtime_shaders", "test-support"] }
 
 [package.metadata.deb]
 name = "rigel-desktop"

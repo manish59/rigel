@@ -93,6 +93,33 @@ impl ScriptEngine for QuickJsEngine {
                 }
             })));
         }
+        // Promises rejected with no handler: (tag, description). A later handler removes the entry.
+        let rejections: Arc<std::sync::Mutex<Vec<(u64, String)>>> = Arc::default();
+        {
+            let rejections = rejections.clone();
+            let next_tag = std::sync::atomic::AtomicU64::new(0);
+            rt.set_host_promise_rejection_tracker(Some(Box::new(
+                move |_ctx, promise, reason, is_handled| {
+                    const TAG: &str = "__rigel_rejection_tag";
+                    let Ok(mut list) = rejections.lock() else {
+                        return;
+                    };
+                    let Some(obj) = promise.as_object() else {
+                        return;
+                    };
+                    if is_handled {
+                        if let Ok(tag) = obj.get::<_, u64>(TAG) {
+                            list.retain(|(t, _)| *t != tag);
+                        }
+                    } else {
+                        let tag = next_tag.fetch_add(1, Ordering::Relaxed) + 1;
+                        if obj.set(TAG, tag).is_ok() {
+                            list.push((tag, describe_value(&reason)));
+                        }
+                    }
+                },
+            )));
+        }
         // Cleared whenever a run hits a limit or an engine error.
         let mut healthy = true;
 
@@ -136,6 +163,12 @@ impl ScriptEngine for QuickJsEngine {
                     }
                 }
             }
+            if error.is_none()
+                && let Ok(list) = rejections.lock()
+                && let Some((_, msg)) = list.first()
+            {
+                error = Some(format!("unhandled promise rejection: {msg}"));
+            }
             if fired.load(Ordering::Relaxed) {
                 healthy = false;
                 error = Some(format!(
@@ -171,6 +204,7 @@ impl ScriptEngine for QuickJsEngine {
         });
         drop(ctx);
         rt.set_interrupt_handler(None);
+        rt.set_host_promise_rejection_tracker(None);
         // Jobs left queued (drain cut short by a limit) must not reach the
         // next script on this cached runtime.
         if rt.is_job_pending() {
@@ -351,7 +385,7 @@ fn install_natives<'js>(
 }
 
 /// Dispatch one host operation; the reply is `{"ok": ...}` or `{"error": "..."}`.
-fn host_call(
+pub(crate) fn host_call(
     host: Option<&dyn crate::ScriptHost>,
     sends: &Cell<usize>,
     max_sends: usize,
@@ -407,6 +441,10 @@ fn host_call(
             "probe" => host.probe(arg, remaining.max(Duration::from_millis(1))),
             "rigel" => host.rigel(arg, remaining.max(Duration::from_millis(1))),
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
+            "vault" => host.vault(&text("name")).map(Value::from),
+            "library" => host.library(&text("path")).map(Value::from),
+            "db" => host.db(arg, remaining.max(Duration::from_millis(1))),
+            "messages" => host.messages(arg, remaining.max(Duration::from_millis(1))),
             _ => Err(format!("unknown host operation {op:?}")),
         }
     };
@@ -722,7 +760,8 @@ mod tests {
     }
 
     #[test]
-    fn python_is_reported_unsupported() {
+    #[cfg(not(feature = "python"))]
+    fn python_is_reported_unsupported_without_the_feature() {
         let engines = crate::Engines::default();
         let err = engines.run(
             ScriptLang::Python,

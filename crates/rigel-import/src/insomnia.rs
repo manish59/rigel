@@ -261,7 +261,10 @@ impl Cx {
             && !mime.starts_with("multipart/")
             && !mime.starts_with("application/x-www-form-urlencoded")
         {
-            return Body::Binary { path };
+            return Body::Binary {
+                path,
+                content_type: (!mime.is_empty()).then(|| mime.to_owned()),
+            };
         }
         let lower = mime.to_ascii_lowercase();
         if lower.starts_with("application/x-www-form-urlencoded") {
@@ -286,6 +289,9 @@ impl Cx {
                         },
                         file: is_file.then(|| s(p, "fileName").to_owned()),
                         enabled: !flag(p, "disabled"),
+                        content_type: opt(p, "contentType"),
+                        description: opt(p, "description"),
+                        ..MultipartPart::text("", "")
                     }
                 })
                 .collect();
@@ -499,6 +505,7 @@ impl Cx {
                     value,
                     secret: false,
                     enabled: true,
+                    ..Default::default()
                 });
             }
         }

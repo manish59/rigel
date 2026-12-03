@@ -8,12 +8,17 @@
 
 mod actions;
 mod app;
+mod assets;
 mod bench;
 mod chrome;
 mod demo;
 mod demo_server;
+#[cfg(test)]
+mod e2e_tests;
 mod exec;
 mod json;
+#[cfg(test)]
+mod menu_tests;
 mod model;
 mod ops;
 mod palette;
@@ -21,11 +26,14 @@ mod panels;
 mod render;
 mod request_bar;
 mod scene;
+mod session_ui;
 mod sidebar;
 mod sys;
 mod tabbar;
 mod theme;
+mod trust;
 mod ui;
+mod varpop;
 mod welcome;
 mod widgets;
 
@@ -56,6 +64,10 @@ fn menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
                 MenuItem::action("Save As…", SaveAs),
+                MenuItem::separator(),
+                MenuItem::action("Import…", ToggleImport),
+                MenuItem::action("Export Collection…", ToggleExport),
+                MenuItem::separator(),
                 MenuItem::action("Close Tab", CloseTab),
             ],
         },
@@ -72,8 +84,17 @@ fn menus() -> Vec<Menu> {
             name: "View".into(),
             items: vec![
                 MenuItem::action("Command Palette", OpenPalette),
+                MenuItem::action("Zoom Window", ZoomWindow),
+                MenuItem::action("Toggle Full Screen", ToggleFullScreen),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
+                MenuItem::action("Runs", ToggleRuns),
+                MenuItem::action("Capture Inbox", ToggleInbox),
+                MenuItem::action("Database", ToggleDatabase),
+                MenuItem::action("Realtime (WebSocket, SSE…)", ToggleRealtime),
+                MenuItem::action("gRPC", ToggleGrpc),
+                MenuItem::action("Kafka", ToggleKafka),
+                MenuItem::action("Messaging (Redis, MQTT…)", ToggleMessaging),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
@@ -91,7 +112,7 @@ fn main() {
     let bench = args.iter().any(|a| a == "--bench");
     let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
     let demo_mode = bench
-        || args.iter().any(|a| a == "--demo")
+        || args.iter().any(|a| a == "--demo" || a == "--demo-deep")
         || (scene_arg && !args.iter().any(|a| a == "--scene=welcome"));
     let path_arg: Option<PathBuf> = args
         .iter()
@@ -115,7 +136,7 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        match demo::write(port) {
+        match demo::write_with(port, args.iter().any(|a| a == "--demo-deep")) {
             Ok(dir) => root = Some(dir),
             Err(e) => {
                 eprintln!("cannot write demo collection: {e}");
@@ -124,72 +145,74 @@ fn main() {
         }
     }
 
-    Application::new().run(move |cx: &mut App| {
-        gpui_component::init(cx);
-        actions::bind(cx);
-        cx.set_menus(menus());
-        theme::set_dark(cx, true);
+    Application::new()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            actions::bind(cx);
+            cx.set_menus(menus());
+            theme::set_dark(cx, true);
 
-        let opts = WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some("Rigel".into()),
-                // macOS and Windows: the app draws the title bar. Linux keeps the
-                // window manager's (client-side controls appear only if the
-                // compositor requires them).
-                appears_transparent: cfg!(any(target_os = "macos", windows)),
-                traffic_light_position: Some(point(px(16.), px(13.))),
-            }),
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(1360.), px(860.)),
-                cx,
-            ))),
-            window_min_size: Some(size(px(760.), px(520.))),
-            ..Default::default()
-        };
-        let opened = cx.open_window(opts, move |window, cx| {
-            // Follow the system appearance from the first frame.
-            theme::set_dark(
-                cx,
-                matches!(
-                    window.appearance(),
-                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
-                ),
-            );
-            let view = cx.new(|cx| AppView::new(window, cx, root.clone(), demo_mode));
-            if let Some(scene) = scene.clone() {
-                let weak = view.downgrade();
-                window
-                    .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
-                    .detach();
+            let opts = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("Rigel".into()),
+                    // macOS and Windows: the app draws the title bar. Linux keeps the
+                    // window manager's (client-side controls appear only if the
+                    // compositor requires them).
+                    appears_transparent: cfg!(any(target_os = "macos", windows)),
+                    traffic_light_position: Some(point(px(16.), px(13.))),
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1360.), px(860.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(760.), px(520.))),
+                ..Default::default()
+            };
+            let opened = cx.open_window(opts, move |window, cx| {
+                // Follow the system appearance from the first frame.
+                theme::set_dark(
+                    cx,
+                    matches!(
+                        window.appearance(),
+                        gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                    ),
+                );
+                let view = cx.new(|cx| AppView::new(window, cx, root.clone(), demo_mode));
+                if let Some(scene) = scene.clone() {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
+                        .detach();
+                }
+                if bench {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| {
+                            bench::run(weak, port, cx).await;
+                        })
+                        .detach();
+                }
+                {
+                    // Closing the window must not silently drop unsaved tabs.
+                    let v = view.clone();
+                    window.on_window_should_close(cx, move |_, cx| {
+                        v.update(cx, |this, cx| this.should_close(cx))
+                    });
+                }
+                cx.new(|cx| Root::new(view, window, cx))
+            });
+            if let Err(e) = opened {
+                eprintln!("cannot open window: {e}");
+                std::process::exit(1);
             }
-            if bench {
-                let weak = view.downgrade();
-                window
-                    .spawn(cx, async move |cx| {
-                        bench::run(weak, port, cx).await;
-                    })
-                    .detach();
-            }
-            {
-                // Closing the window must not silently drop unsaved tabs.
-                let v = view.clone();
-                window.on_window_should_close(cx, move |_, cx| {
-                    v.update(cx, |this, cx| this.should_close(cx))
-                });
-            }
-            cx.new(|cx| Root::new(view, window, cx))
+            cx.on_window_closed(|cx| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+            cx.activate(true);
         });
-        if let Err(e) = opened {
-            eprintln!("cannot open window: {e}");
-            std::process::exit(1);
-        }
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
 }

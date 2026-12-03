@@ -1089,6 +1089,8 @@ enum View {
 struct GhView {
     orgs: HashSet<i64>,
     teams: HashSet<i64>,
+    /// `org/team-slug` names, for group mappings.
+    team_names: Vec<String>,
 }
 
 /// Fetch every page of a GitHub list endpoint; `Err(true)` = token rejected (401),
@@ -1147,16 +1149,33 @@ async fn gh_view(st: &Shared, token: &str, subject: Option<&str>, need_teams: bo
         Err(true) => return View::Rejected,
         Err(false) => return View::Unavailable,
     };
-    let teams = if need_teams {
+    let (teams, team_names) = if need_teams {
         match gh_list(st, token, "/user/teams?per_page=100").await {
-            Ok(v) => v.iter().filter_map(|t| t["id"].as_i64()).collect(),
+            Ok(v) => {
+                let names = v
+                    .iter()
+                    .filter_map(|t| {
+                        Some(format!(
+                            "{}/{}",
+                            t["organization"]["login"].as_str()?,
+                            t["slug"].as_str()?
+                        ))
+                    })
+                    .flat_map(|n| [n.to_lowercase(), n])
+                    .collect();
+                (v.iter().filter_map(|t| t["id"].as_i64()).collect(), names)
+            }
             Err(true) => return View::Rejected,
             Err(false) => return View::Unavailable,
         }
     } else {
-        HashSet::new()
+        (HashSet::new(), Vec::new())
     };
-    View::Ok(GhView { orgs, teams })
+    View::Ok(GhView {
+        orgs,
+        teams,
+        team_names,
+    })
 }
 
 /// A rule resolved to GitHub's numeric ids on this server's GitHub host.
@@ -1229,7 +1248,12 @@ async fn sync_with(st: &Shared, uid: Uuid, token: &str, only_org: Option<Uuid>) 
     .bind(gh_host(st))
     .fetch_optional(&st.db)
     .await?;
-    let need_teams = rules.iter().any(|r| r.gh_team.is_some());
+    let map_orgs: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT DISTINCT org_id FROM org_group_mappings WHERE provider = 'github'",
+    )
+    .fetch_all(&st.db)
+    .await?;
+    let need_teams = rules.iter().any(|r| r.gh_team.is_some()) || !map_orgs.is_empty();
     let view = match gh_view(st, token, subject.as_deref(), need_teams).await {
         View::Ok(v) => v,
         View::Unavailable => return Ok(()), // outage: change nothing
@@ -1250,6 +1274,10 @@ async fn sync_with(st: &Shared, uid: Uuid, token: &str, only_org: Option<Uuid>) 
     for (org, rs) in by_org {
         let matched: Vec<&Rule> = rs.into_iter().filter(|r| r.matches(&view)).collect();
         apply_membership(st, uid, org, &matched).await?;
+    }
+    for org in map_orgs {
+        crate::identity::groups::sync_external(&st.db, org, uid, "github", &view.team_names)
+            .await?;
     }
     sqlx::query("UPDATE github_tokens SET last_sync_at = now() WHERE user_id = $1")
         .bind(uid)

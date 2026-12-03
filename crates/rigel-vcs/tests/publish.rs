@@ -134,6 +134,7 @@ fn prepare_generates_message_and_excludes_drafts_and_secrets() {
             value: "hunter2".into(),
             secret: true,
             enabled: true,
+            ..Default::default()
         }],
     };
     let env_path = save_environment(&w.repo.root().join("api"), &env).unwrap();

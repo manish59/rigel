@@ -1,8 +1,5 @@
 //! Terminal and JUnit reporters.
 
-use std::time::Duration;
-
-use quick_junit::{NonSuccessKind, Report, TestCase, TestCaseStatus, TestSuite};
 use rigel_engine::{RequestResult, RunSummary};
 use rigel_script::TestStatus;
 
@@ -104,6 +101,17 @@ impl CliPrinter {
         }
         if let Some(e) = &r.error {
             println!("  {} {}", self.red("error:"), e);
+        }
+        for st in &r.steps {
+            let line = format!(
+                "{} {} {} ({} ms): {}",
+                st.kind, st.name, st.target, st.duration_ms, st.outcome
+            );
+            if st.ok {
+                println!("  {} {}", self.dim("·"), self.dim(&line));
+            } else {
+                println!("  {} {}", self.red("✗"), line);
+            }
         }
         if self.verbose {
             for line in &r.console {
@@ -229,48 +237,4 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-/// JUnit XML: one suite per request execution, one case per test.
-pub fn junit(s: &RunSummary) -> anyhow::Result<String> {
-    let mut report = Report::new(format!("rigel: {}", s.collection));
-    report.set_time(Duration::from_millis(s.duration_ms));
-    for r in &s.results {
-        let mut crumbs = r.folders.clone();
-        crumbs.push(r.name.clone());
-        let mut name = crumbs.join(" / ");
-        if r.iteration > 0 {
-            name.push_str(&format!(" #{}", r.iteration + 1));
-        }
-        let mut suite = TestSuite::new(name.clone());
-        suite.set_time(Duration::from_millis(r.time_ms));
-        if let Some(e) = &r.error {
-            let mut status = if r.quarantined {
-                TestCaseStatus::skipped()
-            } else {
-                TestCaseStatus::non_success(NonSuccessKind::Error)
-            };
-            if !r.quarantined {
-                status.set_message(e.clone());
-            }
-            let mut case = TestCase::new("request", status);
-            case.set_classname(name.clone());
-            suite.add_test_case(case);
-        }
-        for t in &r.tests {
-            let status = match t.status {
-                TestStatus::Passed => TestCaseStatus::success(),
-                TestStatus::Skipped => TestCaseStatus::skipped(),
-                TestStatus::Failed if r.quarantined => TestCaseStatus::skipped(),
-                TestStatus::Failed => {
-                    let mut st = TestCaseStatus::non_success(NonSuccessKind::Failure);
-                    st.set_message(t.error.clone().unwrap_or_default());
-                    st
-                }
-            };
-            let mut case = TestCase::new(t.name.clone(), status);
-            case.set_classname(name.clone());
-            suite.add_test_case(case);
-        }
-        report.add_test_suite(suite);
-    }
-    Ok(report.to_string()?)
-}
+pub use rigel_engine::report_junit::junit;

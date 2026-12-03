@@ -18,6 +18,7 @@ pub mod postgres;
 pub mod registry;
 pub mod schema;
 pub mod session;
+pub mod split;
 pub mod sqlite;
 pub mod tunnel;
 
@@ -37,3 +38,4 @@ pub use core::{
 };
 pub use registry::Registry;
 pub use session::{ConfirmHook, Database, WritePolicy, WriteRequest, confirm_write};
+pub use split::split_statements;

@@ -3,6 +3,8 @@
 //! Construct with [`RunnerView::new`] and the loaded collection; the lead
 //! opens it from a palette command.
 
+#[cfg(test)]
+mod e2e_hooks;
 pub mod model;
 
 use std::path::PathBuf;
@@ -10,7 +12,7 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    Context, FontWeight, IntoElement, SharedString, UniformListScrollHandle, Window, div, px,
+    Context, FontWeight, IntoElement, SharedString, UniformListScrollHandle, Window, div,
     uniform_list,
 };
 use rigel_engine::runner::{RequestResult, RunSummary, Runner};
@@ -35,6 +37,7 @@ pub struct RunnerView {
     collection: Arc<Collection>,
     base_dir: PathBuf,
     allow_outside_files: bool,
+    trust: rigel_engine::Trust,
     config: RunConfig,
     folders: Vec<model::FolderChoice>,
     data_file: Option<PathBuf>,
@@ -53,6 +56,7 @@ impl RunnerView {
         collection: Arc<Collection>,
         base_dir: PathBuf,
         allow_outside_files: bool,
+        trust: rigel_engine::Trust,
         default_env: Option<String>,
     ) -> Self {
         let folders = model::folder_choices(&collection);
@@ -60,6 +64,7 @@ impl RunnerView {
             collection,
             base_dir,
             allow_outside_files,
+            trust,
             config: RunConfig {
                 environment: default_env,
                 ..RunConfig::default()
@@ -113,7 +118,10 @@ impl RunnerView {
         let data_file = self.data_file.clone();
         let base_dir = self.base_dir.clone();
         let allow = self.allow_outside_files;
+        let trust = self.trust;
         let iterations = config.iterations;
+        let combos = config.matrix_combos(&collection);
+        let groups = combos.len().max(1);
         // The engine future is not `Send`: drive it on a blocking thread.
         runtime().spawn_blocking(move || {
             let data = match &data_file {
@@ -132,22 +140,85 @@ impl RunnerView {
                     }
                 }
             };
-            let _ = tx.send(Msg::Started(model::expected_results(
-                per_iter,
-                iterations,
-                data.len(),
-            )));
-            let opts = config.to_options(&collection, data, &base_dir, allow);
+            let _ = tx.send(Msg::Started(
+                model::expected_results(per_iter, iterations, data.len()) * groups,
+            ));
+            let base = config.to_options(&collection, data, &base_dir, allow, trust);
             let runner = Runner::default();
             let tx2 = tx.clone();
+            // Every run lands in the run history (`.rigel/runs/`).
+            let writer = std::cell::RefCell::new(
+                rigel_engine::run_store::RunWriter::begin(&base_dir, None, Vec::new()).ok(),
+            );
             tokio::runtime::Handle::current().block_on(async move {
-                tokio::select! {
-                    summary = runner.run(&collection, &opts, |r| {
-                        let _ = tx2.send(Msg::Result(Box::new(r.clone())));
-                    }) => {
-                        let _ = tx.send(Msg::Done(Box::new(summary)));
+                // A matrix runs the collection once per combination, one group each.
+                let runs: Vec<Option<rigel_engine::matrix::Combo>> = if combos.is_empty() {
+                    vec![None]
+                } else {
+                    combos.into_iter().map(Some).collect()
+                };
+                let environment = base.environment.clone();
+                let work = async {
+                    let mut all: Vec<RequestResult> = Vec::new();
+                    let mut last = None;
+                    let mut total_ms = 0;
+                    let mut secrets = Vec::new();
+                    for combo in runs {
+                        let mut opts = base.clone();
+                        let label = combo.as_ref().map(|c| {
+                            opts.environment_overrides.extend(c.iter().cloned());
+                            c.iter()
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        });
+                        let tx3 = tx2.clone();
+                        let label2 = label.clone();
+                        let (summary, runtime) = runner
+                            .run_full(&collection, &opts, |r| {
+                                let mut r = r.clone();
+                                if let Some(l) = &label2 {
+                                    r.folders.insert(0, l.clone());
+                                }
+                                if let Some(w) = writer.borrow_mut().as_mut() {
+                                    w.push(&r);
+                                }
+                                let _ = tx3.send(Msg::Result(Box::new(r)));
+                            })
+                            .await;
+                        secrets.extend(runtime.secrets);
+                        total_ms += summary.duration_ms;
+                        for mut r in summary.results.iter().cloned() {
+                            if let Some(l) = &label {
+                                r.folders.insert(0, l.clone());
+                            }
+                            all.push(r);
+                        }
+                        last = Some(summary);
                     }
-                    _ = &mut crx => {}
+                    if let Some(mut s) = last {
+                        s.stats = model::stats_of(&all);
+                        s.results = all;
+                        s.duration_ms = total_ms;
+                        if let Some(w) = writer.borrow_mut().take() {
+                            let info = rigel_engine::run_store::RunInfo {
+                                environment,
+                                source: "desktop".into(),
+                                secrets,
+                                ..Default::default()
+                            };
+                            let _ = w.finish(&s, &info);
+                        }
+                        let _ = tx.send(Msg::Done(Box::new(s)));
+                    }
+                };
+                tokio::select! {
+                    () = work => {}
+                    _ = &mut crx => {
+                        if let Some(w) = writer.borrow_mut().take() {
+                            w.discard();
+                        }
+                    }
                 }
             });
         });
@@ -196,6 +267,51 @@ impl RunnerView {
             let _ = tx.send(());
         }
         self.state.cancel();
+        cx.notify();
+    }
+
+    /// Save the current settings as `runs/<name>.run.toml` (shared in git).
+    fn save_as_config(&mut self, cx: &mut Context<Self>) {
+        use rigel_model::run_config::{list_run_configs, save_run_config};
+        let existing: Vec<_> = list_run_configs(&self.base_dir)
+            .into_iter()
+            .map(|(_, c)| c)
+            .collect();
+        let scope = self
+            .folders
+            .iter()
+            .find(|f| f.path == self.config.only)
+            .map(|f| f.label.trim().to_owned())
+            .unwrap_or_else(|| "Whole collection".to_owned());
+        let base = match &self.config.environment {
+            Some(e) => format!("{scope} - {e}"),
+            None => scope,
+        };
+        let mut cfg = rigel_model::RunConfig::named(crate::panels::runs::model::unique_name(
+            &existing, &base,
+        ));
+        cfg.selection = self.config.only.iter().cloned().collect();
+        cfg.environment = self.config.environment.clone();
+        cfg.iterations = if self.data_file.is_some() {
+            0
+        } else {
+            self.config.iterations
+        };
+        cfg.delay_ms = self.config.delay_ms;
+        cfg.bail = self.config.bail;
+        cfg.data_file = self.data_file.as_ref().map(|f| {
+            f.strip_prefix(&self.base_dir)
+                .unwrap_or(f)
+                .to_string_lossy()
+                .into_owned()
+        });
+        self.note = Some(
+            match save_run_config(&self.base_dir, &cfg) {
+                Ok(_) => format!("Saved {} (open Runs to repeat it)", cfg.rel_path()),
+                Err(e) => format!("Cannot save: {e}"),
+            }
+            .into(),
+        );
         cx.notify();
     }
 
@@ -283,7 +399,11 @@ impl RunnerView {
     }
 
     fn field(name: &str, p: Palette) -> gpui::Div {
-        div().w(s(78.)).flex_none().child(label(name, p))
+        div()
+            .w(s(112.))
+            .flex_none()
+            .whitespace_nowrap()
+            .child(label(name, p))
     }
 
     fn config_panel(&mut self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
@@ -423,14 +543,28 @@ impl RunnerView {
                         )
                     })),
             )
-            .child(row("Options").child(
-                Self::chip("run-bail", "Stop on first failure", self.config.bail, p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.config.bail = !this.config.bail;
-                        cx.notify();
-                    }),
-                ),
-            ))
+            .child(
+                row("Options")
+                    .child(
+                        Self::chip("run-bail", "Stop on first failure", self.config.bail, p)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.bail = !this.config.bail;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Self::chip(
+                            "run-matrix",
+                            "Matrix: once per selected choice value",
+                            self.config.matrix,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.config.matrix = !this.config.matrix;
+                            cx.notify();
+                        })),
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -447,7 +581,11 @@ impl RunnerView {
                     })
                     .child(
                         Self::chip("run-failed-only", "Failed only", self.state.only_failed, p)
+                            .when(self.state.results.is_empty(), |d| d.opacity(0.4))
                             .on_click(cx.listener(|this, _, _, cx| {
+                                if this.state.results.is_empty() {
+                                    return;
+                                }
                                 this.state.only_failed = !this.state.only_failed;
                                 this.refresh();
                                 cx.notify();
@@ -460,6 +598,10 @@ impl RunnerView {
                     .child(
                         Self::chip("run-json", "Export JSON", false, p)
                             .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
+                    )
+                    .child(
+                        Self::chip("run-save-config", "Save as run configuration", false, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.save_as_config(cx))),
                     ),
             )
     }
@@ -601,8 +743,9 @@ fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::
         )
         .child(
             div()
-                .max_w(px(240.))
-                .overflow_hidden()
+                .w(s(200.))
+                .flex_none()
+                .truncate()
                 .text_color(p.c(p.err))
                 .child(detail),
         )
@@ -631,6 +774,40 @@ fn result_row(r: &RequestResult, ix: usize, p: Palette) -> gpui::Stateful<gpui::
                 .text_color(p.c(p.muted))
                 .child(format!("{passed}/{}", r.tests.len())),
         )
+}
+
+/// Column titles above the result rows (same widths as `result_row`).
+fn result_header(p: Palette) -> gpui::Div {
+    let col = |w: f32, t: &'static str| {
+        div()
+            .w(s(w))
+            .flex_none()
+            .text_size(s(font::XS))
+            .text_color(p.c(p.faint))
+            .child(t)
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(s(8.))
+        .h(s(22.))
+        .px(s(12.))
+        .border_b_1()
+        .border_color(p.c(p.border))
+        .child(div().w(s(8.)).flex_none())
+        .child(col(52., "Method"))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child("Request"),
+        )
+        .child(col(200., "Detail"))
+        .child(col(48., "Status"))
+        .child(col(52., "Time"))
+        .child(col(56., "Tests"))
 }
 
 impl Render for RunnerView {
@@ -668,6 +845,7 @@ impl Render for RunnerView {
             .bg(p.c(p.bg))
             .child(self.config_panel(p, cx))
             .child(self.progress_bar(p))
+            .when(!self.shown.is_empty(), |d| d.child(result_header(p)))
             .child(body)
     }
 }

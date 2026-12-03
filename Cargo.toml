@@ -30,6 +30,7 @@ rigel-messaging = { path = "crates/rigel-messaging" }
 rigel-queues = { path = "crates/rigel-queues" }
 rigel-db = { path = "crates/rigel-db" }
 rigel-spec = { path = "crates/rigel-spec" }
+rigel-plugin = { path = "crates/rigel-plugin" }
 
 anyhow = "1"
 thiserror = "2"
@@ -38,7 +39,7 @@ serde_json = "1"
 toml = "1"
 indexmap = { version = "2", features = ["serde"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs"] }
-reqwest = { version = "0.13", features = ["gzip", "brotli", "deflate", "zstd", "multipart", "cookies", "socks"] }
+reqwest = { version = "0.13", features = ["gzip", "brotli", "deflate", "zstd", "multipart", "stream", "cookies", "socks"] }
 rquickjs = "0.15"
 clap = { version = "4", features = ["derive"] }
 url = "2"
@@ -85,3 +86,11 @@ strip = true
 # (ENOATTR was removed there). Vendored with a one-line fix; drop once gpui moves to xattr 1.x.
 [patch.crates-io]
 xattr = { path = "third_party/xattr" }
+
+# Compiling plugin components in debug builds is painfully slow without this.
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+[profile.dev.package.wasmtime]
+opt-level = 2
+[profile.dev.package.regalloc2]
+opt-level = 2

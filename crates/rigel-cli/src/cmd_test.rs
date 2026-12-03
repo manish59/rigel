@@ -1,4 +1,4 @@
-//! `rigel test <path>`: run code-first test files (`*.test.js`) with the same
+//! `rigel test <path>`: run code-first test files (`*.test.js`, `*_test.py`, `test_*.py`) with the same
 //! engine, sandbox and reporters as `rigel run`.
 
 use std::io::IsTerminal;
@@ -19,7 +19,7 @@ use crate::{cmd_policy, cmd_trust};
 /// Arguments of `rigel test <path>` (without a subcommand).
 #[derive(Args)]
 pub struct FilesArgs {
-    /// Test files or directories searched for `*.test.js` (default: `tests/`,
+    /// Test files or directories searched for `*.test.js`, `*_test.py`, `test_*.py` (default: `tests/`,
     /// else the current directory).
     paths: Vec<PathBuf>,
     /// Collection directory for `rigel.send` (default: the nearest `rigel.toml`
@@ -71,6 +71,8 @@ pub struct FilesArgs {
     trust: bool,
     #[command(flatten)]
     policy: crate::cmd_policy::PolicyOpts,
+    #[command(flatten)]
+    e2e: crate::e2e_db::E2eArgs,
 }
 
 /// Collect test files below `path` (a file is taken as is), sorted.
@@ -94,7 +96,9 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
         if std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
             collect(&p, out)?;
-        } else if rigel_script::codefirst::is_test_file(&name) {
+        } else if rigel_script::codefirst::is_test_file(&name)
+            || rigel_script::codefirst::is_python_test_file(&name)
+        {
             out.push(p);
         }
     }
@@ -143,7 +147,10 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         });
     }
     if files.is_empty() && shard.is_none() {
-        bail!("no *.test.js files found under {}", roots[0].display());
+        bail!(
+            "no test files (*.test.js, *_test.py, test_*.py) found under {}",
+            roots[0].display()
+        );
     }
 
     let coll_dir = args.collection.clone().or_else(|| {
@@ -207,7 +214,30 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             args.policy.policy_approve,
         ));
     }
+    // `pm.db` / `pm.messages`, when the collection has `databases/` or `messaging/`.
+    let globals = VarMap::new();
+    let (db_hub, msg_hub) = match &coll_dir {
+        Some(dir) => crate::e2e_db::build_hubs(&crate::e2e_db::HubInputs {
+            dir,
+            collection: &collection,
+            environment: environment.as_ref(),
+            overrides: &overrides,
+            collection_overrides: &collection_overrides,
+            globals: &globals,
+            e2e: &args.e2e,
+            guard: policy_guard
+                .clone()
+                .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
+        }),
+        None => (None, None),
+    };
     let opts = RunOptions {
+        db: db_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::DbService>),
+        messages: msg_hub
+            .clone()
+            .map(|h| h as std::sync::Arc<dyn rigel_script::MessageService>),
         guard: policy_guard
             .clone()
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
@@ -253,6 +283,12 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             }
         })
         .await;
+    if let Some(h) = &db_hub {
+        h.close_all().await;
+    }
+    if let Some(h) = &msg_hub {
+        h.close_all().await;
+    }
     if show_cli {
         printer.summary(&summary);
     }

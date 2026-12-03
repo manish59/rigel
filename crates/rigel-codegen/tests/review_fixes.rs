@@ -100,6 +100,7 @@ fn curl_multipart_key_cannot_inject_file_upload() {
             key: "x=@/etc/passwd;dummy".into(),
             value: Vec::new().into(),
             file_name: Some("report.pdf".into()),
+            ..PreparedPart::default()
         }]),
     );
     let o = CodegenOptions::default();
@@ -118,6 +119,7 @@ fn curl_multipart_key_cannot_inject_file_upload() {
             key: "f".into(),
             value: Vec::new().into(),
             file_name: Some("a;type=text/x=b".into()),
+            ..PreparedPart::default()
         }]),
     );
     let out = generate(&r, Target::Httpie, &o);
@@ -158,6 +160,7 @@ fn powershell_uses_literal_path() {
             key: "f".into(),
             value: vec![1u8].into(),
             file_name: Some("a[1].bin".into()),
+            ..PreparedPart::default()
         }]),
     );
     let out = generate(&r, Target::PowershellRestmethod, &CodegenOptions::default());
@@ -186,11 +189,13 @@ fn no_target_panics_on_nasty_input() {
                     key: n.into(),
                     value: n.as_bytes().to_vec().into(),
                     file_name: None,
+                    ..PreparedPart::default()
                 },
                 PreparedPart {
                     key: n.into(),
                     value: vec![1].into(),
                     file_name: Some(n.into()),
+                    ..PreparedPart::default()
                 },
             ]),
         ];
