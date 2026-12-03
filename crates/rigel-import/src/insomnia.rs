@@ -33,6 +33,12 @@ impl Importer for InsomniaImporter {
 
     fn import(&self, input: &str) -> Result<Imported, ImportError> {
         let doc = parse(input)?;
+        if doc.get("__export_format").and_then(Value::as_u64) == Some(1) {
+            return Err(invalid(
+                "this is an Insomnia 1 (Chrome app, 2016) export, which is not supported; \
+                 open it in a current Insomnia and export again",
+            ));
+        }
         let mut cx = Cx::default();
         let collection = if doc
             .get("type")
@@ -541,7 +547,26 @@ impl Cx {
             .filter(|r| s(r, "_type") == "workspace")
             .collect();
         let Some(first) = workspaces.first() else {
-            return Err(invalid("no workspace resource found"));
+            // Older exports (format 2/3) may carry requests without a
+            // workspace: everything whose parent is not in the file is a root.
+            let ids: std::collections::HashSet<&str> =
+                resources.iter().map(|r| s(r, "_id")).collect();
+            let roots: Vec<&Value> = resources
+                .iter()
+                .filter(|r| matches!(s(r, "_type"), "request" | "request_group"))
+                .filter(|r| {
+                    r.get("parentId")
+                        .and_then(Value::as_str)
+                        .is_none_or(|p| !ids.contains(p))
+                })
+                .collect();
+            if roots.is_empty() || doc.get("__export_format").and_then(Value::as_u64).is_none() {
+                return Err(invalid("no workspace or requests found"));
+            }
+            children.insert("\u{0}root", roots);
+            let mut collection = empty_collection("Insomnia import");
+            collection.root.items = self.v4_items(&children, "\u{0}root");
+            return Ok(collection);
         };
 
         let mut skipped: Vec<(String, usize)> = Vec::new();
