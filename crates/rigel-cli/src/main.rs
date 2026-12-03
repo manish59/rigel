@@ -129,6 +129,8 @@ enum Command {
     Lint(cmd_spec::LintArgs),
     /// Generate a static documentation site from a spec or collection.
     Docs(cmd_spec::DocsArgs),
+    /// OpenAPI tooling: `diff` (breaking changes) and `gen-tests`.
+    Spec(cmd_spec::SpecArgs),
     /// Kafka: topics, groups, consume, produce, Schema Registry.
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
@@ -259,6 +261,17 @@ struct RunArgs {
     capture: bool,
     #[command(flatten)]
     capture_server: cmd_capture::ServerArgs,
+    /// Serve the saved examples of the collection in DIR on loopback for the duration of
+    /// the run and enable `pm.mock.verify` / `pm.mock.calls` / `pm.mock.fault`. Sets the
+    /// global `rigel_mock_base`.
+    #[arg(long, value_name = "DIR")]
+    mock: Option<PathBuf>,
+    /// Port for `--mock` (0 picks a free one).
+    #[arg(long, value_name = "PORT", default_value_t = 0, requires = "mock")]
+    mock_port: u16,
+    /// Fault rule for `--mock`: `[METHOD ]PATH=KIND[:ARG][@N]` (repeatable); see `rigel mock --help`.
+    #[arg(long, value_name = "RULE", requires = "mock")]
+    mock_fault: Vec<String>,
     #[command(flatten)]
     e2e: e2e_db::E2eArgs,
     /// Seed for `pm.faker`, `random.*`, `faker.*` and `{{$guid}}`; rerun with
@@ -298,6 +311,11 @@ struct RunArgs {
     /// of the request path, for CI matrices: `--shard 2/4`.
     #[arg(long, value_name = "I/N")]
     shard: Option<String>,
+    /// Check every request and response against an OpenAPI/Swagger spec; each
+    /// exchange adds a `contract: METHOD /path` test that fails with the JSON
+    /// path of every violation.
+    #[arg(long, value_name = "SPEC")]
+    contract: Option<PathBuf>,
     #[command(flatten)]
     policy: cmd_policy::PolicyOpts,
     #[command(flatten)]
@@ -356,7 +374,51 @@ fn parse_kv(items: &[String]) -> Result<VarMap> {
         .collect()
 }
 
+/// Fail when `--folder` names nothing in the collection, listing close matches.
+fn check_folder_exists(collection: &rigel_model::Collection, only: Option<&str>) -> Result<()> {
+    let Some(sel) = only else { return Ok(()) };
+    let flat = collection.flatten();
+    let hit = flat.iter().any(|(anc, item)| {
+        item.path == sel
+            || item.request.name == sel
+            || anc.iter().skip(1).any(|f| f.path == sel || f.name == sel)
+    });
+    if hit {
+        return Ok(());
+    }
+    let low = sel.to_ascii_lowercase();
+    let mut near: Vec<String> = flat
+        .iter()
+        .flat_map(|(anc, _)| anc.iter().skip(1).map(|f| f.path.clone()))
+        .filter(|p| {
+            let l = p.to_ascii_lowercase();
+            l.contains(&low) || low.contains(&l)
+        })
+        .collect();
+    near.sort();
+    near.dedup();
+    near.truncate(5);
+    if near.is_empty() {
+        bail!("--folder {sel:?} matches no folder or request in the collection");
+    }
+    bail!(
+        "--folder {sel:?} matches no folder or request in the collection (similar: {})",
+        near.join(", ")
+    )
+}
+
 fn load_data(path: &Path) -> Result<Vec<VarMap>> {
+    let rows = load_data_rows(path)?;
+    if rows.is_empty() {
+        bail!(
+            "data file {} has no rows; nothing would run",
+            path.display()
+        );
+    }
+    Ok(rows)
+}
+
+fn load_data_rows(path: &Path) -> Result<Vec<VarMap>> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     if path
@@ -669,6 +731,29 @@ async fn run_collection_once(
         None
     };
 
+    let run_mock = match &args.mock {
+        Some(dir) => {
+            let m = cmd_mock::start_for_run(dir, args.mock_port, &args.mock_fault).await?;
+            globals.insert("rigel_mock_base".into(), format!("http://{}", m.addr));
+            eprintln!("mock: http://{}", m.addr);
+            Some(m)
+        }
+        None => None,
+    };
+    let script_capture: Option<std::sync::Arc<dyn rigel_script::CaptureService>> =
+        if run_mock.is_some() {
+            Some(std::sync::Arc::new(cmd_mock::Composite {
+                mock: run_mock.as_ref().map(|m| m.handler.clone()),
+                capture: capture
+                    .as_ref()
+                    .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
+            }))
+        } else {
+            capture
+                .as_ref()
+                .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>)
+        };
+
     // Secret variables holding vault://, aws-sm://, ... references resolve once per run.
     let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
     let trust = cmd_trust::decide(dir, args.trust);
@@ -725,6 +810,7 @@ async fn run_collection_once(
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
     });
 
+    check_folder_exists(&collection, args.folder.as_deref())?;
     let opts = RunOptions {
         db: db_hub
             .clone()
@@ -736,9 +822,7 @@ async fn run_collection_once(
         secret_resolver: secret_resolver
             .clone()
             .map(|r| r as std::sync::Arc<dyn rigel_engine::SecretResolver>),
-        capture: capture
-            .as_ref()
-            .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
+        capture: script_capture,
         environment: environment.clone(),
         environment_overrides: overrides,
         globals,
@@ -785,6 +869,11 @@ async fn run_collection_once(
             .transpose()
             .map_err(|e| anyhow::anyhow!(e))?,
         trust,
+        contract: args
+            .contract
+            .as_deref()
+            .map(cmd_spec::load_contract)
+            .transpose()?,
         ..RunOptions::default()
     };
 
@@ -1239,7 +1328,8 @@ async fn main() -> ExitCode {
         Command::Mock(a) => cmd_mock::run(a).await.map(|()| true),
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
-        Command::Kafka(a) => cmd_kafka::run(*a).await.map(|()| true),
+        Command::Spec(a) => cmd_spec::spec(a, json),
+        Command::Kafka(a) => cmd_kafka::run(*a).await,
         Command::Capture(a) => cmd_capture::run(a).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
         Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),
@@ -1293,6 +1383,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Scan(_) => "scan",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
+        Command::Spec(_) => "spec",
         Command::Capture(_) => "capture",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",

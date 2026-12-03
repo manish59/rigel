@@ -32,7 +32,6 @@ fn a_test_returning_a_rejected_promise_is_red() {
 }
 
 #[test]
-#[ignore = "BUG: an unhandled promise rejection after the test bodies (Promise.reject outside pm.test) is swallowed and the run is green"]
 fn an_unhandled_error_after_the_test_body_is_not_swallowed() {
     let app = Fixture::start();
     let c = Coll::new();
@@ -66,7 +65,6 @@ fn a_script_with_a_syntax_error_fails_the_run() {
 }
 
 #[test]
-#[ignore = "BUG: `rigel run --folder no-such-folder` runs nothing and exits 0 (should be an error)"]
 fn selecting_a_folder_that_does_not_exist_is_an_error_not_a_green_empty_run() {
     let app = Fixture::start();
     let c = Coll::new();
@@ -82,7 +80,6 @@ fn selecting_a_folder_that_does_not_exist_is_an_error_not_a_green_empty_run() {
 }
 
 #[test]
-#[ignore = "BUG: `rigel run -d empty.csv` (header only) runs nothing and exits 0 (should be an error)"]
 fn an_empty_data_file_is_an_error_not_a_green_empty_run() {
     let app = Fixture::start();
     let c = Coll::new();

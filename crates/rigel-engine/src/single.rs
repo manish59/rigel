@@ -82,6 +82,8 @@ pub struct SendOptions {
     pub messages: Option<Arc<dyn rigel_script::MessageService>>,
     /// WebSocket / gRPC / ... backend for non-HTTP items (see [`crate::protocol`]).
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
+    /// Checks the exchange against an API contract (OpenAPI).
+    pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
 }
 
 impl Default for SendOptions {
@@ -105,6 +107,7 @@ impl Default for SendOptions {
             messages: None,
             protocols: None,
             secret_resolver: None,
+            contract: None,
         }
     }
 }
@@ -391,6 +394,8 @@ pub(crate) struct ExecParams<'a> {
     pub secret_keys: Arc<BTreeSet<String>>,
     /// Run id, seed, fixtures and cancellation seen by scripts.
     pub run: RunScope,
+    /// Contract checker run on every response.
+    pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
 }
 
 /// Run-level state handed to scripts: id, seed, fixtures, cancellation.
@@ -484,7 +489,10 @@ pub async fn send_one(
     opts: &SendOptions,
 ) -> anyhow::Result<SendOutcome> {
     http.set_base_dir(opts.base_dir.clone());
-    if let Some(n) = &opts.network {
+    let collection_net = (opts.trust == Trust::Full)
+        .then_some(collection.meta.network.as_ref())
+        .flatten();
+    if let Some(n) = opts.network.as_ref().or(collection_net) {
         http.set_network(n.clone());
     }
     let ancestors = ancestors_of(collection, path);
@@ -540,6 +548,7 @@ pub async fn send_one(
         log: log.clone(),
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
         run: RunScope::default(),
+        contract: opts.contract.clone(),
     };
     let exec = execute_request(
         http, engines, tokens, &ancestors, path, request, &mut vars, &params,
@@ -857,6 +866,26 @@ async fn execute_request_inner(
             }
         }
         p.log.note_secrets(&p.secret_keys, vars);
+    }
+
+    // ---- contract check (OpenAPI): one more test per exchange
+    if let Some(checker) = &p.contract {
+        let req_body = match &prepared.body {
+            PreparedBody::Bytes(b) => Some(&b[..]),
+            _ => None,
+        };
+        let ex = crate::contract::Exchange {
+            method: &prepared.method,
+            url: &prepared.url,
+            request_headers: &prepared.headers,
+            request_body: req_body,
+            status: response.status,
+            response_headers: &response.headers,
+            response_body: &response.body,
+        };
+        if let Some(report) = checker.check(&ex) {
+            result.tests.push(report.to_test());
+        }
     }
 
     // ---- test scripts: collection -> folders -> request

@@ -164,10 +164,10 @@ async fn purge_audit(
         let Some(cut) = cut else { break };
         if export_first {
             // Durable copy in the outbox of every enabled sink, committed with the delete.
-            let rows = sqlx::query(&format!(
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "SELECT {} FROM audit_log WHERE chain_id = $1 AND seq <= $2 ORDER BY seq",
                 super::COLS
-            ))
+            )))
             .bind(org)
             .bind(cut)
             .fetch_all(&mut *tx)

@@ -130,6 +130,7 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         trust: env.trust,
         tokens: Some(env.tokens.clone()),
         capture: env.capture.clone(),
+        contract: crate::panels::spec::logic::contract::current(&env.base_dir),
         ..SendOptions::default()
     };
     let out = send_one(

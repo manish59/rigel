@@ -195,5 +195,6 @@ pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
         collection(port)
     };
     rigel_model::fs::save_collection(&dir, &c).map_err(|e| e.to_string())?;
+    crate::panels::spec::demo::write(&dir);
     Ok(dir)
 }

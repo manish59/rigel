@@ -299,7 +299,10 @@ impl World {
 
     async fn count(&self, sql: &str) -> i64 {
         let pool = sqlx::PgPool::connect(&self.t.db_url).await.unwrap();
-        sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap()
+        sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
     }
 }
 

@@ -102,6 +102,21 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Inbox, w, cx),
     },
     Cmd {
+        title: "Mock: open servers",
+        keys: "secondary-alt-S",
+        run: |a, w, cx| a.toggle_tool(Tool::Mock, w, cx),
+    },
+    Cmd {
+        title: "Proxy: open interceptor",
+        keys: "secondary-alt-P",
+        run: |a, w, cx| a.toggle_tool(Tool::Proxy, w, cx),
+    },
+    Cmd {
+        title: "Network: open checks",
+        keys: "secondary-alt-N",
+        run: |a, w, cx| a.toggle_tool(Tool::NetCheck, w, cx),
+    },
+    Cmd {
         title: "Examples: show saved examples",
         keys: "",
         run: |a, w, cx| a.toggle_tool(Tool::Examples, w, cx),
@@ -120,6 +135,36 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Generate code for this request…",
         keys: "secondary-shift-C",
         run: |a, w, cx| a.toggle_tool(Tool::Codegen, w, cx),
+    },
+    Cmd {
+        title: "API: edit an OpenAPI spec…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Editor, w, cx),
+    },
+    Cmd {
+        title: "API: lint problems and rules",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Problems, w, cx),
+    },
+    Cmd {
+        title: "API: compare spec versions (breaking changes)",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Diff, w, cx),
+    },
+    Cmd {
+        title: "API: generate tests from a spec…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Tests, w, cx),
+    },
+    Cmd {
+        title: "API: generate documentation site…",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Docs, w, cx),
+    },
+    Cmd {
+        title: "API: contract testing",
+        keys: "",
+        run: |a, w, cx| a.open_spec(crate::panels::spec::Tab::Contract, w, cx),
     },
     Cmd {
         title: "Settings…",
@@ -339,6 +384,11 @@ pub const COMMANDS: &[Cmd] = &[
         title: "Open Messaging (Redis, MQTT, AMQP, NATS, SQS…)",
         keys: "secondary-alt-Q",
         run: |a, w, cx| a.toggle_tool(Tool::Messaging, w, cx),
+    },
+    Cmd {
+        title: "Quit Rigel",
+        keys: "secondary-Q",
+        run: |a, _, cx| a.request_quit(cx),
     },
 ];
 
@@ -664,14 +714,12 @@ fn shortcut_chips(keys: &str, p: crate::theme::Palette) -> Vec<gpui::Div> {
         .map(|k| {
             let t = match k.as_str() {
                 "secondary" => crate::ui::mod_key().trim_end_matches('+').to_owned(),
-                "shift" => "⇧".into(),
-                "ctrl" => "⌃".into(),
-                "alt" => if cfg!(target_os = "macos") {
-                    "⌥"
-                } else {
-                    "Alt"
-                }
-                .into(),
+                "shift" if cfg!(target_os = "macos") => "⇧".into(),
+                "shift" => "Shift".into(),
+                "alt" if cfg!(target_os = "macos") => "⌥".into(),
+                "alt" => "Alt".into(),
+                "ctrl" if cfg!(target_os = "macos") => "⌃".into(),
+                "ctrl" => "Ctrl".into(),
                 "Enter" => "↵".into(),
                 o => o.to_owned(),
             };

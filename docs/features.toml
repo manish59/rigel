@@ -106,8 +106,8 @@ features = [
   { id = "test.isolation", area = "End-to-end testing", name = "Per-run IDs and namespaces so parallel CI runs never collide", status = "done", verify = ["unit"], task = "wave8-test-core" },
   { id = "test.flaky", area = "End-to-end testing", name = "Retries, quarantine tag, flaky detection and timing trends across runs", status = "done", verify = ["unit", "mock"], task = "wave8-test-core" },
   { id = "test.report", area = "End-to-end testing", name = "One report for API, database, message, mail and webhook steps (HTML + JUnit)", status = "done", tested = true },
-  { id = "test.contract", area = "End-to-end testing", name = "Contract testing: validate responses against OpenAPI; consumer/provider contracts", status = "todo" },
-  { id = "test.mock-verify", area = "End-to-end testing", name = "Mock call verification (called N times with X) + fault injection (slow, error, garbage)", status = "todo" },
+  { id = "test.contract", area = "End-to-end testing", name = "Contract testing: validate responses against OpenAPI; consumer/provider contracts", status = "done", verify = ["unit", "mock"], task = "api-design" },
+  { id = "test.mock-verify", area = "End-to-end testing", name = "Mock call verification (called N times with X, in order, never) + fault injection (latency, error status, dropped connection, slow body, garbage): pm.mock, rigel run --mock, rigel mock --fault", status = "done", verify = ["unit", "mock"], tested = true },
   { id = "test.messages", area = "End-to-end testing", name = "Message assertions: expect a message on a topic/queue matching X within T", status = "done", verify = ["unit"], task = "wave8-queues", tested = true },
   { id = "test.storage", area = "End-to-end testing", name = "File storage assertions (S3 / MinIO / GCS / Azure Blob)", status = "todo" },
   { id = "test.observability", area = "End-to-end testing", name = "Log and trace assertions (Loki, Elasticsearch, OpenTelemetry spans)", status = "todo" },
@@ -117,7 +117,7 @@ features = [
   { id = "capture.webhook", area = "End-to-end testing", name = "Webhook catcher: local URL records incoming calls, pm.webhook.waitFor", status = "done", verify = ["unit", "mock"], task = "wave8-capture" },
   { id = "capture.sms", area = "End-to-end testing", name = "SMS and push capture (fake Twilio / SNS / FCM endpoints) with OTP extraction", status = "done", verify = ["unit", "mock"], task = "wave8-capture" },
 
-  { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "todo" },
+  { id = "test.generate", area = "End-to-end testing", name = "OpenAPI-driven test generation (positive, missing-field, invalid-type, boundary, enum, auth-failure), saved as editable files", status = "done", verify = ["unit", "mock"], task = "api-design" },
   { id = "test.parallel", area = "End-to-end testing", name = "Parallel collection runs (--parallel N) with deterministic report order", status = "done", verify = ["unit", "mock"], task = "wave8-run" },
   { id = "test.send", area = "End-to-end testing", name = "Run a single request from the CLI (rigel send <path>) with the same engine", status = "done", verify = ["unit", "mock"], task = "wave8-run" },
   { id = "test.network", area = "End-to-end testing", name = "Infrastructure checks: DNS records, TCP ports, TLS certificate expiry/chain/protocols, health endpoints", status = "done", verify = ["unit", "mock"], task = "wave8-checks" },
@@ -182,7 +182,7 @@ features = [
   # ---- API lifecycle
   { id = "api.spec-editor", area = "API lifecycle", name = "OpenAPI editor", status = "partial", verify = ["unit"], task = "wave8-spec" },
   { id = "api.lint", area = "API lifecycle", name = "Spec linting / governance rules", status = "done", verify = ["unit"], task = "wave8-spec" },
-  { id = "api.breaking", area = "API lifecycle", name = "Spec diff and breaking-change detection (rigel spec diff), usable as a CI gate", status = "todo" },
+  { id = "api.breaking", area = "API lifecycle", name = "Spec diff and breaking-change detection (rigel spec diff), usable as a CI gate", status = "done", verify = ["unit", "mock"], task = "api-design" },
   { id = "api.mock", area = "API lifecycle", name = "Mock servers", status = "done", verify = ["unit", "mock"], task = "wave7-model-mock" },
   { id = "api.docs", area = "API lifecycle", name = "Documentation generation + publishing", status = "partial", verify = ["unit"], task = "wave8-spec" },
   { id = "api.flows", area = "API lifecycle", name = "Visual flows", status = "todo" },
@@ -213,11 +213,11 @@ features = [
   { id = "gui.kafka", area = "Desktop GUI", name = "Kafka window: topics/partitions, live consume with filters, produce form (key, headers, Schema Registry), group lag", status = "done", tested = true },
   { id = "gui.messaging", area = "Desktop GUI", name = "Messaging window: Redis (commands, pub/sub, streams), MQTT, AMQP, NATS, SQS/SNS, Pub/Sub, Service Bus: publish + live subscribe", status = "done", tested = true },
   { id = "gui.protocol-requests", area = "Desktop GUI", name = "New-request type picker (HTTP, GraphQL, WebSocket, gRPC, Kafka, Redis, ...) saved in collections and run by the runner", status = "done", tested = true },
-  { id = "gui.interceptor", area = "Desktop GUI", name = "Proxy capture / interceptor", status = "todo" },
-  { id = "gui.mock", area = "Desktop GUI", name = "Mock servers window: start/stop, route table, live log, fault injection, use as base URL", status = "todo", task = "ui-parity" },
-  { id = "gui.proxy", area = "Desktop GUI", name = "Proxy window: per-host rules, traffic table, save as request, add to mock (builds on gui.interceptor)", status = "todo", task = "ui-parity" },
-  { id = "gui.netcheck", area = "Desktop GUI", name = "Network checks window: DNS, TCP, TLS certificate inspector, HTTP health", status = "todo", task = "ui-parity" },
-  { id = "gui.capture-settings", area = "Desktop GUI", name = "Capture settings and fault simulation in the inbox (persistence, limits, fail-rcpt, 451, delay, webhook rules, copy app settings)", status = "todo", task = "ui-parity" },
+  { id = "gui.interceptor", area = "Desktop GUI", name = "Proxy capture / interceptor: plain HTTP recorded in full, HTTPS as tunnels (host and bytes only, no MITM; ADR 0014)", status = "partial", verify = ["unit", "mock"], tested = true },
+  { id = "gui.mock", area = "Desktop GUI", name = "Mock servers window: start/stop, route table, live log, fault injection, open from a collection or a spec file, copy the base URL", status = "done", task = "ui-parity", tested = true },
+  { id = "gui.proxy", area = "Desktop GUI", name = "Proxy window: per-host rules, traffic table, save as request (add to mock: not built; builds on gui.interceptor)", status = "done", task = "ui-parity", tested = true },
+  { id = "gui.netcheck", area = "Desktop GUI", name = "Network checks window: DNS, TCP, TLS certificate inspector, HTTP health", status = "done", task = "ui-parity", tested = true },
+  { id = "gui.capture-settings", area = "Desktop GUI", name = "Capture settings and fault simulation in the inbox (persistence, limits, fail-rcpt, 451, delay, webhook rules, copy app settings)", status = "done", task = "ui-parity", tested = true },
   { id = "gui.reports", area = "Desktop GUI", name = "Report viewer: saved runs, drill into assertions and captured mail/webhook/DB steps, compare runs", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.tests-window", area = "Desktop GUI", name = "Code-first tests window (*.test.js, *_test.py) and generated auth tests", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.remote-runs", area = "Desktop GUI", name = "Run on a team runner: server login, runner labels, job status, artifacts", status = "todo", task = "ui-parity" },
@@ -233,12 +233,12 @@ features = [
   { id = "gui.merge", area = "Desktop GUI", name = "Git merge with per-field conflict resolver, continue/abort", status = "todo", task = "ui-parity" },
   { id = "gui.git-diff", area = "Desktop GUI", name = "Request-level diff between any two revisions", status = "todo", task = "ui-parity" },
   { id = "gui.pr-review", area = "Desktop GUI", name = "Pull request list, review and open (GitHub, GitLab, Azure DevOps, Bitbucket)", status = "todo", task = "ui-parity" },
-  { id = "gui.spec-editor", area = "Desktop GUI", name = "OpenAPI spec editor tab: diagnostics, outline, form editor, create requests from spec", status = "todo", task = "ui-parity" },
-  { id = "gui.spec-lint", area = "Desktop GUI", name = "Spec lint problems panel and rule config, SARIF export", status = "todo", task = "ui-parity" },
-  { id = "gui.spec-diff", area = "Desktop GUI", name = "Spec diff and breaking-change view", status = "todo", task = "ui-parity" },
-  { id = "gui.contract", area = "Desktop GUI", name = "Contract tests in the UI: validate responses against OpenAPI, violations list, runner summary", status = "todo", task = "ui-parity" },
-  { id = "gui.docs-site", area = "Desktop GUI", name = "Documentation site generation dialog with preview", status = "todo", task = "ui-parity" },
-  { id = "gui.testgen", area = "Desktop GUI", name = "OpenAPI-driven test generation sheet", status = "todo", task = "ui-parity" },
+  { id = "gui.spec-editor", area = "Desktop GUI", name = "OpenAPI spec editor tab: diagnostics, outline, form editor, create requests from spec", status = "partial", verify = ["unit"], task = "api-design" },
+  { id = "gui.spec-lint", area = "Desktop GUI", name = "Spec lint problems panel and rule config, SARIF export", status = "done", verify = ["unit"], task = "api-design" },
+  { id = "gui.spec-diff", area = "Desktop GUI", name = "Spec diff and breaking-change view", status = "done", verify = ["unit"], task = "api-design" },
+  { id = "gui.contract", area = "Desktop GUI", name = "Contract tests in the UI: validate responses against OpenAPI, violations list, runner summary", status = "partial", verify = ["unit", "mock"], task = "api-design" },
+  { id = "gui.docs-site", area = "Desktop GUI", name = "Documentation site generation dialog with preview", status = "done", verify = ["unit"], task = "api-design" },
+  { id = "gui.testgen", area = "Desktop GUI", name = "OpenAPI-driven test generation sheet", status = "done", verify = ["unit"], task = "api-design" },
   { id = "gui.assertion-builder", area = "Desktop GUI", name = "No-code assertion builder (status, time, JSON path, header, body) writing the test script", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.fixtures", area = "Desktop GUI", name = "Fixtures tab in collection settings (SQL/JSON/CSV load and cleanup)", status = "done", verify = ["unit"], task = "ui-parity" },
   { id = "gui.script-helpers", area = "Desktop GUI", name = "Scripts helpers: faker catalog with preview, TOTP generator, auto-start capture for pm.mail/webhook/sms", status = "done", verify = ["unit"], task = "ui-parity" },
@@ -351,6 +351,10 @@ features = [
 [tasks.lead]
 model = "opus-5.5"
 note = "Lead session: contracts, core crates, specs, merges. Not metered per feature."
+
+[tasks.api-design]
+model = "opus-5.5"
+note = "Wave 2 API design: spec diff, contract tests, test generation and the API design window."
 
 [tasks.auth-jwt]
 fix_round_tokens = 3933

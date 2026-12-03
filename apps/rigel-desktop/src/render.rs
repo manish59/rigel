@@ -250,7 +250,7 @@ impl Render for AppView {
             self.start_rename(&path, window, cx);
         }
         let p = pal(cx);
-        let titlebar = self.render_titlebar(cx).into_any_element();
+        let titlebar = self.render_titlebar(window, cx).into_any_element();
         let status = self.render_statusbar(cx).into_any_element();
 
         let main = if self.ws.is_none() {
@@ -371,6 +371,11 @@ impl Render for AppView {
                 cx.listener(|t, _: &ToggleCodegen, w, cx| t.toggle_tool(Tool::Codegen, w, cx)),
             )
             .on_action(cx.listener(|t, _: &ToggleInbox, w, cx| t.toggle_tool(Tool::Inbox, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleMock, w, cx| t.toggle_tool(Tool::Mock, w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleProxy, w, cx| t.toggle_tool(Tool::Proxy, w, cx)))
+            .on_action(
+                cx.listener(|t, _: &ToggleNetCheck, w, cx| t.toggle_tool(Tool::NetCheck, w, cx)),
+            )
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
             )
@@ -546,6 +551,35 @@ impl AppView {
             .detach();
             return;
         }
+        // `spec`, `spec-problems`, `spec-diff`, `spec-tests`, `spec-docs`, `spec-contract`.
+        if let Some(rest) = name.strip_prefix("spec") {
+            let tab = crate::panels::spec::Tab::from_name(rest.trim_start_matches('-'))
+                .unwrap_or(crate::panels::spec::Tab::Editor);
+            self.open_spec(tab, window, cx);
+            // Demo state: a baseline for the diff, the spec as contract.
+            if let (Some(view), Some(root)) = (
+                self.tools.spec.clone(),
+                self.ws.as_ref().map(|w| w.root.clone()),
+            ) {
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(1500))
+                        .await;
+                    cx.update(|cx| {
+                        view.update(cx, |v, cx| match tab {
+                            crate::panels::spec::Tab::Diff => {
+                                v.set_base(root.join("openapi-1.0.yaml"), cx)
+                            }
+                            crate::panels::spec::Tab::Contract => v.use_as_contract(cx),
+                            _ => {}
+                        })
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            return;
+        }
         let tool = match name.as_str() {
             "runner" => Tool::Runner,
             "runs" => Tool::Runs,
@@ -554,6 +588,9 @@ impl AppView {
             "import" => Tool::Import,
             "export" => Tool::Export,
             "inbox" => Tool::Inbox,
+            "mock" => Tool::Mock,
+            "proxy" => Tool::Proxy,
+            "netcheck" => Tool::NetCheck,
             "examples" => Tool::Examples,
             "settings" => Tool::Settings,
             "app-settings" => Tool::AppSettings,
@@ -567,6 +604,7 @@ impl AppView {
         // Open right away: a window hidden behind others stops drawing, so a
         // delayed open may never reach the screen in a screenshot run.
         self.toggle_tool(tool, window, cx);
+        crate::panels::traffic::demo::seed(tool, window, self, cx);
     }
 }
 

@@ -694,7 +694,36 @@ impl RunnerView {
                             this.config.matrix = !this.config.matrix;
                             cx.notify();
                         })),
-                    ),
+                    )
+                    .child({
+                        // Contract: check every exchange against the spec chosen in API design.
+                        use crate::panels::spec::logic::contract;
+                        let c = contract::status(&self.base_dir);
+                        let on = c.as_ref().is_some_and(|(_, on)| *on);
+                        let text = match &c {
+                            Some((path, _)) => format!(
+                                "Contract: {}",
+                                path.file_name()
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .unwrap_or_default()
+                            ),
+                            None => "Contract: choose a spec in API design".to_owned(),
+                        };
+                        Self::chip("run-contract", text, on, p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                match contract::status(&this.base_dir) {
+                                    Some((_, on)) => contract::set_enabled(&this.base_dir, !on),
+                                    None => {
+                                        this.note = Some(
+                                            "Open a spec in API design and use it as the contract first"
+                                                .into(),
+                                        );
+                                    }
+                                }
+                                cx.notify();
+                            },
+                        ))
+                    }),
             )
             .child(
                 div()

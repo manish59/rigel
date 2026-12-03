@@ -49,9 +49,9 @@ fn sa_out(r: &sqlx::postgres::PgRow) -> Result<SaOut, sqlx::Error> {
 const SA_COLS: &str = "id, name, description, created_at, disabled_at";
 
 async fn load(st: &Shared, org: Uuid, id: Uuid) -> ApiResult<(SaOut, Uuid)> {
-    let r = sqlx::query(&format!(
+    let r = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SA_COLS}, user_id FROM service_accounts WHERE id = $1 AND org_id = $2"
-    ))
+    )))
     .bind(id)
     .bind(org)
     .fetch_optional(&st.db)
@@ -76,9 +76,9 @@ pub async fn list(
     Path(org): Path<Uuid>,
 ) -> ApiResult<Json<Vec<SaOut>>> {
     rbac::authorize(&st, &ctx, Action::MemberManage, &ResourceRef::org(org)).await?;
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {SA_COLS} FROM service_accounts WHERE org_id = $1 ORDER BY lower(name)"
-    ))
+    )))
     .bind(org)
     .fetch_all(&st.db)
     .await?;

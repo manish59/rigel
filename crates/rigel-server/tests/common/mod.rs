@@ -140,7 +140,7 @@ pub async fn spawn_app_with(tweak: impl FnOnce(&mut Config)) -> TestApp {
     let db = format!("t_{}", uuid::Uuid::new_v4().simple());
     let admin_url = format!("postgres://postgres:pw@127.0.0.1:{}/postgres", pg.port);
     let admin = sqlx::PgPool::connect(&admin_url).await.unwrap();
-    sqlx::query(&format!("CREATE DATABASE {db}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}")))
         .execute(&admin)
         .await
         .unwrap();

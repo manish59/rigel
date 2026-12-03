@@ -970,6 +970,9 @@ class _ResponseTo:
         return self._check(err is None, "expected response body to satisfy the JSON schema: %s" % err,
                            "expected response body to not satisfy the JSON schema")
 
+    def match_schema(self, schema):
+        return self.json_schema(schema)
+
     def response_time_below(self, ms):
         t = self._r.response_time
         return self._check(t < ms, "expected response time %sms to be below %sms" % (t, ms),
@@ -1279,6 +1282,37 @@ class _Capture:
 
     def clear(self, filter=None):
         self._call("clear", filter, None)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _Mock:
+    def _call(self, op, spec=None):
+        return _host("capture", {"op": op, "channel": "mock", "spec": spec})
+
+    def verify(self, spec=None, **kw):
+        self._call("verify", dict(spec or {}, **kw))
+        return True
+
+    def verify_in_order(self, specs):
+        self._call("verifyOrder", specs)
+        return True
+
+    def calls(self, spec=None, **kw):
+        return self._call("calls", dict(spec or {}, **kw))
+
+    def clear(self):
+        self._call("clear")
+
+    def fault(self, spec=None, **kw):
+        self._call("fault", spec if isinstance(spec, str) else dict(spec or {}, **kw))
+
+    def clear_faults(self):
+        self._call("clearFaults")
 
     def __getattr__(self, name):
         snake = _snake(name)
@@ -1784,6 +1818,7 @@ class _PM:
         self.mail = _Capture("mail")
         self.webhook = _Capture("webhook")
         self.sms = _Capture("sms")
+        self.mock = _Mock()
         self.dns = _Dns()
         self.tcp = _Tcp()
         self.tls = _Tls()
