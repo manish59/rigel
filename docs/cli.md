@@ -100,6 +100,11 @@ Each record holds `summary.json`, `junit.xml`, `report.html`, `snapshot.json` an
 `--json` works on every `runs` command, and `rigel run --json` adds a `record` id. The desktop
 app's Runs window (Cmd-Alt-U) reads the same records.
 
+## Load testing: `rigel load`
+
+Virtual users, ramping stages, constant or ramping arrival rate, thresholds, JSON and HTML reports,
+exit code 1 when a threshold fails. See [load-testing.md](load-testing.md).
+
 ## Export
 
 `rigel export <collection> --format openapi [-o file]` writes OpenAPI 3.1 JSON.

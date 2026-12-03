@@ -16,6 +16,92 @@ const TAB_MIN_W: f32 = 112.0;
 const TAB_MAX_W: f32 = 220.0;
 const PINNED_W: f32 = 112.0;
 const GAP: f32 = 2.0;
+/// Narrowest a tab gets when many are open, before the strip scrolls.
+const TAB_COMPACT_W: f32 = 132.0;
+/// Width of the soft fade over a clipped edge of the strip.
+const FADE_W: f32 = 28.0;
+
+/// Fit tab widths (unscaled px) into `view` (unscaled px), Chrome style: when
+/// the natural widths overflow, every tab except the active and pinned ones
+/// shrinks evenly, down to [`TAB_COMPACT_W`]; only past that does the strip
+/// scroll. The active tab keeps its natural width so its title stays readable.
+pub(crate) fn fit_tab_widths(
+    natural: &[f32],
+    pinned: &[bool],
+    active: usize,
+    view: f32,
+) -> Vec<f32> {
+    let gaps = GAP * natural.len() as f32;
+    let total: f32 = natural.iter().sum::<f32>() + gaps;
+    if total <= view || natural.is_empty() {
+        return natural.to_vec();
+    }
+    let fixed: f32 = natural
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i == active || pinned.get(*i).copied().unwrap_or(false))
+        .map(|(_, w)| *w)
+        .sum();
+    let flexible = natural
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != active && !pinned.get(*i).copied().unwrap_or(false))
+        .count()
+        .max(1);
+    let share = ((view - fixed - gaps) / flexible as f32).max(TAB_COMPACT_W);
+    natural
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if i == active || pinned.get(i).copied().unwrap_or(false) {
+                *w
+            } else {
+                w.min(share)
+            }
+        })
+        .collect()
+}
+
+/// New scroll offset (px, positive) for a page step left (`dir < 0`) or right,
+/// snapped to tab edges so no tab is left cut in half at the leading edge.
+pub(crate) fn page_offset(widths: &[f32], off: f32, view: f32, dir: i32) -> f32 {
+    let total: f32 = widths.iter().sum();
+    let max = (total - view).max(0.0);
+    let starts: Vec<f32> = widths
+        .iter()
+        .scan(0.0f32, |acc, w| {
+            let s = *acc;
+            *acc += w;
+            Some(s)
+        })
+        .collect();
+    let target = if dir > 0 {
+        // The first tab cut by (or beyond) the right edge becomes the first visible.
+        starts
+            .iter()
+            .zip(widths)
+            .find(|(s, w)| **s + **w > off + view + 0.5)
+            .map(|(s, _)| *s)
+            .unwrap_or(max)
+            .max(off + 1.0)
+    } else {
+        // Step back about one page, landing on a tab start.
+        let goal = off - view + 1.0;
+        starts
+            .iter()
+            .copied()
+            .find(|s| *s >= goal)
+            .filter(|s| *s < off - 0.5)
+            .unwrap_or_else(|| {
+                starts
+                    .iter()
+                    .copied()
+                    .rfind(|s| *s < off - 0.5)
+                    .unwrap_or(0.0)
+            })
+    };
+    target.clamp(0.0, max)
+}
 
 /// Width in unscaled pixels of a tab: sized to its title (method badge, close
 /// button and padding included), between a minimum and a maximum. Long titles
@@ -58,25 +144,43 @@ impl Render for TabGhost {
 }
 
 impl AppView {
+    /// Unscaled fitted widths and scaled strip widths (gap included) of every tab.
+    fn tab_layout(&self) -> (Vec<f32>, Vec<f32>, f32) {
+        let scale = crate::theme::ui_scale();
+        let rename_id = self.rename.as_ref().and_then(|r| r.tab);
+        let natural: Vec<f32> = self
+            .tabs
+            .iter()
+            .map(|t| {
+                if Some(t.id) == rename_id {
+                    RENAME_W
+                } else {
+                    tab_width(&t.title, t.pinned)
+                }
+            })
+            .collect();
+        let pinned: Vec<bool> = self.tabs.iter().map(|t| t.pinned).collect();
+        let view_w = self.tab_scroll.bounds().size.width.as_f32().max(400.0);
+        let fitted = fit_tab_widths(&natural, &pinned, self.active, view_w / scale);
+        let widths = fitted.iter().map(|w| w * scale + GAP).collect();
+        (fitted, widths, view_w)
+    }
+
+    /// Scroll the tab strip one page left (`dir < 0`) or right.
+    pub fn scroll_tabs(&mut self, dir: i32, cx: &mut Context<Self>) {
+        let (_, widths, view_w) = self.tab_layout();
+        let off = -self.tab_scroll.offset().x.as_f32();
+        let new = page_offset(&widths, off, view_w, dir);
+        self.tab_scroll.set_offset(gpui::point(px(-new), px(0.)));
+        cx.notify();
+    }
+
     /// Render the tab strip.
     pub fn render_tabs(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         // Fixed widths make the strip virtualizable: only tabs intersecting
         // the viewport are built; spacers stand in for the rest.
-        let rename_id = self.rename.as_ref().and_then(|r| r.tab);
-        let widths: Vec<f32> = self
-            .tabs
-            .iter()
-            .map(|t| {
-                let w = if Some(t.id) == rename_id {
-                    RENAME_W
-                } else {
-                    tab_width(&t.title, t.pinned)
-                };
-                w * crate::theme::ui_scale() + GAP
-            })
-            .collect();
-        let view_w = self.tab_scroll.bounds().size.width.as_f32().max(400.0);
+        let (fitted, widths, view_w) = self.tab_layout();
         if self.reveal_tab {
             self.reveal_tab = false;
             let x: f32 = widths[..self.active.min(widths.len())].iter().sum();
@@ -132,11 +236,7 @@ impl AppView {
                     .as_ref()
                     .filter(|r| r.tab == Some(id))
                     .map(|r| r.input.clone());
-                let tab_w = if renaming.is_some() {
-                    RENAME_W
-                } else {
-                    tab_width(&t.title, pinned)
-                };
+                let tab_w = fitted.get(ix).copied().unwrap_or(TAB_MIN_W);
                 let drag = DragTab {
                     id,
                     title: title.clone(),
@@ -206,7 +306,7 @@ impl AppView {
                     })
                     .child(method_badge(&t.method, p, if pinned { 0.0 } else { 34.0 }))
                     .when(renaming.is_none() && (!pinned || active), |d| {
-                        d.child(div().truncate().child(title.clone()))
+                        d.child(div().flex_1().min_w_0().truncate().child(title.clone()))
                     })
                     .when_some(renaming, |d, input| {
                         d.child(
@@ -234,6 +334,7 @@ impl AppView {
                     .child(
                         div()
                             .id(("close", ix))
+                            .flex_none()
                             .size(s(18.))
                             .flex()
                             .items_center()
@@ -255,8 +356,40 @@ impl AppView {
                     )
             })
             .collect();
-        let overflowing = total > view_w;
+        let overflowing = total > view_w + 0.5;
+        let off_now = -self.tab_scroll.offset().x.as_f32();
+        let can_left = overflowing && off_now > 0.5;
+        let can_right = overflowing && off_now < total - view_w - 0.5;
         let menu = (self.tab_menu_open && overflowing).then(|| self.render_tab_menu(p, cx));
+        let chrome = p.c(p.chrome);
+        let clear = chrome.opacity(0.0);
+        let arrow =
+            |id: &'static str, icon: &'static str, dir: i32, enabled: bool, tip: &'static str| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(s(26.))
+                    .mb(s(3.))
+                    .rounded(s(radius::M))
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(move |h| h.bg(p.c(p.raised)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.scroll_tabs(dir, cx)))
+                    })
+                    .tooltip(crate::ui::tip(tip))
+                    .child(crate::ui::icon(
+                        icon,
+                        15.0,
+                        if enabled {
+                            p.c(p.muted)
+                        } else {
+                            p.c(p.faint).opacity(0.5)
+                        },
+                    ))
+            };
         div()
             .flex()
             .items_end()
@@ -267,9 +400,19 @@ impl AppView {
             .bg(p.c(p.chrome))
             .border_b_1()
             .border_color(p.c(p.border))
+            .when(overflowing, |d| {
+                d.child(arrow(
+                    "tab-left",
+                    "chevron-left",
+                    -1,
+                    can_left,
+                    "Scroll tabs left",
+                ))
+            })
             .child(
                 div()
                     .relative()
+                    .flex_1()
                     .min_w_0()
                     .h_full()
                     .child(
@@ -287,20 +430,48 @@ impl AppView {
                             .children(tabs)
                             .child(div().flex_none().w(px(trail))),
                     )
-                    .when(overflowing, |d| {
+                    // Soft fades say "more tabs this way" without covering a scrollbar
+                    // over the tab titles.
+                    .when(can_left, |d| {
                         d.child(
                             div()
                                 .absolute()
                                 .left_0()
+                                .top_0()
+                                .bottom(s(1.))
+                                .w(s(FADE_W))
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(chrome, 0.),
+                                    gpui::linear_color_stop(clear, 1.),
+                                )),
+                        )
+                    })
+                    .when(can_right, |d| {
+                        d.child(
+                            div()
+                                .absolute()
                                 .right_0()
-                                .bottom_0()
-                                .h(px(8.))
-                                .child(gpui_component::scroll::Scrollbar::horizontal(
-                                    &self.tab_scroll,
+                                .top_0()
+                                .bottom(s(1.))
+                                .w(s(FADE_W))
+                                .bg(gpui::linear_gradient(
+                                    90.,
+                                    gpui::linear_color_stop(clear, 0.),
+                                    gpui::linear_color_stop(chrome, 1.),
                                 )),
                         )
                     }),
             )
+            .when(overflowing, |d| {
+                d.child(arrow(
+                    "tab-right",
+                    "chevron-right",
+                    1,
+                    can_right,
+                    "Scroll tabs right",
+                ))
+            })
             .child(
                 div()
                     .id("tab-new")
@@ -339,12 +510,25 @@ impl AppView {
                         .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
                         .focus(move |d| d.border_1().border_color(p.c(p.accent)))
                         .tab_index(0)
-                        .tooltip(crate::ui::tip("All tabs"))
+                        .gap(s(4.))
+                        .tooltip(crate::ui::tip("All open tabs"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.tab_menu_open = !this.tab_menu_open;
                             cx.notify();
                         }))
-                        .child(format!("▾ {}", self.tabs.len())),
+                        .child(
+                            div()
+                                .px(s(6.))
+                                .h(s(18.))
+                                .flex()
+                                .items_center()
+                                .rounded_full()
+                                .bg(p.c(p.raised))
+                                .text_size(s(font::XS))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .child(self.tabs.len().to_string()),
+                        )
+                        .child(crate::ui::icon("chevron-down", 14.0, p.c(p.muted))),
                 )
             })
             .children(menu)
@@ -407,5 +591,50 @@ impl AppView {
         )
         .with_priority(10)
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tabs_that_fit_keep_their_width() {
+        let n = [150.0, 180.0, 120.0];
+        assert_eq!(fit_tab_widths(&n, &[false; 3], 0, 1000.0), n.to_vec());
+    }
+
+    #[test]
+    fn overflow_shrinks_others_evenly_but_not_the_active_or_pinned() {
+        let n = vec![200.0; 10];
+        let mut pinned = vec![false; 10];
+        pinned[0] = true;
+        let f = fit_tab_widths(&n, &pinned, 5, 1500.0);
+        assert_eq!(f[0], 200.0, "pinned keeps width");
+        assert_eq!(f[5], 200.0, "active keeps width");
+        let share = (1500.0 - 400.0 - GAP * 10.0) / 8.0;
+        assert!((f[1] - share).abs() < 0.01 && f[1] < 200.0);
+        let total: f32 = f.iter().sum::<f32>() + GAP * 10.0;
+        assert!(total <= 1500.0 + 0.01, "fits after shrinking: {total}");
+    }
+
+    #[test]
+    fn shrinking_stops_at_the_compact_width_then_scrolls() {
+        let n = vec![200.0; 40];
+        let f = fit_tab_widths(&n, &[false; 40], 0, 1200.0);
+        assert!(f[1..].iter().all(|w| *w == TAB_COMPACT_W));
+    }
+
+    #[test]
+    fn paging_snaps_to_tab_edges_and_clamps() {
+        let w = vec![100.0; 20]; // total 2000
+        // Right from 0 with a 450 view: tab 4 (400..500) is cut, so it leads next.
+        assert_eq!(page_offset(&w, 0.0, 450.0, 1), 400.0);
+        // Left from 400 goes back a page to a tab start, never below 0.
+        assert_eq!(page_offset(&w, 400.0, 450.0, -1), 0.0);
+        assert_eq!(page_offset(&w, 1000.0, 450.0, -1), 600.0);
+        // Never past the end.
+        assert_eq!(page_offset(&w, 1550.0, 450.0, 1), 1550.0);
+        assert_eq!(page_offset(&w, 1500.0, 450.0, 1), 1550.0);
     }
 }

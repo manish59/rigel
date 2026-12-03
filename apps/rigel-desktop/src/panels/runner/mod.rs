@@ -760,6 +760,13 @@ impl RunnerView {
                             .on_click(cx.listener(|this, _, _, cx| this.export(false, cx))),
                     )
                     .child(
+                        Self::chip("run-load-test", "Load test…", false, p).on_click(
+                            |_, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::ToggleLoad), cx)
+                            },
+                        ),
+                    )
+                    .child(
                         Self::chip("run-save-config", "Save as run configuration", false, p)
                             .on_click(cx.listener(|this, _, _, cx| this.save_as_config(cx))),
                     ),

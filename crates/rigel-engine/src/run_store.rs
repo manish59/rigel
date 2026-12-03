@@ -914,6 +914,7 @@ mod tests {
             status: Some(if ok { 200 } else { 500 }),
             status_text: String::new(),
             time_ms: ms,
+            time_us: 0,
             size: 10,
             tests: vec![TestResult {
                 name: "status ok".into(),

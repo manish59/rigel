@@ -11,6 +11,7 @@ pub mod graphql;
 pub mod history;
 pub mod hooks;
 pub mod http;
+pub mod load;
 pub mod matrix;
 pub mod multipart;
 pub mod net;
