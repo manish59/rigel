@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod checks;
 pub mod codefirst;
+pub mod extract;
 pub mod fixtures;
 pub mod graphql;
 pub mod history;
@@ -22,6 +23,7 @@ pub mod secret_refs;
 pub mod single;
 pub mod soap;
 pub mod steps;
+pub mod trends;
 pub mod template;
 pub mod vars;
 

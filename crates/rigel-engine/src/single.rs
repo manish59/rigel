@@ -838,6 +838,27 @@ async fn execute_request_inner(
     result.time_ms = response.timing.total_ms;
     result.size = response.body.len() as u64;
 
+    // ---- declarative extraction (`[[extract]]`): runs before the tests so
+    // their assertions and later requests already see the variables.
+    if !req.extract.is_empty() {
+        for e in crate::extract::apply(
+            &req.extract,
+            response.status,
+            &response.headers,
+            &response.body,
+            vars,
+        ) {
+            match e.outcome {
+                Ok(_) => {}
+                Err(why) => result.console.push(rigel_script::ConsoleLine {
+                    level: "warn".into(),
+                    message: format!("extract {}: {why}", e.name),
+                }),
+            }
+        }
+        p.log.note_secrets(&p.secret_keys, vars);
+    }
+
     // ---- test scripts: collection -> folders -> request
     let tests: Vec<&Script> = if p.run_scripts {
         ancestors
