@@ -1,0 +1,6 @@
+# DynamoDB Local. Any credentials work; the run reads AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY.
+kind = "dynamodb"
+
+[options]
+region = "us-east-1"
+endpoint = "http://127.0.0.1:{{dynamo_port}}"

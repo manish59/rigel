@@ -1,0 +1,11 @@
+# testenv SQL Server. The container uses a self-signed certificate: verify = "none" is for
+# this throwaway local server only.
+kind = "mssql"
+host = "127.0.0.1"
+port = "{{mssql_port}}"
+database = "{{mssql_db}}"
+user = "sa"
+password_var = "MSSQL_PASSWORD"
+
+[tls]
+verify = "none"

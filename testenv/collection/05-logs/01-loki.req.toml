@@ -1,0 +1,33 @@
+name = "Loki: the app logs a line, the test finds it"
+seq = 1
+method = "POST"
+url = "{{loki_url}}/loki/api/v1/push"
+docs = '''
+Stands in for an app that ships logs to Loki: the request pushes one line carrying a unique
+marker; the test waits for it with pm.logs.expectLine and checks the window has no error lines.
+'''
+
+[body]
+type = "json"
+text = '''
+{"streams": [{"stream": {"app": "rigel-demo", "env": "testenv"},
+  "values": [["{{log_ts_ns}}", "level=info msg=\"order created\" sku=B-2 marker={{log_marker}}"]]}]}
+'''
+
+[scripts.pre_request]
+code = '''
+pm.variables.set("log_ts_ns", String(Date.now()) + "000000");
+pm.variables.set("log_marker", "log-" + Date.now() + "-" + Math.floor(Math.random() * 1e9));
+'''
+
+[scripts.tests]
+code = '''
+pm.test("Loki accepted the push (204)", () => pm.response.to.have.status(204));
+pm.test("pm.logs.expectLine finds the line", async () => {
+  const line = await pm.logs.expectLine("loki", { query: '{app="rigel-demo"}', contains: pm.variables.get("log_marker"), since: "5m" }, { timeout: 15000 });
+  pm.expect(line.fields.app).to.equal("rigel-demo");
+});
+pm.test("pm.logs.expectNoErrors: no error lines for the app", async () => {
+  await pm.logs.expectNoErrors("loki", { query: '{app="rigel-demo"}', since: "5m" });
+});
+'''

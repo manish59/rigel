@@ -1,0 +1,2 @@
+kind = "jaeger"
+url = "{{jaeger_url}}"

@@ -53,20 +53,36 @@ Default test runs must not touch the internet or need Docker:
 | Kafka end to end | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-stream --test docker_kafka` | Docker |
 | Server + Postgres + OIDC | `RIGEL_DOCKER_TESTS=1 cargo test -p rigel-server` | Docker, the `openssl` CLI |
 | OS keychain | `cargo test -p rigel-secrets -- --ignored` | a real keychain (touches it) |
-| Real services (Kafka, Postgres, MySQL, Redis, RabbitMQ, MQTT, NATS) | `scripts/test-services.sh test` | Docker (about 1 GB idle; see below) |
-| Databases (planned) | `--features live-db` | local containers (`docs/tasks/wave8.md`) |
+| Real services: Postgres, MySQL, SQL Server, MongoDB, Redis, DynamoDB Local, Kafka, RabbitMQ, MQTT, NATS, S3 (RustFS), Loki, Jaeger; OpenSearch with `FULL=1` | `scripts/test-services.sh test` | Docker (about 2.2 GB in use, 5.9 GB of limits; see `testenv/README.md`) |
+| Databases only | `scripts/test-services.sh exec cargo test -p rigel-db --features live-db live_tests` | the stack above |
 
 ### Real-service suite
 
-`testenv/docker-compose.yml` defines the stack (pinned images, health checks, every port bound to
-127.0.0.1 on a high port: Kafka 19092, Postgres 15432, MySQL 13306, Redis 16379, RabbitMQ 15672,
-MQTT 11883, NATS 14222). `scripts/test-services.sh up|down|status|test` manages it; `test` starts the
-stack, waits for health, runs `cargo test -p rigel-cli --test e2e_services` single-threaded with
-`RIGEL_TEST_SERVICES=1`, then tears the stack down (`KEEP_UP=1` keeps it). Without the variable each
-test prints a skip note and passes, so the default `cargo test` stays offline. The existing
-`RIGEL_TEST_KAFKA`, `RIGEL_TEST_PG_URL` and `RIGEL_TEST_MYSQL_URL` variables are set by the script
-(`RIGEL_TEST_KAFKA` is the Kafka bootstrap address used by the suite). Every behaviour is a
-`_passes` / `_fails_correctly` pair; see `docs/testing/e2e-matrix.md`.
+`testenv/docker-compose.yml` defines the stack: official images at pinned tags, health checks,
+memory limits, every port bound to 127.0.0.1 on a high port (table in `testenv/README.md`).
+`scripts/test-services.sh` manages it:
+
+- `up [svc...]` starts what is missing and waits for health. A service that is not healthy afterwards
+  (for example RabbitMQ on a stale anonymous volume) is recreated with fresh anonymous volumes; if
+  it is still not healthy the command prints its state and logs and exits 1. `docker compose up
+  --wait` alone has returned 0 with a crashed container.
+- `seed` writes the demo fixtures through Rigel's own write path (`rigel db query --allow-writes`):
+  `demo_products` in Postgres, MySQL and SQL Server, `products` in MongoDB, two Redis keys, a
+  DynamoDB table and items. The S3 bucket is created by the `s3-setup` one-shot container.
+- `test` runs `up`, `seed`, then every live suite with `RIGEL_TEST_SERVICES=1` and the
+  `RIGEL_TEST_*` URLs (`scripts/test-services.sh env` prints them): `rigel-db` `live_tests`
+  (query, row cap, write guard, schema, inferred-type parameters on pg/mysql/mssql), the Mongo
+  driver round trip, `rigel-integrations --test live` (S3, Loki, Jaeger, OpenSearch with `FULL=1`),
+  the Kafka publish unit test, the CLI suites `e2e_services`, `e2e_stack`, `db`, `db_nosql`,
+  `queues_cli`, and finally `rigel run testenv/collection -e testenv --correlate` (reports in
+  `target/testenv/`). It tears the stack down unless `KEEP_UP=1`, and lists failed suites.
+- `exec <cmd>` runs one command with the suite's environment against a running stack.
+
+Without `RIGEL_TEST_SERVICES=1` each live test prints a skip note and passes, so the default
+`cargo test` stays offline. Every behaviour is a `_passes` / `_fails_correctly` pair: the failing
+variant must exit 1 and name the failed test in the JSON result and the JUnit `<failure>`; see
+`docs/testing/e2e-matrix.md`. `testenv/collection` is the demo collection, one item per service; the
+`e2e_stack` test runs it and asserts each service's item passed.
 
 ### Browser step (`pm.browser`)
 

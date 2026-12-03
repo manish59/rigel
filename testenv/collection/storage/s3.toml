@@ -1,0 +1,8 @@
+# The testenv S3-compatible server (RustFS on :19000). Keys come from the environment
+# (S3_ACCESS_KEY / S3_SECRET_KEY variables), never from this file.
+kind = "minio"
+endpoint = "{{s3_url}}"
+region = "us-east-1"
+access_key_var = "S3_ACCESS_KEY"
+secret_key_var = "S3_SECRET_KEY"
+allow_writes = true

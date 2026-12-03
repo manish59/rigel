@@ -1,0 +1,23 @@
+name = "Kafka: consume it back by key"
+seq = 6
+kind = "kafka"
+
+[kafka]
+topic = "rigel-demo-orders"
+
+[kafka.consume]
+from = "earliest"
+limit = 1
+timeout_ms = 15000
+
+[kafka.consume.filter]
+key = "{{order_key}}"
+
+[scripts.tests]
+code = '''
+pm.test("the record produced by the previous item", () => {
+  const m = pm.response.json().messages[0];
+  pm.expect(m.key).to.equal(pm.collectionVariables.get("order_key"));
+  pm.expect(m.json.sku).to.equal("B-2");
+});
+'''

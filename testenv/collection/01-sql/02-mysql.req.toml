@@ -1,0 +1,32 @@
+name = "MySQL: query with bound parameters"
+seq = 2
+kind = "db"
+docs = "Reads the rows `scripts/test-services.sh seed` wrote. The connection is read-only."
+
+[db]
+connection = "mysql"
+sql = "SELECT id, sku, name FROM demo_products WHERE id = ?"
+params = ["2"]
+
+[scripts.tests]
+code = '''
+pm.test("one row, bound by ?", () => {
+  const r = pm.response.json();
+  pm.expect(r.count).to.equal(1);
+  pm.expect(r.rows[0].sku).to.equal("B-2");
+  pm.expect(r.rows[0].name).to.equal("Banana");
+});
+pm.test("pm.db.query binds parameters", async () => {
+  const rows = await pm.db.query("mysql", "SELECT sku FROM demo_products WHERE price > ? ORDER BY id", [5]);
+  pm.expect(rows.map((r) => r.sku)).to.eql(["B-2", "C-3"]);
+});
+pm.test("pm.db.one returns a single row", async () => {
+  const r = await pm.db.one("mysql", "SELECT COUNT(*) AS n FROM demo_products");
+  pm.expect(Number(r.n)).to.equal(3);
+});
+pm.test("the read-only connection refuses writes", async () => {
+  let refused = false;
+  try { await pm.db.exec("mysql", "DELETE FROM demo_products"); } catch (e) { refused = true; }
+  pm.expect(refused).to.equal(true);
+});
+'''

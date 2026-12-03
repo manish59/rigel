@@ -1,0 +1,5 @@
+# testenv MongoDB (no auth).
+kind = "mongodb"
+host = "127.0.0.1"
+port = "{{mongo_port}}"
+database = "rigel"

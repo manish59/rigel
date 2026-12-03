@@ -1,0 +1,26 @@
+name = "RabbitMQ (AMQP): publish, then wait for the message"
+seq = 4
+kind = "message"
+docs = "The pre-request script subscribes first (pub/sub drops messages nobody listens for), the item publishes, the test waits."
+
+[message]
+source = "amqp:rigel-demo-orders"
+
+[message.publish]
+value = '{"event": "order.created", "sku": "B-2", "marker": "{{msg_marker}}"}'
+
+[scripts.pre_request]
+code = '''
+pm.variables.set("msg_marker", "amqp-" + Date.now() + "-" + Math.floor(Math.random() * 1e9));
+pm.messages.listen("amqp:rigel-demo-orders");
+'''
+
+[scripts.tests]
+code = '''
+pm.test("the broker accepted the message", () => pm.expect(pm.response.json().count).to.equal(1));
+pm.test("the subscriber received it", async () => {
+  const marker = pm.variables.get("msg_marker");
+  const m = await pm.messages.waitFor({ source: "amqp:rigel-demo-orders", match: { bodyContains: marker } }, { timeout: 10000 });
+  pm.expect(JSON.parse(m.body).sku).to.equal("B-2");
+});
+'''

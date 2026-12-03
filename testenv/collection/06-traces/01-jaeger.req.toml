@@ -1,0 +1,42 @@
+name = "Jaeger: a span carries this request's traceparent"
+seq = 1
+method = "GET"
+url = "{{jaeger_url}}/api/services"
+docs = '''
+Run with --correlate: Rigel adds a W3C `traceparent` to the request. The test then plays the
+part of the app's OpenTelemetry exporter (an OTLP/HTTP POST to Jaeger with that trace id) and
+asserts the span is queryable through pm.traces with traceId "current".
+'''
+
+[scripts.tests]
+code = '''
+pm.test("Jaeger query API answers", () => pm.response.to.have.status(200));
+
+const traceId = pm.traces.currentId();
+pm.test("the run sent a traceparent (--correlate)", () => pm.expect(traceId).to.match(/^[0-9a-f]{32}$/));
+
+pm.test("the span for this request reaches Jaeger", async () => {
+  const now = Date.now();
+  const hex = (n) => Array.from({ length: n }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  const span = {
+    resourceSpans: [{
+      resource: { attributes: [{ key: "service.name", value: { stringValue: "rigel-demo-app" } }] },
+      scopeSpans: [{ scope: { name: "rigel-testenv" }, spans: [{
+        traceId: traceId, spanId: hex(16), name: "GET /orders", kind: 2,
+        startTimeUnixNano: String(now - 25) + "000000", endTimeUnixNano: String(now) + "000000",
+        attributes: [{ key: "http.route", value: { stringValue: "/orders" } }],
+        status: {},
+      }] }],
+    }],
+  };
+  const res = await pm.sendRequest({
+    method: "POST",
+    url: pm.variables.get("otlp_url") + "/v1/traces",
+    header: { "Content-Type": "application/json" },
+    body: { mode: "raw", raw: JSON.stringify(span) },
+  });
+  pm.expect(res.code).to.equal(200);
+  const found = await pm.traces.expectSpan("jaeger", { traceId: "current", service: "rigel-demo-app", operation: "GET /orders", attributes: { "http.route": "/orders" } }, { timeout: 15000 });
+  pm.expect(found.traceId).to.equal(traceId);
+});
+'''

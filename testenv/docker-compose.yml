@@ -1,4 +1,4 @@
-# Real-service stack for the opt-in suite (`scripts/test-services.sh`). Local only:
+# Real-service stack for the opt-in suites (`scripts/test-services.sh`; see README.md). Local only:
 # every port is bound to 127.0.0.1 and uses a high port so it never clashes with a
 # service you already run. Throwaway credentials; do not reuse them anywhere.
 name: rigel-testenv
@@ -96,3 +96,117 @@ services:
       interval: 5s
       timeout: 15s
       retries: 40
+
+  # ---- databases: MongoDB, SQL Server, DynamoDB Local
+
+  mongo:
+    image: mongo:7.0.14
+    ports: ["127.0.0.1:17017:27017"]
+    mem_limit: 512m
+    command: ["--wiredTigerCacheSizeGB", "0.25", "--quiet"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  mssql:
+    # No arm64 image: on Apple Silicon it runs under Rosetta (Docker Desktop). Needs 2 GB.
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    environment: { ACCEPT_EULA: "Y", MSSQL_SA_PASSWORD: "Rigel_pass1", MSSQL_PID: Developer, MSSQL_MEMORY_LIMIT_MB: "1536" }
+    ports: ["127.0.0.1:11433:1433"]
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S 127.0.0.1 -U sa -P Rigel_pass1 -Q 'SELECT 1' -b -o /dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 60
+      start_period: 20s
+
+  dynamodb:
+    image: amazon/dynamodb-local:2.5.2
+    ports: ["127.0.0.1:18000:8000"]
+    mem_limit: 384m
+    command: ["-jar", "DynamoDBLocal.jar", "-inMemory", "-sharedDb"]
+    environment: { JAVA_TOOL_OPTIONS: "-Xmx256m" }
+    healthcheck:
+      # No curl or wget in the image: an open port means it is up.
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8000'"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # ---- object storage: S3-compatible server + a one-shot bucket create
+  # MinIO's images are no longer published on Docker Hub or quay.io, so the stack uses RustFS
+  # (Apache-2.0, S3 API, checks SigV4 signatures). `kind = "minio"` and `kind = "s3"` both
+  # work against it.
+
+  s3:
+    image: rustfs/rustfs:1.0.7
+    environment: { RUSTFS_ACCESS_KEY: rigelminio, RUSTFS_SECRET_KEY: rigelminio-secret }
+    ports: ["127.0.0.1:19000:9000"]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "curl", "-s", "-o", "/dev/null", "http://127.0.0.1:9000/"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  s3-setup:
+    # Creates the `rigel-test` bucket (a SigV4-signed PUT), then exits.
+    image: curlimages/curl:8.10.1
+    depends_on: { s3: { condition: service_healthy } }
+    mem_limit: 32m
+    restart: "no"
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        for i in $$(seq 1 30); do
+        code=$$(curl -s -o /dev/null -w '%{http_code}' --aws-sigv4 aws:amz:us-east-1:s3
+        --user rigelminio:rigelminio-secret -X PUT http://s3:9000/rigel-test);
+        case $$code in 200|409) exit 0;; esac; sleep 1; done; echo "bucket create: $$code"; exit 1
+
+  # ---- logs and traces: Loki, Jaeger (OTLP HTTP in, query API out)
+
+  loki:
+    image: grafana/loki:3.1.1
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    ports: ["127.0.0.1:13100:3100"]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:3100/ready | grep -q ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.60.0
+    environment: { COLLECTOR_OTLP_ENABLED: "true", MEMORY_MAX_TRACES: "10000" }
+    # 16686: query API and UI; 4318: OTLP over HTTP.
+    ports: ["127.0.0.1:16686:16686", "127.0.0.1:14318:4318"]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:14269/"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # ---- heavy, opt-in: `docker compose -f testenv/docker-compose.yml --profile full up -d`
+
+  opensearch:
+    image: opensearchproject/opensearch:2.16.0
+    profiles: [full]
+    environment:
+      discovery.type: single-node
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      OPENSEARCH_JAVA_OPTS: -Xms384m -Xmx384m
+    ports: ["127.0.0.1:19200:9200"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:9200/_cluster/health | grep -Eq '\"status\":\"(green|yellow)\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 60

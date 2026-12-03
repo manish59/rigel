@@ -1,0 +1,18 @@
+name = "Kafka: produce with a key"
+seq = 5
+kind = "kafka"
+
+[kafka]
+topic = "rigel-demo-orders"
+key = "{{order_key}}"
+value = '{"event": "order.created", "sku": "B-2"}'
+
+[scripts.pre_request]
+code = '''
+pm.collectionVariables.set("order_key", "order-" + Date.now() + "-" + Math.floor(Math.random() * 1e9));
+'''
+
+[scripts.tests]
+code = '''
+pm.test("one record written", () => pm.expect(pm.response.json().count).to.equal(1));
+'''

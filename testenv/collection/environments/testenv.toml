@@ -1,0 +1,78 @@
+name = "testenv"
+
+# Ports and throwaway credentials of testenv/docker-compose.yml. Every service is bound to
+# 127.0.0.1; none of these values are secrets anywhere else. Do not copy them to a real
+# environment.
+
+[[variables]]
+key = "pg_port"
+value = "15432"
+
+[[variables]]
+key = "mysql_port"
+value = "13306"
+
+[[variables]]
+key = "mssql_port"
+value = "11433"
+
+[[variables]]
+key = "mssql_db"
+value = "rigel"
+description = "The seed step creates it (connecting to `master` with --env-var mssql_db=master)."
+
+[[variables]]
+key = "mongo_port"
+value = "17017"
+
+[[variables]]
+key = "redis_port"
+value = "16379"
+
+[[variables]]
+key = "dynamo_port"
+value = "18000"
+
+[[variables]]
+key = "dynamo_url"
+value = "http://127.0.0.1:18000"
+
+[[variables]]
+key = "s3_url"
+value = "http://127.0.0.1:19000"
+
+[[variables]]
+key = "s3_bucket"
+value = "rigel-test"
+
+[[variables]]
+key = "loki_url"
+value = "http://127.0.0.1:13100"
+
+[[variables]]
+key = "jaeger_url"
+value = "http://127.0.0.1:16686"
+
+[[variables]]
+key = "otlp_url"
+value = "http://127.0.0.1:14318"
+
+[[variables]]
+key = "PG_PASSWORD"
+value = "rigel"
+
+[[variables]]
+key = "MYSQL_PASSWORD"
+value = "rigel"
+
+[[variables]]
+key = "MSSQL_PASSWORD"
+value = "Rigel_pass1"
+
+[[variables]]
+key = "S3_ACCESS_KEY"
+value = "rigelminio"
+
+[[variables]]
+key = "S3_SECRET_KEY"
+value = "rigelminio-secret"

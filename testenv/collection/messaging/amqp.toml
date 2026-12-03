@@ -1,0 +1,3 @@
+# Throwaway testenv credentials (testenv/docker-compose.yml).
+url = "amqp://rigel:rigel@127.0.0.1:15672"
+declare = true

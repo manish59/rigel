@@ -78,8 +78,10 @@ pub(crate) async fn collect(mut s: Box<dyn RowStream>) -> DbResult<Vec<Vec<DbVal
 
 /// Define the connection type for one sqlx backend.
 ///
-/// Expects, in scope at the call site: `bind(query, &DbValue) -> DbResult<query>` and
-/// `decode(&Row) -> Vec<DbValue>`.
+/// Expects, in scope at the call site: `bind(query, &DbValue, Option<&TypeInfo>) ->
+/// DbResult<query>` and `decode(&Row) -> Vec<DbValue>`. The type is the parameter type of the
+/// prepared statement the query will reuse (Postgres infers it from the SQL; the statement is
+/// cached by text, so the bound value must be encoded as that type, not its own).
 macro_rules! sqlx_conn {
     (
         conn = $Conn:ty,
@@ -122,26 +124,31 @@ macro_rules! sqlx_conn {
                             htx.send(Err(crate::core::DbError::Query("connection closed".into())));
                         return;
                     };
-                    let cols = match (&mut *c)
+                    let (cols, ptypes) = match (&mut *c)
                         .prepare(::sqlx::AssertSqlSafe(sql.clone()).into_sql_str())
                         .await
                     {
-                        Ok(st) => st
-                            .columns()
-                            .iter()
-                            .map(|c| crate::core::Column {
-                                name: c.name().to_owned(),
-                                type_name: c.type_info().name().to_owned(),
-                            })
-                            .collect::<Vec<_>>(),
+                        Ok(st) => (
+                            st.columns()
+                                .iter()
+                                .map(|c| crate::core::Column {
+                                    name: c.name().to_owned(),
+                                    type_name: c.type_info().name().to_owned(),
+                                })
+                                .collect::<Vec<_>>(),
+                            match st.parameters() {
+                                Some(::sqlx::Either::Left(t)) => t.to_vec(),
+                                _ => Vec::new(),
+                            },
+                        ),
                         Err(e) => {
                             let _ = htx.send(Err(crate::sqlx_common::query_err(e)));
                             return;
                         }
                     };
                     let mut q: $Query = ::sqlx::query(::sqlx::AssertSqlSafe(sql));
-                    for p in &params {
-                        q = match bind(q, p) {
+                    for (i, p) in params.iter().enumerate() {
+                        q = match bind(q, p, ptypes.get(i)) {
                             Ok(q) => q,
                             Err(e) => {
                                 let _ = htx.send(Err(e));
@@ -175,14 +182,28 @@ macro_rules! sqlx_conn {
                 sql: &str,
                 params: &[crate::core::DbValue],
             ) -> crate::core::DbResult<u64> {
-                use ::sqlx::Executor as _;
+                use ::sqlx::{Executor as _, SqlSafeStr as _, Statement as _};
                 let mut guard = self.conn.lock().await;
                 let c = guard
                     .as_mut()
                     .ok_or_else(|| crate::core::DbError::Query("connection closed".into()))?;
+                // Prepare first (a cache hit when the statement ran before) so parameters are
+                // encoded as the types the cached statement declares.
+                let ptypes = if params.is_empty() {
+                    Vec::new()
+                } else {
+                    let st = (&mut *c)
+                        .prepare(::sqlx::AssertSqlSafe(sql.to_owned()).into_sql_str())
+                        .await
+                        .map_err(crate::sqlx_common::query_err)?;
+                    match st.parameters() {
+                        Some(::sqlx::Either::Left(t)) => t.to_vec(),
+                        _ => Vec::new(),
+                    }
+                };
                 let mut q: $Query = ::sqlx::query(::sqlx::AssertSqlSafe(sql.to_owned()));
-                for p in params {
-                    q = bind(q, p)?;
+                for (i, p) in params.iter().enumerate() {
+                    q = bind(q, p, ptypes.get(i))?;
                 }
                 let r = (&mut *c)
                     .execute(q)

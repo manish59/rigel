@@ -1,0 +1,7 @@
+# testenv MySQL.
+kind = "mysql"
+host = "127.0.0.1"
+port = "{{mysql_port}}"
+database = "rigel"
+user = "rigel"
+password_var = "MYSQL_PASSWORD"
