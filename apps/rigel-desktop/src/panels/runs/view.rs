@@ -1314,6 +1314,25 @@ impl RunsView {
                                 .child(st.outcome.clone()),
                         ),
                 );
+                // A browser screenshot is a file next to the run; show it under its step.
+                if let Some(path) = st.artifact.as_ref().filter(|a| a.ends_with(".png")) {
+                    body = body.child(
+                        div()
+                            .pl(s(16.))
+                            .pb(s(6.))
+                            .child(
+                                gpui::img(std::path::PathBuf::from(path))
+                                    .max_h(s(180.))
+                                    .object_fit(gpui::ObjectFit::Contain),
+                            )
+                            .child(
+                                div()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.faint))
+                                    .child(path.clone()),
+                            ),
+                    );
+                }
             }
         }
         div()

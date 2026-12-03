@@ -61,6 +61,10 @@ pub const SNIPPETS: &[Snippet] = &[
     sn("Query the database (pm.db)", Phase::Post, "const row = pm.db.one(\"app\", \"SELECT status FROM orders WHERE id = $1\", [pm.response.json().id]);\npm.test(\"Order row is stored\", () => {\n  pm.expect(row.status).to.equal(\"created\");\n});"),
     sn("Wait for a message (pm.messages.waitFor)", Phase::Post, "const msg = pm.messages.waitFor({ source: \"orders\", match: { key: pm.response.json().id } }, { timeout: 5000 });\npm.test(\"Event was published\", () => {\n  pm.expect(msg).to.exist;\n});"),
     sn("Publish a message (pm.messages.publish)", Phase::Pre, "pm.messages.publish({ source: \"orders\", key: \"order-1\", value: JSON.stringify({ id: 1 }) });"),
+    sn("Check a file in storage (pm.storage.get)", Phase::Post, "pm.test(\"Report was uploaded\", async () => {\n  const f = await pm.storage.waitFor(\"minio\", \"reports\", \"daily.json\", { timeout: 10000 });\n  pm.expect(f.contentType).to.equal(\"application/json\");\n  pm.expect(f.json().rows).to.be.above(0);\n});"),
+    sn("Check logs for a line (pm.logs.expectLine)", Phase::Post, "pm.test(\"Order was logged\", async () => {\n  await pm.logs.expectLine(\"loki\", { query: `{app=\"api\"} |= \"${pm.traces.currentId()}\"`, contains: \"order created\" }, { timeout: 10000 });\n  await pm.logs.expectNoErrors(\"loki\", { query: `{app=\"api\"}`, since: \"1m\" });\n});"),
+    sn("Check a trace span (pm.traces.expectSpan)", Phase::Post, "pm.test(\"API span was recorded\", async () => {\n  const span = await pm.traces.expectSpan(\"jaeger\", { traceId: \"current\", service: \"api\", attributes: { \"http.status_code\": 201 } });\n  pm.expect(span.error).to.be.false;\n});"),
+    sn("Drive a browser (pm.browser)", Phase::Post, "pm.test(\"Login works in the browser\", async () => {\n  await pm.browser.open(\"{{base_url}}/login\");\n  await pm.browser.fill(\"#email\", \"ava@example.com\");\n  await pm.browser.click(\"button[type=submit]\");\n  await pm.browser.waitFor(\"/dashboard\");\n  pm.expect(await pm.browser.text(\"h1\")).to.include(\"Welcome\");\n  await pm.browser.screenshot({ name: \"dashboard\" });\n  await pm.browser.close();\n});"),
     sn("Wait for an email (pm.mail.waitFor)", Phase::Post, "const mail = pm.mail.waitFor({ to: pm.environment.get(\"email\") }, { timeout: 10000 });\npm.test(\"Welcome email arrived\", () => {\n  pm.expect(mail.subject).to.include(\"Welcome\");\n});"),
     py("Status is 200", Phase::Post, "def check_status():\n    pm.response.to.have.status(200)\npm.test(\"Status is 200\", check_status)"),
     py("Response time under 500 ms", Phase::Post, "def check_time():\n    pm.expect(pm.response.response_time).to.be.below(500)\npm.test(\"Response time is under 500 ms\", check_time)"),
@@ -70,6 +74,10 @@ pub const SNIPPETS: &[Snippet] = &[
     py("Wait for a message (pm.messages.wait_for)", Phase::Post, "msg = pm.messages.wait_for(source=\"orders\", match={\"key\": pm.response.json()[\"id\"]}, timeout=5000)\ndef check_msg():\n    pm.expect(msg).to.exist\npm.test(\"Event was published\", check_msg)"),
     py("Listen to a source first (pm.messages.listen)", Phase::Pre, "pm.messages.listen(\"orders\")"),
     py("Wait for an email (pm.mail.wait_for)", Phase::Post, "mail = pm.mail.wait_for({\"to\": pm.environment.get(\"email\")}, timeout=10000)\ndef check_mail():\n    pm.expect(mail.subject).to.include(\"Welcome\")\npm.test(\"Welcome email arrived\", check_mail)"),
+    py("Check a file in storage (pm.storage.get)", Phase::Post, "def check_report():\n    f = pm.storage.wait_for(\"minio\", \"reports\", \"daily.json\", timeout=10000)\n    pm.expect(f[\"contentType\"]).to.equal(\"application/json\")\n    pm.expect(f.json()[\"rows\"]).to.be.above(0)\npm.test(\"Report was uploaded\", check_report)"),
+    py("Check logs for a line (pm.logs.expect_line)", Phase::Post, "def check_logs():\n    pm.logs.expect_line(\"loki\", {\"query\": \"{app=\\\"api\\\"}\", \"contains\": \"order created\"}, timeout=10000)\n    pm.logs.expect_no_errors(\"loki\", {\"query\": \"{app=\\\"api\\\"}\", \"since\": \"1m\"})\npm.test(\"Order was logged\", check_logs)"),
+    py("Check a trace span (pm.traces.expect_span)", Phase::Post, "def check_span():\n    span = pm.traces.expect_span(\"jaeger\", {\"traceId\": \"current\", \"service\": \"api\", \"attributes\": {\"http.status_code\": 201}})\n    pm.expect(span[\"error\"]).to.be.false\npm.test(\"API span was recorded\", check_span)"),
+    py("Drive a browser (pm.browser)", Phase::Post, "def check_login():\n    pm.browser.open(\"{{base_url}}/login\")\n    pm.browser.fill(\"#email\", \"ava@example.com\")\n    pm.browser.click(\"button[type=submit]\")\n    pm.browser.wait_for(\"/dashboard\")\n    pm.expect(pm.browser.text(\"h1\")).to.include(\"Welcome\")\n    pm.browser.screenshot(name=\"dashboard\")\n    pm.browser.close()\npm.test(\"Login works in the browser\", check_login)"),
     py("Skip this request", Phase::Pre, "if not pm.environment.get(\"token\"):\n    pm.execution.skip_request()"),
     py("Log a value", Phase::Any, "print(pm.response.json())"),
 ];
@@ -136,7 +144,16 @@ mod tests {
     #[test]
     fn python_snippets_exist_and_look_like_python() {
         let post = for_phase(Phase::Post, ScriptLang::Python);
-        for want in ["pm.db", "pm.messages", "pm.mail", "Status is 200"] {
+        for want in [
+            "pm.db",
+            "pm.messages",
+            "pm.mail",
+            "pm.storage",
+            "pm.logs",
+            "pm.traces",
+            "pm.browser",
+            "Status is 200",
+        ] {
             assert!(post.iter().any(|s| s.title.contains(want)), "{want}");
         }
         for s in post {
