@@ -4,12 +4,26 @@ use gpui::{App, Context, Window};
 use rigel_model::Request;
 
 use super::KafkaView;
+use super::model::Sasl;
 use crate::panels::protocols::{bind, form};
 
 impl KafkaView {
     /// Fill the screen from a saved item.
     pub fn load_request(&mut self, req: &Request, window: &mut Window, cx: &mut Context<Self>) {
         let k = req.kafka.clone().unwrap_or_default();
+        if !k.brokers.is_empty() {
+            // The item carries its own connection: use it, not a profile.
+            self.profile = None;
+        }
+        form::set_text(&self.brokers, &k.brokers, window, cx);
+        self.client_id = k.client_id.clone();
+        self.sasl = Sasl::ALL
+            .iter()
+            .position(|m| *m == Sasl::from_key(&k.sasl_mechanism))
+            .unwrap_or(0);
+        form::set_text(&self.username, &k.sasl_username, window, cx);
+        form::set_text(&self.secret, &k.sasl_password, window, cx);
+        self.tls = k.tls;
         form::set_text(&self.topic, &k.topic, window, cx);
         form::set_text(&self.p_key, &k.key, window, cx);
         form::set_text(
@@ -29,6 +43,12 @@ impl KafkaView {
     /// The saved item the screen currently describes (on top of `base`).
     pub fn to_request(&self, base: &Request, cx: &App) -> Request {
         let mut k = base.kafka.clone().unwrap_or_default();
+        k.brokers = form::text(&self.brokers, cx).trim().to_owned();
+        k.client_id = self.client_id.clone();
+        k.sasl_mechanism = Sasl::ALL[self.sasl].key().to_owned();
+        k.sasl_username = form::text(&self.username, cx).trim().to_owned();
+        k.sasl_password = form::text(&self.secret, cx);
+        k.tls = self.tls;
         k.topic = form::text(&self.topic, cx).trim().to_owned();
         k.key = form::text(&self.p_key, cx);
         k.value = self.p_value.read(cx).text();

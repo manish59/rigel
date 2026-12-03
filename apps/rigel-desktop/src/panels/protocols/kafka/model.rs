@@ -48,6 +48,28 @@ impl Sasl {
             Sasl::OAuth => "OAuth",
         }
     }
+
+    /// The mechanism as saved in a Kafka item (empty: no SASL).
+    pub fn key(self) -> &'static str {
+        match self {
+            Sasl::None => "",
+            Sasl::Plain => "plain",
+            Sasl::Scram256 => "scram-sha-256",
+            Sasl::Scram512 => "scram-sha-512",
+            Sasl::OAuth => "oauthbearer",
+        }
+    }
+
+    /// The choice for a saved mechanism (unknown or empty: none).
+    pub fn from_key(k: &str) -> Sasl {
+        match k.trim().to_ascii_lowercase().as_str() {
+            "plain" => Sasl::Plain,
+            "scram-sha-256" | "scram256" => Sasl::Scram256,
+            "scram-sha-512" | "scram512" => Sasl::Scram512,
+            "oauthbearer" | "oauth" => Sasl::OAuth,
+            _ => Sasl::None,
+        }
+    }
 }
 
 /// The ad-hoc connection form.
@@ -69,9 +91,25 @@ pub struct Form {
     pub secret: String,
     /// Schema Registry URL.
     pub registry: String,
+    /// Client id (empty: `rigel-desktop`).
+    pub client_id: String,
 }
 
 impl Form {
+    /// Apply `f` (variable substitution) to every text field.
+    pub fn resolve(&mut self, f: &dyn Fn(&str) -> String) {
+        for s in [
+            &mut self.brokers,
+            &mut self.ca,
+            &mut self.username,
+            &mut self.secret,
+            &mut self.registry,
+            &mut self.client_id,
+        ] {
+            *s = f(s);
+        }
+    }
+
     /// Build a profile from the form.
     pub fn profile(&self) -> Result<KafkaProfile, String> {
         let brokers = self.brokers.trim();
@@ -127,7 +165,12 @@ impl Form {
             });
         Ok(KafkaProfile {
             brokers: brokers.to_owned(),
-            client_id: Some("rigel-desktop".into()),
+            client_id: Some(
+                Some(self.client_id.trim())
+                    .filter(|c| !c.is_empty())
+                    .unwrap_or("rigel-desktop")
+                    .to_owned(),
+            ),
             sasl,
             tls,
             registry,
@@ -571,6 +614,40 @@ mod tests {
         bad = f;
         bad.count = "100001".into();
         assert!(bad.plan().is_err());
+    }
+
+    #[test]
+    fn sasl_keys_round_trip() {
+        for m in Sasl::ALL {
+            assert_eq!(Sasl::from_key(m.key()), m);
+        }
+        assert_eq!(Sasl::from_key("SCRAM-SHA-512"), Sasl::Scram512);
+        assert_eq!(Sasl::from_key("gssapi"), Sasl::None);
+    }
+
+    #[test]
+    fn variables_resolve_at_connect_time() {
+        let mut f = Form {
+            brokers: "{{kafka_brokers}}".into(),
+            sasl: Sasl::Plain,
+            username: "{{kafka_user}}".into(),
+            secret: "{{kafka_pass}}".into(),
+            client_id: "{{who}}".into(),
+            ..Form::default()
+        };
+        f.resolve(&|t| {
+            t.replace("{{kafka_brokers}}", "b1:9092,b2:9092")
+                .replace("{{kafka_user}}", "svc")
+                .replace("{{kafka_pass}}", "hunter22")
+                .replace("{{who}}", "ci")
+        });
+        let p = f.profile().unwrap();
+        assert_eq!(p.brokers, "b1:9092,b2:9092");
+        assert_eq!(p.client_id.as_deref(), Some("ci"));
+        let sasl = p.sasl.unwrap();
+        assert_eq!(sasl.username.as_deref(), Some("svc"));
+        assert_eq!(sasl.password.as_deref(), Some("hunter22"));
+        assert_eq!(f.secrets(), vec!["hunter22".to_owned()]);
     }
 
     #[test]

@@ -36,9 +36,11 @@ pub struct TrustStore {
     file: PathBuf,
 }
 
-/// OS-appropriate path of the trust file in the app config directory.
+/// Path of the trust file in the app config directory (`RIGEL_CONFIG_DIR`, else the OS location).
 pub fn default_trust_file() -> Option<PathBuf> {
-    ProjectDirs::from("dev", "rigel", "Rigel").map(|d| d.config_dir().join("trusted.toml"))
+    crate::index::env_dir("RIGEL_CONFIG_DIR")
+        .or_else(|| ProjectDirs::from("dev", "rigel", "Rigel").map(|d| d.config_dir().to_owned()))
+        .map(|d| d.join("trusted.toml"))
 }
 
 impl TrustStore {

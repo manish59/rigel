@@ -19,6 +19,9 @@ pub const TRUST_BUTTON: &str = "Trust this collection";
 
 /// The trust store: `RIGEL_TRUST_FILE` if set (same as the CLI), else the app config directory.
 pub fn store() -> Option<TrustStore> {
+    if cfg!(test) {
+        return crate::paths::trust_store();
+    }
     match std::env::var_os("RIGEL_TRUST_FILE") {
         Some(p) if !p.is_empty() => Some(TrustStore::at(p)),
         _ => TrustStore::default_store(),

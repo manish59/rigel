@@ -17,7 +17,11 @@ impl Importer for CurlImporter {
     }
 
     fn detect(&self, input: &str) -> bool {
-        let s = input.trim_start();
+        // Skip leading comment lines (`#!/bin/sh`, exported headers).
+        let mut s = input.trim_start();
+        while s.starts_with('#') {
+            s = s.split_once('\n').map_or("", |(_, rest)| rest.trim_start());
+        }
         let s = s.strip_prefix("$ ").unwrap_or(s);
         s.starts_with("curl ") || s.starts_with("curl.exe ")
     }

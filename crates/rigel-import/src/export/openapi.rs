@@ -73,6 +73,20 @@ struct Cx {
     warnings: Vec<String>,
 }
 
+/// Like [`openapi_with_warnings`], with the document written as YAML.
+pub fn openapi_yaml_with_warnings(c: &Collection) -> Exported {
+    let mut e = openapi_with_warnings(c);
+    if let Ok(v) = serde_json::from_str::<Value>(&e.text) {
+        match serde_saphyr::to_string(&v) {
+            Ok(y) => e.text = y,
+            Err(err) => e
+                .warnings
+                .push(format!("YAML serialization failed, JSON written: {err}")),
+        }
+    }
+    e
+}
+
 fn walk<'a>(c: &'a Collection, f: &'a Folder, stack: &mut Vec<&'a Auth>, cx: &mut Cx) {
     let pushed = !f.auth.is_inherit() && !f.path.is_empty();
     if pushed {

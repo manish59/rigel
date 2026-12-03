@@ -387,8 +387,7 @@ impl AppView {
             this.apply_theme(window, cx);
         }));
 
-        let cache_dir = rigel_workspace::default_cache_dir()
-            .unwrap_or_else(|| std::env::temp_dir().join("rigel-cache"));
+        let cache_dir = crate::paths::cache_dir();
         let cache = ResponseCache::new(cache_dir.join("responses"), 512 * 1024 * 1024);
         let focus = cx.focus_handle();
         window.focus(&focus);
@@ -1471,6 +1470,9 @@ impl AppView {
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
         self.mark_saved(ix, path, &req.name, cx);
         self.proto_saved(ix, &req, cx);
+        if let Some(w) = crate::panels::protocols::bind::plaintext_secret_warning(&req) {
+            self.toast(format!("Saved, but {w}"), cx);
+        }
         Ok(())
     }
 

@@ -33,9 +33,7 @@ pub enum GhEvent {
 }
 
 fn data_dir() -> PathBuf {
-    directories::ProjectDirs::from("dev", "rigel", "Rigel")
-        .map(|d| d.data_dir().to_owned())
-        .unwrap_or_else(|| std::env::temp_dir().join("rigel-data"))
+    crate::paths::data_dir()
 }
 
 fn btn(id: &'static str, label: &str, p: Palette, primary: bool) -> gpui::Stateful<gpui::Div> {

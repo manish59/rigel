@@ -127,7 +127,7 @@ impl Tool {
             Tool::Runs => (1320.0, Some(0.9)),
             Tool::Load => (1280.0, Some(0.9)),
             Tool::Import => (620.0, None),
-            Tool::Export => (460.0, None),
+            Tool::Export => (660.0, None),
             Tool::Codegen => (760.0, Some(0.8)),
             Tool::History => (400.0, None),
             Tool::Console => (480.0, None),

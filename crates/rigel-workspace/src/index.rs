@@ -123,9 +123,20 @@ impl IndexDelta {
     }
 }
 
-/// OS-appropriate private cache directory for Rigel.
+/// A directory named by the environment variable `var` (empty or unset: none).
+///
+/// `RIGEL_CONFIG_DIR`, `RIGEL_CACHE_DIR` and `RIGEL_DATA_DIR` move Rigel's
+/// per-user files, so tests and sandboxes never touch the real ones.
+pub fn env_dir(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Private cache directory for Rigel: `RIGEL_CACHE_DIR`, else the OS location.
 pub fn default_cache_dir() -> Option<PathBuf> {
-    ProjectDirs::from("dev", "rigel", "Rigel").map(|d| d.cache_dir().to_owned())
+    env_dir("RIGEL_CACHE_DIR")
+        .or_else(|| ProjectDirs::from("dev", "rigel", "Rigel").map(|d| d.cache_dir().to_owned()))
 }
 
 #[derive(Deserialize)]
