@@ -1,4 +1,4 @@
-//! Signed self-update for Rigel (ADR 0017). No GUI code: the desktop app and the CLI
+//! Signed self-update for Rigel (ADR 0018). No GUI code: the desktop app and the CLI
 //! drive it.
 //!
 //! The flow: [`check::check`] fetches `latest-<channel>.json` and its detached `.sig`,

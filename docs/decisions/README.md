@@ -24,4 +24,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0014](0014-proxy-interceptor-without-mitm.md) | Proxy and interceptor: plain HTTP and tunnels, no man-in-the-middle | accepted |
 | [0015](0015-browser-step-over-cdp.md) | Browser step: an installed Chrome/Edge driven over the DevTools Protocol | accepted |
 | [0016](0016-ai-features-in-release-2.md) | AI and MCP features move to release 2.0 | accepted |
-| [0017](0017-auto-update.md) | Auto-update with an Ed25519-signed manifest, independent of OS code signing | accepted |
+| [0018](0018-auto-update.md) | Auto-update with an Ed25519-signed manifest, independent of OS code signing | accepted |

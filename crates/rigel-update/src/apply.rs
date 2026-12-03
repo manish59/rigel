@@ -1,4 +1,4 @@
-//! Stage and install a verified download, per install type (ADR 0017).
+//! Stage and install a verified download, per install type (ADR 0018).
 //!
 //! Staging does the slow and fallible work while the app keeps running (mount the dmg and
 //! copy the bundle, unpack the tarball) and leaves the new files next to the old ones.

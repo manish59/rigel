@@ -1,4 +1,4 @@
-//! Release signing keys: Ed25519 over the exact manifest bytes (ADR 0017).
+//! Release signing keys: Ed25519 over the exact manifest bytes (ADR 0018).
 //!
 //! The public keys are compiled in. Two slots allow rotation: ship a build that trusts
 //! the old and the new key, then start signing with the new one.

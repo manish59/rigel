@@ -1,4 +1,4 @@
-//! `rigel-release-sign`: release-side tool for signed updates (ADR 0017).
+//! `rigel-release-sign`: release-side tool for signed updates (ADR 0018).
 //!
 //! ```text
 //! rigel-release-sign keygen [--out SEED_FILE]
@@ -60,10 +60,11 @@ fn classify(name: &str, version: &str) -> Option<(String, AssetKind)> {
     };
     let (product, rest) = if let Some(r) = name.strip_prefix(&format!("rigel-desktop-{version}-")) {
         (Product::Desktop, r)
-    } else if let Some(r) = name.strip_prefix(&format!("rigel-{version}-")) {
-        (Product::Cli, r)
     } else {
-        return None;
+        (
+            Product::Cli,
+            name.strip_prefix(&format!("rigel-{version}-"))?,
+        )
     };
     let (stem, kind) = [
         (".tar.gz", AssetKind::TarGz),

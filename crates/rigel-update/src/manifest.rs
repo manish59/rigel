@@ -1,4 +1,4 @@
-//! The release manifest `latest-<channel>.json` (schema 1, ADR 0017).
+//! The release manifest `latest-<channel>.json` (schema 1, ADR 0018).
 
 use std::collections::BTreeMap;
 use std::fmt;

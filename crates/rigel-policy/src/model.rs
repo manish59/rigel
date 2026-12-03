@@ -187,7 +187,7 @@ pub struct PolicyFile {
     #[serde(default, rename = "rule", skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<RuleSpec>,
     /// Managed update settings (`[updates]`), validated and enforced by `rigel-update`
-    /// (ADR 0017). Kept here so one machine policy file can hold both; not used by rules.
+    /// (ADR 0018). Kept here so one machine policy file can hold both; not used by rules.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub updates: std::collections::BTreeMap<String, UpdateValue>,
 }

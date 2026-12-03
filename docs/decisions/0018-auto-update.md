@@ -1,4 +1,4 @@
-# 0017: Auto-update with an Ed25519-signed manifest, independent of OS code signing
+# 0018: Auto-update with an Ed25519-signed manifest, independent of OS code signing
 
 **Status:** accepted
 
