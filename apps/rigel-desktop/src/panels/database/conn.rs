@@ -53,6 +53,15 @@ pub fn registry() -> &'static Registry {
     })
 }
 
+/// True when `root` is the throwaway collection `--demo` writes for this process
+/// (`<temp>/rigel-demo-<pid>`, see `crate::demo`). Screenshot scenarios run only there,
+/// so `RIGEL_DB_DEMO` can never drive a real collection.
+pub fn is_demo_root(root: &Path) -> bool {
+    let demo = std::env::temp_dir().join(format!("rigel-demo-{}", std::process::id()));
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    root == demo || canon(root) == canon(&demo)
+}
+
 /// Keychain scope of a collection (the canonical root, so resolving and saving agree).
 fn secret_scope(root: &Path) -> String {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());

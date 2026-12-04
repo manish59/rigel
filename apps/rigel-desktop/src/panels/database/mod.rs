@@ -2556,6 +2556,14 @@ impl DatabaseView {
         let Some((scenario, step)) = self.demo.clone() else {
             return;
         };
+        // Only in `--demo` (its throwaway collection): never against a real one.
+        if !self
+            .ctx
+            .as_ref()
+            .is_some_and(|c| conn::is_demo_root(&c.root))
+        {
+            return;
+        }
         let form_kind = std::env::var("RIGEL_DB_DEMO_KIND").unwrap_or_else(|_| "postgres".into());
         match step {
             0 if self.ctx.is_some() && scenario.starts_with("form") && scenario != "form-saved" => {

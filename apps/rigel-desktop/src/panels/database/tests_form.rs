@@ -325,3 +325,39 @@ async fn sqlite_new_file_is_created_on_save(cx: &mut TestAppContext) {
         "{toml}"
     );
 }
+
+#[gpui::test]
+async fn demo_scenarios_are_ignored_outside_demo_mode(cx: &mut TestAppContext) {
+    // A real collection with a connection: `RIGEL_DB_DEMO=write` must not open it, turn on
+    // writes or run SQL.
+    let dir = tempfile::tempdir().unwrap();
+    let file = seeded_file(dir.path());
+    std::fs::create_dir_all(dir.path().join("databases")).unwrap();
+    std::fs::write(
+        dir.path().join("databases/orders.toml"),
+        format!("kind = \"sqlite\"\ndatabase = '{}'\n", file.display()),
+    )
+    .unwrap();
+    assert!(!conn::is_demo_root(dir.path()));
+    let (view, vcx) = open_view(cx, DatabaseView::new);
+    view.update(vcx, |v, cx| {
+        v.demo = Some(("write".into(), 0));
+        v.set_context(context(dir.path()), cx);
+    });
+    wait_until(vcx, "listed", |c| {
+        view.read_with(c, |v, _| !v.conns.is_empty())
+    });
+    for _ in 0..5 {
+        vcx.update(|w, _| w.refresh());
+        vcx.run_until_parked();
+    }
+    view.read_with(vcx, |v, _| {
+        assert!(v.active.is_none(), "demo selected a real connection");
+        assert!(v.running.is_none() && v.grid.rows.is_empty());
+        assert!(!v.sessions["orders"].allow_writes);
+        assert_eq!(v.demo.as_ref().map(|d| d.1), Some(0), "demo advanced");
+    });
+    // The `--demo` collection of this process is the only place scenarios run.
+    let demo = std::env::temp_dir().join(format!("rigel-demo-{}", std::process::id()));
+    assert!(conn::is_demo_root(&demo));
+}
