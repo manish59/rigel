@@ -23,7 +23,10 @@ fn has_auth_header(req: &PreparedRequest) -> bool {
         .any(|h| h.key.eq_ignore_ascii_case("authorization"))
 }
 
-fn cache_key(cfg: &OAuth2Auth) -> String {
+/// Cache key of an identity: who asks (token URL, client, grant, scope,
+/// audience, user, a hash of the secrets) and, when set, the collection scope
+/// as the last line, so a token never crosses collections.
+fn cache_key(cfg: &OAuth2Auth, scope: &str) -> String {
     use sha2::{Digest, Sha256};
     let grant = grant_name(cfg.grant);
     // Secret material is part of the identity, but only as a hash.
@@ -37,7 +40,7 @@ fn cache_key(cfg: &OAuth2Auth) -> String {
         h.update(part.as_bytes());
     }
     let secrets = hex::encode(&h.finalize()[..8]);
-    [
+    let parts = [
         cfg.token_url.as_str(),
         cfg.client_id.as_str(),
         grant,
@@ -45,8 +48,13 @@ fn cache_key(cfg: &OAuth2Auth) -> String {
         cfg.audience.as_deref().unwrap_or(""),
         cfg.username.as_deref().unwrap_or(""),
         secrets.as_str(),
-    ]
-    .join("\n")
+    ];
+    let mut key = parts.join("\n");
+    if !scope.is_empty() {
+        key.push('\n');
+        key.push_str(scope);
+    }
+    key
 }
 
 fn grant_name(g: OAuth2Grant) -> &'static str {
@@ -253,18 +261,23 @@ async fn refresh(
     parse_token_response(&resp)
 }
 
+/// Text in the error of a browser grant that has no token and may not open a
+/// browser (a non-interactive send). Front ends match it to offer a sign-in.
+pub const NEEDS_LOGIN: &str = "needs an interactive login";
+
 async fn fetch_token(
     cfg: &OAuth2Auth,
     key: &str,
     ctx: &AuthContext<'_>,
-) -> Result<String, AuthError> {
+    use_refresh: bool,
+) -> Result<TokenSet, AuthError> {
     if cfg.token_url.trim().is_empty() {
         return Err(AuthError::Config("oauth2: token_url is empty".into()));
     }
     // A refresh token (cached from an earlier exchange, else configured)
     // is tried first, with no browser.
     let mut refresh_err = None;
-    if cfg.grant != OAuth2Grant::ClientCredentials {
+    if use_refresh && cfg.grant != OAuth2Grant::ClientCredentials {
         let rkey = refresh_key(key);
         let rt = ctx
             .tokens
@@ -276,7 +289,7 @@ async fn fetch_token(
                     // Servers may omit a new refresh token; keep the old one.
                     set.refresh_token.get_or_insert(rt);
                     store(key, &set, ctx);
-                    return Ok(set.access_token);
+                    return Ok(set);
                 }
                 Err(e) => {
                     ctx.tokens.invalidate(&rkey);
@@ -316,7 +329,7 @@ async fn fetch_token(
             if !ctx.interactive {
                 return Err(refresh_err.unwrap_or_else(|| {
                     AuthError::Config(format!(
-                        "oauth2 {} grant needs an interactive login; run with --interactive or set refresh_token",
+                        "oauth2 {} grant {NEEDS_LOGIN}; run with --interactive or set refresh_token",
                         grant_name(cfg.grant)
                     ))
                 }));
@@ -325,7 +338,7 @@ async fn fetch_token(
         }
     };
     store(key, &set, ctx);
-    Ok(set.access_token)
+    Ok(set)
 }
 
 fn set_bearer(req: &mut PreparedRequest, token: &str) {
@@ -348,13 +361,62 @@ pub async fn apply(
     if has_auth_header(req) {
         return Ok(());
     }
-    let key = cache_key(cfg);
+    let key = cache_key(cfg, ctx.scope);
     let token = match ctx.tokens.get(&key) {
         Some(t) => t,
-        None => fetch_token(cfg, &key, ctx).await?,
+        None => {
+            // Single flight: parallel sends with no (or an expired) token wait
+            // for one fetch or refresh, then use its result.
+            let _flight = ctx.tokens.lock_key(&key).await;
+            match ctx.tokens.get(&key) {
+                Some(t) => t,
+                None => fetch_token(cfg, &key, ctx, true).await?.access_token,
+            }
+        }
     };
     set_bearer(req, &token);
     Ok(())
+}
+
+/// A token obtained by [`get_new_token`] (stored in the cache; the value is
+/// for the caller to show masked).
+#[derive(Clone)]
+pub struct NewToken {
+    /// The access token.
+    pub access_token: String,
+    /// The provider also returned a refresh token (kept in the cache).
+    pub has_refresh_token: bool,
+    /// Time left until the token expires (`None`: no `expires_in`).
+    pub expires_in: Option<Duration>,
+}
+
+impl std::fmt::Debug for NewToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewToken")
+            .field(
+                "access_token",
+                &format_args!("**** ({} chars)", self.access_token.chars().count()),
+            )
+            .field("has_refresh_token", &self.has_refresh_token)
+            .field("expires_in", &self.expires_in)
+            .finish()
+    }
+}
+
+/// Run the configured grant now (a browser login when `ctx.interactive` and
+/// the grant needs one), skipping any cached or refresh token, and store the
+/// result in the cache under the same key [`apply`] reads.
+pub async fn get_new_token(cfg: &OAuth2Auth, ctx: &AuthContext<'_>) -> Result<NewToken, AuthError> {
+    let key = cache_key(cfg, ctx.scope);
+    let _flight = ctx.tokens.lock_key(&key).await;
+    let set = fetch_token(cfg, &key, ctx, false).await?;
+    Ok(NewToken {
+        has_refresh_token: set.refresh_token.is_some(),
+        expires_in: set
+            .expires
+            .map(|e| e.saturating_duration_since(Instant::now())),
+        access_token: set.access_token,
+    })
 }
 
 /// On a 401: drop the cached token, fetch a fresh one and return the
@@ -364,7 +426,7 @@ pub async fn challenge(
     req: &PreparedRequest,
     ctx: &AuthContext<'_>,
 ) -> Result<Option<PreparedRequest>, AuthError> {
-    let key = cache_key(cfg);
+    let key = cache_key(cfg, ctx.scope);
     let Some(cached) = ctx.tokens.get(&last_key(&key)) else {
         return Ok(None);
     };
@@ -376,8 +438,15 @@ pub async fn challenge(
     if !is_ours {
         return Ok(None);
     }
-    ctx.tokens.invalidate(&key);
-    let token = fetch_token(cfg, &key, ctx).await?;
+    let _flight = ctx.tokens.lock_key(&key).await;
+    // Another request may have refreshed while this one waited: use its token.
+    let token = match ctx.tokens.get(&key).filter(|t| *t != cached) {
+        Some(t) => t,
+        None => {
+            ctx.tokens.invalidate(&key);
+            fetch_token(cfg, &key, ctx, true).await?.access_token
+        }
+    };
     let mut retry = req.clone();
     set_bearer(&mut retry, &token);
     Ok(Some(retry))
@@ -396,7 +465,7 @@ mod tests {
         };
         let mut b = a.clone();
         b.scope = Some("x".into());
-        assert_ne!(cache_key(&a), cache_key(&b));
+        assert_ne!(cache_key(&a, ""), cache_key(&b, ""));
     }
 
     #[test]
@@ -411,10 +480,29 @@ mod tests {
         b.client_secret = "other".into();
         let mut c = a.clone();
         c.password = Some("pw-secret".into());
-        assert_ne!(cache_key(&a), cache_key(&b));
-        assert_ne!(cache_key(&a), cache_key(&c));
-        assert!(!cache_key(&a).contains("hunter2"));
-        assert!(!cache_key(&c).contains("pw-secret"));
+        assert_ne!(cache_key(&a, ""), cache_key(&b, ""));
+        assert_ne!(cache_key(&a, ""), cache_key(&c, ""));
+        assert!(!cache_key(&a, "").contains("hunter2"));
+        assert!(!cache_key(&c, "").contains("pw-secret"));
+    }
+
+    #[test]
+    fn key_separates_collections() {
+        let a = OAuth2Auth {
+            token_url: "u".into(),
+            client_id: "c".into(),
+            ..Default::default()
+        };
+        let one = cache_key(&a, "/work/one");
+        let two = cache_key(&a, "/work/two");
+        assert_ne!(one, two);
+        assert_ne!(one, cache_key(&a, ""));
+        // The token manager reads the scope back from the key.
+        let tokens = crate::auth::TokenCache::default();
+        tokens.put(one, "t", None);
+        let e = tokens.entries();
+        assert_eq!(e[0].scope, "/work/one");
+        assert_eq!(e[0].token_url, "u");
     }
 
     #[test]

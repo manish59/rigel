@@ -11,17 +11,14 @@ use std::collections::{HashMap, HashSet};
 use gpui::prelude::*;
 use gpui::{AnyView, App, Context, Entity, IntoElement, Subscription, Window, div};
 use gpui_component::input::{Input, InputEvent, InputState};
-use rigel_engine::HttpClient;
-use rigel_engine::auth::{self, AuthContext, TokenCache};
-use rigel_engine::http::{PreparedBody, PreparedRequest};
 use rigel_model::Auth;
 
 use super::{PanelCtx, PanelDef};
-use crate::exec::runtime;
 use crate::model::{Draft, DraftEvent, Segment, var_segments};
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::icon_btn;
 
+mod fetch;
 pub(crate) mod form;
 mod inherit;
 
@@ -59,11 +56,38 @@ fn build(ctx: &PanelCtx, window: &mut Window, cx: &mut App) -> AnyView {
 
 /// State of the OAuth 2.0 "Get new token" action.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum TokenState {
+pub(crate) enum TokenState {
     Idle,
     Fetching,
-    Done(String),
+    Done(TokenDone),
     Failed(String),
+}
+
+/// A token fetched by "Get new token" and stored in the app's token cache.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct TokenDone {
+    /// The access token (shown masked until revealed).
+    pub token: String,
+    /// A refresh token was stored too.
+    pub refresh: bool,
+    /// Lifetime when fetched.
+    pub expires_in: Option<std::time::Duration>,
+}
+
+impl std::fmt::Debug for TokenDone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "TokenDone({})", shorten(&self.token, false))
+    }
+}
+
+impl From<rigel_engine::auth::oauth2::NewToken> for TokenDone {
+    fn from(t: rigel_engine::auth::oauth2::NewToken) -> Self {
+        Self {
+            refresh: t.has_refresh_token,
+            expires_in: t.expires_in,
+            token: t.access_token,
+        }
+    }
 }
 
 struct FieldInput {
@@ -291,82 +315,47 @@ impl AuthPanel {
         cx.notify();
     }
 
-    /// Run the OAuth 2.0 flow off the UI thread and show the token.
-    fn get_token(&mut self, cx: &mut Context<Self>) {
-        let Auth::OAuth2(cfg) = self.auth(cx) else {
-            return;
-        };
-        if self.token == TokenState::Fetching {
+    /// "Get new token": the app resolves the auth with the active variables,
+    /// runs the grant and stores the token where Send finds it (see
+    /// `fetch.rs`); this panel only shows the progress.
+    fn get_token(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.auth(cx), Auth::OAuth2(_)) || self.token == TokenState::Fetching {
             return;
         }
-        self.token = TokenState::Fetching;
-        self.token_revealed = false;
-        // The engine's OAuth future is not `Send`, so drive it to completion on a
-        // blocking-pool thread with its own single-threaded runtime.
-        let handle = runtime().spawn_blocking(move || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?
-                .block_on(fetch_token(cfg))
-        });
-        cx.spawn(async move |this, cx| {
-            let res = match handle.await {
-                Ok(r) => r,
-                Err(e) => Err(e.to_string()),
-            };
-            this.update(cx, |this, cx| {
-                this.token = match res {
-                    Ok(t) => TokenState::Done(t),
-                    Err(e) => TokenState::Failed(e),
-                };
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+        window.dispatch_action(Box::new(crate::actions::GetOAuthToken), cx);
+    }
+
+    /// Show the state of a token fetch (set by the app).
+    pub(crate) fn set_token_state(&mut self, state: TokenState, cx: &mut Context<Self>) {
+        if state == TokenState::Fetching {
+            self.token_revealed = false;
+        }
+        self.token = state;
         cx.notify();
     }
+
+    /// The state of the last token fetch.
+    pub(crate) fn token_state(&self) -> &TokenState {
+        &self.token
+    }
 }
 
-/// Fetch (or refresh) an access token with the engine, interactively when the
-/// grant needs a browser.
-async fn fetch_token(cfg: rigel_model::OAuth2Auth) -> Result<String, String> {
-    let http = HttpClient::new(None);
-    let tokens = TokenCache::default();
-    let ctx = AuthContext {
-        http: &http,
-        tokens: &tokens,
-        interactive: true,
-    };
-    let mut req = PreparedRequest {
-        method: "GET".into(),
-        url: String::new(),
-        headers: vec![],
-        body: PreparedBody::None,
-    };
-    auth::apply(&Auth::OAuth2(cfg), &mut req, &ctx)
-        .await
-        .map_err(|e| e.to_string())?;
-    req.headers
-        .iter()
-        .find(|h| h.key.eq_ignore_ascii_case("authorization"))
-        .map(|h| {
-            h.value
-                .strip_prefix("Bearer ")
-                .unwrap_or(&h.value)
-                .to_owned()
-        })
-        .ok_or_else(|| "the provider returned no token".to_owned())
-}
-
-/// `abcdef…` for display unless revealed.
+/// `**** (N chars)` for display unless revealed: a token is a secret.
 fn shorten(token: &str, reveal: bool) -> String {
-    if reveal || token.chars().count() <= 14 {
+    if reveal {
         return token.to_owned();
     }
-    let head: String = token.chars().take(10).collect();
-    format!("{head}… ({} chars)", token.chars().count())
+    format!("**** ({} chars)", token.chars().count())
+}
+
+/// "expires in 59 min", "expires in 45 s", or a note that there is no expiry.
+fn expiry_text(d: Option<std::time::Duration>) -> String {
+    match d.map(|d| d.as_secs()) {
+        None => "No expiry given".into(),
+        Some(s) if s >= 3600 => format!("Expires in {} h {} min", s / 3600, (s % 3600) / 60),
+        Some(s) if s >= 60 => format!("Expires in {} min", s / 60),
+        Some(s) => format!("Expires in {s} s"),
+    }
 }
 
 fn chip(
@@ -791,7 +780,7 @@ impl AuthPanel {
             .when(fetching, |d| d.opacity(0.6))
             .when(!fetching, |d| {
                 d.cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.get_token(cx)))
+                    .on_click(cx.listener(|this, _, window, cx| this.get_token(window, cx)))
             })
             .child(if fetching {
                 "Waiting for token…"
@@ -826,7 +815,7 @@ impl AuthPanel {
                                 .font_family(font::MONO)
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.ok))
-                                .child(shorten(t, shown)),
+                                .child(shorten(&t.token, shown)),
                         )
                         .child(
                             icon_btn(
@@ -845,7 +834,15 @@ impl AuthPanel {
                     div()
                         .text_size(s(font::XS))
                         .text_color(p.c(p.faint))
-                        .child("Token fetched with the settings above (not stored)."),
+                        .child(format!(
+                            "Stored for this collection (in memory only). Send uses it until it expires, then {}. {}.",
+                            if t.refresh {
+                                "refreshes it with the refresh token"
+                            } else {
+                                "fetches a new one"
+                            },
+                            expiry_text(t.expires_in)
+                        )),
                 );
             }
         }
@@ -855,13 +852,31 @@ impl AuthPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::shorten;
+    use super::{expiry_text, shorten};
+    use std::time::Duration;
+
+    #[test]
+    fn expiry_is_readable() {
+        assert_eq!(expiry_text(None), "No expiry given");
+        assert_eq!(
+            expiry_text(Some(Duration::from_secs(45))),
+            "Expires in 45 s"
+        );
+        assert_eq!(
+            expiry_text(Some(Duration::from_secs(3570))),
+            "Expires in 59 min"
+        );
+        assert_eq!(
+            expiry_text(Some(Duration::from_secs(7260))),
+            "Expires in 2 h 1 min"
+        );
+    }
 
     #[test]
     fn token_display_is_shortened_until_revealed() {
         let t = "abcdefghijklmnopqrstuvwxyz";
         assert_eq!(shorten(t, true), t);
-        assert_eq!(shorten(t, false), "abcdefghij… (26 chars)");
-        assert_eq!(shorten("short", false), "short");
+        assert_eq!(shorten(t, false), "**** (26 chars)");
+        assert_eq!(shorten("short", false), "**** (5 chars)");
     }
 }

@@ -1484,15 +1484,18 @@ impl RigelMcp {
         if let Some(t) = a.timeout {
             settings.timeout_ms = Some(t.clamp(1, MAX_AGENT_TIMEOUT_MS));
         }
+        let token_scope = auth::token_scope(&root);
         let first_origin = Origin::of_url(&prepared.url);
         let prepared = {
-            let (resolved, inner) = (resolved.clone(), self.inner.clone());
+            let (resolved, inner, scope) =
+                (resolved.clone(), self.inner.clone(), token_scope.clone());
             let mut p = prepared;
             off_thread(move || async move {
                 let ctx = AuthContext {
                     http: &inner.http,
                     tokens: &inner.tokens,
                     interactive: false,
+                    scope: &scope,
                 };
                 auth::apply(&resolved, &mut p, &ctx)
                     .await
@@ -1510,6 +1513,7 @@ impl RigelMcp {
             (Some(a), Some(b)) if a.same_origin(&b));
         if resp.status == 401 && same_origin {
             let retry = {
+                let scope = token_scope.clone();
                 let (resolved, inner, last, resp2) = (
                     resolved.clone(),
                     self.inner.clone(),
@@ -1521,6 +1525,7 @@ impl RigelMcp {
                         http: &inner.http,
                         tokens: &inner.tokens,
                         interactive: false,
+                        scope: &scope,
                     };
                     auth::challenge(&resolved, &last, &resp2, &ctx).await
                 })

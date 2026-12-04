@@ -435,6 +435,28 @@ pub fn spawn(
     (handle, Cancel(tx))
 }
 
+/// "Get new token" for an OAuth 2.0 request: resolve its effective auth with
+/// the same variables, defaults and collection chain as Send, run the grant
+/// (browser login allowed) and store the token in `env.tokens`, scoped to
+/// the collection, where the next Send finds and refreshes it.
+pub fn fetch_oauth_token(
+    setup: impl FnOnce() -> Env + Send + 'static,
+    request: Request,
+) -> tokio::task::JoinHandle<Result<rigel_engine::auth::oauth2::NewToken, String>> {
+    runtime().spawn_blocking(move || {
+        let env = setup();
+        let (collection, request, mut opts) = prepare_send(&env, request);
+        opts.interactive = true;
+        tokio::runtime::Handle::current().block_on(rigel_engine::prepared::fetch_oauth2_token(
+            &env.client,
+            &collection,
+            &env.path,
+            &request,
+            &opts,
+        ))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

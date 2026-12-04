@@ -87,12 +87,16 @@ fn u_escape(s: &str, only_non_ascii: bool) -> String {
     out
 }
 
-fn auth_pattern() -> &'static Regex {
+/// Cheap pre-check for the pattern layer: text that names a scheme or a
+/// credential key (most output does not, and skips the regexes).
+fn auth_hint() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         // Static pattern, exercised by the unit tests below.
-        Regex::new(r"(?i)\b(bearer|basic|digest|token)\s+[A-Za-z0-9._~+/=\-]{8,}")
-            .expect("static regex")
+        Regex::new(
+            r"(?i)bearer|basic|digest|negotiate|token|authorization|secret|passw|api_?key|private_key",
+        )
+        .expect("static regex")
     })
 }
 
@@ -209,9 +213,14 @@ impl Redactor {
             s.push_str(&text[at..]);
             Cow::Owned(s)
         };
-        let re = auth_pattern();
-        if re.is_match(&out) {
-            out = Cow::Owned(re.replace_all(&out, format!("$1 {MASK}")).into_owned());
+        // Structural rules (Authorization values, credential-shaped words
+        // after `Bearer`/`Basic`/`token`, credential keys), not "any word
+        // after a scheme name": "Basic challenge" and "token endpoint" stay.
+        if auth_hint().is_match(&out) {
+            let masked = rigel_secretscan::mask_credentials(&out, MASK);
+            if masked != *out {
+                out = Cow::Owned(masked);
+            }
         }
         out
     }
@@ -310,5 +319,41 @@ mod tests {
             !r.mask("Authorization: Bearer abcdef123456")
                 .contains("abcdef")
         );
+    }
+
+    #[test]
+    fn pattern_layer_keeps_ordinary_words() {
+        let r = Redactor::new();
+        for t in [
+            "Basic challenge",
+            "token accepted",
+            "auth token: token endpoint returned HTTP 401",
+            "Digest challenge answered",
+            "Bearer authentication required",
+        ] {
+            assert_eq!(r.mask(t), t);
+        }
+    }
+
+    #[test]
+    fn pattern_layer_masks_real_credentials() {
+        let r = Redactor::new();
+        let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.c2ln", "eyJzdWIiOiIxIn0");
+        let gh = format!("ghp_{}", "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5");
+        for (t, secret) in [
+            (format!("Bearer {jwt}"), "eyJzdWIi"),
+            (format!("token {gh}"), "aB3dE5"),
+            (
+                "Authorization: Basic dXNlcjpwYXNz".to_owned(),
+                "dXNlcjpwYXNz",
+            ),
+            ("Basic dXNlcjpwYXNz".to_owned(), "dXNlcjpwYXNz"),
+            ("Bearer opaqueTokenValue".to_owned(), "opaqueTokenValue"),
+            ("token=abc123".to_owned(), "abc123"),
+            (r#"{"access_token":"at-1"}"#.to_owned(), "at-1"),
+        ] {
+            let out = r.mask(&t);
+            assert!(!out.contains(secret), "{t} -> {out}");
+        }
     }
 }

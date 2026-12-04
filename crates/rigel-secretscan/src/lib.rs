@@ -306,6 +306,161 @@ pub fn redact_text(text: &str) -> String {
         .into_owned()
 }
 
+/// `Bearer <x>`, `Basic <x>`, `token <x>` … in free text.
+fn scheme_word_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(r"(?i)\b(bearer|basic|digest|negotiate|token)(\s+)([A-Za-z0-9._~+/=\-]{6,})")
+            .expect("static pattern")
+    })
+}
+
+/// `Authorization: <scheme> <credentials>` (also `=` and quoted forms).
+fn authz_header_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"(?im)\b((?:proxy-)?authorization)(["']?[ \t]*[:=][ \t]*["']?)(?:([A-Za-z][A-Za-z0-9-]*)([ \t]+))?([^\s"']+[^\r\n"']*)"#,
+        )
+        .expect("static pattern")
+    })
+}
+
+/// `access_token=…`, `"client_secret": "…"`, `password: …`.
+fn credential_kv_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| {
+        Regex::new(
+            r#"(?i)\b(access_token|refresh_token|id_token|client_secret|password|passwd|api_key|apikey|private_key|token)(["']?[ \t]*[:=][ \t]*["']?)([^\s"',;&\]\)}]+)"#,
+        )
+        .expect("static pattern")
+    })
+}
+
+/// Auth schemes an `Authorization` value starts with.
+const AUTH_SCHEMES: &[&str] = &[
+    "bearer",
+    "basic",
+    "digest",
+    "negotiate",
+    "ntlm",
+    "token",
+    "hawk",
+    "oauth",
+    "aws4-hmac-sha256",
+    "dpop",
+    "mac",
+];
+
+/// Whether `word` (following an auth scheme name such as `Bearer`, `Basic`
+/// or `token` in free text) looks like a credential rather than an ordinary
+/// word: base64 `user:password` after `Basic`; otherwise a digit, mixed case,
+/// token punctuation (`. _ ~ + / =`) or 24+ characters. So `Bearer
+/// abc123def`, a JWT, `ghp_…` and `Basic dXNlcjpwYXNz` are credentials while
+/// "Basic challenge", "token accepted" and "token endpoint" are not.
+pub fn looks_like_credential(scheme: &str, word: &str) -> bool {
+    let w = word.trim_end_matches('.');
+    if w.len() < 6 || w.eq_ignore_ascii_case("redacted") {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("basic") {
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let nopad = base64::engine::general_purpose::STANDARD_NO_PAD;
+        let decoded = b64.decode(w).or_else(|_| nopad.decode(w));
+        if decoded.is_ok_and(|d| d.contains(&b':')) {
+            return true;
+        }
+    }
+    w.chars().any(|c| c.is_ascii_digit())
+        || w.chars().skip(1).any(|c| c.is_ascii_uppercase())
+        || w.contains(['.', '_', '~', '+', '/', '='])
+        || w.chars().count() >= 24
+}
+
+/// Mask credentials in free text with structural rules: the value of an
+/// `Authorization:` header (the scheme stays), a credential-looking word after
+/// `Bearer`/`Basic`/`Digest`/`Negotiate`/`token` (see
+/// [`looks_like_credential`]) and the value of credential keys
+/// (`access_token=…`, `"client_secret": "…"`). Ordinary words after those
+/// names ("Basic challenge", "token endpoint returned …") stay.
+pub fn mask_credentials(text: &str, mask: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    let mut s = text.to_owned();
+    if lower.contains("authorization") {
+        s = authz_header_re()
+            .replace_all(&s, |c: &regex::Captures| {
+                let whole = &c[0];
+                let (name, sep) = (&c[1], &c[2]);
+                let value = &c[5];
+                match (c.get(3), c.get(4)) {
+                    // `Authorization: Bearer <anything>`: the credentials go.
+                    (Some(scheme), Some(gap))
+                        if AUTH_SCHEMES
+                            .iter()
+                            .any(|k| k.eq_ignore_ascii_case(scheme.as_str())) =>
+                    {
+                        format!("{name}{sep}{}{}{mask}", scheme.as_str(), gap.as_str())
+                    }
+                    // A bare value: masked when it looks like a credential.
+                    (None, None) if looks_like_credential("", value.trim_end()) => {
+                        format!("{name}{sep}{mask}")
+                    }
+                    // An unknown scheme: masked when its first word looks like one.
+                    (Some(scheme), Some(gap))
+                        if value
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|w| looks_like_credential("", w)) =>
+                    {
+                        format!("{name}{sep}{}{}{mask}", scheme.as_str(), gap.as_str())
+                    }
+                    _ => whole.to_owned(),
+                }
+            })
+            .into_owned();
+    }
+    s = scheme_word_re()
+        .replace_all(&s, |c: &regex::Captures| {
+            let word = &c[3];
+            if word.contains(mask) || !looks_like_credential(&c[1], word) {
+                return c[0].to_owned();
+            }
+            let dots = &word[word.trim_end_matches('.').len()..];
+            format!("{}{}{mask}{dots}", &c[1], &c[2])
+        })
+        .into_owned();
+    let lower = s.to_ascii_lowercase();
+    if [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "private_key",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        s = credential_kv_re()
+            .replace_all(&s, |c: &regex::Captures| {
+                // A bare `token:` is prose ("auth token: token endpoint returned
+                // HTTP 401"); `token=…` and a quoted `"token": …` are values.
+                let sep = &c[2];
+                let prose = c[1].eq_ignore_ascii_case("token")
+                    && !sep.contains('=')
+                    && !sep.starts_with(['"', '\'']);
+                if prose || c[3].contains(mask) {
+                    c[0].to_owned()
+                } else {
+                    format!("{}{}{mask}", &c[1], &c[2])
+                }
+            })
+            .into_owned();
+    }
+    s
+}
+
 const SKIP_DIRS: &[&str] = &[".git", "target", "node_modules", ".rigel-cache"];
 const MAX_FILE: u64 = 2 * 1024 * 1024;
 
@@ -424,6 +579,85 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Finding>) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    const M: &str = "[REDACTED]";
+
+    #[test]
+    fn ordinary_words_after_scheme_names_stay() {
+        for t in [
+            "Basic challenge",
+            "Digest challenge then Basic fallback",
+            "token accepted",
+            "auth token: token endpoint returned HTTP 401: invalid_client",
+            "Bearer authentication required",
+            "the token endpoint.",
+            "authorization: denied for this user",
+            "max_tokens: 5 and tokens=3",
+        ] {
+            assert_eq!(mask_credentials(t, M), t, "{t}");
+        }
+    }
+
+    #[test]
+    fn real_credentials_are_masked() {
+        let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.sig_9aZ", "eyJzdWIiOiIxIn0");
+        let gh = format!("ghp_{}", "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5");
+        for (t, secret) in [
+            (
+                "Authorization: Bearer abcdef123456".to_owned(),
+                "abcdef123456",
+            ),
+            ("authorization=Bearer opaque".to_owned(), "opaque"),
+            (
+                "Authorization: Basic dXNlcjpwYXNz".to_owned(),
+                "dXNlcjpwYXNz",
+            ),
+            ("sent Basic dXNlcjpwYXNz to it".to_owned(), "dXNlcjpwYXNz"),
+            ("Authorization: sk9f8e7d6c5b".to_owned(), "sk9f8e7d6c5b"),
+            (format!("sent Bearer {jwt}."), "eyJzdWIi"),
+            (format!("token {gh}"), "aB3dE5fG"),
+            ("Bearer tok12345".to_owned(), "tok12345"),
+            ("Bearer AbCdEfGhIj".to_owned(), "AbCdEfGhIj"),
+            ("?token=abc&x=1".to_owned(), "abc"),
+            (
+                r#"{"access_token": "opaque-value", "n": 1}"#.to_owned(),
+                "opaque-value",
+            ),
+            (r#"{"token":"zz9"}"#.to_owned(), "zz9"),
+            ("client_secret=hunter2 password: pw-1".to_owned(), "hunter2"),
+        ] {
+            let out = mask_credentials(&t, M);
+            assert!(!out.contains(secret), "{t} -> {out}");
+            assert!(out.contains(M), "{t} -> {out}");
+        }
+        // The scheme and trailing punctuation stay readable.
+        assert_eq!(
+            mask_credentials("Authorization: Bearer abc.def", M),
+            "Authorization: Bearer [REDACTED]"
+        );
+        assert_eq!(
+            mask_credentials(&format!("sent Bearer {jwt}."), M),
+            "sent Bearer [REDACTED]."
+        );
+    }
+
+    #[test]
+    fn credential_shape() {
+        assert!(looks_like_credential("basic", "dXNlcjpwYXNz"));
+        assert!(!looks_like_credential("basic", "challenge"));
+        assert!(!looks_like_credential("token", "endpoint"));
+        assert!(!looks_like_credential("token", "accepted"));
+        assert!(looks_like_credential(
+            "bearer",
+            "abcdefghijklmnopqrstuvwxyz"
+        ));
+        assert!(!looks_like_credential("bearer", "REDACTED"));
+    }
 }
 
 #[cfg(test)]

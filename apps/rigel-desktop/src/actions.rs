@@ -61,6 +61,7 @@ actions!(
         ToggleNetLog,
         SaveExample,
         CopyAsCurl,
+        GetOAuthToken,
         OpenAppSettings,
         ReportProblem,
         RequestFeature,

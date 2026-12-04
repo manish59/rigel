@@ -104,6 +104,7 @@ async fn run(
             http: &http,
             tokens,
             interactive,
+            scope: "",
         },
     )
     .await?;

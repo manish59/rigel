@@ -939,10 +939,12 @@ async fn execute_request_inner(
                 &p.log,
             );
         }
+        let token_scope = auth::token_scope(p.base_dir);
         let auth_ctx = AuthContext {
             http,
             tokens,
             interactive: p.interactive,
+            scope: &token_scope,
         };
         let correlate = p.run.correlate.then_some(p.run.run_id.as_str());
         let built = match crate::prepared::build_http(
