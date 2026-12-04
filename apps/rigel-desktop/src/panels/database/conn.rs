@@ -42,16 +42,6 @@ pub struct DbContext {
 pub const UNTRUSTED: &str = "This collection isn't trusted, so it can't connect to databases. \
 Trust it to continue (or run `rigel trust <dir>` for the CLI).";
 
-/// Production rule shared with `pm.db` and the runner: a red environment, or a
-/// name containing `prod` (but not `preprod` / `non-prod`).
-pub fn is_production(name: &str, red: bool) -> bool {
-    let n = name.to_lowercase();
-    red || (n.contains("prod")
-        && !["preprod", "pre-prod", "non-prod", "nonprod"]
-            .iter()
-            .any(|x| n.contains(x)))
-}
-
 /// All built-in drivers plus MongoDB, Redis and DynamoDB.
 pub fn registry() -> &'static Registry {
     static R: OnceLock<Registry> = OnceLock::new();
@@ -121,7 +111,7 @@ pub fn load_envs(root: &Path) -> Vec<model::EnvInfo> {
                 .and_then(crate::panels::env::color::EnvColor::parse)
                 == Some(crate::panels::env::color::EnvColor::Red);
             model::EnvInfo {
-                production: is_production(&e.name, red),
+                production: rigel_model::env::is_production(&e.name, red),
                 vars: e
                     .variables
                     .iter()

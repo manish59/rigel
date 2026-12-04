@@ -89,7 +89,9 @@ pub fn tab_badge(req: &Request) -> String {
 
 impl AppView {
     /// What hosted views read from the app.
-    pub(crate) fn proto_ctx(&self, _cx: &Context<Self>) -> AppCtx {
+    pub(crate) fn proto_ctx(&self, cx: &mut Context<Self>) -> AppCtx {
+        // "Copy from another collection…" lists the recent collections.
+        crate::panels::database::set_recent_collections(cx, &self.settings.recent);
         let root = self.ws.as_ref().map(|w| w.root.clone());
         let trusted = self
             .ws
@@ -98,7 +100,7 @@ impl AppView {
         let db = root.clone().map(|root| {
             let env = self.active_env_color();
             let production = env.as_ref().is_some_and(|(name, c)| {
-                crate::panels::database::conn::is_production(
+                rigel_model::env::is_production(
                     name,
                     *c == Some(crate::panels::env::color::EnvColor::Red),
                 )
@@ -138,8 +140,11 @@ impl AppView {
         if let ProtoView::Db(v) = &view {
             subs.push(cx.subscribe(
                 v,
-                |this: &mut Self, v, ev: &crate::panels::database::DbEvent, cx| match ev {
+                move |this: &mut Self, v, ev: &crate::panels::database::DbEvent, cx| match ev {
                     crate::panels::database::DbEvent::TrustRequested => this.trust_from_db(v, cx),
+                    crate::panels::database::DbEvent::Renamed { old, new } => {
+                        this.proto_db_renamed(id, old, new, cx)
+                    }
                 },
             ));
         }
@@ -167,6 +172,24 @@ impl AppView {
             pre_tests: Vec::new(),
             _subs: subs,
         }
+    }
+
+    /// The connection of database tab `id` was renamed and its item file rewritten: the
+    /// saved copy follows, so the tab does not turn dirty.
+    fn proto_db_renamed(&mut self, id: u64, old: &str, new: &str, cx: &mut Context<Self>) {
+        let pr = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(|t| t.live.as_mut())
+            .and_then(|l| l.proto.as_mut());
+        if let Some(d) = pr
+            .and_then(|pr| pr.saved.db.as_mut())
+            .filter(|d| d.connection == old)
+        {
+            d.connection = new.to_owned();
+        }
+        self.proto_refresh(id, cx);
     }
 
     /// The hosted state of the active tab.
@@ -715,6 +738,23 @@ impl AppView {
                     }))
                     .child(name)
             });
+            // Database tabs: "N more connections in other environments" (not choosable).
+            let hidden = match (&view, wide) {
+                (ProtoView::Db(v), true) => v.read(cx).tab_hidden_hint(),
+                _ => None,
+            };
+            let hint = hidden.map(|h| {
+                div()
+                    .id("proto-menu-hidden")
+                    .mt(s(2.))
+                    .px(s(12.))
+                    .py(s(6.))
+                    .border_t_1()
+                    .border_color(p.c(p.hairline))
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(h)
+            });
             deferred(
                 div()
                     .absolute()
@@ -731,7 +771,8 @@ impl AppView {
                     .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                         this.close_proto_menu(cx);
                     }))
-                    .children(rows),
+                    .children(rows)
+                    .children(hint),
             )
             .with_priority(10)
         });
@@ -946,7 +987,18 @@ impl AppView {
                     .border_color(p.c(p.hairline))
                     .children(tabs),
             )
-            .child(div().flex_1().min_h_0().child(panel))
+            // The panel scrolls when it is taller than the space above the splitter (long
+            // connection forms); panels that fill and scroll on their own keep doing so.
+            .child(
+                div()
+                    .id("proto-panel")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(panel),
+            )
             .into_any_element()
     }
 

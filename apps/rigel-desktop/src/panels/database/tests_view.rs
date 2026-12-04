@@ -267,12 +267,12 @@ async fn multi_statement_and_write_guard_end_to_end() {
 
 #[test]
 fn production_rule() {
-    assert!(conn::is_production("Production", false));
-    assert!(conn::is_production("eu-prod", false));
-    assert!(conn::is_production("anything", true));
-    assert!(!conn::is_production("staging", false));
-    assert!(!conn::is_production("preprod", false));
-    assert!(!conn::is_production("non-prod", false));
+    assert!(rigel_model::env::is_production("Production", false));
+    assert!(rigel_model::env::is_production("eu-prod", false));
+    assert!(rigel_model::env::is_production("anything", true));
+    assert!(!rigel_model::env::is_production("staging", false));
+    assert!(!rigel_model::env::is_production("preprod", false));
+    assert!(!rigel_model::env::is_production("non-prod", false));
 }
 
 #[gpui::test]

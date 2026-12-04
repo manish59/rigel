@@ -44,7 +44,7 @@ fn rename_var(var: &str, old: &str, new: &str) -> String {
 
 /// `cfg` for the connection named `new` (was `old`): generated variable names follow.
 /// Returns the config and the `(old var, new var)` pairs (secrets and `{{variables}}`).
-fn renamed(
+pub(crate) fn renamed(
     cfg: &ConnectionConfig,
     old: &str,
     new: &str,

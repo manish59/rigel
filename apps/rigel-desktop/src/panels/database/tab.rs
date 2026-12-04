@@ -3,7 +3,7 @@
 //! chosen in the request bar. Sessions belong to the tab and close with it.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Window, div};
+use gpui::{AnyElement, App, Context, MouseButton, Window, div};
 use rigel_model::{DbSpec, Request};
 
 use super::conn::DbContext;
@@ -113,6 +113,12 @@ impl DatabaseView {
         }
     }
 
+    /// "N more connections in other environments" under the request-bar dropdown.
+    pub(crate) fn tab_hidden_hint(&self) -> Option<String> {
+        let n = self.hidden_count();
+        (n > 0).then(|| super::model::hidden_hint(n, self.env_name()))
+    }
+
     pub(crate) fn tab_subtabs(&self) -> Vec<SubTab> {
         vec![
             SubTab::new("query", "Query"),
@@ -128,11 +134,29 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.hosted = true;
+        // Screenshot-only (`--demo`, `RIGEL_DB_DEMO=tab-form`): the New connection form in
+        // the tab's Connection sub-tab.
+        if id == "connection"
+            && self
+                .demo
+                .as_ref()
+                .is_some_and(|(sc, st)| sc == "tab-form" && *st == 0)
+            && self
+                .ctx
+                .as_ref()
+                .is_some_and(|c| super::conn::is_demo_root(&c.root))
+        {
+            self.demo = Some(("tab-form".into(), 1));
+            cx.defer_in(window, |t, w, cx| t.open_form(w, cx));
+        }
         self.apply_pending_file(window, cx);
         self.apply_pending_sign_in(window, cx);
         let p = pal(cx);
         match id {
             "query" => {
+                if std::mem::take(&mut self.focus_editor) {
+                    self.editor.read(cx).focus(window);
+                }
                 let overlay = self.confirm_overlay(p, cx);
                 Some(
                     div()
@@ -148,12 +172,14 @@ impl DatabaseView {
             }
             "connection" if matches!(self.mode, super::Mode::NewConn) => Some(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .size_full()
                     .min_h_0()
                     .child(self.form_panel(p, cx))
                     .child(self.form_status(p))
+                    .children(self.dialog_el(p, cx))
                     .into_any_element(),
             ),
             "connection" => {
@@ -198,6 +224,12 @@ impl DatabaseView {
                             .border_color(if on { p.c(p.accent) } else { p.c(p.border) })
                             .when(on, |d| d.bg(p.c(p.selection)))
                             .hover(move |st| st.bg(p.c(p.raised)))
+                            .on_mouse_down(MouseButton::Right, {
+                                let n = n.clone();
+                                cx.listener(move |t, e: &gpui::MouseDownEvent, _, cx| {
+                                    t.open_conn_menu(e.position, &n, cx)
+                                })
+                            })
                             .on_click(cx.listener(move |t, _, w, cx| t.tab_choose_name(&n, w, cx)))
                             .child(div().text_color(p.c(p.text)).child(name.clone()))
                             .child(
@@ -223,8 +255,25 @@ impl DatabaseView {
                 parts.extend(trust);
                 parts.extend(sign_in);
                 parts.extend(missing);
+                let any = !visible.is_empty();
                 parts.push(list.into_any_element());
-                Some(page("db-p-connection", parts))
+                parts.extend(any.then(|| {
+                    div()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child("Right-click a connection to edit, duplicate or delete it.")
+                        .into_any_element()
+                }));
+                Some(
+                    div()
+                        .relative()
+                        .size_full()
+                        .min_h_0()
+                        .child(page("db-p-connection", parts))
+                        .children(self.dialog_el(p, cx))
+                        .children(self.conn_menu_el(p, cx))
+                        .into_any_element(),
+                )
             }
             "history" => Some(
                 div()

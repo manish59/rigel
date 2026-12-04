@@ -963,7 +963,12 @@ pub struct Form {
     pub profile: String,
     /// Environments the connection exists in (empty: all).
     pub environments: Vec<String>,
+    /// Editing: credential fields that already have a saved value (left empty, they keep it).
+    pub saved_secrets: Vec<Field>,
 }
+
+/// Hint in an edited connection's credential fields.
+pub const KEEP_HINT: &str = "Leave empty to keep the saved value";
 
 impl std::fmt::Debug for Form {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1163,7 +1168,7 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     }
     if has(Field::Url) {
         c.url_var = secret_ref(f, name, Field::Url, &f.url, "URL", &mut secrets)?;
-        if c.url_var.is_none() {
+        if c.url_var.is_none() && !f.saved_secrets.contains(&Field::Url) {
             return Err(FormError::at(Field::Url, "Connection URL is required"));
         }
     }
@@ -1438,7 +1443,7 @@ pub fn build_env_config(
                 // A user name is trimmed; passwords and URLs are kept exactly as typed.
                 let v = if field == Field::User { v.trim() } else { v };
                 if v.is_empty() {
-                    if field == Field::Url {
+                    if field == Field::Url && !f.saved_secrets.contains(&Field::Url) {
                         return Err(FormError::at(
                             field,
                             format!("{}: Connection URL is required", r.env),
