@@ -241,6 +241,13 @@ pub async fn run_sql(root: PathBuf, conn: String, sql: String) -> Result<String,
         ));
     }
     let cfg = rigel_db::load_connection(&root, &conn).map_err(|e| e.to_string())?;
+    // Fixtures write, so the connection itself must allow writes: the file's
+    // `allow_writes` is the user's decision, never overridden here.
+    if !cfg.allow_writes {
+        return Err(format!(
+            "{conn} is read-only; set allow_writes = true in databases/{conn}.toml to run fixtures"
+        ));
+    }
     let ctx = super::super::database::conn::DbContext {
         root,
         ..Default::default()
@@ -248,9 +255,9 @@ pub async fn run_sql(root: PathBuf, conn: String, sql: String) -> Result<String,
     let db = super::super::database::conn::open(
         &ctx,
         &cfg,
-        true,
+        cfg.allow_writes,
         false,
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -832,6 +839,14 @@ mod tests {
         std::fs::write(
             root.join("databases/local.toml"),
             format!(
+                "kind = \"sqlite\"\ndatabase = {:?}\nallow_writes = true\n",
+                file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("databases/readonly.toml"),
+            format!(
                 "kind = \"sqlite\"\ndatabase = {:?}\n",
                 file.to_string_lossy()
             ),
@@ -867,6 +882,15 @@ mod tests {
             .block_on(run_sql(root.clone(), "prod-main".into(), "SELECT 1".into()))
             .unwrap_err();
         assert!(err.contains("production"), "{err}");
+        // A read-only connection file stays read-only for fixtures too.
+        let ro = rt
+            .block_on(run_sql(
+                root.clone(),
+                "readonly".into(),
+                "INSERT INTO t VALUES (3)".into(),
+            ))
+            .unwrap_err();
+        assert!(ro.contains("read-only"), "{ro}");
         let bad = rt
             .block_on(run_sql(
                 root,
