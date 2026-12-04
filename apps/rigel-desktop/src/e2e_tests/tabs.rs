@@ -427,6 +427,7 @@ async fn database_tab_runs_its_query_into_the_response_grid(cx: &mut TestAppCont
     // Seed the file through the same code path the window uses.
     let ctx = crate::panels::database::conn::DbContext {
         root: c.dir.clone(),
+        trusted: true,
         ..Default::default()
     };
     let cfg = rigel_db::ConnectionConfig::from_toml(&format!(

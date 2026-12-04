@@ -28,6 +28,7 @@ fn context(dir: &Path) -> DbContext {
         scopes,
         env_name: Some("local".into()),
         production: false,
+        trusted: true,
     }
 }
 

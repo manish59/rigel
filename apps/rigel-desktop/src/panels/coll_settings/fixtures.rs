@@ -233,8 +233,17 @@ pub fn cleanup_of(root: &Path, f: &Fixture) -> Option<PathBuf> {
 
 /// Run the statements of `sql` against connection `conn` of the collection at
 /// `root` and say what happened. Production-looking connections are refused.
-pub async fn run_sql(root: PathBuf, conn: String, sql: String) -> Result<String, String> {
+/// `trusted`: the workspace is fully trusted; fixtures never connect otherwise.
+pub async fn run_sql(
+    root: PathBuf,
+    conn: String,
+    sql: String,
+    trusted: bool,
+) -> Result<String, String> {
     use rigel_db::{Dialect, split_statements};
+    if !trusted {
+        return Err(super::super::database::conn::UNTRUSTED.into());
+    }
     if super::super::database::conn::is_production(&conn, false) {
         return Err(format!(
             "{conn} looks like a production connection; fixtures never run there"
@@ -250,6 +259,7 @@ pub async fn run_sql(root: PathBuf, conn: String, sql: String) -> Result<String,
     }
     let ctx = super::super::database::conn::DbContext {
         root,
+        trusted,
         ..Default::default()
     };
     let db = super::super::database::conn::open(
@@ -668,11 +678,15 @@ impl FixturesView {
         self.running = true;
         self.note = None;
         let root = self.root.clone();
+        // Read at run time: trusting the collection takes effect without reopening.
+        let trusted = crate::trust::WorkspaceTrust::open(&root).level()
+            == rigel_engine::Trust::Full
+            || crate::panels::database::conn::is_demo_root(&root);
         let job = crate::exec::runtime().spawn(async move {
             let sql = tokio::fs::read_to_string(&path)
                 .await
                 .map_err(|e| e.to_string())?;
-            run_sql(root, conn, sql).await
+            run_sql(root, conn, sql, trusted).await
         });
         cx.spawn(async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -864,6 +878,7 @@ mod tests {
                 "local".into(),
                 "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1); INSERT INTO t VALUES (2);"
                     .into(),
+                true,
             ))
             .unwrap();
         assert!(
@@ -875,11 +890,17 @@ mod tests {
                 root.clone(),
                 "local".into(),
                 "DELETE FROM t;".into(),
+                true,
             ))
             .unwrap();
         assert!(cleaned.contains("2 row(s) affected"), "{cleaned}");
         let err = rt
-            .block_on(run_sql(root.clone(), "prod-main".into(), "SELECT 1".into()))
+            .block_on(run_sql(
+                root.clone(),
+                "prod-main".into(),
+                "SELECT 1".into(),
+                true,
+            ))
             .unwrap_err();
         assert!(err.contains("production"), "{err}");
         // A read-only connection file stays read-only for fixtures too.
@@ -888,6 +909,7 @@ mod tests {
                 root.clone(),
                 "readonly".into(),
                 "INSERT INTO t VALUES (3)".into(),
+                true,
             ))
             .unwrap_err();
         assert!(ro.contains("read-only"), "{ro}");
@@ -896,8 +918,18 @@ mod tests {
                 root,
                 "local".into(),
                 "INSERT INTO nope VALUES (1)".into(),
+                true,
             ))
             .unwrap_err();
         assert!(!bad.is_empty());
+        let refused = rt
+            .block_on(run_sql(
+                std::path::PathBuf::from("/nonexistent"),
+                "local".into(),
+                "SELECT 1".into(),
+                false,
+            ))
+            .unwrap_err();
+        assert!(refused.contains("rigel trust"), "{refused}");
     }
 }

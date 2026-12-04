@@ -183,6 +183,7 @@ pub struct Tools {
     /// Safety window; lives for the whole session so a blocked send can leave its prompt.
     pub safety: Entity<SafetyView>,
     _safety_sub: Subscription,
+    _db_sub: Subscription,
     /// API design window; kept for the session so unsaved spec edits survive closing.
     pub spec: Option<Entity<super::spec::SpecView>>,
     pub(crate) spec_sub: Option<Subscription>,
@@ -220,6 +221,13 @@ impl Tools {
                 this.on_safety_event(ev, window, cx)
             },
         );
+        let database = cx.new(|cx| DatabaseView::new(window, cx));
+        let _db_sub = cx.subscribe(
+            &database,
+            |this: &mut AppView, view, ev: &super::database::DbEvent, cx| match ev {
+                super::database::DbEvent::TrustRequested => this.trust_from_db(view, cx),
+            },
+        );
         let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
         let proxy_sub = cx.subscribe_in(
             &proxy,
@@ -251,7 +259,8 @@ impl Tools {
             coll_settings: None,
             app_settings: None,
             inbox: cx.new(|cx| InboxView::new(tz_offset_min(), window, cx)),
-            database: cx.new(|cx| DatabaseView::new(window, cx)),
+            database,
+            _db_sub,
             runs: cx.new(|cx| RunsView::new(window, cx)),
             load: cx.new(|cx| LoadView::new(window, cx)),
             safety,
@@ -494,11 +503,16 @@ impl AppView {
         let production = env.as_ref().is_some_and(|(name, c)| {
             super::database::conn::is_production(name, *c == Some(super::env::color::EnvColor::Red))
         });
+        let trusted = self
+            .ws
+            .as_ref()
+            .is_none_or(|w| w.trust.level() == rigel_engine::Trust::Full);
         let ctx = super::database::conn::DbContext {
             root,
             scopes: self.scopes(),
             env_name: env.map(|(n, _)| n),
             production,
+            trusted,
         };
         self.tools
             .database

@@ -244,7 +244,7 @@ impl AppView {
     }
 
     /// The user clicked "Trust this collection".
-    fn trust_workspace(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn trust_workspace(&mut self, cx: &mut Context<Self>) {
         let Some(ws) = self.ws.as_mut() else { return };
         match ws.trust.trust_now() {
             Ok(()) => self.toast(
@@ -254,6 +254,23 @@ impl AppView {
             Err(e) => self.toast(format!("Cannot trust this collection: {e}"), cx),
         }
         cx.notify();
+    }
+
+    /// "Trust this collection" from a Database window or tab: the same trust flow as the
+    /// banner; on success the view may connect right away.
+    pub(crate) fn trust_from_db(
+        &mut self,
+        view: gpui::Entity<crate::panels::database::DatabaseView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.trust_workspace(cx);
+        if self
+            .ws
+            .as_ref()
+            .is_some_and(|w| w.trust.level() == rigel_engine::Trust::Full)
+        {
+            view.update(cx, |v, cx| v.set_trusted(cx));
+        }
     }
 }
 

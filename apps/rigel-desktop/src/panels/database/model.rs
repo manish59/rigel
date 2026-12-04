@@ -961,6 +961,8 @@ pub struct Form {
     pub endpoint: String,
     /// DynamoDB credentials profile.
     pub profile: String,
+    /// Environments the connection exists in (empty: all).
+    pub environments: Vec<String>,
 }
 
 impl std::fmt::Debug for Form {
@@ -1141,8 +1143,13 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
             ));
         }
     }
-    if has(Field::User) {
-        c.user = opt(&f.user);
+    if has(Field::User)
+        && let Some(u) = opt(&f.user)
+    {
+        // The user name is a credential too: keychain, never the file.
+        let var = secret_var_name(name, "USER");
+        secrets.push((var.clone(), u));
+        c.user_var = Some(var);
     }
     if has(Field::Password) {
         c.password_var = secret_ref(
@@ -1185,6 +1192,7 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     {
         c.options.insert("profile".into(), p);
     }
+    c.environments = f.environments.clone();
     Ok(Built {
         name: name.to_owned(),
         config: c,
@@ -1417,16 +1425,18 @@ pub fn build_env_config(
         }
     };
     for field in env_fields(&f.kind, use_url) {
-        if matches!(field, Field::Password | Field::Url) {
-            let what = if field == Field::Password {
-                "PASSWORD"
-            } else {
-                "URL"
+        if matches!(field, Field::Password | Field::Url | Field::User) {
+            let what = match field {
+                Field::Password => "PASSWORD",
+                Field::User => "USER",
+                _ => "URL",
             };
             let var = secret_var_name(name, what);
             let mut any = false;
             for r in rows {
                 let v = r.values.get(&field).map(String::as_str).unwrap_or("");
+                // A user name is trimmed; passwords and URLs are kept exactly as typed.
+                let v = if field == Field::User { v.trim() } else { v };
                 if v.is_empty() {
                     if field == Field::Url {
                         return Err(FormError::at(
@@ -1440,10 +1450,10 @@ pub fn build_env_config(
                 secrets.push((r.env.clone(), var.clone(), v.to_owned()));
             }
             if any {
-                if field == Field::Password {
-                    c.password_var = Some(var);
-                } else {
-                    c.url_var = Some(var);
+                match field {
+                    Field::Password => c.password_var = Some(var),
+                    Field::User => c.user_var = Some(var),
+                    _ => c.url_var = Some(var),
                 }
             }
             continue;
@@ -1475,7 +1485,7 @@ pub fn build_env_config(
             Field::Host => c.host = Some(reference),
             Field::Port => c.port = Some(PortValue::Text(reference)),
             Field::Database | Field::File => c.database = Some(reference),
-            Field::User => c.user = Some(reference),
+            Field::User => {}
             Field::Region => {
                 c.options.insert("region".into(), reference);
             }
@@ -1491,6 +1501,7 @@ pub fn build_env_config(
             list.push((var.clone(), v));
         }
     }
+    c.environments = f.environments.clone();
     Ok(EnvBuilt {
         name: name.to_owned(),
         config: c,
@@ -1500,6 +1511,36 @@ pub fn build_env_config(
 }
 
 /// Why a connection cannot resolve in `env`: the first `{{variable}}` with no value.
+/// The connection exists, but not in the active environment.
+pub fn other_env_message(name: &str, env: &str, envs: &[String]) -> String {
+    format!(
+        "Connection '{name}' is not available in environment '{env}' (exists in {})",
+        envs.join(", ")
+    )
+}
+
+/// "N more in other environments" under a filtered connection list.
+pub fn hidden_hint(n: usize, env: Option<&str>) -> String {
+    let what = if n == 1 { "connection" } else { "connections" };
+    match env {
+        Some(e) => format!("{n} more {what} in other environments (not offered in {e})"),
+        None => format!("{n} more {what} in other environments"),
+    }
+}
+
+/// Title of the sign-in prompt.
+pub fn sign_in_title(conn: &str, env: Option<&str>) -> String {
+    match env {
+        Some(e) => format!("Sign in to {conn} ({e})"),
+        None => format!("Sign in to {conn}"),
+    }
+}
+
+/// A kind a database item can use (every connection in `databases/` today).
+pub fn is_db_kind(kind: &str) -> bool {
+    KINDS.iter().any(|(k, _, _)| *k == kind)
+}
+
 /// An item names a connection that has no `databases/<name>.toml` in its collection.
 pub fn missing_conn_message(name: &str) -> String {
     format!("Connection '{name}' is not in this collection")

@@ -270,6 +270,8 @@ fn write_protocol_items(dir: &std::path::Path) {
 fn seed_demo_db(dir: &std::path::Path, db_file: &std::path::Path) {
     let ctx = crate::panels::database::conn::DbContext {
         root: dir.to_path_buf(),
+        // The demo's own throwaway collection.
+        trusted: true,
         ..Default::default()
     };
     let Ok(cfg) = rigel_db::ConnectionConfig::from_toml(&format!(

@@ -105,9 +105,37 @@ struct FormInputs {
     envs: Vec<model::EnvInfo>,
     /// "Different per environment": the table below replaces the shared fields.
     per_env: bool,
+    /// Environments the connection exists in (empty: all).
+    environments: Vec<String>,
     /// One row per environment while `per_env` is on.
     env_rows: Vec<EnvRow>,
     _subs: Vec<gpui::Subscription>,
+}
+
+/// "Sign in": credentials this person has not stored yet for a connection in the active
+/// environment (a teammate pulled the collection; files never hold user names or passwords).
+struct SignIn {
+    conn: String,
+    env: Option<String>,
+    /// `(secret variable, label, input)`.
+    fields: Vec<(String, &'static str, Entity<InputState>)>,
+    /// Statements to run once connected.
+    then: Option<Vec<String>>,
+}
+
+/// Events the hosts act on.
+pub enum DbEvent {
+    /// "Trust this collection" was clicked: run the app's trust flow.
+    TrustRequested,
+}
+
+impl gpui::EventEmitter<DbEvent> for DatabaseView {}
+
+/// Why connecting stopped before the driver was reached.
+enum OpenErr {
+    Db(rigel_db::DbError),
+    /// These secret variables have no value for the active environment.
+    SignIn(Vec<String>),
 }
 
 /// One environment's row of the per-environment table.
@@ -242,6 +270,10 @@ pub struct DatabaseView {
     hosted: bool,
     /// "Pick another": the tab opens its connection dropdown (taken once).
     pub(crate) open_choices: bool,
+    /// The sign-in prompt for missing credentials.
+    sign_in: Option<SignIn>,
+    /// Sign-in requested by a connect that has no window yet: `(conn, variables, then)`.
+    pending_sign_in: Option<(String, Vec<String>, Option<Vec<String>>)>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -297,6 +329,8 @@ impl DatabaseView {
             demo: std::env::var("RIGEL_DB_DEMO").ok().map(|s| (s, 0)),
             hosted: false,
             open_choices: false,
+            sign_in: None,
+            pending_sign_in: None,
             _subs: vec![sub, sub2, sub3],
         }
     }
@@ -315,6 +349,8 @@ impl DatabaseView {
             self.active = None;
             self.grid = Grid::default();
             self.loaded = false;
+            self.sign_in = None;
+            self.pending_sign_in = None;
         }
         self.ctx = Some(ctx);
         self.reload(cx);
@@ -383,10 +419,77 @@ impl DatabaseView {
         self.status = Some((text.into(), level));
     }
 
+    /// The active environment, if any.
+    fn env_name(&self) -> Option<&str> {
+        self.ctx.as_ref().and_then(|c| c.env_name.as_deref())
+    }
+
+    /// Connections offered in the active environment (database kinds only), sorted by name.
+    pub(crate) fn visible(&self) -> impl Iterator<Item = &(String, ConnectionConfig)> {
+        let env = self.env_name();
+        self.conns
+            .iter()
+            .filter(move |(_, c)| c.available_in(env) && model::is_db_kind(&c.kind))
+    }
+
+    /// Connections that exist only in other environments.
+    pub(crate) fn hidden_count(&self) -> usize {
+        self.conns.len() - self.visible().count()
+    }
+
+    /// The workspace may connect (fully trusted, or no workspace).
+    pub(crate) fn trusted(&self) -> bool {
+        self.ctx.as_ref().is_none_or(|c| c.trusted)
+    }
+
+    /// Refuse a connection attempt in an untrusted collection. `true` when refused.
+    fn refuse_untrusted(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.trusted() {
+            return false;
+        }
+        self.set_status(conn::UNTRUSTED, Level::Error);
+        if self.hosted {
+            self.goto = Some("connection");
+        }
+        cx.notify();
+        true
+    }
+
+    /// The app trusted the collection: connecting works from now on.
+    pub(crate) fn set_trusted(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = &mut self.ctx {
+            c.trusted = true;
+        }
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|(m, _)| m == conn::UNTRUSTED)
+        {
+            self.status = None;
+        }
+        cx.notify();
+    }
+
+    /// "Trust this collection" clicked.
+    fn request_trust(&mut self, cx: &mut Context<Self>) {
+        cx.emit(DbEvent::TrustRequested);
+    }
+
+    /// Why the active connection cannot be used: not in the collection, or not in the
+    /// active environment.
+    pub(crate) fn conn_problem(&self) -> Option<String> {
+        if let Some(name) = self.missing_connection() {
+            return Some(model::missing_conn_message(name));
+        }
+        let name = self.active.as_deref()?;
+        let (_, c) = self.conns.iter().find(|(n, _)| n == name)?;
+        let env = self.env_name()?;
+        (!c.available_in(Some(env))).then(|| model::other_env_message(name, env, &c.environments))
+    }
+
     fn rebuild_tree(&mut self) {
         let conns: Vec<(String, String)> = self
-            .conns
-            .iter()
+            .visible()
             .map(|(n, c)| (n.clone(), c.kind.clone()))
             .collect();
         self.tree = model::flatten(&conns, &self.expanded, &self.states);
@@ -466,6 +569,9 @@ impl DatabaseView {
             cx.notify();
             return;
         };
+        if self.refuse_untrusted(cx) {
+            return;
+        }
         let Some(config) = self
             .conns
             .iter()
@@ -492,9 +598,20 @@ impl DatabaseView {
         self.set_status(format!("Connecting to {name}…"), Level::Info);
         self.rebuild_tree();
         let job = runtime().spawn(async move {
-            let db = conn::open(&ctx, &config, aw, prod, confirmed).await?;
+            // Credentials this person has not stored for the environment: ask, do not fail.
+            let (c2, cfg2) = (ctx.clone(), config.clone());
+            let missing =
+                tokio::task::spawn_blocking(move || conn::missing_credentials(&c2, &cfg2))
+                    .await
+                    .unwrap_or_default();
+            if !missing.is_empty() {
+                return Err(OpenErr::SignIn(missing));
+            }
+            let db = conn::open(&ctx, &config, aw, prod, confirmed)
+                .await
+                .map_err(OpenErr::Db)?;
             let schema = db.schema().await;
-            Ok::<_, rigel_db::DbError>((Arc::new(db), schema))
+            Ok::<_, OpenErr>((Arc::new(db), schema))
         });
         let name = name.to_owned();
         cx.spawn(async move |this, cx| {
@@ -532,7 +649,16 @@ impl DatabaseView {
                             this.launch(stmts, false, cx);
                         }
                     }
-                    Ok(Err(e)) => {
+                    Ok(Err(OpenErr::SignIn(vars))) => {
+                        this.states.remove(&name);
+                        this.set_status(model::sign_in_title(&name, this.env_name()), Level::Info);
+                        this.pending_sign_in = Some((name.clone(), vars, then));
+                        if this.hosted {
+                            this.goto = Some("connection");
+                        }
+                        this.rebuild_tree();
+                    }
+                    Ok(Err(OpenErr::Db(e))) => {
                         this.states
                             .insert(name.clone(), SchemaState::Failed(e.to_string()));
                         let why = model::friendly_error(&this.kind_of(&name), &e.to_string());
@@ -585,6 +711,9 @@ impl DatabaseView {
             cx.notify();
             return;
         };
+        if self.refuse_untrusted(cx) {
+            return;
+        }
         let Some(cfg) = self
             .conns
             .iter()
@@ -693,9 +822,12 @@ impl DatabaseView {
             cx.notify();
             return;
         };
-        if self.missing_connection().is_some() {
-            self.set_status(model::missing_conn_message(&name), Level::Error);
+        if let Some(why) = self.conn_problem() {
+            self.set_status(why, Level::Error);
             cx.notify();
+            return;
+        }
+        if self.refuse_untrusted(cx) {
             return;
         }
         if stmts.is_empty() {
@@ -1074,6 +1206,11 @@ impl DatabaseView {
             pending_file: None,
             envs: Vec::new(),
             per_env: false,
+            // Offered in the active environment by default.
+            environments: self
+                .env_name()
+                .map(|e| vec![e.to_owned()])
+                .unwrap_or_default(),
             env_rows: Vec::new(),
             _subs: subs,
         });
@@ -1230,6 +1367,7 @@ impl DatabaseView {
             region: v(Field::Region),
             endpoint: v(Field::Endpoint),
             profile: v(Field::Profile),
+            environments: f.environments.clone(),
         })
     }
 
@@ -1438,9 +1576,14 @@ impl DatabaseView {
     }
 
     fn form_test(&mut self, cx: &mut Context<Self>) {
-        let Some((ctx, plan)) = self.form_plan(cx) else {
+        let Some((ctx, mut plan)) = self.form_plan(cx) else {
             return;
         };
+        if self.refuse_untrusted(cx) {
+            return;
+        }
+        // A test checks the values; where the connection is offered does not matter.
+        plan.config.environments.clear();
         if !plan.env_vars.is_empty() {
             self.test_every_env(ctx, plan, cx);
             return;
@@ -1486,8 +1629,12 @@ impl DatabaseView {
                 scopes,
                 env_name: Some(env.clone()),
                 production: false,
+                trusted: ctx.trusted,
             };
             let cfg = plan.config.clone();
+            // Testing a row checks its values; where the connection is offered does not matter.
+            let mut cfg = cfg;
+            cfg.environments.clear();
             let file = plan
                 .sqlite_files
                 .iter()
@@ -1606,6 +1753,16 @@ impl DatabaseView {
     /// After Save: select the new connection, give it a starter query, focus the editor
     /// and connect, so Run works right away (or the status says why it cannot).
     fn open_saved(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.trusted() {
+            // Saved (files only); connecting waits until the collection is trusted.
+            self.active = Some(name.to_owned());
+            self.rebuild_tree();
+            self.set_status(
+                format!("Saved databases/{name}.toml. {}", conn::UNTRUSTED),
+                Level::Info,
+            );
+            return;
+        }
         if self.hosted {
             // The SQL belongs to the item: only the connection changes.
             self.active = Some(name.to_owned());
@@ -2590,6 +2747,7 @@ impl DatabaseView {
                 );
             }
             if field == Field::Name {
+                col = col.child(row("Environments", self.env_chips(f, p, cx)));
                 col = col.child(self.per_env_switch(f, p, cx));
             }
         }
@@ -3018,6 +3176,7 @@ impl Render for DatabaseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.demo_tick(window, cx);
         self.apply_pending_file(window, cx);
+        self.apply_pending_sign_in(window, cx);
         if std::mem::take(&mut self.focus_editor) {
             self.editor.read(cx).focus(window);
         }
@@ -3030,6 +3189,8 @@ impl Render for DatabaseView {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .children(self.trust_callout(p, cx))
+                .children(self.sign_in_panel(p, cx))
                 .child(self.editor_pane(p, cx))
                 .child(self.grid_view(p, cx))
                 .into_any_element(),
@@ -3267,6 +3428,275 @@ impl DatabaseView {
             }
             _ => {}
         }
+    }
+}
+
+impl DatabaseView {
+    /// Build the sign-in prompt asked for by a connect (inputs need the window).
+    fn apply_pending_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((conn, vars, then)) = self.pending_sign_in.take() else {
+            return;
+        };
+        let cfg = self
+            .conns
+            .iter()
+            .find(|(n, _)| *n == conn)
+            .map(|(_, c)| c.clone());
+        let fields = vars
+            .into_iter()
+            .map(|var| {
+                let (label, masked) = match &cfg {
+                    Some(c) if c.user_var.as_deref() == Some(var.as_str()) => ("User", false),
+                    Some(c) if c.url_var.as_deref() == Some(var.as_str()) => {
+                        ("Connection URL", true)
+                    }
+                    _ => ("Password", true),
+                };
+                let input = cx.new(|cx| InputState::new(window, cx).masked(masked));
+                (var, label, input)
+            })
+            .collect::<Vec<_>>();
+        if let Some((_, _, first)) = fields.first() {
+            first.update(cx, |i, cx| i.focus(window, cx));
+        }
+        self.sign_in = Some(SignIn {
+            conn,
+            env: self.env_name().map(str::to_owned),
+            fields,
+            then,
+        });
+        cx.notify();
+    }
+
+    /// Save the typed credentials to the keychain (this collection, this environment) and
+    /// connect.
+    fn sign_in_save(&mut self, cx: &mut Context<Self>) {
+        let Some(si) = &self.sign_in else {
+            return;
+        };
+        let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
+            return;
+        };
+        let mut secrets = Vec::new();
+        for (var, label, input) in &si.fields {
+            let raw = input.read(cx).value().to_string();
+            let v = if *label == "User" {
+                raw.trim().to_owned()
+            } else {
+                raw
+            };
+            if v.is_empty() {
+                self.set_status(format!("{label} is required"), Level::Error);
+                cx.notify();
+                return;
+            }
+            secrets.push((si.env.clone(), var.clone(), v));
+        }
+        let (name, then) = (si.conn.clone(), si.then.clone());
+        let job = runtime().spawn_blocking(move || conn::store_secrets(&root, &secrets));
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok(Ok(())) => {
+                        this.sign_in = None;
+                        this.set_status(format!("Signed in to {name}. Connecting…"), Level::Ok);
+                        this.connect(&name, then, cx);
+                    }
+                    Ok(Err(e)) => this.set_status(e, Level::Error),
+                    Err(e) => this.set_status(e.to_string(), Level::Error),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Sign in to <conn> (<env>)": one input per missing credential.
+    fn sign_in_panel(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let si = self.sign_in.as_ref()?;
+        let mut col = div()
+            .id("db-sign-in")
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .m(s(12.))
+            .p(s(14.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(p.c(p.accent).opacity(0.6))
+            .bg(p.c(p.panel))
+            .child(
+                div()
+                    .text_size(s(font::M))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(model::sign_in_title(&si.conn, si.env.as_deref())),
+            )
+            .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
+                "Your credentials are saved in this computer's keychain for this \
+                         collection and environment. They are never written to the collection.",
+            ));
+        for (_, label, input) in &si.fields {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(10.))
+                    .child(
+                        div()
+                            .w(s(110.))
+                            .flex_none()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child(*label),
+                    )
+                    .child(
+                        crate::ui::field_box(p)
+                            .max_w(px(360.))
+                            .child(Input::new(input).appearance(false).bordered(false)),
+                    ),
+            );
+        }
+        col = col.child(
+            div()
+                .pl(s(120.))
+                .flex()
+                .gap(s(8.))
+                .child(
+                    Self::btn(
+                        "db-sign-in-save",
+                        "Save and connect",
+                        "Store in the keychain and connect",
+                        true,
+                        p,
+                    )
+                    .on_click(cx.listener(|t, _, _, cx| t.sign_in_save(cx))),
+                )
+                .child(
+                    Self::btn("db-sign-in-cancel", "Cancel", "Do not connect", false, p).on_click(
+                        cx.listener(|t, _, _, cx| {
+                            t.sign_in = None;
+                            t.status = None;
+                            cx.notify();
+                        }),
+                    ),
+                ),
+        );
+        Some(col.into_any_element())
+    }
+
+    /// "This collection isn't trusted" with the app's Trust button.
+    fn trust_callout(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.ctx.is_none() || self.trusted() {
+            return None;
+        }
+        Some(
+            div()
+                .id("db-untrusted")
+                .flex()
+                .items_center()
+                .gap(s(10.))
+                .m(s(12.))
+                .p(s(12.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.warn).opacity(0.6))
+                .bg(p.c(p.warn).opacity(0.08))
+                .child(crate::ui::icon("shield-alert", 16.0, p.c(p.warn)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(s(font::S))
+                        .child(conn::UNTRUSTED),
+                )
+                .child(
+                    Self::btn(
+                        "db-trust",
+                        crate::trust::TRUST_BUTTON,
+                        "Trust this collection: scripts run and databases connect",
+                        true,
+                        p,
+                    )
+                    .on_click(cx.listener(|t, _, _, cx| t.request_trust(cx))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The form's "Environments" chips: All, or the environments the connection exists in.
+    fn env_chips(&self, f: &FormInputs, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let chip = |id: (&'static str, usize), text: String, on: bool| {
+            div()
+                .id(id)
+                .px(s(10.))
+                .h(s(24.))
+                .flex()
+                .items_center()
+                .gap(s(6.))
+                .rounded(s(12.))
+                .cursor_pointer()
+                .text_size(s(font::S))
+                .border_1()
+                .tab_index(0)
+                .border_color(if on { p.c(p.accent) } else { p.c(p.border) })
+                .bg(if on {
+                    p.c(p.accent).opacity(0.12)
+                } else {
+                    gpui::transparent_black()
+                })
+                .text_color(if on { p.c(p.accent) } else { p.c(p.muted) })
+                .hover(move |st| st.border_color(p.c(p.accent)))
+                .child(text)
+        };
+        let mut row = div().flex().flex_wrap().items_center().gap(s(4.)).child(
+            chip(("db-env-chip", 0), "All".into(), f.environments.is_empty())
+                .tooltip(crate::ui::tip("Offered in every environment"))
+                .on_click(cx.listener(|t, _, _, cx| t.toggle_form_env(None, cx))),
+        );
+        for (i, e) in f.envs.iter().enumerate() {
+            let on = f.environments.contains(&e.name);
+            let name = e.name.clone();
+            let mut c = chip(("db-env-chip", i + 1), e.name.clone(), on);
+            if e.production {
+                c = c.child(pill("PROD", p.c(p.err)));
+            }
+            row = row.child(
+                c.on_click(cx.listener(move |t, _, _, cx| t.toggle_form_env(Some(&name), cx))),
+            );
+        }
+        if f.envs.is_empty() {
+            row = row.child(
+                div()
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child("No environments yet: offered everywhere"),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// Tag the connection with `env` (or, for `None`, offer it everywhere).
+    fn toggle_form_env(&mut self, env: Option<&str>, cx: &mut Context<Self>) {
+        let Some(fi) = &mut self.form else {
+            return;
+        };
+        match env {
+            None => fi.environments.clear(),
+            Some(e) => {
+                if let Some(i) = fi.environments.iter().position(|x| x == e) {
+                    fi.environments.remove(i);
+                } else {
+                    fi.environments.push(e.to_owned());
+                    // Keep the collection's order.
+                    let order: Vec<&str> = fi.envs.iter().map(|x| x.name.as_str()).collect();
+                    fi.environments
+                        .sort_by_key(|x| order.iter().position(|o| o == x).unwrap_or(usize::MAX));
+                }
+            }
+        }
+        cx.notify();
     }
 }
 
