@@ -212,6 +212,8 @@ method, URL, every header and body, the response, the timing phases and the redi
   **Save full body…** is offered while the full body is still in memory. Turn recording off or
   clear the log from the window's toolbar.
 
+![The Network log with a pretty-printed JSON response](../screenshots/preview-netlog/netlog-detail-json.png)
+
 ### Attempts of one request
 
 Every send of a request is kept as an attempt (up to 100 per request). The response area shows
