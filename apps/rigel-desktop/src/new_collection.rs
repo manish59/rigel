@@ -527,7 +527,8 @@ mod tests {
         assert!(warning.is_none());
         assert_eq!(root, dir.path().join("Rigel/my-api"));
         assert!(!root.join(".git").exists());
-        assert!(!root.join(".gitattributes").exists());
+        // Every new collection keeps request files LF (see scaffold::create_collection).
+        assert!(root.join(".gitattributes").exists());
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert!(c.root.items.is_empty() && c.environments.is_empty());
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
@@ -546,10 +547,8 @@ mod tests {
         let (root, warning) = create(dir.path(), "Shop", true).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(root.join(".git").exists());
-        assert_eq!(
-            std::fs::read_to_string(root.join(".gitattributes")).unwrap(),
-            "*.toml text eol=lf\n"
-        );
+        let attrs = std::fs::read_to_string(root.join(".gitattributes")).unwrap();
+        assert!(attrs.contains("*.toml text eol=lf"), "{attrs}");
     }
 
     #[test]
@@ -621,7 +620,7 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, [".gitignore", "rigel.toml"]);
+        assert_eq!(names, [".gitattributes", ".gitignore", "rigel.toml"]);
     }
 
     #[gpui::test]

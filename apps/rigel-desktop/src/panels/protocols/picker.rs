@@ -211,7 +211,7 @@ impl AppView {
             return;
         };
         let seq = self.rows.len() as u32 + 1;
-        let res = ops::new_request(&root, folder, "New request", seq).and_then(|path| {
+        let res = ops::new_request(&root, folder, "New request", seq, "").and_then(|path| {
             let mut req = super::bind::starter("New request", kind, source);
             req.seq = seq;
             rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
@@ -237,7 +237,7 @@ impl AppView {
             return;
         };
         let seq = self.rows.len() as u32 + 1;
-        let res = ops::new_request(&root, folder, "New request", seq).and_then(|path| {
+        let res = ops::new_request(&root, folder, "New request", seq, "").and_then(|path| {
             rigel_model::fs::save_request(&root.join(&path), &graphql_request(seq))
                 .map_err(|e| e.to_string())?;
             Ok(path)

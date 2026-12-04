@@ -69,13 +69,13 @@ fn free_dir(dir: &Path, slug: &str) -> String {
     rigel_model::portable::free_name_in_dir(dir, slug, "")
 }
 
-/// Create a request in `folder` (collection-relative, `""` for the root).
+/// Create a request in `folder` (collection-relative, `""` for the root) with `url`.
 /// Returns the new request's relative path.
-pub fn new_request(root: &Path, folder: &str, name: &str, seq: u32) -> Res<String> {
+pub fn new_request(root: &Path, folder: &str, name: &str, seq: u32, url: &str) -> Res<String> {
     guard(folder)?;
     let dir = join(root, folder);
     let file = free_file(&dir, &fs::slugify(name));
-    let mut req = Request::new(name, "GET", "{{base_url}}/");
+    let mut req = Request::new(name, "GET", url);
     req.seq = seq;
     fs::save_request(&dir.join(&file), &req).map_err(|e| e.to_string())?;
     Ok(child(folder, &file))
@@ -246,11 +246,14 @@ mod tests {
         std::fs::write(root.join("Users.req.toml"), "name = \"Users\"\n").unwrap();
         std::fs::create_dir(root.join("Admin")).unwrap();
         assert_eq!(
-            new_request(root, "", "users", 1).unwrap(),
+            new_request(root, "", "users", 1, "").unwrap(),
             "users-2.req.toml"
         );
         assert_eq!(new_folder(root, "", "admin", 1).unwrap(), "admin-2");
-        assert_eq!(new_request(root, "", "CON", 1).unwrap(), "con_.req.toml");
+        assert_eq!(
+            new_request(root, "", "CON", 1, "").unwrap(),
+            "con_.req.toml"
+        );
         assert_eq!(new_folder(root, "", "aux", 1).unwrap(), "aux_");
     }
 
@@ -260,9 +263,9 @@ mod tests {
         let root = d.path();
         let f = new_folder(root, "", "Users", 1).unwrap();
         assert_eq!(f, "users");
-        let r = new_request(root, &f, "Get user", 1).unwrap();
+        let r = new_request(root, &f, "Get user", 1, "").unwrap();
         assert_eq!(r, "users/get-user.req.toml");
-        let r2 = new_request(root, &f, "Get user", 2).unwrap();
+        let r2 = new_request(root, &f, "Get user", 2, "").unwrap();
         assert_eq!(r2, "users/get-user-2.req.toml");
 
         rename_request(root, &r, "Fetch user").unwrap();
@@ -291,9 +294,9 @@ mod tests {
     fn reorder_and_move() {
         let d = collection();
         let root = d.path();
-        let a = new_request(root, "", "A", 1).unwrap();
-        let b = new_request(root, "", "B", 2).unwrap();
-        let c = new_request(root, "", "C", 3).unwrap();
+        let a = new_request(root, "", "A", 1, "").unwrap();
+        let b = new_request(root, "", "B", 2, "").unwrap();
+        let c = new_request(root, "", "C", 3, "").unwrap();
         reorder(
             root,
             &[(c.clone(), false), (a.clone(), false), (b.clone(), false)],

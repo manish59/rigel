@@ -458,7 +458,13 @@ impl AppView {
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };
-        match ops::new_request(&root, folder, "New request", self.next_seq(folder)) {
+        match ops::new_request(
+            &root,
+            folder,
+            "New request",
+            self.next_seq(folder),
+            &self.default_url(),
+        ) {
             Ok(path) => {
                 if !folder.is_empty() {
                     self.expanded.insert(folder.to_owned());

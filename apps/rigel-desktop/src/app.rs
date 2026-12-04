@@ -1024,9 +1024,19 @@ impl AppView {
         }
     }
 
+    /// URL for a new request: `{{base_url}}/` when some scope defines `base_url`, else
+    /// empty, so a fresh request in an empty collection is not born "unresolved".
+    pub fn default_url(&self) -> String {
+        if self.scopes().resolve("base_url").is_some() {
+            "{{base_url}}/".into()
+        } else {
+            String::new()
+        }
+    }
+
     /// Open a new scratch request tab.
     pub fn new_scratch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let req = Request::new("Untitled", "GET", "{{base_url}}/");
+        let req = Request::new("Untitled", "GET", self.default_url());
         let ix = self.push_tab(None, req, true);
         self.activate(ix, window, cx);
         self.url_input.update(cx, |s, cx| s.focus(window, cx));
@@ -1654,7 +1664,7 @@ impl AppView {
         };
         let path = match &tab.src {
             Some(p) => p.clone(),
-            None => ops::new_request(&root, "", &req.name, 1)?,
+            None => ops::new_request(&root, "", &req.name, 1, "")?,
         };
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
         self.mark_saved(ix, path, &req.name, cx);
@@ -1780,7 +1790,7 @@ impl AppView {
                 };
                 opened.push(parent.clone());
             }
-            let path = ops::new_request(&root, &parent, &name, 1)?;
+            let path = ops::new_request(&root, &parent, &name, 1, "")?;
             rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
             Ok(path)
         })();
