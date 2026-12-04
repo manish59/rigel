@@ -152,25 +152,26 @@ jobs:
           version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           cargo wix -p rigel-desktop --no-build --nocapture --install-version "${version%%-*}" \
             -o dist/rigel-desktop-ci.msi --include packaging/windows/rigel-desktop.wxs
-      - name: Install, run, uninstall
+      # Separate steps with their own deadlines: when a step hangs or the runner is lost,
+      # the step names and timestamps in the log show where.
+      - name: MSI install
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force smoke-out | Out-Null
           $msi = (Resolve-Path dist\rigel-desktop-ci.msi).Path
-          # msiexec with a deadline: a hang fails with the installer log instead of eating the job.
-          function Invoke-Msi([string[]]$MsiArgs, [string]$Log) {
-            $p = Start-Process msiexec -PassThru -ArgumentList ($MsiArgs + @("/qn", "/norestart", "/l*v", $Log))
-            $null = $p.Handle
-            if (-not $p.WaitForExit(600000)) {
-              Get-Process msiexec, rigel*, rigel-desktop* -ErrorAction SilentlyContinue | Format-Table Id, Name, StartTime | Out-String | Write-Host
-              Get-Content $Log -Tail 60 -ErrorAction SilentlyContinue
-              throw "msiexec $($MsiArgs[0]) did not finish in 10 minutes"
-            }
-            if ($p.ExitCode -ne 0) { Get-Content $Log -Tail 60 -ErrorAction SilentlyContinue; throw "msiexec $($MsiArgs[0]) exited with $($p.ExitCode)" }
-          }
-          Invoke-Msi @("/i", "`"$msi`"") "smoke-out\install.log"
-          Write-Host "installed"
+          Write-Host "$(Get-Date -Format o) msiexec /i"
+          $p = Start-Process msiexec -PassThru -ArgumentList @("/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "smoke-out\install.log")
+          $null = $p.Handle
+          if (-not $p.WaitForExit(600000)) { Get-Content smoke-out\install.log -Tail 60 -ErrorAction SilentlyContinue; throw "msiexec /i did not finish in 10 minutes" }
+          if ($p.ExitCode -ne 0) { Get-Content smoke-out\install.log -Tail 60 -ErrorAction SilentlyContinue; throw "msiexec /i exited with $($p.ExitCode)" }
+          Write-Host "$(Get-Date -Format o) installed"
+      - name: MSI files, shortcut and PATH
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
           $dir = Join-Path $env:ProgramFiles "Rigel"
           foreach ($f in "rigel.exe", "rigel-desktop.exe") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "$f was not installed" }
@@ -181,11 +182,27 @@ jobs:
           if (($machinePath -split ";") -notcontains "$dir\") { Write-Host "Machine PATH: $machinePath"; throw "install dir is not on PATH" }
           & (Join-Path $dir "rigel.exe") --version
           if ($LASTEXITCODE -ne 0) { throw "rigel --version failed" }
-          Write-Host "desktop smoke from Program Files"
-          scripts/ci/desktop-smoke.ps1 -Exe (Join-Path $dir "rigel-desktop.exe") -OutDir smoke-out
+      - name: MSI desktop smoke (from Program Files)
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "$(Get-Date -Format o) smoke"
+          scripts/ci/desktop-smoke.ps1 -Exe (Join-Path $env:ProgramFiles "Rigel\rigel-desktop.exe") -OutDir smoke-out
           Get-Process rigel-desktop -ErrorAction SilentlyContinue | Stop-Process -Force
-          Invoke-Msi @("/x", "`"$msi`"") "smoke-out\uninstall.log"
-          Write-Host "uninstalled"
+          Write-Host "$(Get-Date -Format o) smoke done"
+      - name: MSI uninstall
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msi = (Resolve-Path dist\rigel-desktop-ci.msi).Path
+          $dir = Join-Path $env:ProgramFiles "Rigel"
+          Write-Host "$(Get-Date -Format o) msiexec /x"
+          $p = Start-Process msiexec -PassThru -ArgumentList @("/x", "`"$msi`"", "/qn", "/norestart", "/l*v", "smoke-out\uninstall.log")
+          $null = $p.Handle
+          if (-not $p.WaitForExit(600000)) { Get-Content smoke-out\uninstall.log -Tail 60 -ErrorAction SilentlyContinue; throw "msiexec /x did not finish in 10 minutes" }
+          if ($p.ExitCode -ne 0) { Get-Content smoke-out\uninstall.log -Tail 60 -ErrorAction SilentlyContinue; throw "msiexec /x exited with $($p.ExitCode)" }
           if (Test-Path (Join-Path $dir "rigel.exe")) { throw "files left in $dir" }
           $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
           if (($machinePath -split ";") -contains "$dir\") { throw "PATH entry left behind" }
