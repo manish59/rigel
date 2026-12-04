@@ -149,6 +149,11 @@ impl Palette {
     }
 }
 
+/// Input placeholder color, light theme: clearly lighter than `text`, still AA on white.
+pub const PLACEHOLDER_LIGHT: u32 = 0x6b7280;
+/// Input placeholder color, dark theme: clearly dimmer than `text`, still AA on `panel`.
+pub const PLACEHOLDER_DARK: u32 = 0x828a97;
+
 /// Global holding the active palette.
 pub struct Tokens(pub Palette);
 
@@ -186,7 +191,14 @@ fn sync_component_theme(cx: &mut App, dark: bool) {
     );
     let t = Theme::global_mut(cx);
     t.colors.foreground = p.c(p.text);
-    t.colors.muted_foreground = p.c(p.muted);
+    // gpui-component draws input placeholders in `muted_foreground` (the app uses no other
+    // component that reads it). A dedicated, lighter grey keeps hints from looking like typed
+    // values while staying readable (4.8:1 on white, 4.6:1 on the dark panel).
+    t.colors.muted_foreground = Hsla::from(rgb(if dark {
+        PLACEHOLDER_DARK
+    } else {
+        PLACEHOLDER_LIGHT
+    }));
     t.colors.caret = p.c(p.accent);
     t.colors.selection = p.c(p.selection).opacity(0.45);
     t.colors.background = p.c(p.panel);
@@ -343,6 +355,14 @@ mod tests {
                 }
             }
             assert!(contrast(p.on_accent, p.accent) >= 4.5);
+            // Input placeholders: readable on the input surface, yet distinct from typed text.
+            let ph = if p.text == Palette::dark().text {
+                PLACEHOLDER_DARK
+            } else {
+                PLACEHOLDER_LIGHT
+            };
+            assert!(contrast(ph, p.panel) >= 4.5, "placeholder {ph:06x}");
+            assert!(contrast(ph, p.text) >= 2.5, "placeholder too close to text");
             // Accent is also text/icon on raised (hover/selected) surfaces.
             assert!(contrast(p.accent, p.raised) >= 3.0, "accent on raised");
             assert!(contrast(p.accent, p.chrome) >= 4.5, "accent on chrome");
