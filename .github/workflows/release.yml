@@ -327,7 +327,7 @@ jobs:
           cat dist/SHA256SUMS
       - name: Attest build provenance
         if: env.PUBLISH == 'true'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
       - name: Attest CLI SBOM
