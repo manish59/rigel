@@ -424,16 +424,16 @@ fn scan_into(prefix: &str, t: &toml::Table, out: &mut Vec<Finding>) {
                     });
                 }
             }
-            toml::Value::Array(a) if URL_FIELDS.contains(&k.as_str()) => {
-                if a.iter()
-                    .filter_map(toml::Value::as_str)
-                    .any(|u| url_password(u).is_some_and(|p| !is_reference(p)))
-                {
-                    out.push(Finding {
-                        field: path,
-                        in_url: true,
-                    });
-                }
+            toml::Value::Array(a)
+                if URL_FIELDS.contains(&k.as_str())
+                    && a.iter()
+                        .filter_map(toml::Value::as_str)
+                        .any(|u| url_password(u).is_some_and(|p| !is_reference(p))) =>
+            {
+                out.push(Finding {
+                    field: path,
+                    in_url: true,
+                });
             }
             _ => {}
         }

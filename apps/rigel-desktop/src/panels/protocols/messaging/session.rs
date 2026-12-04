@@ -232,6 +232,42 @@ pub async fn publish(form: Form) -> Result<String, String> {
     }
 }
 
+/// Connect with the form's settings and close again ("Test connection"). Sends nothing.
+pub async fn test_connect(form: Form) -> Result<String, String> {
+    let ok = |what: &str| Ok(format!("Connected to {what}"));
+    match form.source {
+        Source::Redis => {
+            let cfg = form.redis_config()?;
+            RedisClient::connect(&cfg).await.map_err(err)?;
+            ok(&rigel_queues::redis_client::redact_url(&cfg.url))
+        }
+        Source::Mqtt => {
+            let r = form.mqtt_request()?;
+            let c = MqttClient::connect(&r.config()).await.map_err(err)?;
+            c.disconnect().await;
+            ok(&format!("{}:{}", r.host, r.port))
+        }
+        Source::Amqp => {
+            let r = form.amqp_request()?;
+            let c = AmqpClient::connect(&r.config()).await.map_err(err)?;
+            c.close().await;
+            ok(&format!("{}:{}", r.host, r.port))
+        }
+        Source::Nats => {
+            let r = form.nats_request()?;
+            let c = NatsClient::connect(&r.config().await.map_err(err)?)
+                .await
+                .map_err(err)?;
+            c.close().await;
+            ok("NATS")
+        }
+        other => Err(format!(
+            "Test connection is not available for {}",
+            other.name()
+        )),
+    }
+}
+
 /// Run `publish` on its own thread: some cloud client futures are not `Send`.
 pub fn publish_job(form: Form) -> tokio::task::JoinHandle<Result<String, String>> {
     runtime().spawn_blocking(move || {

@@ -247,6 +247,7 @@ const CONNECTION_KEYS: &[&str] = &[
     "sasl_username",
     "sasl_password_env",
     "sasl_password_var",
+    "sasl_password",
 ];
 
 /// Whether a messaging connection file is a Kafka one: `kind = "kafka"`, or no `kind` (the
@@ -290,6 +291,14 @@ impl KafkaProfile {
                     sasl.oauth_token_var = Some(v);
                 } else {
                     sasl.password_var = Some(v);
+                }
+            }
+            // A value filled in memory from `sasl_password_var` (never saved like this).
+            if let Some(v) = flat("sasl_password") {
+                if oauth {
+                    sasl.oauth_token = Some(v);
+                } else {
+                    sasl.password = Some(v);
                 }
             }
             if let Some(v) = flat("sasl_password_env") {

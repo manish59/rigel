@@ -1,4 +1,5 @@
-//! Kafka window: connection profiles (`kafka/*.kafka.toml`) or ad-hoc
+//! Kafka window: named connections (`messaging/<name>.toml` with `kind = "kafka"`, and the
+//! deprecated `kafka/*.kafka.toml`) or ad-hoc
 //! bootstrap servers with SASL and TLS, topics with partition offsets, live
 //! consume with filters and Schema Registry decoding, a produce form and
 //! consumer-group lag.
@@ -10,6 +11,10 @@ mod tab;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use super::conn_panel::{ConnEvent, ConnPanel};
+use super::connections::{OpenError, Scope};
+use gpui::Subscription;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::prelude::*;
@@ -52,8 +57,14 @@ const TABS: [(&str, Tab); 4] = [
 pub struct KafkaView {
     tab: Tab,
     // connection
-    profiles: Vec<PathBuf>,
-    profile: Option<usize>,
+    /// Named connections (picker, sign-in, New connection form).
+    pub(in crate::panels::protocols) conn: Entity<ConnPanel>,
+    _conn_sub: Subscription,
+    scope: Scope,
+    /// Typed production confirmation for Produce.
+    confirming: bool,
+    confirmed: bool,
+    confirm: Entity<InputState>,
     tls: bool,
     insecure: bool,
     sasl: usize,
@@ -144,10 +155,34 @@ impl KafkaView {
         });
         log.update(cx, |l, _| l.set_one_way());
         produced.update(cx, |l, _| l.set_one_way());
+        let conn = cx.new(|cx| {
+            ConnPanel::new(
+                rigel_model::connection::Family::Messaging,
+                vec!["kafka"],
+                window,
+                cx,
+            )
+        });
+        let conn_sub = cx.subscribe(&conn, |this: &mut Self, _, ev: &ConnEvent, cx| {
+            if *ev == ConnEvent::Changed {
+                // Another connection: the open client is for the old one.
+                this.client = None;
+                this.state = ConnState::Idle;
+                this.status = None;
+                cx.notify();
+            }
+        });
         KafkaView {
             tab: Tab::Topics,
-            profiles: Vec::new(),
-            profile: None,
+            conn,
+            _conn_sub: conn_sub,
+            scope: Scope {
+                trusted: true,
+                ..Default::default()
+            },
+            confirming: false,
+            confirmed: false,
+            confirm: form::input(window, cx, "", ""),
             tls: false,
             insecure: false,
             sasl: 0,
@@ -197,13 +232,53 @@ impl KafkaView {
         }
     }
 
-    /// Profiles of the open collection and its trust.
+    /// Trust of the open collection (the root goes through [`Self::set_scope`]).
     pub fn set_context(&mut self, root: Option<PathBuf>, trusted: bool) {
-        self.profiles = root
-            .as_deref()
-            .map(model::list_profiles)
-            .unwrap_or_default();
+        let _ = root;
         self.trusted = trusted;
+    }
+
+    /// Collection, environment (production or not) and trust for the connection picker.
+    pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.trusted = scope.trusted;
+        self.scope = scope.clone();
+        self.conn.update(cx, |c, cx| c.set_scope(scope, cx));
+    }
+
+    /// Re-read the collection's connection files.
+    pub fn refresh_connections(&mut self, cx: &mut Context<Self>) {
+        self.conn.update(cx, |c, cx| c.reload(cx));
+    }
+
+    /// The chosen named connection as a profile: `messaging/<name>.toml` resolved (variables,
+    /// keychain), or the deprecated `kafka/<name>.kafka.toml` with its warning.
+    fn named_profile(&self, name: &str, cx: &gpui::App) -> Result<KafkaProfile, String> {
+        let panel = self.conn.read(cx);
+        let scope = panel.scope().clone();
+        let root = scope.root.clone().ok_or("Open a collection first")?;
+        let legacy =
+            rigel_stream::config::KafkaProfile::locate(name, &root).is_some_and(|l| l.legacy);
+        if !legacy {
+            return match panel.resolve("kafka") {
+                Some(Ok(r)) => KafkaProfile::from_table(&r.table).map_err(|e| format!("{e:#}")),
+                Some(Err(OpenError::SignIn(_))) => Err(format!(
+                    "{}: enter your credentials in the Connection tab",
+                    panel.sign_in_title().unwrap_or_else(|| "Sign in".into())
+                )),
+                Some(Err(OpenError::Other(e))) => Err(e),
+                None => Err("No connection chosen".into()),
+            };
+        }
+        if !scope.trusted {
+            return Err(
+                "This collection is restricted: trust it to open its saved connections".into(),
+            );
+        }
+        let (mut p, _) = KafkaProfile::resolve_noting(name, &root).map_err(|e| format!("{e:#}"))?;
+        let store = panel.store();
+        p.fill_named_secrets(&|n| super::connections::lookup(&scope, store.as_ref(), n))
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(p)
     }
 
     /// Connection state.
@@ -320,10 +395,18 @@ impl KafkaView {
     }
 
     fn profile(&self, cx: &Context<Self>) -> Result<(KafkaProfile, Vec<String>), String> {
-        match self.profile.and_then(|i| self.profiles.get(i)) {
-            Some(p) => KafkaProfile::load(p)
-                .map(|k| (k, Vec::new()))
-                .map_err(|e| format!("{e:#}")),
+        match self.conn.read(cx).selected().map(str::to_owned) {
+            Some(name) => {
+                let p = self.named_profile(&name, cx)?;
+                let mut secrets: Vec<String> = p
+                    .sasl
+                    .iter()
+                    .flat_map(|s| [s.password.clone(), s.oauth_token.clone()])
+                    .flatten()
+                    .collect();
+                secrets.retain(|s| s.len() >= 4);
+                Ok((p, secrets))
+            }
             None => {
                 let f = self.adhoc(cx);
                 Ok((f.profile()?, f.secrets()))
@@ -353,7 +436,7 @@ impl KafkaView {
         if self.state == ConnState::Connecting {
             return;
         }
-        if self.profile.is_none() {
+        if self.conn.read(cx).selected().is_none() {
             let f = self.adhoc(cx);
             let topic = self.resolved_topic(cx);
             let left = leftover_vars(&[
@@ -435,7 +518,7 @@ impl KafkaView {
 
     /// A Schema Registry is configured (a profile may name one).
     fn has_registry(&self, cx: &gpui::App) -> bool {
-        self.profile.is_some() || !form::text(&self.registry, cx).trim().is_empty()
+        self.conn.read(cx).selected().is_some() || !form::text(&self.registry, cx).trim().is_empty()
     }
 
     /// Choose a topic and load its partitions.
@@ -570,6 +653,16 @@ impl KafkaView {
             cx.notify();
             return;
         };
+        if self.scope.production && !self.confirmed {
+            self.confirming = true;
+            self.status = Some(format!(
+                "Production environment: type {} below to produce",
+                self.scope.env.clone().unwrap_or_default()
+            ));
+            cx.notify();
+            return;
+        }
+        self.confirmed = false;
         let f = ProduceForm {
             topic: self.resolved_topic(cx),
             key: form::text(&self.p_key, cx),
@@ -612,8 +705,75 @@ impl KafkaView {
         cx.notify();
     }
 
+    /// The typed confirmation was accepted: produce once.
+    fn confirm_produce(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let env = self.scope.env.clone().unwrap_or_default();
+        if !super::connections::confirm_matches(&form::text(&self.confirm, cx), &env) {
+            return;
+        }
+        form::set_text(&self.confirm, "", window, cx);
+        self.confirming = false;
+        self.confirmed = true;
+        self.status = None;
+        self.produce(cx);
+    }
+
+    fn confirm_box(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.confirming {
+            return None;
+        }
+        let p = pal(cx);
+        let env = self.scope.env.clone().unwrap_or_default();
+        let ok = super::connections::confirm_matches(&form::text(&self.confirm, cx), &env);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(8.))
+                .p(s(12.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.err))
+                .child(
+                    div()
+                        .text_size(s(font::M))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.c(p.err))
+                        .child("Produce to a production environment"),
+                )
+                .child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(format!(
+                            "This writes real records in {env}. Type {env} to confirm."
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(div().w(s(240.)).child(boxed(&self.confirm, p)))
+                        .child(
+                            button("kafka-confirm-produce", "Produce", ok, p)
+                                .when(!ok, |d| d.opacity(0.45))
+                                .on_click(cx.listener(|t, _, w, cx| t.confirm_produce(w, cx))),
+                        )
+                        .child(button("kafka-confirm-cancel", "Cancel", false, p).on_click(
+                            cx.listener(|t, _, _, cx| {
+                                t.confirming = false;
+                                t.status = None;
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        )
+    }
+
     fn conn_bar(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
+        let named = self.conn.read(cx).selected().is_some();
         let mut row = div()
             .flex()
             .items_center()
@@ -623,54 +783,8 @@ impl KafkaView {
             .py(s(8.))
             .border_b_1()
             .border_color(p.c(p.border));
-        row = row.child(
-            div()
-                .id("kafka-adhoc")
-                .px(s(9.))
-                .h(s(24.))
-                .flex()
-                .items_center()
-                .rounded(s(radius::M))
-                .cursor_pointer()
-                .text_size(s(font::S))
-                .bg(if self.profile.is_none() {
-                    p.c(p.accent)
-                } else {
-                    p.c(p.raised)
-                })
-                .text_color(if self.profile.is_none() {
-                    p.c(p.on_accent)
-                } else {
-                    p.c(p.muted)
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.profile = None;
-                    cx.notify();
-                }))
-                .child("Ad hoc"),
-        );
-        for (ix, f) in self.profiles.iter().enumerate() {
-            let on = self.profile == Some(ix);
-            row = row.child(
-                div()
-                    .id(("kafka-profile", ix))
-                    .px(s(9.))
-                    .h(s(24.))
-                    .flex()
-                    .items_center()
-                    .rounded(s(radius::M))
-                    .cursor_pointer()
-                    .text_size(s(font::S))
-                    .bg(if on { p.c(p.accent) } else { p.c(p.raised) })
-                    .text_color(if on { p.c(p.on_accent) } else { p.c(p.muted) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.profile = Some(ix);
-                        cx.notify();
-                    }))
-                    .child(model::profile_name(f)),
-            );
-        }
-        if self.profile.is_none() {
+        row = row.child(div().w_full().child(self.conn.clone()));
+        if !named {
             row = row
                 .child(div().w(s(220.)).child(boxed(&self.brokers, p)))
                 .child(toggle(
@@ -1038,6 +1152,7 @@ impl KafkaView {
     fn produce_form(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let hosted = self.hosted;
+        let confirm = self.confirm_box(cx);
         div().flex().flex_col().child(
             div()
                 .flex()
@@ -1045,6 +1160,7 @@ impl KafkaView {
                 .gap(s(10.))
                 .p(s(if hosted { 4. } else { 12. }))
                 .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
+                .children(confirm)
                 .child(
                     div()
                         .flex()

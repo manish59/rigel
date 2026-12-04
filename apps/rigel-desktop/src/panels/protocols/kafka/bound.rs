@@ -11,10 +11,10 @@ impl KafkaView {
     /// Fill the screen from a saved item.
     pub fn load_request(&mut self, req: &Request, window: &mut Window, cx: &mut Context<Self>) {
         let k = req.kafka.clone().unwrap_or_default();
-        if !k.brokers.is_empty() {
-            // The item carries its own connection: use it, not a profile.
-            self.profile = None;
-        }
+        // A named connection, unless the item carries its own brokers.
+        let named =
+            Some(k.connection_name().to_owned()).filter(|n| !n.is_empty() && k.brokers.is_empty());
+        self.conn.update(cx, |c, cx| c.select(named, cx));
         form::set_text(&self.brokers, &k.brokers, window, cx);
         self.client_id = k.client_id.clone();
         self.sasl = Sasl::ALL
@@ -43,6 +43,10 @@ impl KafkaView {
     /// The saved item the screen currently describes (on top of `base`).
     pub fn to_request(&self, base: &Request, cx: &App) -> Request {
         let mut k = base.kafka.clone().unwrap_or_default();
+        k.connection = self.conn.read(cx).selected().unwrap_or_default().to_owned();
+        if !k.connection.is_empty() && k.profile == k.connection {
+            k.profile.clear();
+        }
         k.brokers = form::text(&self.brokers, cx).trim().to_owned();
         k.client_id = self.client_id.clone();
         k.sasl_mechanism = Sasl::ALL[self.sasl].key().to_owned();
