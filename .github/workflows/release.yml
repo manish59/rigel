@@ -68,7 +68,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config perl cmake rpm file \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
-            libx11-xcb-dev libfontconfig-dev
+            libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
@@ -119,7 +119,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: macos-14, arch: aarch64, target: aarch64-apple-darwin }
+          - { runner: macos-15, arch: aarch64, target: aarch64-apple-darwin }
           - { runner: macos-15-intel, arch: x86_64, target: x86_64-apple-darwin }
     env:
       VERSION: ${{ needs.meta.outputs.version }}

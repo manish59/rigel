@@ -257,7 +257,9 @@ mod tests {
         }
         w.flush();
         assert_eq!(load_session(&path).tabs.len(), 49, "last snapshot wins");
-        assert!(w.writes() <= 2, "burst coalesced, got {}", w.writes());
+        // Coalesced: far fewer writes than snapshots. Not an exact count: on a slow CI
+        // runner the 50 submits can span a debounce window or two (once got 3).
+        assert!(w.writes() <= 5, "burst coalesced, got {}", w.writes());
     }
 
     #[test]
