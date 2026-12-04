@@ -1,4 +1,4 @@
-# 0024: Opening a folder never walks an unbounded tree; it always answers in place
+# 0025: Opening a folder never walks an unbounded tree; it always answers in place
 
 Date: 2026-12-04. Status: accepted.
 
