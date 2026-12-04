@@ -180,8 +180,16 @@ fn writer(dir: PathBuf, limits: Limits, log: std::sync::Weak<NetLog>, rx: Receiv
 
 /// The process-wide log (under the app's data directory).
 pub fn netlog() -> &'static Arc<NetLog> {
-    static LOG: OnceLock<Arc<NetLog>> = OnceLock::new();
     LOG.get_or_init(|| NetLog::open(crate::paths::data_dir().join(DIR_NAME), Limits::default()))
+}
+
+static LOG: OnceLock<Arc<NetLog>> = OnceLock::new();
+
+/// Keep this process's log in `dir` instead of the app data dir. Demo, bench, scene and
+/// smoke runs pass a throwaway directory so they never write into the user's real log.
+/// Call before anything reads the log.
+pub fn use_dir(dir: std::path::PathBuf) {
+    let _ = LOG.set(NetLog::open(dir, Limits::default()));
 }
 
 /// Make the log the engine's sink for every send of this process.

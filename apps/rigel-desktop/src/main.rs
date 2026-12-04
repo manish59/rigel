@@ -164,7 +164,13 @@ fn main() {
     if let Some(o) = &smoke {
         smoke::arm(o);
     }
-    // Every request the app sends goes to the network log (data dir, never the workspace).
+    // Every request the app sends goes to the network log (data dir, never the workspace;
+    // a throwaway directory for demo, bench, scene and smoke runs).
+    if demo_mode {
+        panels::netlog::service::use_dir(
+            std::env::temp_dir().join(format!("rigel-demo-netlog-{}", std::process::id())),
+        );
+    }
     panels::netlog::service::install();
 
     let scene: Option<String> = args
