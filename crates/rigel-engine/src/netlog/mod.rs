@@ -233,8 +233,9 @@ pub struct Exchange {
     /// Transport or policy error, when the exchange failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Hash of what was sent (method, URL, stable headers, body), to tell
-    /// whether a request changed between attempts.
+    /// Hash of the editor's request when known, else of what was sent
+    /// (method, URL, stable headers, body), to tell whether a request
+    /// changed between attempts.
     #[serde(default)]
     pub fingerprint: u64,
     /// The editor's request (templates unresolved) that produced it, for "Restore".
@@ -554,6 +555,15 @@ pub fn fingerprint(method: &str, url: &str, headers: &[Header], body: &BodyData)
     h.finish()
 }
 
+/// Hash of a request as written in the editor (templates unresolved), so
+/// dynamic values (`$guid`, timestamps) do not count as a change.
+pub fn request_fingerprint(req: &Request) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_string(req).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
 /// An exchange being recorded (see `single::guarded_send`).
 pub(crate) struct Recording {
     sink: Arc<dyn Sink>,
@@ -624,7 +634,11 @@ impl Recording {
             .started
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
-        let fingerprint = fingerprint(&self.method, &self.url, &self.headers, &self.body);
+        // The editor's request when known: a change the user made, not a new `$guid`.
+        let fingerprint = match &source_request {
+            Some(r) => request_fingerprint(r),
+            None => fingerprint(&self.method, &self.url, &self.headers, &self.body),
+        };
         let mut ex = Exchange {
             id: 0,
             started_ms,

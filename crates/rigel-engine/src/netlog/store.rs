@@ -470,6 +470,18 @@ mod tests {
     }
 
     #[test]
+    fn editor_fingerprint_ignores_dynamic_values_but_not_edits() {
+        use rigel_model::{KeyValue, Request};
+        let a = Request::new("r", "POST", "{{base}}/x?id={{$guid}}");
+        let same = a.clone();
+        let mut edited = a.clone();
+        edited.headers.push(KeyValue::new("X-Debug", "1"));
+        let f = super::super::request_fingerprint;
+        assert_eq!(f(&a), f(&same));
+        assert_ne!(f(&a), f(&edited));
+    }
+
+    #[test]
     fn fingerprint_ignores_per_send_noise() {
         use rigel_script::Header;
         let h = |k: &str, v: &str| Header {

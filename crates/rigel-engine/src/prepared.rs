@@ -598,6 +598,11 @@ pub fn leftover_vars(text: &str) -> Vec<String> {
     while let Some(start) = rest.find("{{") {
         let after = &rest[start + 2..];
         let Some(end) = after.find("}}") else { break };
+        // An unclosed `{{` before this one: start again at the inner one.
+        if let Some(inner) = after[..end].find("{{") {
+            rest = &after[inner..];
+            continue;
+        }
         let name = after[..end].trim();
         let plain = !name.is_empty()
             && name
@@ -627,5 +632,10 @@ mod tests {
             leftover_vars("{{a}} {{ b.c }} {{ random.int(1,2) }} {{a}} {{$x}}"),
             vec!["a", "b.c", "$x"]
         );
+    }
+
+    #[test]
+    fn leftover_vars_survive_an_unclosed_tag() {
+        assert_eq!(leftover_vars("{{ a | upper } and {{plan}}"), vec!["plan"]);
     }
 }
