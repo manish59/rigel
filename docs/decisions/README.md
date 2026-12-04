@@ -31,3 +31,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0021](0021-windows-first-class.md) | Windows is a first-class, release-blocking platform | accepted |
 | [0022](0022-reusable-connections.md) | Reusable named connections: in the collection, without credentials, tagged by environment | accepted |
 | [0023](0023-reusable-messaging-and-storage-connections.md) | Reusable messaging, storage and observability connections: same model as databases, Kafka in messaging/ | accepted |
+| [0024](0024-cloud-queues-receive-n-and-release.md) | Cloud queues (SQS, Pub/Sub, Service Bus): "Receive N" and release at once, never watched; waits take only the match | accepted |

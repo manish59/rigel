@@ -1,4 +1,4 @@
-//! Azure Service Bus over its REST API: send, peek-lock receive and complete, with
+//! Azure Service Bus over its REST API: send, peek-lock receive, complete and abandon, with
 //! Shared Access Signature (SAS) tokens. Queues use the entity name `queue`; topic
 //! subscriptions use `topic/subscriptions/sub`.
 
@@ -9,7 +9,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Map, Value};
 use sha2::Sha256;
 
-use crate::wait::{BatchReceive, BoxFuture, Message};
+use crate::wait::{BatchReceive, BoxFuture, Browsed, MAX_BROWSE, Message};
 
 /// Percent-encode everything except RFC 3986 unreserved characters.
 fn pct(s: &str) -> String {
@@ -284,23 +284,93 @@ impl ServiceBusClient {
         Ok(())
     }
 
-    /// A [`BatchReceive`] over `entity` that completes each message it receives.
+    /// Abandon (unlock) a peek-locked message using its `ack` value: it becomes available
+    /// to other receivers at once. Its delivery count was already raised by the receive.
+    pub async fn abandon(&self, entity: &str, ack: &str) -> Result<()> {
+        let url = format!("{}/{entity}/messages/{ack}", self.cfg.endpoint);
+        let resp = self
+            .http
+            .put(&url)
+            .header("Authorization", self.auth(entity))
+            .header("Content-Length", "0")
+            .send()
+            .await
+            .with_context(|| format!("PUT {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            bail!(
+                "Service Bus abandon failed ({status}): {}",
+                crate::excerpt(&resp.bytes().await?)
+            );
+        }
+        Ok(())
+    }
+
+    /// Abandon every message in `acks`; fails listing the ones that could not be unlocked.
+    async fn abandon_all(&self, entity: &str, acks: &[String]) -> Result<()> {
+        let mut failed = Vec::new();
+        for a in acks {
+            if let Err(e) = self.abandon(entity, a).await {
+                let id = a.split('/').next().unwrap_or(a);
+                failed.push(format!("{id}: {e:#}"));
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            bail!("Service Bus could not release {}", failed.join("; "))
+        }
+    }
+
+    /// "Receive N": peek-lock up to `n` messages (at most [`MAX_BROWSE`]), then abandon
+    /// them all at once. Nothing is completed, but each receive raises the message's
+    /// delivery count (the REST API has no browse-only peek), which counts toward
+    /// `MaxDeliveryCount` and the dead-letter queue.
+    pub async fn receive_n(&self, entity: &str, n: u32, wait: Duration) -> Result<Browsed> {
+        let n = n.clamp(1, MAX_BROWSE) as usize;
+        let mut out = Browsed::default();
+        while out.messages.len() < n {
+            match self.receive(entity, wait).await {
+                Ok(Some(m)) => out.messages.push(m),
+                Ok(None) => break,
+                Err(e) if out.messages.is_empty() => return Err(e),
+                Err(e) => {
+                    out.receive_error = Some(format!("{e:#}"));
+                    break;
+                }
+            }
+        }
+        let acks: Vec<String> = out.messages.iter().filter_map(|m| m.ack.clone()).collect();
+        out.release_error = self
+            .abandon_all(entity, &acks)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"));
+        Ok(out)
+    }
+
+    /// A [`BatchReceive`] over `entity` for waits: when a wait ends, the matching message
+    /// is completed (`complete`, the default) and every other message it locked is
+    /// abandoned at once, so it stays on the entity for the app.
     pub fn consumer(&self, entity: &str) -> ServiceBusConsumer {
         ServiceBusConsumer {
             client: self.clone(),
             entity: entity.to_owned(),
             complete: true,
+            held: Vec::new(),
         }
     }
 }
 
-/// Receives from one queue or subscription; plug into [`crate::BatchSource`].
+/// Receives from one queue or subscription for waits; plug into [`crate::BatchSource`].
 #[derive(Debug)]
 pub struct ServiceBusConsumer {
     client: ServiceBusClient,
     entity: String,
-    /// Complete (delete) messages after receiving them.
+    /// Complete (delete) the matching message when a wait ends. Others are always abandoned.
     pub complete: bool,
+    /// Locked and not settled yet (`ack` values).
+    held: Vec<String>,
 }
 
 impl BatchReceive for ServiceBusConsumer {
@@ -309,13 +379,32 @@ impl BatchReceive for ServiceBusConsumer {
             let Some(m) = self.client.receive(&self.entity, wait).await? else {
                 return Ok(Vec::new());
             };
-            if self.complete
-                && let Some(a) = &m.ack
-            {
-                self.client.complete(&self.entity, a).await?;
+            if let Some(a) = &m.ack {
+                self.held.push(a.clone());
             }
             Ok(vec![m])
         })
+    }
+
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        let matched = matched.and_then(|m| m.ack.clone());
+        Box::pin(async move {
+            let mut held = std::mem::take(&mut self.held);
+            let mut completed = Ok(());
+            if self.complete
+                && let Some(a) = matched
+                && let Some(ix) = held.iter().position(|h| *h == a)
+            {
+                held.remove(ix);
+                completed = self.client.complete(&self.entity, &a).await;
+            }
+            let released = self.client.abandon_all(&self.entity, &held).await;
+            completed.and(released)
+        })
+    }
+
+    fn releases_unread(&self) -> bool {
+        true
     }
 }
 
@@ -456,6 +545,117 @@ mod tests {
         c.complete("orders", m.ack.as_deref().unwrap())
             .await
             .unwrap();
+    }
+
+    fn locked(id: &str, body: &str) -> ResponseTemplate {
+        ResponseTemplate::new(201)
+            .insert_header(
+                "BrokerProperties",
+                format!(r#"{{"MessageId":"{id}","LockToken":"lock-{id}","DeliveryCount":2}}"#),
+            )
+            .set_body_string(body)
+    }
+
+    #[tokio::test]
+    async fn receive_n_abandons_every_message_and_completes_none() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/orders/messages/head"))
+            .respond_with(locked("a", "one"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/orders/messages/head"))
+            .respond_with(locked("b", "two"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/orders/messages/head"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        for id in ["a", "b"] {
+            Mock::given(method("PUT"))
+                .and(path(format!("/orders/messages/{id}/lock-{id}")))
+                .and(header_exists("authorization"))
+                .respond_with(ResponseTemplate::new(200))
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+        Mock::given(method("DELETE"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let b = client(&server)
+            .receive_n("orders", 10, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let bodies: Vec<_> = b.messages.iter().map(|m| m.text().into_owned()).collect();
+        assert_eq!(bodies, ["one", "two"]);
+        assert_eq!(b.messages[0].header("DeliveryCount"), Some("2"));
+        assert!(b.release_error.is_none(), "{:?}", b.release_error);
+    }
+
+    #[tokio::test]
+    async fn receive_n_reports_a_failed_abandon() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/orders/messages/head"))
+            .respond_with(locked("a", "one"))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(410).set_body_string("lock lost"))
+            .mount(&server)
+            .await;
+        let b = client(&server)
+            .receive_n("orders", 1, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let e = b.release_error.unwrap();
+        assert!(e.contains("lock lost") && e.contains("a:"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_wait_completes_only_the_match_and_abandons_the_rest() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/orders/messages/head"))
+            .respond_with(locked("a", "not mine"))
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/orders/messages/head"))
+            .respond_with(locked("b", "order 7"))
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/orders/messages/b/lock-b"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/orders/messages/a/lock-a"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut src =
+            crate::BatchSource::new(client(&server).consumer("orders"), Duration::from_secs(1));
+        let f = crate::MessageFilter {
+            body_contains: Some("order".into()),
+            ..Default::default()
+        };
+        let m = crate::wait_for_message(&mut src, &f, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(m.text(), "order 7");
     }
 
     #[tokio::test]

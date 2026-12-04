@@ -1,6 +1,6 @@
-//! Google Cloud Pub/Sub over REST v1 (publish, pull, acknowledge). Authentication is an
-//! OAuth2 service-account JWT-bearer exchange using the engine's JWT signer, a static
-//! bearer token, or nothing (emulator).
+//! Google Cloud Pub/Sub over REST v1 (publish, pull, acknowledge, modifyAckDeadline).
+//! Authentication is an OAuth2 service-account JWT-bearer exchange using the engine's JWT
+//! signer, a static bearer token, or nothing (emulator).
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use serde_json::{Map, Value, json};
 
-use crate::wait::{BatchReceive, BoxFuture, Message};
+use crate::wait::{BatchReceive, BoxFuture, Browsed, MAX_BROWSE, Message};
 
 /// OAuth2 scope requested for the access token.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/pubsub";
@@ -271,23 +271,86 @@ impl PubSubClient {
             .map(drop)
     }
 
-    /// A [`BatchReceive`] over `subscription` that acknowledges what it pulls.
+    /// modifyAckDeadline: set the ack deadline of the given messages to `seconds`. `0` is a
+    /// negative acknowledgement: the messages are redelivered at once.
+    pub async fn modify_ack_deadline(
+        &self,
+        subscription: &str,
+        ack_ids: &[String],
+        seconds: u32,
+    ) -> Result<()> {
+        if ack_ids.is_empty() {
+            return Ok(());
+        }
+        let sub = self.sub_path(subscription);
+        // The API takes at most 2500 ack ids per call; stay well under it.
+        for chunk in ack_ids.chunks(500) {
+            self.post(
+                &format!("{sub}:modifyAckDeadline"),
+                json!({ "ackIds": chunk, "ackDeadlineSeconds": seconds }),
+            )
+            .await
+            .context("Pub/Sub could not release the messages")?;
+        }
+        Ok(())
+    }
+
+    /// "Receive N": pull up to `n` messages (at most [`MAX_BROWSE`]), each pull bounded by
+    /// `wait`, then release them all at once (`modifyAckDeadline` 0). Nothing is
+    /// acknowledged, but every pull counts as a delivery attempt toward a dead-letter policy.
+    pub async fn receive_n(&self, subscription: &str, n: u32, wait: Duration) -> Result<Browsed> {
+        let n = n.clamp(1, MAX_BROWSE) as usize;
+        let mut out = Browsed::default();
+        while out.messages.len() < n {
+            let want = u32::try_from(n - out.messages.len()).unwrap_or(1);
+            let pulled = tokio::time::timeout(
+                wait.max(Duration::from_secs(1)),
+                self.pull(subscription, want),
+            )
+            .await;
+            match pulled {
+                // Nothing arrived in time: the subscription is (for now) empty.
+                Err(_) => break,
+                Ok(Ok(b)) if b.is_empty() => break,
+                Ok(Ok(b)) => out.messages.extend(b),
+                Ok(Err(e)) if out.messages.is_empty() => return Err(e),
+                Ok(Err(e)) => {
+                    out.receive_error = Some(format!("{e:#}"));
+                    break;
+                }
+            }
+        }
+        let ids: Vec<String> = out.messages.iter().filter_map(|m| m.ack.clone()).collect();
+        out.release_error = self
+            .modify_ack_deadline(subscription, &ids, 0)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"));
+        Ok(out)
+    }
+
+    /// A [`BatchReceive`] over `subscription` for waits: when a wait ends, the matching
+    /// message is acknowledged (`ack`, the default) and every other message it pulled is
+    /// released at once (`modifyAckDeadline` 0).
     pub fn consumer(&self, subscription: &str) -> PubSubConsumer {
         PubSubConsumer {
             client: self.clone(),
             subscription: subscription.to_owned(),
             ack: true,
+            held: Vec::new(),
         }
     }
 }
 
-/// Pulls one subscription; plug into [`crate::BatchSource`].
+/// Pulls one subscription for waits; plug into [`crate::BatchSource`].
 #[derive(Debug)]
 pub struct PubSubConsumer {
     client: PubSubClient,
     subscription: String,
-    /// Acknowledge messages after pulling them.
+    /// Acknowledge the matching message when a wait ends. Others are always released.
     pub ack: bool,
+    /// Pulled and not settled yet (ack ids).
+    held: Vec<String>,
 }
 
 impl BatchReceive for PubSubConsumer {
@@ -303,12 +366,33 @@ impl BatchReceive for PubSubConsumer {
                 Ok(r) => r?,
                 Err(_) => return Ok(Vec::new()),
             };
-            let ids: Vec<String> = msgs.iter().filter_map(|m| m.ack.clone()).collect();
-            if self.ack {
-                self.client.acknowledge(&self.subscription, &ids).await?;
-            }
+            self.held.extend(msgs.iter().filter_map(|m| m.ack.clone()));
             Ok(msgs)
         })
+    }
+
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        let matched = matched.and_then(|m| m.ack.clone());
+        Box::pin(async move {
+            let mut held = std::mem::take(&mut self.held);
+            let mut acked = Ok(());
+            if self.ack
+                && let Some(a) = matched
+                && let Some(ix) = held.iter().position(|h| *h == a)
+            {
+                held.remove(ix);
+                acked = self.client.acknowledge(&self.subscription, &[a]).await;
+            }
+            let released = self
+                .client
+                .modify_ack_deadline(&self.subscription, &held, 0)
+                .await;
+            acked.and(released)
+        })
+    }
+
+    fn releases_unread(&self) -> bool {
+        true
     }
 }
 
@@ -471,6 +555,108 @@ mod tests {
                 .iter()
                 .all(|r| r.headers.get("authorization").is_none())
         );
+    }
+
+    fn two() -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(json!({"receivedMessages": [
+            {"ackId": "ack-a", "message": {"data": "bm90IG1pbmU=", "messageId": "a"}},
+            {"ackId": "ack-b", "message": {"data": "b3JkZXIgNw==", "messageId": "b"}}
+        ]}))
+    }
+
+    fn emulator(server: &MockServer) -> PubSubClient {
+        PubSubClient::new("proj", PubSubAuth::None)
+            .unwrap()
+            .endpoint(server.uri())
+    }
+
+    #[tokio::test]
+    async fn receive_n_releases_with_deadline_zero_and_never_acks() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:pull"))
+            .respond_with(two())
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:pull"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:modifyAckDeadline"))
+            .and(body_json(
+                json!({"ackIds": ["ack-a", "ack-b"], "ackDeadlineSeconds": 0}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:acknowledge"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(0)
+            .mount(&server)
+            .await;
+        let b = emulator(&server)
+            .receive_n("s1", 10, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert_eq!(b.messages.len(), 2);
+        assert_eq!(b.messages[1].text(), "order 7");
+        assert!(b.release_error.is_none(), "{:?}", b.release_error);
+    }
+
+    #[tokio::test]
+    async fn receive_n_reports_a_failed_release() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:pull"))
+            .respond_with(two())
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:modifyAckDeadline"))
+            .respond_with(
+                ResponseTemplate::new(403)
+                    .set_body_json(json!({"error": {"message": "permission denied"}})),
+            )
+            .mount(&server)
+            .await;
+        let b = emulator(&server)
+            .receive_n("s1", 2, Duration::from_secs(1))
+            .await
+            .unwrap();
+        let e = b.release_error.unwrap();
+        assert!(e.contains("permission denied"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_wait_acks_only_the_match_and_releases_the_rest() {
+        let server = MockServer::start().await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:pull"))
+            .respond_with(two())
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:acknowledge"))
+            .and(body_json(json!({"ackIds": ["ack-b"]})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/projects/proj/subscriptions/s1:modifyAckDeadline"))
+            .and(body_json(
+                json!({"ackIds": ["ack-a"], "ackDeadlineSeconds": 0}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let mut src =
+            crate::BatchSource::new(emulator(&server).consumer("s1"), Duration::from_secs(1));
+        let f = crate::MessageFilter {
+            body_contains: Some("order".into()),
+            ..Default::default()
+        };
+        let m = crate::wait_for_message(&mut src, &f, Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(m.id.as_deref(), Some("b"));
     }
 
     #[tokio::test]

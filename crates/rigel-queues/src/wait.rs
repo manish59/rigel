@@ -4,6 +4,12 @@
 //! (Redis subscriptions, SQS, Pub/Sub and Service Bus here; MQTT, AMQP and NATS in
 //! `rigel-messaging` plug in the same way). [`wait_for_message`] then returns the first
 //! message matching a [`MessageFilter`], or a [`WaitError`] on timeout.
+//!
+//! Cloud queues (SQS, Pub/Sub, Service Bus) have no true peek: every receive hides the
+//! message from the app's own consumers and raises its receive or delivery count. So a
+//! wait ends with [`MessageSource::settle`]: the queue consumer removes only the match
+//! (when it was asked to take it) and releases every other message it holds at once
+//! (ADR 0024).
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -95,7 +101,34 @@ pub trait MessageSource: Send {
     /// cancel-safe: [`wait_for_message`] drops the future when the deadline passes, and no
     /// message may be lost when that happens.
     fn next_message(&mut self) -> BoxFuture<'_, Result<Option<Message>>>;
+
+    /// Called once when a [`wait_for_message`] ends: with the match, or `None` when the
+    /// wait failed. Queue consumers delete (ack, complete) the match if they take it and
+    /// release every other message they hold. The default does nothing.
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        let _ = matched;
+        Box::pin(async { Ok(()) })
+    }
 }
+
+/// Messages read by an explicit "Receive N" action on a cloud queue, after they were
+/// released back to the queue (never deleted).
+#[derive(Debug, Default)]
+pub struct Browsed {
+    /// The messages, in receive order.
+    pub messages: Vec<Message>,
+    /// Why some messages could not be released (they stay hidden until their visibility
+    /// timeout or lock expires). `None` when every message was released.
+    pub release_error: Option<String>,
+    /// A receive that failed after some messages were already read (they were released).
+    pub receive_error: Option<String>,
+}
+
+/// Most messages one "Receive N" action reads.
+pub const MAX_BROWSE: u32 = 50;
+
+/// How long a release may take before it is reported as failed.
+pub(crate) const RELEASE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl MessageSource for tokio::sync::mpsc::Receiver<Message> {
     fn next_message(&mut self) -> BoxFuture<'_, Result<Option<Message>>> {
@@ -108,6 +141,19 @@ pub trait BatchReceive: Send {
     /// Fetch up to one batch, waiting at most `wait` on the server (long poll). An empty
     /// batch means nothing arrived yet.
     fn receive_batch(&mut self, wait: Duration) -> BoxFuture<'_, Result<Vec<Message>>>;
+
+    /// See [`MessageSource::settle`]. The default does nothing.
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        let _ = matched;
+        Box::pin(async { Ok(()) })
+    }
+
+    /// `true` when [`Self::settle`] releases messages still buffered and unread, so the
+    /// buffer must be dropped (they will be received again). Queue consumers say yes;
+    /// stream readers keep their buffer.
+    fn releases_unread(&self) -> bool {
+        false
+    }
 }
 
 /// Adapts a [`BatchReceive`] into a [`MessageSource`], buffering each batch.
@@ -141,6 +187,13 @@ impl<R: BatchReceive> MessageSource for BatchSource<R> {
                 self.buf.extend(batch);
             }
         })
+    }
+
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        if self.inner.releases_unread() {
+            self.buf.clear();
+        }
+        self.inner.settle(matched)
     }
 }
 
@@ -267,7 +320,9 @@ pub enum WaitError {
 }
 
 /// Wait up to `timeout` for the first message from `source` that satisfies `filter`.
-/// Non-matching messages are consumed and counted (they are not put back).
+/// Non-matching messages are counted and skipped. On streams and topics they are gone for
+/// this wait; cloud queue consumers release them when the wait ends
+/// ([`MessageSource::settle`]), so they stay on the queue for the app.
 pub async fn wait_for_message(
     source: &mut dyn MessageSource,
     filter: &MessageFilter,
@@ -276,23 +331,34 @@ pub async fn wait_for_message(
     let start = Instant::now();
     let deadline = start + timeout;
     let mut seen = 0usize;
-    loop {
+    let out = loop {
         match tokio::time::timeout_at(deadline, source.next_message()).await {
             Err(_) => {
-                return Err(WaitError::Timeout {
+                break Err(WaitError::Timeout {
                     waited: start.elapsed(),
                     seen,
                 });
             }
-            Ok(Err(e)) => return Err(WaitError::Source(e)),
-            Ok(Ok(None)) => return Err(WaitError::Ended { seen }),
+            Ok(Err(e)) => break Err(WaitError::Source(e)),
+            Ok(Ok(None)) => break Err(WaitError::Ended { seen }),
             Ok(Ok(Some(m))) => {
                 if filter.matches(&m) {
-                    return Ok(m);
+                    break Ok(m);
                 }
                 seen += 1;
             }
         }
+    };
+    let settled = tokio::time::timeout(RELEASE_TIMEOUT, source.settle(out.as_ref().ok()))
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("timed out releasing received messages")));
+    match (out, settled) {
+        // A failed source stays the error to report; a failed release is secondary.
+        (Err(e @ WaitError::Source(_)), _) => Err(e),
+        (_, Err(e)) => Err(WaitError::Source(e.context(
+            "releasing the received messages failed (they stay hidden until their visibility timeout or lock expires)",
+        ))),
+        (out, Ok(())) => out,
     }
 }
 

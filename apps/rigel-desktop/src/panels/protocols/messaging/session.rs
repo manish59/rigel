@@ -1,5 +1,5 @@
-//! Background work of the Messaging screen: publishing, live subscriptions and
-//! Redis commands. All of it runs on the shared tokio runtime.
+//! Background work of the Messaging screen: publishing, live subscriptions, "Receive N"
+//! on cloud queues and Redis commands. All of it runs on the shared tokio runtime.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use rigel_queues::redis_client::RedisClient;
 use rigel_queues::servicebus::{ServiceBusClient, ServiceBusConfig, ServiceBusSend};
 use rigel_queues::sns::{SnsClient, SnsPublish};
 use rigel_queues::sqs::{SqsClient, SqsSend};
-use rigel_queues::{BatchSource, Message, MessageSource};
+use rigel_queues::{Browsed, Message, MessageSource};
 use serde_json::Value;
 use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
@@ -41,10 +41,17 @@ fn received_line(r: &Received) -> Line {
 }
 
 fn message_line(m: &Message) -> Line {
-    let label = match &m.key {
+    let mut label = match &m.key {
         Some(k) => format!("{} [{k}]", m.source),
         None => m.source.clone(),
     };
+    // How often the broker has handed the message out (SQS, Service Bus).
+    if let Some(c) = m
+        .header("ApproximateReceiveCount")
+        .or_else(|| m.header("DeliveryCount"))
+    {
+        label = format!("{label} receive #{c}");
+    }
     match std::str::from_utf8(&m.body) {
         Ok(t) => Line::new(Dir::Received, label, t),
         Err(_) => Line::binary(Dir::Received, label, &m.body),
@@ -414,49 +421,88 @@ async fn subscribe_inner(
             drop(s);
             c.close().await;
         }
+        // Every read of a cloud queue hides the message and raises its receive count, so a
+        // watch loop would push messages to the dead-letter queue: use `receive_n`.
+        Source::Sqs | Source::PubSub | Source::ServiceBus => {
+            return Err(format!(
+                "{} is not watched; use Receive to read messages and release them",
+                form.source.name()
+            ));
+        }
+        Source::Sns => return Err("SNS is publish only".into()),
+    }
+    Ok(())
+}
+
+/// How long one receive call of a "Receive N" waits on the server.
+const RECEIVE_WAIT: Duration = Duration::from_secs(2);
+
+/// "Receive N" on a cloud queue: read up to `n` messages, then release them all at once
+/// (SQS visibility 0, Service Bus abandon, Pub/Sub ack deadline 0). Never deletes.
+pub async fn receive_n(form: Form, n: u32) -> Result<Browsed, String> {
+    let sub = form.sub.trim().to_owned();
+    if sub.is_empty() {
+        return Err(format!(
+            "Enter a {}",
+            form.source.labels().sub.to_lowercase()
+        ));
+    }
+    match form.source {
         Source::Sqs => {
             let (creds, region) = aws(&form)?;
             let mut c = SqsClient::new(creds, &region).map_err(err)?;
             if let Some(e) = endpoint(&form) {
                 c = c.endpoint(e);
             }
-            let mut consumer = c.consumer(&sub);
-            consumer.delete = false;
-            let _ = ev.send(Ev::State(ConnState::Connected));
-            queue_loop(
-                ev,
-                stop,
-                Box::new(BatchSource::new(consumer, Duration::from_secs(5))),
-            )
-            .await;
+            c.receive_n(&sub, n, RECEIVE_WAIT).await.map_err(err)
         }
-        Source::PubSub => {
-            let c = pubsub(&form)?;
-            let mut consumer = c.consumer(&sub);
-            consumer.ack = false;
-            let _ = ev.send(Ev::State(ConnState::Connected));
-            queue_loop(
-                ev,
-                stop,
-                Box::new(BatchSource::new(consumer, Duration::from_secs(5))),
-            )
-            .await;
-        }
-        Source::ServiceBus => {
-            let c = servicebus(&form)?;
-            let mut consumer = c.consumer(&sub);
-            consumer.complete = false;
-            let _ = ev.send(Ev::State(ConnState::Connected));
-            queue_loop(
-                ev,
-                stop,
-                Box::new(BatchSource::new(consumer, Duration::from_secs(5))),
-            )
-            .await;
-        }
-        Source::Sns => return Err("SNS is publish only".into()),
+        Source::PubSub => pubsub(&form)?
+            .receive_n(&sub, n, RECEIVE_WAIT)
+            .await
+            .map_err(err),
+        Source::ServiceBus => servicebus(&form)?
+            .receive_n(&sub, n, RECEIVE_WAIT)
+            .await
+            .map_err(err),
+        other => Err(format!("Receive is for cloud queues, not {}", other.name())),
     }
-    Ok(())
+}
+
+/// Run `receive_n` on its own thread: some cloud client futures are not `Send`.
+pub fn receive_job(form: Form, n: u32) -> tokio::task::JoinHandle<Result<Browsed, String>> {
+    runtime().spawn_blocking(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(err)?
+            .block_on(receive_n(form, n))
+    })
+}
+
+/// Log lines for a finished "Receive N": one per message, then a summary that says
+/// whether the messages went back to the queue, and any error.
+pub fn browse_lines(source: Source, from: &str, b: &Browsed) -> Vec<Line> {
+    let mut out: Vec<Line> = b.messages.iter().map(message_line).collect();
+    let n = b.messages.len();
+    let how = match source {
+        Source::ServiceBus => "abandoned",
+        _ => "released",
+    };
+    if let Some(e) = &b.receive_error {
+        out.push(Line::error(format!("receive stopped early: {e}")));
+    }
+    if n == 0 {
+        out.push(Line::info(format!("no messages waiting on {from}")));
+    } else if let Some(e) = &b.release_error {
+        out.push(Line::error(format!(
+            "received {n} message(s) but could not release them all: {e}. They stay hidden from the app until their visibility timeout or lock expires."
+        )));
+    } else {
+        out.push(Line::info(format!(
+            "received {n} message(s) from {from}; all {how} back to the queue, nothing deleted"
+        )));
+    }
+    out
 }
 
 /// A running subscription.
@@ -483,7 +529,8 @@ impl Subscription {
 }
 
 /// Start a live subscription; lines arrive on `ev`. Messages are read without
-/// acknowledging or deleting them, so a queue keeps its data.
+/// acknowledging or deleting them, so a queue keeps its data. Cloud queues
+/// (SQS, Pub/Sub, Service Bus) are refused: they use [`receive_n`].
 pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
     let stop = Arc::new(Notify::new());
     let s2 = stop.clone();
@@ -521,6 +568,132 @@ mod tests {
             .await;
             assert!(started.elapsed() < Duration::from_secs(1));
         });
+    }
+
+    use rigel_testkit::http::{HttpServer, Resp};
+    use serde_json::json;
+
+    /// A Pub/Sub emulator with two waiting messages on `s1`: the first pull gets them,
+    /// later pulls get nothing.
+    fn fake_pubsub() -> HttpServer {
+        let pulls = std::sync::atomic::AtomicUsize::new(0);
+        HttpServer::start(move |r| match r.path.as_str() {
+            "/v1/projects/p/subscriptions/s1:pull" => {
+                if pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    Resp::json(&json!({"receivedMessages": [
+                        {"ackId": "A1", "message": {"data": "b25l", "messageId": "1"}},
+                        {"ackId": "A2", "message": {"data": "dHdv", "messageId": "2"}}
+                    ]}))
+                } else {
+                    Resp::json(&json!({}))
+                }
+            }
+            "/v1/projects/p/subscriptions/s1:modifyAckDeadline" => Resp::json(&json!({})),
+            _ => Resp::status(404),
+        })
+    }
+
+    fn pubsub_form(server: &HttpServer) -> Form {
+        let mut f = Form::new(Source::PubSub);
+        f.addr = server.url();
+        f.extra = "p".into();
+        f.sub = "s1".into();
+        f
+    }
+
+    #[test]
+    fn pubsub_receive_n_releases_with_deadline_zero_and_never_acks() {
+        let server = fake_pubsub();
+        let b = runtime()
+            .block_on(receive_job(pubsub_form(&server), 10))
+            .unwrap()
+            .unwrap();
+        let bodies: Vec<_> = b.messages.iter().map(|m| m.text().into_owned()).collect();
+        assert_eq!(bodies, ["one", "two"]);
+        let rel = server.requests_to("/v1/projects/p/subscriptions/s1:modifyAckDeadline");
+        assert_eq!(rel.len(), 1);
+        let body: Value = serde_json::from_slice(&rel[0].body).unwrap();
+        assert_eq!(
+            body,
+            json!({"ackIds": ["A1", "A2"], "ackDeadlineSeconds": 0})
+        );
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|r| !r.path.ends_with(":acknowledge")),
+            "a receive never acknowledges"
+        );
+        let lines = browse_lines(Source::PubSub, "s1", &b);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].body.contains("released"), "{}", lines[2].body);
+    }
+
+    #[test]
+    fn servicebus_receive_n_abandons_and_never_completes() {
+        let heads = std::sync::atomic::AtomicUsize::new(0);
+        let server = HttpServer::start(move |r| match (r.method.as_str(), r.path.as_str()) {
+            ("POST", "/q/messages/head") => {
+                if heads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    Resp::status(201)
+                        .header(
+                            "BrokerProperties",
+                            r#"{"MessageId":"m1","LockToken":"L1","DeliveryCount":3}"#,
+                        )
+                        .body("hello")
+                } else {
+                    Resp::status(204)
+                }
+            }
+            ("PUT", "/q/messages/m1/L1") => Resp::status(200),
+            _ => Resp::status(404),
+        });
+        let mut f = Form::new(Source::ServiceBus);
+        f.secret = "Endpoint=sb://x/;SharedAccessKeyName=k;SharedAccessKey=s".into();
+        f.addr = server.url();
+        f.sub = "q".into();
+        let b = runtime().block_on(receive_job(f, 5)).unwrap().unwrap();
+        assert_eq!(b.messages.len(), 1);
+        assert!(b.release_error.is_none(), "{:?}", b.release_error);
+        let methods: Vec<_> = server.requests().iter().map(|r| r.method.clone()).collect();
+        assert!(
+            methods.contains(&"PUT".to_owned()),
+            "abandoned: {methods:?}"
+        );
+        assert!(!methods.contains(&"DELETE".to_owned()), "never completed");
+        let lines = browse_lines(Source::ServiceBus, "q", &b);
+        assert!(lines[0].label.contains("receive #3"), "{}", lines[0].label);
+        assert!(lines[1].body.contains("abandoned"), "{}", lines[1].body);
+    }
+
+    #[test]
+    fn a_failed_release_is_reported_as_an_error() {
+        let b = Browsed {
+            messages: vec![Message::new("q", "x")],
+            release_error: Some("SQS could not release m1: expired".into()),
+            receive_error: None,
+        };
+        let lines = browse_lines(Source::Sqs, "q", &b);
+        let last = lines.last().unwrap();
+        assert_eq!(last.dir, Dir::Error);
+        assert!(last.body.contains("could not release") && last.body.contains("expired"));
+        let empty = browse_lines(Source::Sqs, "q", &Browsed::default());
+        assert!(empty[0].body.contains("no messages"), "{}", empty[0].body);
+    }
+
+    #[test]
+    fn cloud_queues_are_never_watched() {
+        for src in [Source::Sqs, Source::PubSub, Source::ServiceBus] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let mut f = Form::new(src);
+            f.sub = "q".into();
+            let _s = start_subscribe(f, tx);
+            let ev = runtime().block_on(rx.recv()).unwrap();
+            assert!(
+                matches!(&ev, Ev::State(ConnState::Failed(e)) if e.contains("use Receive")),
+                "{src:?}"
+            );
+        }
     }
 
     #[test]

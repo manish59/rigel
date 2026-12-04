@@ -368,10 +368,11 @@ pub enum SqsCommand {
         #[arg(long)]
         dedup_id: Option<String>,
     },
-    /// ReceiveMessage (long poll); received messages are deleted unless --keep.
+    /// ReceiveMessage (long poll). Matching messages are deleted unless --keep; every other
+    /// message received is released at once (visibility 0), never deleted.
     Receive {
         queue_url: String,
-        /// Leave messages in the queue (they reappear after the visibility timeout).
+        /// Delete nothing: release matching messages too.
         #[arg(long)]
         keep: bool,
         #[command(flatten)]
@@ -529,10 +530,11 @@ pub enum PubsubCommand {
         #[arg(long)]
         ordering_key: Option<String>,
     },
-    /// Pull messages; they are acknowledged unless --no-ack.
+    /// Pull messages. Matching messages are acknowledged unless --no-ack; every other
+    /// message pulled is released at once (modifyAckDeadline 0).
     Pull {
         subscription: String,
-        /// Leave messages unacknowledged.
+        /// Acknowledge nothing: release matching messages too.
         #[arg(long)]
         no_ack: bool,
         #[command(flatten)]
@@ -654,11 +656,12 @@ pub enum ServicebusCommand {
         #[arg(long = "prop")]
         props: Vec<String>,
     },
-    /// Peek-lock receive; messages are completed unless --no-complete. ENTITY is a queue or
+    /// Peek-lock receive. Matching messages are completed unless --no-complete; every other
+    /// message is abandoned at once. ENTITY is a queue or
     /// `topic/subscriptions/name`.
     Receive {
         entity: String,
-        /// Leave messages locked instead of completing them.
+        /// Complete nothing: abandon matching messages too.
         #[arg(long)]
         no_complete: bool,
         #[command(flatten)]

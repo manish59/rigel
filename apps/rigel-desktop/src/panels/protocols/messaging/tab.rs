@@ -13,7 +13,13 @@ use crate::panels::protocols::tab::{Bar, Status, SubTab, Tone, Watch, page, tone
 impl MessagingView {
     /// The primary action on the active sub-tab.
     fn primary_action(&self) -> Primary {
-        messaging_primary(self.sub_tab, self.subscribing)
+        let on_demand = self.source.receives_on_demand();
+        let busy = if on_demand {
+            self.receiving
+        } else {
+            self.subscribing
+        };
+        messaging_primary(self.sub_tab, busy, on_demand)
     }
 
     pub(crate) fn tab_bar(&self, cx: &App) -> Bar {
@@ -38,7 +44,7 @@ impl MessagingView {
     pub(crate) fn tab_subtabs(&self) -> Vec<SubTab> {
         let mut t = vec![SubTab::new("message", "Message")];
         if self.source.can_subscribe() {
-            t.push(SubTab::new("subscribe", "Wait / Subscribe"));
+            t.push(SubTab::new("subscribe", self.source.read_tab_name()));
         }
         t.push(SubTab::new("connection", "Connection"));
         if self.source == Source::Redis {
@@ -114,6 +120,7 @@ impl MessagingView {
         // A one-shot publish opens and closes its own connection: while not
         // listening, the pill shows how the last publish went.
         let (text, tone) = match (&self.state, self.outcome()) {
+            _ if self.receiving => ("Receiving…".to_owned(), Tone::Warn),
             (ConnState::Connecting | ConnState::Connected, _) if self.subscribing => {
                 if self.state == ConnState::Connected {
                     ("Listening".to_owned(), Tone::Ok)
@@ -144,6 +151,8 @@ impl MessagingView {
         match self.primary_action() {
             Primary::Stop => self.stop(cx),
             Primary::Subscribe => self.start(cx),
+            Primary::Receive => self.receive(cx),
+            Primary::Connecting => {}
             Primary::Run => self.run_console(cx),
             _ => self.publish(cx),
         }

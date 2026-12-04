@@ -61,6 +61,47 @@ impl Source {
         self != Source::Sns
     }
 
+    /// Cloud queues with no true peek (SQS, Pub/Sub, Service Bus): every read hides the
+    /// message from the app and raises its receive count, so the view never watches them.
+    /// It reads N messages on request and releases them at once (ADR 0024).
+    pub fn receives_on_demand(self) -> bool {
+        matches!(self, Source::Sqs | Source::PubSub | Source::ServiceBus)
+    }
+
+    /// Name of the read sub-tab: "Receive" for cloud queues, else "Wait / Subscribe".
+    pub fn read_tab_name(self) -> &'static str {
+        if self.receives_on_demand() {
+            "Receive"
+        } else {
+            "Wait / Subscribe"
+        }
+    }
+
+    /// Caption of the field a cloud queue "Receive" reads from.
+    pub fn receive_caption(self) -> &'static str {
+        match self {
+            Source::Sqs => "Queue URL",
+            Source::PubSub => "Subscription",
+            _ => "Queue or subscription",
+        }
+    }
+
+    /// The one-line warning shown before a cloud queue receive.
+    pub fn receive_warning(self) -> &'static str {
+        match self {
+            Source::Sqs => {
+                "Receiving raises each message's receive count and can push it toward the dead-letter queue. Messages are released at once (visibility 0), never deleted."
+            }
+            Source::PubSub => {
+                "Receiving counts as a delivery attempt and can push messages toward the dead-letter topic. Messages are released at once (ack deadline 0), never acknowledged."
+            }
+            Source::ServiceBus => {
+                "Receiving raises each message's delivery count and can push it to the dead-letter queue. Messages are abandoned at once, never completed."
+            }
+            _ => "",
+        }
+    }
+
     /// What the generic connection fields mean for this source.
     pub fn labels(self) -> Labels {
         let l = |addr, user, secret, extra, target, sub| Labels {
@@ -638,6 +679,23 @@ pub fn guard(args: &[String], allow_writes: bool) -> Result<(), String> {
     ))
 }
 
+/// Messages a cloud queue "Receive" reads when the count field is empty.
+pub const DEFAULT_RECEIVE: u32 = 10;
+
+/// The "Receive N" count: empty means [`DEFAULT_RECEIVE`]; otherwise 1 to
+/// [`rigel_queues::MAX_BROWSE`].
+pub fn receive_count(text: &str) -> Result<u32, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Ok(DEFAULT_RECEIVE);
+    }
+    let max = rigel_queues::MAX_BROWSE;
+    match t.parse::<u32>() {
+        Ok(n) if (1..=max).contains(&n) => Ok(n),
+        _ => Err(format!("Receive count must be a number from 1 to {max}")),
+    }
+}
+
 /// Render a JSON reply for the console.
 pub fn reply_text(v: &serde_json::Value) -> String {
     match v {
@@ -663,6 +721,28 @@ mod tests {
         for s in Source::ALL {
             assert!(!s.labels().target.is_empty());
             assert_eq!(s.can_subscribe(), !s.labels().sub.is_empty());
+            // Cloud queues are never watched; each has a receive warning.
+            assert_eq!(s.receives_on_demand(), !s.receive_warning().is_empty());
+        }
+        let queues: Vec<_> = Source::ALL
+            .into_iter()
+            .filter(|s| s.receives_on_demand())
+            .collect();
+        assert_eq!(queues, [Source::Sqs, Source::PubSub, Source::ServiceBus]);
+        assert_eq!(Source::Sqs.read_tab_name(), "Receive");
+        assert_eq!(Source::Amqp.read_tab_name(), "Wait / Subscribe");
+    }
+
+    #[test]
+    fn receive_count_defaults_and_is_bounded() {
+        assert_eq!(receive_count(""), Ok(DEFAULT_RECEIVE));
+        assert_eq!(receive_count(" 3 "), Ok(3));
+        assert_eq!(
+            receive_count(&rigel_queues::MAX_BROWSE.to_string()),
+            Ok(rigel_queues::MAX_BROWSE)
+        );
+        for bad in ["0", "-1", "abc", "51", "1000000"] {
+            assert!(receive_count(bad).is_err(), "{bad}");
         }
     }
 

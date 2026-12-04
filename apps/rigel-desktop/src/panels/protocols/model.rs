@@ -535,6 +535,8 @@ pub enum Primary {
     Consume,
     /// Messaging: start listening.
     Subscribe,
+    /// Cloud queues: read N messages and release them.
+    Receive,
     /// Stop the running consume / subscription.
     Stop,
     /// Kafka: connect and list topics again.
@@ -563,6 +565,7 @@ impl Primary {
             Primary::Publish => "Publish",
             Primary::Consume => "Consume",
             Primary::Subscribe => "Subscribe",
+            Primary::Receive => "Receive",
             Primary::Stop => "Stop",
             Primary::Refresh => "Refresh",
             Primary::LoadGroups => "Load groups",
@@ -577,6 +580,7 @@ impl Primary {
         match self {
             Primary::Stop => ICON_STOP,
             Primary::Consume | Primary::Subscribe | Primary::Run => ICON_PLAY,
+            Primary::Receive => "inbox",
             Primary::Refresh | Primary::LoadGroups => ICON_REFRESH,
             Primary::Connecting => "loader-circle",
             Primary::Connect => ICON_CONNECT,
@@ -603,9 +607,12 @@ pub fn kafka_primary(sub: &str, consuming: bool, connecting: bool) -> Primary {
     }
 }
 
-/// A message source's primary action on sub-tab `sub`.
-pub fn messaging_primary(sub: &str, subscribing: bool) -> Primary {
+/// A message source's primary action on sub-tab `sub`. Cloud queues
+/// (`on_demand`) are never watched: their read tab receives N messages.
+pub fn messaging_primary(sub: &str, subscribing: bool, on_demand: bool) -> Primary {
     match sub {
+        "subscribe" if on_demand && subscribing => Primary::Connecting,
+        "subscribe" if on_demand => Primary::Receive,
         "subscribe" if subscribing => Primary::Stop,
         "subscribe" => Primary::Subscribe,
         "console" => Primary::Run,
@@ -793,10 +800,22 @@ mod tests {
         assert_eq!(kafka_primary("groups", false, false), Primary::LoadGroups);
         assert_eq!(kafka_primary("message", false, true), Primary::Connecting);
         assert_eq!(kafka_primary("scripts", false, false), Primary::Produce);
-        assert_eq!(messaging_primary("message", true), Primary::Publish);
-        assert_eq!(messaging_primary("subscribe", false), Primary::Subscribe);
-        assert_eq!(messaging_primary("subscribe", true), Primary::Stop);
-        assert_eq!(messaging_primary("console", false), Primary::Run);
+        assert_eq!(messaging_primary("message", true, false), Primary::Publish);
+        assert_eq!(
+            messaging_primary("subscribe", false, false),
+            Primary::Subscribe
+        );
+        assert_eq!(messaging_primary("subscribe", true, false), Primary::Stop);
+        assert_eq!(
+            messaging_primary("subscribe", false, true),
+            Primary::Receive
+        );
+        assert_eq!(
+            messaging_primary("subscribe", true, true),
+            Primary::Connecting
+        );
+        assert_eq!(messaging_primary("message", false, true), Primary::Publish);
+        assert_eq!(messaging_primary("console", false, false), Primary::Run);
         assert!(Primary::Stop.busy() && !Primary::Consume.busy());
         assert_eq!(Primary::Consume.label(), "Consume");
     }
