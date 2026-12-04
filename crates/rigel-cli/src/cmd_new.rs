@@ -123,7 +123,7 @@ fn create(path: &Path, name: Option<String>, template: Template, json: bool) -> 
                     "Try it offline:\n  rigel mock --from {p}/api.yaml --port 4010\n  rigel run {p}"
                 );
             } else if let Some(needs) = template.needs() {
-                println!("It needs {needs}: connect them as {p}/README.md says, then run it.");
+                println!("It needs {needs}. {p}/README.md says how to connect it, then run it.");
             } else {
                 println!("Run it with: rigel run {p}");
             }

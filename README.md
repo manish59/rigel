@@ -48,6 +48,8 @@ scripts, every auth scheme. No forced login, no telemetry, no Electron, no paid 
 
 Browser UI testing is out of scope: Rigel tests what your app sends and stores, not its pixels.
 
+Start from a [template](docs/templates.md) for each kind: `rigel new my-tests --template crud-flow` (`--list-templates` lists them).
+
 ## Features
 
 - **HTTP:** every method, params, headers, all body modes (JSON, raw, form-data with files,

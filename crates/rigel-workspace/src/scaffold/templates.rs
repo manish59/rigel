@@ -28,7 +28,7 @@ pub const STARTERS: &[Starter] = &[
     Starter {
         id: "api-checks",
         name: "API checks",
-        description: "Status, headers, JSON fields, response time and a JSON Schema",
+        description: "Status, headers, JSON fields, timing and a JSON Schema",
         icon: "circle-check",
         needs: None,
     },
