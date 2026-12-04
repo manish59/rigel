@@ -244,7 +244,7 @@ pub async fn run_sql(
     if !trusted {
         return Err(super::super::database::conn::UNTRUSTED.into());
     }
-    if super::super::database::conn::is_production(&conn, false) {
+    if rigel_model::env::is_production(&conn, false) {
         return Err(format!(
             "{conn} looks like a production connection; fixtures never run there"
         ));
@@ -303,7 +303,7 @@ pub async fn run_sql(
 /// An environment name that means production (`prod`, `production`, `live`...): the
 /// name rule the database view and the environment colours use.
 fn production_env(name: &str) -> bool {
-    super::super::database::conn::is_production(name, false)
+    rigel_model::env::is_production(name, false)
         || crate::panels::env::color::suggest(name)
             == Some(crate::panels::env::color::EnvColor::Red)
 }

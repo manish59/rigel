@@ -503,7 +503,7 @@ impl AppView {
         };
         let env = self.active_env_color();
         let production = env.as_ref().is_some_and(|(name, c)| {
-            super::database::conn::is_production(name, *c == Some(super::env::color::EnvColor::Red))
+            rigel_model::env::is_production(name, *c == Some(super::env::color::EnvColor::Red))
         });
         let trusted = self
             .ws
