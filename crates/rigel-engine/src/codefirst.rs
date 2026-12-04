@@ -271,6 +271,7 @@ impl Runner {
             trust: opts.trust,
             secret_resolver: opts.secret_resolver.clone(),
             contract: opts.contract.clone(),
+            seed: None,
         };
         let handle = tokio::runtime::Handle::current();
         let jobs: Vec<BoxFut<'_, RequestResult>> = files
@@ -420,6 +421,7 @@ impl Runner {
             ))),
             cancel: opts.cancel.clone(),
             rigel: Some(call),
+            netlog: crate::netlog::current(),
         });
         let engines = self.engines.clone();
         let limits = opts.script_limits;

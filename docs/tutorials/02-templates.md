@@ -216,4 +216,23 @@ pm.request.url.toString();                      // the rendered URL
 pm.request.headers.get("X-Customer");           // a rendered header
 ```
 
+### Preview: see the request before you send it
+
+**Preview** (the button next to Send, ⌘⇧↵, or "Preview request" in ⌘K) shows exactly what Send
+will transmit for the active tab: the final URL with query parameters, the method, every header
+(including the ones the client adds and the auth inherited from folders), and the body after
+templates and dynamic variables. It runs the same preparation code as Send, with the same seed,
+so `{{$guid}}` or `{{ faker.name() }}` show the values the next send will use.
+
+- Template errors show the field, line and column; unresolved names are listed by name.
+- Secret values (secret variables, `Authorization`, cookies, API keys) show as `••••••`. Each one
+  has its own reveal toggle, and Copy copies what is shown.
+- JSON, XML and HTML bodies have a Pretty/Raw toggle.
+- Pre-request scripts do not run on their own. The notice "Pre-request script will run on send
+  and may change this" offers **Run script and preview** when you want to see their effect.
+- Every kind works: GraphQL, WebSocket, SSE, Socket.IO and gRPC show their payload, Kafka and
+  messaging show the message, and database requests show the resolved query and parameters.
+
+![Preview of a JSON template body with a masked secret header](../screenshots/preview-netlog/preview-http.png)
+
 More reference: [templating.md](../templating.md). Next: [Fake and dynamic data](03-fake-data.md).

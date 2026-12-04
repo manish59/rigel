@@ -778,6 +778,7 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             .as_deref()
             .map(crate::cmd_spec::load_contract)
             .transpose()?,
+        seed: None,
     };
     let out = send_one(
         &http,

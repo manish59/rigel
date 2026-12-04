@@ -74,6 +74,19 @@ impl ComparePanel {
         }
     }
 
+    /// A panel comparing two given snapshots (e.g. two logged attempts).
+    pub fn with_pair(
+        app: WeakEntity<AppView>,
+        a: Snapshot,
+        b: Snapshot,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut me = Self::new(app, Some(a));
+        me.b = Some(b);
+        me.recompute(cx);
+        me
+    }
+
     fn capture(&mut self, side_a: bool, cx: &mut Context<Self>) {
         let snap = self
             .app

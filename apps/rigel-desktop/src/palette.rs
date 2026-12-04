@@ -128,6 +128,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.toggle_tool(Tool::Proxy, w, cx),
     },
     Cmd {
+        title: "Preview request",
+        keys: "secondary-shift-enter",
+        run: |a, w, cx| a.open_preview(w, cx),
+    },
+    Cmd {
+        title: "Network log: show every request sent",
+        keys: "secondary-shift-L",
+        run: |a, w, cx| a.toggle_tool(Tool::NetLog, w, cx),
+    },
+    Cmd {
         title: "Network: open checks",
         keys: "secondary-alt-N",
         run: |a, w, cx| a.toggle_tool(Tool::NetCheck, w, cx),

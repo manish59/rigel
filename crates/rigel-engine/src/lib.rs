@@ -16,6 +16,8 @@ pub mod load;
 pub mod matrix;
 pub mod multipart;
 pub mod net;
+pub mod netlog;
+pub mod prepared;
 pub mod protocol;
 pub mod report_html;
 pub mod report_junit;

@@ -311,6 +311,7 @@ impl AppView {
                             .child(url_el),
                     ),
             )
+            .child(crate::panels::preview::preview_button(cx))
             .child(
                 div()
                     .id("send")

@@ -28,7 +28,7 @@ pub const DEFAULT_REQUEST_CAP: usize = 1024 * 1024;
 /// Default cap on all bodies of one run (50 MiB).
 pub const DEFAULT_RUN_CAP: u64 = 50 * 1024 * 1024;
 /// Secrets shorter than this are not masked (they would shred every body).
-const MIN_SECRET_LEN: usize = 4;
+pub(crate) const MIN_SECRET_LEN: usize = 4;
 /// zstd level: fast, still a good ratio for JSON.
 const ZSTD_LEVEL: i32 = 3;
 
@@ -238,7 +238,7 @@ pub fn mask_text(text: &str, secrets: &[String]) -> String {
 }
 
 /// Forms a secret can take in a body: raw, JSON-escaped, percent-encoded.
-fn secret_forms(s: &str) -> Vec<String> {
+pub(crate) fn secret_forms(s: &str) -> Vec<String> {
     let mut forms = vec![s.to_owned()];
     if let Ok(j) = serde_json::to_string(s) {
         let j = j[1..j.len() - 1].to_owned();
@@ -254,7 +254,7 @@ fn secret_forms(s: &str) -> Vec<String> {
 }
 
 /// Headers whose whole value is a credential.
-const CREDENTIAL_HEADERS: &[&str] = &[
+pub(crate) const CREDENTIAL_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
     "cookie",

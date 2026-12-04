@@ -74,6 +74,10 @@ pub struct Diagnostics {
     /// A crash being reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub crash: Option<CrashReport>,
+    /// One request/response exchange the user chose to attach (from the
+    /// network log), already masked; scrubbed again with everything else.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<String>,
 }
 
 impl Diagnostics {
@@ -105,6 +109,7 @@ impl Diagnostics {
         self.screen = f(self.screen.take());
         self.last_error = f(self.last_error.take());
         self.log_tail = self.log_tail.iter().map(|l| s.scrub(l)).collect();
+        self.exchange = f(self.exchange.take());
         if let Some(c) = self.crash.as_mut() {
             c.message = s.scrub(&c.message);
             c.location = c.location.as_deref().map(|l| s.scrub(l));
@@ -145,6 +150,13 @@ impl Diagnostics {
         if let Some(c) = &self.crash {
             s.push('\n');
             s.push_str(&c.to_text());
+        }
+        if let Some(x) = &self.exchange {
+            s.push_str("\nRequest (from the network log):\n");
+            s.push_str(x);
+            if !x.ends_with('\n') {
+                s.push('\n');
+            }
         }
         if !self.log_tail.is_empty() {
             s.push_str(&format!("\nLog (last {} lines):\n", self.log_tail.len()));
@@ -251,6 +263,21 @@ pub fn format_utc(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attached_exchange_is_scrubbed_and_shown() {
+        let s = Scrubber::new(Some("/Users/ann"), None, []);
+        let d = Diagnostics {
+            exchange: Some(
+                "GET https://api.test/x?token=abc123\nAuthorization: Bearer abcdefgh123\n".into(),
+            ),
+            ..Diagnostics::system("rigel-desktop")
+        }
+        .scrubbed(&s);
+        let t = d.to_text();
+        assert!(t.contains("Request (from the network log):"), "{t}");
+        assert!(!t.contains("abc123") && !t.contains("abcdefgh123"), "{t}");
+    }
 
     #[test]
     fn utc_formatting_matches_known_dates() {

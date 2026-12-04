@@ -112,6 +112,8 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Mock Servers", ToggleMock),
                 MenuItem::action("Proxy & Interceptor", ToggleProxy),
                 MenuItem::action("Network Checks", ToggleNetCheck),
+                MenuItem::action("Network Log", ToggleNetLog),
+                MenuItem::action("Preview Request", PreviewRequest),
                 MenuItem::separator(),
                 MenuItem::action("Zoom In", ZoomIn),
                 MenuItem::action("Zoom Out", ZoomOut),
@@ -162,6 +164,8 @@ fn main() {
     if let Some(o) = &smoke {
         smoke::arm(o);
     }
+    // Every request the app sends goes to the network log (data dir, never the workspace).
+    panels::netlog::service::install();
 
     let scene: Option<String> = args
         .iter()

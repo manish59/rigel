@@ -105,6 +105,10 @@ pub struct Env {
     pub secret_resolver: Option<Arc<dyn rigel_engine::SecretResolver>>,
     /// Capture servers behind `pm.mail` / `pm.webhook` / `pm.sms`.
     pub capture: Option<Arc<dyn rigel_script::CaptureService>>,
+    /// Seed of dynamic variables for this send (Preview shows the same values).
+    pub seed: Option<u64>,
+    /// Network-log key of the tab's request (its attempt history).
+    pub netlog_key: Option<String>,
 }
 
 /// The shared script engines.
@@ -115,23 +119,24 @@ fn engines() -> &'static Arc<Engines> {
 
 /// Send one request through the engine, then pretty-print and index the body
 /// on a blocking thread.
-pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<Resp, String> {
-    // App-wide defaults (timeout, redirects, TLS verify) from the settings window.
-    crate::panels::app_settings::prefs::current().apply_to_request(&mut request);
-    let collection = env.collection.clone().unwrap_or_else(|| {
-        let mut c = empty_collection();
-        c.root.auth = env.inherited_auth.clone();
-        c.meta.auth = env.inherited_auth.clone();
-        Arc::new(c)
-    });
-    let opts = send_options(&env);
-    let out = send_one(
-        &env.client,
-        engines(),
-        &collection,
-        &env.path,
-        &request,
-        &opts,
+pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, String> {
+    let draft = request.clone();
+    let (collection, request, opts) = prepare_send(&env, request);
+    let scope = rigel_engine::netlog::NetScope::new(rigel_engine::netlog::Source::Send);
+    let scope = match &env.netlog_key {
+        Some(k) => scope.with_request(k.as_str(), Some(draft)),
+        None => scope,
+    };
+    let out = rigel_engine::netlog::scope(
+        scope,
+        send_one(
+            &env.client,
+            engines(),
+            &collection,
+            &env.path,
+            &request,
+            &opts,
+        ),
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -197,6 +202,45 @@ pub async fn execute(env: Env, mut request: Request, build_doc: bool) -> Result<
         visualizer: out.visualizer,
         vars: Some(Box::new(out.variables)),
     })
+}
+
+/// What a send of `request` in `env` runs with: the collection skeleton, the
+/// request with the app-wide defaults applied (timeout, redirects, TLS
+/// verify) and the engine options. Shared by [`execute`] and [`preview`], so
+/// a preview shows exactly what Send transmits.
+fn prepare_send(env: &Env, mut request: Request) -> (Arc<Collection>, Request, SendOptions) {
+    crate::panels::app_settings::prefs::current().apply_to_request(&mut request);
+    let collection = env.collection.clone().unwrap_or_else(|| {
+        let mut c = empty_collection();
+        c.root.auth = env.inherited_auth.clone();
+        c.meta.auth = env.inherited_auth.clone();
+        Arc::new(c)
+    });
+    let mut opts = send_options(env);
+    opts.seed = env.seed;
+    (collection, request, opts)
+}
+
+/// What Send would transmit for `request` in `env` (nothing is sent; the
+/// pre-request scripts run only with `run_scripts`).
+pub async fn preview(
+    env: Env,
+    request: Request,
+    run_scripts: bool,
+) -> rigel_engine::prepared::RequestPreview {
+    let (collection, request, opts) = prepare_send(&env, request);
+    rigel_engine::prepared::preview_one(
+        &env.client,
+        engines(),
+        &collection,
+        &env.path,
+        &request,
+        &opts,
+        rigel_engine::prepared::PreviewOptions {
+            run_pre_request: run_scripts,
+        },
+    )
+    .await
 }
 
 /// The engine options of `env` (shared by sends and script-only runs).
