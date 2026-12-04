@@ -25,5 +25,8 @@ fn main() {
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
             manifest.display()
         );
+        // An 8 MiB main-thread stack, as on Linux and macOS (Windows defaults to 1 MiB):
+        // the UI thread lays out deep element trees, and the CLI overflowed 1 MiB.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
 }
