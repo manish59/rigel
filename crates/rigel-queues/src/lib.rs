@@ -12,7 +12,8 @@ pub mod sqs;
 pub mod wait;
 
 pub use wait::{
-    BatchReceive, BatchSource, Message, MessageFilter, MessageSource, WaitError, wait_for_message,
+    BatchReceive, BatchSource, Browsed, MAX_BROWSE, Message, MessageFilter, MessageSource,
+    WaitError, wait_for_message,
 };
 
 use base64::Engine as _;

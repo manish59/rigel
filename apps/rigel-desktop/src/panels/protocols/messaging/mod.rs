@@ -1,7 +1,8 @@
 //! Messaging window: Redis, MQTT, AMQP, NATS, SQS, SNS, Pub/Sub and Service
 //! Bus. Per-source connection fields, a publish form, a live subscribe log
-//! and, for Redis, a command console that is read-only unless writes are
-//! allowed.
+//! (cloud queues instead get "Receive N", which releases what it reads at
+//! once: ADR 0024) and, for Redis, a command console that is read-only unless
+//! writes are allowed.
 
 mod bound;
 pub mod demo;
@@ -41,7 +42,12 @@ enum Tab {
 fn tabs_for(src: Source) -> Vec<(&'static str, Tab)> {
     let mut tabs = vec![("Publish", Tab::Publish)];
     if src.can_subscribe() {
-        tabs.push(("Subscribe", Tab::Subscribe));
+        let name = if src.receives_on_demand() {
+            "Receive"
+        } else {
+            "Subscribe"
+        };
+        tabs.push((name, Tab::Subscribe));
     }
     if src == Source::Redis {
         tabs.push(("Console", Tab::Console));
@@ -84,6 +90,10 @@ pub struct MessagingView {
     status: Option<String>,
     subscribing: bool,
     abort: Option<session::Subscription>,
+    /// A cloud queue "Receive N" is running.
+    receiving: bool,
+    /// How many messages "Receive" reads (cloud queues).
+    count: Entity<InputState>,
     scopes: VariableScopes,
     log: Entity<LogPane>,
     sent: Entity<LogPane>,
@@ -195,6 +205,8 @@ impl MessagingView {
             status: None,
             subscribing: false,
             abort: None,
+            receiving: false,
+            count: form::input(window, cx, &model::DEFAULT_RECEIVE.to_string(), ""),
             scopes: VariableScopes::default(),
             log,
             sent,
@@ -516,8 +528,13 @@ impl MessagingView {
         }
     }
 
-    /// Start a live subscription.
+    /// Start a live subscription. Cloud queues are never watched: this runs
+    /// one "Receive N" instead.
     pub fn start(&mut self, cx: &mut Context<Self>) {
+        if self.source.receives_on_demand() {
+            self.receive(cx);
+            return;
+        }
         if self.subscribing || !self.tls_allowed(cx) {
             return;
         }
@@ -542,6 +559,64 @@ impl MessagingView {
         self.resp_goto = Some("Received");
         self.log.update(cx, |l, cx| l.push(Line::info(note), cx));
         pump(cx, rx, |t: &mut Self, evs, cx| t.apply(evs, cx));
+        cx.notify();
+    }
+
+    /// "Receive N" on a cloud queue (SQS, Pub/Sub, Service Bus): read up to N
+    /// messages into Received, then release them all at once. Never deletes.
+    pub fn receive(&mut self, cx: &mut Context<Self>) {
+        if self.receiving || !self.tls_allowed(cx) {
+            return;
+        }
+        let Some(f) = self.conn_form(cx) else {
+            return;
+        };
+        self.arm_secrets(&f, cx);
+        if !f.source.receives_on_demand() {
+            return;
+        }
+        if !self.check_vars(&f, cx) {
+            return;
+        }
+        let n = match model::receive_count(&form::text(&self.count, cx)) {
+            Ok(n) => n,
+            Err(e) => {
+                self.status = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        self.status = None;
+        self.receiving = true;
+        self.resp_goto = Some("Received");
+        let (src, from) = (f.source, f.sub.trim().to_owned());
+        let note = format!("receiving up to {n} message(s) from {from}");
+        self.log.update(cx, |l, cx| l.push(Line::info(note), cx));
+        let job = session::receive_job(f, n);
+        cx.spawn(async move |this, cx| {
+            let r = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            this.update(cx, |t, cx| {
+                t.receiving = false;
+                let lines = match r {
+                    Ok(b) => {
+                        t.outcome = Some(if b.release_error.is_some() {
+                            ("Release failed".into(), Tone::Err)
+                        } else {
+                            (format!("Received {}", b.messages.len()), Tone::Ok)
+                        });
+                        session::browse_lines(src, &from, &b)
+                    }
+                    Err(e) => {
+                        t.outcome = Some(("Receive failed".into(), Tone::Err));
+                        vec![Line::error(e)]
+                    }
+                };
+                t.log.update(cx, |l, cx| l.push_all(lines, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -659,7 +734,14 @@ impl MessagingView {
     }
 
     /// Screenshot demo: start a local NATS server, subscribe and publish.
+    /// A loaded cloud queue item runs one "Receive N" instead (its endpoint
+    /// points at an emulator).
     pub fn demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.source.receives_on_demand() {
+            self.tab = Tab::Subscribe;
+            self.receive(cx);
+            return;
+        }
         let Ok(addr) = runtime().block_on(demo::nats_server(700)) else {
             return;
         };
@@ -877,7 +959,81 @@ impl MessagingView {
             })
     }
 
+    /// Cloud queues: "Receive N" with the dead-letter warning, instead of a watch.
+    fn receive_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let hosted = self.hosted;
+        let n = model::receive_count(&form::text(&self.count, cx)).ok();
+        let caption = match (self.receiving, n) {
+            (true, _) => "Receiving…".to_owned(),
+            (false, Some(n)) => format!("Receive {n}"),
+            (false, None) => "Receive".to_owned(),
+        };
+        let hint = if self.receiving {
+            "Reading messages; they are released as soon as they are shown.".to_owned()
+        } else {
+            format!(
+                "Press Receive ({}↵) to read up to N messages once. Nothing is watched or deleted.",
+                crate::ui::mod_key()
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .when(!hosted, |d| d.size_full())
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_end()
+                    .gap(s(12.))
+                    .p(s(if hosted { 4. } else { 12. }))
+                    .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
+                    .child(cell(
+                        self.source.receive_caption(),
+                        None,
+                        boxed(&self.sub, p),
+                        p,
+                    ))
+                    .child(cell("Messages (N)", Some(90.), boxed(&self.count, p), p))
+                    .when(!hosted, |d| {
+                        d.child(
+                            button("msg-receive", &caption, !self.receiving, p)
+                                .on_click(cx.listener(|this, _, _, cx| this.receive(cx))),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id("msg-receive-warning")
+                    .mx(s(if hosted { 4. } else { 12. }))
+                    .mt(s(8.))
+                    .px(s(8.))
+                    .py(s(6.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.warn))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.warn))
+                    .child(self.source.receive_warning()),
+            )
+            .child(
+                div()
+                    .mx(s(if hosted { 4. } else { 12. }))
+                    .my(s(8.))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child(hint),
+            )
+            .when(!hosted, |d| {
+                d.child(div().flex_1().min_h_0().child(self.log.clone()))
+            })
+    }
+
     fn subscribe_tab(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        if self.source.receives_on_demand() {
+            return self.receive_tab(cx);
+        }
         let p = pal(cx);
         let hosted = self.hosted;
         let hint = if self.subscribing {

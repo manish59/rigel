@@ -209,7 +209,13 @@ still load with a warning. `environments = ["dev", "staging"]` limits where a co
 exists (absent: everywhere); `rigel run -e prod` with a connection tagged elsewhere fails with
 "connection `x` is not available in environment 'prod' (it exists in dev, staging)".
 Publishing in a production environment needs `--allow-prod-publish`. A source opened once
-keeps buffering for the rest of the run. Format: `docs/decisions/0023-reusable-messaging-and-storage-connections.md`.
+keeps buffering for the rest of the run. On `sqs:` a wait deletes only the matching message;
+every other message it received is released at once (visibility 0), so the app's own
+consumers still get it. Each receive still raises a message's receive count (SQS has no peek).
+`rigel sqs receive`, `rigel pubsub pull` and `rigel servicebus receive` work the same way
+(`--keep` / `--no-ack` / `--no-complete` take nothing). The desktop never watches SQS,
+Pub/Sub or Service Bus: its **Receive** tab reads N messages once and releases them
+(ADR 0024). Format: `docs/decisions/0023-reusable-messaging-and-storage-connections.md`.
 
 ## One report
 
