@@ -1,0 +1,19 @@
+# cargo-nextest settings (`cargo nextest run --workspace`). Each test runs in its own
+# process, in parallel across all test binaries. Doctests are not run by nextest:
+# follow with `cargo test --workspace --doc`.
+
+[profile.default]
+# A test that hangs is killed and reported instead of blocking the run for hours
+# (a lost WebSocket frame once held a full `cargo test` for 3 hours).
+slow-timeout = { period = "60s", terminate-after = 5 }
+# Report every failure, not just the first.
+fail-fast = false
+# Show failures as they happen and again at the end.
+failure-output = "immediate-final"
+
+[profile.ci]
+slow-timeout = { period = "60s", terminate-after = 5 }
+fail-fast = false
+failure-output = "immediate-final"
+# One retry, and a test that only passes on the retry is reported as flaky, never hidden.
+retries = 1
