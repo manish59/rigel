@@ -1648,6 +1648,9 @@ impl AppView {
             (None, Some(p)) => p.clone(),
             _ => return Ok(()),
         };
+        if let Some(why) = crate::panels::protocols::bind::plaintext_secret_refusal(&req) {
+            return Err(why);
+        }
         let path = match &tab.src {
             Some(p) => p.clone(),
             None => ops::new_request(&root, "", &req.name, 1, "")?,
@@ -1655,9 +1658,6 @@ impl AppView {
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
         self.mark_saved(ix, path, &req.name, cx);
         self.proto_saved(ix, &req, cx);
-        if let Some(w) = crate::panels::protocols::bind::plaintext_secret_warning(&req) {
-            self.toast(format!("Saved, but {w}"), cx);
-        }
         Ok(())
     }
 

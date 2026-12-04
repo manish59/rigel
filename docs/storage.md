@@ -28,7 +28,14 @@ secret_key_var = "MINIO_SECRET"      # a secret, never written in the file
 
 `*_var` fields name a secret. Rigel looks it up in the run's variables, then the keychain,
 then the environment (`RIGEL_SECRET_<NAME>` only; a bare `<NAME>` is not read, so a collection file cannot name an unrelated process variable), exactly like database
-passwords. Other string fields may use `{{vars}}`.
+passwords. Other string fields may use `{{vars}}`. A literal `secret_key` (or another
+secret) is refused when the file is saved and warned about when it is loaded.
+
+`environments = ["dev", "staging"]` limits where the connection exists (absent: every
+environment), as for database and messaging connections; using it in another environment
+fails with "connection `x` is not available in environment 'prod' (it exists in dev,
+staging)". The desktop's collection settings → Integrations has a New storage connection form
+that stores the secret key in the OS keychain and writes only its name.
 
 | kind | endpoint | region |
 |---|---|---|

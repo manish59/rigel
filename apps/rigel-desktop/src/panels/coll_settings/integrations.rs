@@ -15,6 +15,8 @@ use rigel_integrations::config::{self, BROWSER_FILE, FileKind, OBSERVABILITY_DIR
 use rigel_model::Collection;
 use rigel_script::{VarMap, VariableScopes};
 
+use crate::panels::protocols::conn_panel::{ConnEvent, ConnPanel};
+use crate::panels::protocols::connections::Scope;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::{BtnKind, BtnSize, button, empty_state, label};
 
@@ -167,6 +169,9 @@ pub struct IntegrationsView {
     editor: Entity<InputState>,
     confirm_delete: bool,
     note: Option<(bool, String)>,
+    /// The New storage connection form (fields per kind, environments, keychain password).
+    storage_form: Entity<ConnPanel>,
+    _form_sub: gpui::Subscription,
 }
 
 impl IntegrationsView {
@@ -177,7 +182,33 @@ impl IntegrationsView {
                 .multi_line(true)
                 .placeholder("Pick a connection or add one")
         });
+        let storage_form = cx.new(|cx| {
+            let mut c = ConnPanel::new(
+                rigel_model::connection::Family::Storage,
+                rigel_model::connection::STORAGE_KINDS.to_vec(),
+                window,
+                cx,
+            );
+            c.form_only = true;
+            c.set_scope(
+                Scope {
+                    root: Some(root.clone()),
+                    trusted: true,
+                    ..Default::default()
+                },
+                cx,
+            );
+            c
+        });
+        let form_sub = cx.subscribe(&storage_form, |this: &mut Self, _, ev: &ConnEvent, cx| {
+            if *ev == ConnEvent::Changed {
+                this.items = list(&this.root);
+                cx.notify();
+            }
+        });
         let mut v = Self {
+            storage_form,
+            _form_sub: form_sub,
             items: list(&root),
             root,
             current: None,
@@ -405,6 +436,7 @@ impl Render for IntegrationsView {
                     .text_color(p.c(p.muted))
                     .child("Object storage (S3, MinIO, R2, GCS), log and trace backends (Loki, Elasticsearch, OpenSearch, Jaeger, Tempo) and the browser step. Credentials are named secrets (*_var), never written here."),
             )
+            .child(div().flex_none().child(self.storage_form.clone()))
             .child(
                 div()
                     .flex()
@@ -412,7 +444,15 @@ impl Render for IntegrationsView {
                     .items_center()
                     .gap(s(8.))
                     .child(
-                        button("int-add-s", "Add storage", Some("plus"), BtnKind::Secondary, BtnSize::Lg, false, p)
+                        button("int-new-s", "New storage connection", Some("plus"), BtnKind::Primary, BtnSize::Lg, false, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.storage_form
+                                    .update(cx, |f, cx| f.open_form("s3", window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("int-add-s", "Storage file", Some("plus"), BtnKind::Secondary, BtnSize::Lg, false, p)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add(FileKind::Storage, window, cx);
                                 cx.notify();
@@ -490,7 +530,11 @@ mod tests {
             "kind = \"minio\"\nsecret = \"hunter2\"\n",
         )
         .unwrap_err();
-        assert!(e.contains("unknown field"), "{e}");
+        // A literal secret is refused before anything else (SEC-19).
+        assert!(
+            e.contains("literal secret") && e.contains("secret_var"),
+            "{e}"
+        );
         assert!(!dir.path().join("storage").exists());
         let bad = Item {
             name: "../x".into(),

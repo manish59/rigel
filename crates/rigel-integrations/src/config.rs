@@ -3,14 +3,19 @@
 //! String fields may hold `{{vars}}`. Credentials are never written in the file: a `*_var` field
 //! names a secret that is looked up in the run's variables, the keychain and the process
 //! environment (`RIGEL_SECRET_<NAME>` only), like database passwords.
+//!
+//! Every connection may carry `environments = ["dev", "prod"]` (absent: all); using it in an
+//! environment it is not tagged for fails with an error naming both (see
+//! [`rigel_model::connection`], shared with `messaging/`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rigel_engine::single::SendGuard;
+use rigel_model::connection::{self, Family};
 use rigel_script::VariableScopes;
-use rigel_secrets::{SecretKey, SecretStore};
+use rigel_secrets::SecretStore;
 use serde::{Deserialize, Serialize};
 
 /// Folder of object-storage connections.
@@ -36,6 +41,9 @@ fn yes() -> bool {
 pub struct StorageConfig {
     /// `s3`, `minio`, `r2` or `gcs` (S3 interoperability); all speak the S3 API.
     pub kind: String,
+    /// Environments the connection exists in; empty: all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<String>,
     /// Endpoint URL; defaults to `https://s3.<region>.amazonaws.com` for `s3`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
@@ -69,11 +77,14 @@ pub struct StorageConfig {
 }
 
 /// A log or trace backend (`observability/<name>.toml`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObsConfig {
     /// `loki`, `elasticsearch`, `opensearch`, `jaeger` or `tempo`.
     pub kind: String,
+    /// Environments the connection exists in; empty: all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<String>,
     /// Base URL of the HTTP API.
     pub url: String,
     /// Elasticsearch/OpenSearch index or pattern (`app-logs-*`).
@@ -103,6 +114,25 @@ pub struct ObsConfig {
     /// Per-request timeout.
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
+}
+
+impl std::fmt::Debug for ObsConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Header values may be credentials (`Authorization`): names only.
+        let headers: Vec<&String> = self.headers.keys().collect();
+        f.debug_struct("ObsConfig")
+            .field("kind", &self.kind)
+            .field("environments", &self.environments)
+            .field("url", &rigel_model::connection::redact_url(&self.url))
+            .field("index", &self.index)
+            .field("user", &self.user)
+            .field("password_var", &self.password_var)
+            .field("token_var", &self.token_var)
+            .field("org_id", &self.org_id)
+            .field("headers", &headers)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Collection-level browser settings (`browser.toml`). The browser step is off unless
@@ -149,17 +179,36 @@ impl Default for BrowserConfig {
 
 /// Reject names that could leave the connection folder.
 pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.')
+    rigel_model::connection::valid_name(name)
+}
+
+fn family_of(dir: &str) -> Family {
+    if dir == STORAGE_DIR {
+        Family::Storage
+    } else {
+        Family::Observability
+    }
 }
 
 fn load<T: serde::de::DeserializeOwned>(root: &Path, dir: &str, name: &str) -> Result<T, String> {
-    if !valid_name(name) {
-        return Err(format!("invalid connection name `{name}`"));
+    load_checked(root, dir, name, None).map(|(c, _)| c)
+}
+
+/// A connection file, refused when it is not tagged for `env` (when `env` is checked), with
+/// the warnings about credentials written in it.
+fn load_checked<T: serde::de::DeserializeOwned>(
+    root: &Path,
+    dir: &str,
+    name: &str,
+    env: Option<Option<&str>>,
+) -> Result<(T, Vec<String>), String> {
+    let (info, table) = connection::load(root, family_of(dir), name)?;
+    if let Some(env) = env {
+        info.check_environment(env)?;
     }
-    let path = root.join(dir).join(format!("{name}.toml"));
-    let text = std::fs::read_to_string(&path)
-        .map_err(|e| format!("no connection `{name}` in {dir}/ ({}: {e})", path.display()))?;
-    toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+    let warnings = connection::load_warnings(&info, &table);
+    let cfg = T::deserialize(table).map_err(|e| format!("{}: {e}", info.path.display()))?;
+    Ok((cfg, warnings))
 }
 
 /// Load `storage/<name>.toml`.
@@ -170,6 +219,25 @@ pub fn load_storage(root: &Path, name: &str) -> Result<StorageConfig, String> {
 /// Load `observability/<name>.toml`.
 pub fn load_observability(root: &Path, name: &str) -> Result<ObsConfig, String> {
     load(root, OBSERVABILITY_DIR, name)
+}
+
+/// Load `storage/<name>.toml` for a run in `env`: refused when the connection is tagged for
+/// other environments; also returns the credential warnings.
+pub fn load_storage_in(
+    root: &Path,
+    name: &str,
+    env: Option<&str>,
+) -> Result<(StorageConfig, Vec<String>), String> {
+    load_checked(root, STORAGE_DIR, name, Some(env))
+}
+
+/// Load `observability/<name>.toml` for a run in `env` (see [`load_storage_in`]).
+pub fn load_observability_in(
+    root: &Path,
+    name: &str,
+    env: Option<&str>,
+) -> Result<(ObsConfig, Vec<String>), String> {
+    load_checked(root, OBSERVABILITY_DIR, name, Some(env))
 }
 
 /// Load `browser.toml` (missing means disabled).
@@ -210,8 +278,13 @@ pub enum FileKind {
     Browser,
 }
 
-/// Check that `text` is a valid file of `kind` (what a run would load).
+/// Check that `text` is a valid file of `kind` (what a run would load) that holds no
+/// credentials (they are refused on save; see [`rigel_model::connection::check_save`]).
 pub fn validate(kind: FileKind, text: &str) -> Result<(), String> {
+    if kind != FileKind::Browser {
+        let t: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+        connection::check_save(&t)?;
+    }
     match kind {
         FileKind::Storage => toml::from_str::<StorageConfig>(text).map(|_| ()),
         FileKind::Observability => toml::from_str::<ObsConfig>(text).map(|_| ()),
@@ -266,25 +339,22 @@ impl Context {
         rigel_engine::vars::interpolate(s, &self.vars)
     }
 
-    /// Look a secret up: variables, keychain, then `RIGEL_SECRET_<NAME>` / `<NAME>`.
+    /// Look a secret up: variables, keychain, then `RIGEL_SECRET_<NAME>` (never a bare
+    /// process variable: a collection file must not be able to name `GITHUB_TOKEN` or
+    /// `AWS_SECRET_ACCESS_KEY` as its password).
     pub fn secret(&self, name: &str) -> Option<String> {
-        if let Some(v) = self.vars.resolve(name).filter(|v| !v.is_empty()) {
-            return Some(rigel_engine::vars::interpolate(v, &self.vars));
-        }
-        if let Some(store) = &self.store {
-            for env in [self.environment.as_deref(), None] {
-                if let Ok(Some(v)) = store.get(&SecretKey::new(&self.scope, env, name))
-                    && !v.is_empty()
-                {
-                    return Some(v);
-                }
-            }
-        }
-        // Only the RIGEL_SECRET_ prefix: a collection file must not be able to name an
-        // arbitrary process variable (GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY) as its password.
-        std::env::var(format!("RIGEL_SECRET_{name}"))
-            .ok()
-            .filter(|v| !v.is_empty())
+        let vars = |n: &str| {
+            self.vars
+                .resolve(n)
+                .map(|v| rigel_engine::vars::interpolate(v, &self.vars))
+        };
+        rigel_secrets::lookup_named(
+            &vars,
+            self.store.as_deref(),
+            &self.scope,
+            self.environment.as_deref(),
+            name,
+        )
     }
 
     /// A required secret, with a clear error naming it.
@@ -364,6 +434,63 @@ mod tests {
         };
         assert_eq!(ctx.secret("PATH"), None);
         assert!(ctx.require_secret("PATH").is_err());
+    }
+
+    #[test]
+    fn environment_tags_gate_storage_and_observability() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(STORAGE_DIR)).unwrap();
+        std::fs::create_dir_all(dir.path().join(OBSERVABILITY_DIR)).unwrap();
+        std::fs::write(
+            dir.path().join("storage/uploads.toml"),
+            "kind = \"minio\"\nenvironments = [\"dev\"]\nendpoint = \"{{s3_url}}\"\nsecret_key_var = \"S3_SECRET\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join("observability/loki.toml"),
+            "kind = \"loki\"\nurl = \"http://u:pw@loki:3100\"\n",
+        )
+        .unwrap();
+        let (c, w) = load_storage_in(dir.path(), "uploads", Some("dev")).unwrap();
+        assert_eq!(c.environments, ["dev"]);
+        assert!(w.is_empty());
+        let e = load_storage_in(dir.path(), "uploads", Some("prod")).unwrap_err();
+        assert!(
+            e.contains("uploads") && e.contains("dev") && e.contains("prod"),
+            "{e}"
+        );
+        // Untagged connections load everywhere; a password in the URL loads with a warning.
+        let (o, w) = load_observability_in(dir.path(), "loki", Some("prod")).unwrap();
+        assert_eq!(o.kind, "loki");
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("password"), "{w:?}");
+        assert!(!format!("{o:?}").contains("pw@"), "{o:?}");
+    }
+
+    #[test]
+    fn saving_refuses_credentials() {
+        assert!(
+            validate(
+                FileKind::Observability,
+                "kind = \"loki\"\nurl = \"http://u:pw@h\"\n"
+            )
+            .is_err()
+        );
+        assert!(
+            validate(
+                FileKind::Observability,
+                "kind = \"loki\"\nurl = \"http://h\"\n[headers]\nAuthorization = \"Bearer x\"\n"
+            )
+            .is_err()
+        );
+        assert!(
+            validate(
+                FileKind::Observability,
+                "kind = \"loki\"\nurl = \"http://h\"\nenvironments = [\"dev\"]\n[headers]\nAuthorization = \"{{LOKI_AUTH}}\"\n"
+            )
+            .is_ok()
+        );
+        assert!(validate(FileKind::Storage, template(FileKind::Storage)).is_ok());
     }
 
     #[test]

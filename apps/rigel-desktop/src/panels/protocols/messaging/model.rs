@@ -376,6 +376,104 @@ impl Form {
     }
 }
 
+impl Form {
+    /// Fill the connection fields from a saved connection whose `{{variables}}` and named
+    /// secrets are already filled in (see `connections::resolve`).
+    pub fn apply_connection(&mut self, t: &toml::Table) -> Result<(), String> {
+        let s = |k: &str| {
+            t.get(k)
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        let port = |default: i64| {
+            t.get("port")
+                .and_then(toml::Value::as_integer)
+                .unwrap_or(default)
+        };
+        self.tls = t.get("tls").and_then(toml::Value::as_bool).unwrap_or(false);
+        self.insecure = t
+            .get("insecure")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        match self.source {
+            Source::Redis => {
+                self.addr = s("url");
+                self.user = s("username");
+                self.secret = s("password");
+                self.extra = t
+                    .get("db")
+                    .and_then(toml::Value::as_integer)
+                    .map(|d| d.to_string())
+                    .unwrap_or_default();
+            }
+            Source::Amqp => {
+                let url = s("url");
+                if url.is_empty() {
+                    self.addr = format!("{}:{}", s("host"), port(5672));
+                    self.extra = s("vhost");
+                } else {
+                    let c = rigel_messaging::amqp::AmqpConfig::from_url(&url)
+                        .map_err(|e| e.to_string())?;
+                    self.addr = format!("{}:{}", c.host, c.port);
+                    self.user = c.username;
+                    self.extra = c.vhost;
+                    self.tls |= c.tls.enabled;
+                    // A password in the URL (warned about when loading) still works.
+                    if connection_password(&url).is_some() {
+                        self.secret = c.password.unwrap_or_default();
+                    }
+                }
+                for (k, f) in [("username", &mut self.user), ("vhost", &mut self.extra)] {
+                    if let Some(v) = t.get(k).and_then(toml::Value::as_str) {
+                        *f = v.to_owned();
+                    }
+                }
+                if let Some(p) = t.get("password").and_then(toml::Value::as_str) {
+                    self.secret = p.to_owned();
+                }
+            }
+            Source::Mqtt => {
+                self.addr = format!("{}:{}", s("host"), port(1883));
+                self.user = s("username");
+                self.secret = s("password");
+                self.extra = s("client_id");
+            }
+            Source::Nats => {
+                self.addr = match t.get("servers").and_then(toml::Value::as_array) {
+                    Some(a) => a
+                        .iter()
+                        .filter_map(toml::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    None => s("url"),
+                };
+                self.user = s("username");
+                self.secret = if self.user.is_empty() {
+                    s("token")
+                } else {
+                    s("password")
+                };
+            }
+            Source::Sqs | Source::Sns => {
+                self.addr = s("endpoint");
+                self.extra = s("region");
+            }
+            Source::PubSub | Source::ServiceBus => {
+                return Err(format!(
+                    "{} connections are set on the item (Item fields)",
+                    self.source.name()
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn connection_password(url: &str) -> Option<&str> {
+    rigel_model::connection::url_password(url)
+}
+
 fn url_password(url: &str) -> Option<String> {
     let rest = url.split_once("://")?.1;
     let creds = rest.split_once('@')?.0;
