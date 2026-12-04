@@ -33,6 +33,7 @@ mod scene;
 mod send_gate;
 mod session_ui;
 mod sidebar;
+mod sidebar_index;
 mod sys;
 mod tabbar;
 mod theme;

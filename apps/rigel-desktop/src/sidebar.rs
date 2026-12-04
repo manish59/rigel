@@ -59,7 +59,7 @@ impl AppView {
         let count = self
             .ws
             .as_ref()
-            .map(|w| w.index.requests().len())
+            .map(|w| w.tree.request_count())
             .unwrap_or(0);
 
         let query = self.filter.read(cx).value().trim().to_owned();
@@ -257,23 +257,23 @@ impl AppView {
         let p = pal(cx);
         let row = &self.rows[ix];
         let pad = s(6. + row.depth as f32 * 14.);
-        let path = row.path.clone();
+        let path = row.path.to_string();
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
         let renaming = self
             .rename
             .as_ref()
             .filter(|r| r.tab.is_none() && r.path == row.path)
             .map(|r| r.input.clone());
-        let selected = !is_folder && active_src == row.path;
+        let selected = !is_folder && active_src == row.path.as_ref();
         // The row a context menu belongs to stays highlighted while it is open.
         let menu_target = matches!(
             self.menu.as_ref().map(|m| &m.target),
             Some(MenuTarget::Row { path, .. }) if *path == row.path
         );
         let drag = DragRow {
-            path: row.path.clone(),
+            path: row.path.to_string(),
             is_folder,
-            label: row.label.clone().into(),
+            label: row.label.clone(),
         };
         let (p1, p2) = (path.clone(), path.clone());
 

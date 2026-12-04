@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use gpui::*;
 use rigel_model::Request as RigelRequest;
 
-use crate::app::{AppView, STARTUP_MS, T0};
+use crate::app::{AppView, RENDERS, STARTUP_MS, T0};
 use crate::exec::{RespState, runtime};
 use crate::json::FindOpts;
 use crate::sys;
@@ -131,6 +131,24 @@ async fn act<R>(
     Some((r, sync, ms(t2.duration_since(t0))))
 }
 
+/// Type into the sidebar filter, then wait until the filter result (computed
+/// off the UI thread) is on screen. Returns the latency.
+async fn filter_to(view: &WeakEntity<AppView>, cx: &mut Cx, q: &'static str) -> Option<f64> {
+    let t0 = Instant::now();
+    busy();
+    view.update_in(cx, |this, window, cx| {
+        this.filter.update(cx, |s, cx| s.set_value(q, window, cx));
+        cx.notify();
+    })
+    .ok()?;
+    while view.update(cx, |this, _| this.filter_pending()).ok()? {
+        frame(cx).await?;
+    }
+    frame(cx).await?;
+    let t2 = frame(cx).await?;
+    Some(ms(t2.duration_since(t0)))
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -239,22 +257,13 @@ pub async fn run(view: WeakEntity<AppView>, cx: &mut Cx) -> Option<()> {
     let mut typing = Vec::new();
     let word = "customer";
     for n in 1..=word.len() {
-        let q = word[..n].to_owned();
-        let (_, _, lat) = act(&view, cx, move |this, window, cx| {
-            this.filter.update(cx, |s, cx| s.set_value(q, window, cx));
-        })
-        .await?;
-        typing.push(lat);
+        typing.push(filter_to(&view, cx, &word[..n]).await?);
     }
     o.num("filter_type_max_ms", max(&typing));
     o.num("filter_type_p50_ms", pct(&typing, 0.5));
     let mut shots = Vec::new();
     for q in ["inv pay", "zzzz-no-match", "post", "/api/v2/refund/4", ""] {
-        let (_, _, lat) = act(&view, cx, move |this, window, cx| {
-            this.filter.update(cx, |s, cx| s.set_value(q, window, cx));
-        })
-        .await?;
-        shots.push(lat);
+        shots.push(filter_to(&view, cx, q).await?);
     }
     o.num("filter_query_max_ms", max(&shots));
 
@@ -458,11 +467,16 @@ pub async fn run(view: WeakEntity<AppView>, cx: &mut Cx) -> Option<()> {
                 .status();
         });
     }
+    let r0 = RENDERS.load(Ordering::Relaxed);
     let c0 = sys::cpu_time();
     let w0 = Instant::now();
     sleep(Duration::from_secs(3)).await;
     let cpu = (sys::cpu_time() - c0).as_secs_f64();
     o.num("idle_cpu_pct", cpu / w0.elapsed().as_secs_f64() * 100.0);
+    o.num(
+        "idle_root_renders",
+        (RENDERS.load(Ordering::Relaxed) - r0) as f64,
+    );
     o.mem("end");
     o.num("stalls", STALLS.load(Ordering::Relaxed) as f64);
     o.num("worst_stall_ms", WORST_STALL.load(Ordering::Relaxed) as f64);

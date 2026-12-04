@@ -578,7 +578,7 @@ impl AppView {
     ) {
         if *target == Target::Collection && !name.trim().is_empty() {
             if let Some(ws) = self.ws.as_mut() {
-                ws.index.collection_name = name.trim().to_owned();
+                Arc::make_mut(&mut ws.index).collection_name = name.trim().to_owned();
             }
             window.set_window_title(&format!("{} — Rigel", name.trim()));
         }
