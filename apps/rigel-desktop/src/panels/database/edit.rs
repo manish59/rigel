@@ -6,8 +6,7 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, FontWeight, MouseButton, Pixels, Point, Window, anchored, deferred,
-    div, px,
+    AnyElement, App, Context, FontWeight, MouseButton, Pixels, Point, Window, anchored, div, px,
 };
 use rigel_db::ConnectionConfig;
 use rigel_db::config::PortValue;
@@ -185,9 +184,13 @@ impl DatabaseView {
                     t.ask_delete(&n3, cx);
                 },
             )));
+        // No `deferred`: the Database window already draws inside a deferred sheet, and
+        // gpui cannot nest them. As the view's last child it paints on top.
         Some(
-            deferred(anchored().position(pos).snap_to_window().child(menu))
-                .with_priority(20)
+            anchored()
+                .position(pos)
+                .snap_to_window()
+                .child(menu)
                 .into_any_element(),
         )
     }
