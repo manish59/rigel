@@ -232,6 +232,14 @@ async fn resolve_upload(
     rel: &str,
     allow_outside: bool,
 ) -> Result<PathBuf, HttpError> {
+    // A path saved on Windows (`files\a.txt`) works on macOS and Linux too.
+    let portable;
+    let rel = if cfg!(windows) || !rel.contains('\\') {
+        rel
+    } else {
+        portable = rel.replace('\\', "/");
+        portable.as_str()
+    };
     let joined = base_dir.join(rel);
     if allow_outside {
         return Ok(joined);
@@ -1158,6 +1166,36 @@ mod tests {
             .await
             .unwrap()
             .0
+    }
+
+    #[tokio::test]
+    async fn upload_paths_saved_on_windows_resolve_everywhere_and_stay_inside() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("files")).unwrap();
+        std::fs::write(d.path().join("files").join("a.txt"), "x").unwrap();
+        let p = resolve_upload(d.path(), r"files\a.txt", false)
+            .await
+            .unwrap();
+        assert!(
+            p.ends_with(Path::new("files").join("a.txt")),
+            "{}",
+            p.display()
+        );
+        let p2 = resolve_upload(d.path(), "files/a.txt", false)
+            .await
+            .unwrap();
+        assert_eq!(p, p2);
+        for bad in [
+            r"..\secret.txt",
+            r"files\..\..\x",
+            "../x",
+            r"C:\Windows\win.ini",
+        ] {
+            assert!(
+                resolve_upload(d.path(), bad, false).await.is_err(),
+                "{bad} was allowed"
+            );
+        }
     }
 
     #[tokio::test]
