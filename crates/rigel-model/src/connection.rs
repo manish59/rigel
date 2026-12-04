@@ -125,15 +125,25 @@ pub struct ConnectionInfo {
 }
 
 impl ConnectionInfo {
-    /// Whether the connection exists in `env` (`None`: no active environment, where only
-    /// untagged connections apply).
+    /// Whether the connection exists in `env`. Untagged connections exist everywhere; with no
+    /// active environment (`None`) every connection is usable, as for databases (ADR 0022).
     pub fn available_in(&self, env: Option<&str>) -> bool {
         self.environments.is_empty()
-            || env.is_some_and(|e| {
+            || env.is_none_or(|e| {
                 self.environments
                     .iter()
                     .any(|x| x.trim().eq_ignore_ascii_case(e.trim()))
             })
+    }
+
+    /// Tagged, and every environment it is tagged for is production
+    /// ([`crate::env::is_production`] by name).
+    pub fn production_only(&self) -> bool {
+        !self.environments.is_empty()
+            && self
+                .environments
+                .iter()
+                .all(|e| crate::env::is_production(e, false))
     }
 
     /// `Ok` when the connection may be used in `env`, else an error naming it and its
@@ -142,23 +152,13 @@ impl ConnectionInfo {
         if self.available_in(env) {
             return Ok(());
         }
-        let tags = self.environments.join(", ");
-        Err(match env {
-            Some(e) => format!(
-                "connection `{}` ({}/{}.toml) is not available in environment `{e}`: it is \
-                 tagged for {tags}. Add `{e}` to its `environments`, or use another connection",
-                self.name,
-                self.family.dir(),
-                self.name
-            ),
-            None => format!(
-                "connection `{}` ({}/{}.toml) exists only in environments {tags}: pick one \
-                 (rigel run -e <name>)",
-                self.name,
-                self.family.dir(),
-                self.name
-            ),
-        })
+        // Same wording as database connections (rigel-db `environment_problem`).
+        Err(format!(
+            "connection `{}` is not available in environment '{}' (it exists in {})",
+            self.name,
+            env.unwrap_or_default(),
+            self.environments.join(", ")
+        ))
     }
 }
 
@@ -565,11 +565,11 @@ mod tests {
         assert!(c.available_in(Some("dev")));
         assert!(c.available_in(Some("DEV")));
         assert!(!c.available_in(Some("prod")));
-        assert!(!c.available_in(None));
-        let e = c.check_environment(Some("prod")).unwrap_err();
-        assert!(
-            e.contains("orders-rabbit") && e.contains("dev, staging") && e.contains("`prod`"),
-            "{e}"
+        assert!(c.available_in(None));
+        assert!(!c.production_only());
+        assert_eq!(
+            c.check_environment(Some("prod")).unwrap_err(),
+            "connection `orders-rabbit` is not available in environment 'prod' (it exists in dev, staging)"
         );
         let all = ConnectionInfo {
             environments: vec![],

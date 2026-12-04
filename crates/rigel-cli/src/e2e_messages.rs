@@ -172,9 +172,9 @@ impl MessageHub {
     /// Refuse a publish in a production run without `--allow-prod-publish`.
     fn check_production(&self, conn: &Conn) -> Result<()> {
         let ctx = self.context();
-        // A connection tagged only for other environments never gets here (the environment
-        // check refuses it first), so the run's environment decides.
-        if ctx.production && !ctx.allow_prod_publish {
+        // No environment picked: a connection that exists only in production ones counts.
+        let tagged_prod = ctx.env_name.is_none() && conn.info.production_only();
+        if (ctx.production || tagged_prod) && !ctx.allow_prod_publish {
             bail!(
                 "publishing through `{}` in a production environment{} is refused: pass \
                  --allow-prod-publish to permit it",
@@ -488,6 +488,15 @@ pub(crate) fn resolve_named_secrets(
         .collect();
     for (base, var) in named {
         let v = lookup(&var).ok_or_else(|| missing(&var))?;
+        // `user_var`, `url_var`: the plain key too (what `s()` reads).
+        let plain = if base == "user" {
+            "username".to_owned()
+        } else {
+            base.clone()
+        };
+        if !t.contains_key(&plain) {
+            t.insert(plain, toml::Value::String(v.clone()));
+        }
         t.insert(format!("{base}__inline"), toml::Value::String(v));
     }
     for sub in t.iter_mut().filter_map(|(_, v)| v.as_table_mut()) {
@@ -1226,7 +1235,7 @@ mod connection_tests {
                 .unwrap()
         );
         assert!(
-            e.contains("orders-rabbit") && e.contains("`prod`") && e.contains("dev, staging"),
+            e.contains("orders-rabbit") && e.contains("'prod'") && e.contains("dev, staging"),
             "{e}"
         );
     }

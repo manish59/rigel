@@ -56,8 +56,8 @@ fn a_connection_not_tagged_for_the_environment_fails_clearly() {
     let out = run(dir.path(), &["-e", "production"]);
     assert!(
         out.contains("orders-rabbit")
-            && out.contains("not available in environment `production`")
-            && out.contains("tagged for dev"),
+            && out.contains("not available in environment 'production'")
+            && out.contains("(it exists in dev)"),
         "{out}"
     );
 }
