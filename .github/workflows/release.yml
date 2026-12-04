@@ -153,6 +153,11 @@ jobs:
           echo "APPLE_SIGNING_IDENTITY=$APPLE_SIGNING_IDENTITY_SECRET" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked -p rigel-cli -p rigel-desktop
+      - name: Free disk space for the DMG
+        # The Intel runner ran out of space in hdiutil: keep only the two binaries.
+        run: |
+          rm -rf target/release/deps target/release/build target/release/incremental target/release/.fingerprint
+          df -h .
       - name: Package
         run: |
           mkdir -p dist
