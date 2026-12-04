@@ -650,7 +650,12 @@ impl ResponseView {
                     .max_w(px(480.))
                     .text_size(s(font::M))
                     .text_color(p.c(p.muted))
-                    .child(info.message),
+                    .child(if info.category == error::Category::Unset {
+                        // The message names the variables.
+                        gpui::SharedString::from(raw.to_owned())
+                    } else {
+                        gpui::SharedString::from(info.message)
+                    }),
             )
             .child(
                 div()

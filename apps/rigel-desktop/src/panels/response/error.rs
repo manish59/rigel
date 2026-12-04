@@ -18,6 +18,9 @@ pub enum Category {
     Invalid,
     /// A script or policy stopped it.
     Blocked,
+    /// Not sent: a `{{variable}}` is not set and nothing can set it. The raw
+    /// text is the message (it names the variables).
+    Unset,
     /// Anything else.
     Other,
 }
@@ -39,7 +42,14 @@ pub struct Info {
 pub fn classify(raw: &str) -> Info {
     let l = raw.to_ascii_lowercase();
     let has = |needles: &[&str]| needles.iter().any(|n| l.contains(n));
-    let (category, title, message, hint) = if l == "cancelled" {
+    let (category, title, message, hint) = if l.contains("not set. select an environment") {
+        (
+            Category::Unset,
+            "Variable not set",
+            "",
+            "Nothing was sent. Set it in the active environment, the collection or globals, or from a pre-request script.",
+        )
+    } else if l == "cancelled" {
         (
             Category::Cancelled,
             "Request cancelled",
@@ -137,6 +147,14 @@ pub fn classify(raw: &str) -> Info {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unset_variable_is_its_own_category() {
+        let i = classify("Variable token is not set. Select an environment or define it.");
+        assert_eq!(i.category, Category::Unset);
+        let i = classify("Variables a, b are not set. Select an environment or define them.");
+        assert_eq!(i.category, Category::Unset);
+    }
 
     fn cat(raw: &str) -> Category {
         classify(raw).category
