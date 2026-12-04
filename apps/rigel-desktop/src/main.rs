@@ -5,6 +5,7 @@
 //! rigel-desktop --demo             open an offline demo collection
 //! rigel-desktop --bench            run the automated benchmark, print one JSON line
 //! rigel-desktop --bench-scale DIR  scale scenarios on a collection (scripts/bench-scale.sh)
+//! rigel-desktop --smoke-test       open the demo, send one request, exit 0/non-zero (CI)
 //! ```
 
 mod actions;
@@ -33,6 +34,7 @@ mod scene;
 mod send_gate;
 mod session_ui;
 mod sidebar;
+mod smoke;
 mod sys;
 mod tabbar;
 mod theme;
@@ -130,7 +132,9 @@ fn main() {
     let bench = args.iter().any(|a| a == "--bench");
     let bench_scale = args.iter().any(|a| a == "--bench-scale");
     let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
+    let smoke = smoke::Opts::parse(&args);
     let demo_mode = bench
+        || smoke.is_some()
         || args.iter().any(|a| a == "--demo" || a == "--demo-deep")
         || (scene_arg && !args.iter().any(|a| a == "--scene=welcome"));
     let path_arg: Option<PathBuf> = args
@@ -151,6 +155,9 @@ fn main() {
     rigel_diag::log::init(&diag_dir);
     rigel_diag::crash::install(rigel_diag::crash_dir(&diag_dir), "rigel-desktop");
     panels::report::set_diag_dir(diag_dir);
+    if let Some(o) = &smoke {
+        smoke::arm(o);
+    }
 
     let scene: Option<String> = args
         .iter()
@@ -228,6 +235,12 @@ fn main() {
                         .spawn(cx, async move |cx| {
                             bench_scale::run(weak, cx).await;
                         })
+                        .detach();
+                }
+                if let Some(o) = smoke.clone() {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| smoke::run(weak, o, cx).await)
                         .detach();
                 }
                 if bench {
