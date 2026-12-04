@@ -1,0 +1,26 @@
+name = "03 Update it"
+seq = 3
+method = "PUT"
+url = "{{base_url}}/items/{{item_id}}"
+docs = '''
+Change the item and check the response carries the new values.
+
+What to change: PUT or PATCH, the body, and the fields you check.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "name": "Blue widget XL", "price": 12 }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+const item = pm.response.json();
+pm.test("same id", () => pm.expect(item.id).to.equal(pm.collectionVariables.get("item_id")));
+pm.test("new values", () => {
+  pm.expect(item.name).to.equal("Blue widget XL");
+  pm.expect(item.price).to.equal(12);
+});
+'''

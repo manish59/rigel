@@ -1,0 +1,27 @@
+# Your laptop: the app, a Kafka and LocalStack (SQS) running locally, for example in Docker.
+name = "local"
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:8080"
+
+[[variables]]
+key = "kafka_brokers"
+value = "localhost:9092"
+
+[[variables]]
+key = "jobs_queue_url"
+value = "http://localhost:4566/000000000000/jobs"
+
+# Secrets for messaging/jobs.toml: no value here. The desktop app asks for them and keeps
+# them in the OS keychain; in CI set RIGEL_SECRET_AWS_ACCESS_KEY_ID and
+# RIGEL_SECRET_AWS_SECRET_ACCESS_KEY (LocalStack accepts any value, such as "test").
+[[variables]]
+key = "AWS_ACCESS_KEY_ID"
+value = ""
+secret = true
+
+[[variables]]
+key = "AWS_SECRET_ACCESS_KEY"
+value = ""
+secret = true

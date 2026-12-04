@@ -1,0 +1,35 @@
+name = "Messaging"
+format = 1
+description = """
+Starter: publish to Kafka and Amazon SQS, wait for the matching message, and check that an API
+call publishes the right event. Needs Kafka and SQS (or LocalStack); see README.md.
+"""
+
+# The app under test (for "03"). The default is Rigel's mock of api.yaml
+# (`rigel mock --from api.yaml --port 4010`); environments/local.toml sets your app's URL.
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"
+
+# Kafka (messaging/events.toml): bootstrap servers and topics.
+[[variables]]
+key = "kafka_brokers"
+value = "localhost:9092"
+
+[[variables]]
+key = "orders_topic"
+value = "orders"
+
+[[variables]]
+key = "order_events_topic"
+value = "order-events"
+
+# SQS (messaging/jobs.toml): region and queue URL. For LocalStack, use
+# http://localhost:4566/000000000000/jobs and set `endpoint` in messaging/jobs.toml.
+[[variables]]
+key = "aws_region"
+value = "us-east-1"
+
+[[variables]]
+key = "jobs_queue_url"
+value = "https://sqs.us-east-1.amazonaws.com/123456789012/jobs"

@@ -1,0 +1,11 @@
+name = "Mock server"
+format = 1
+description = """
+Starter: a mock API from an OpenAPI spec (`rigel mock --from api.yaml --validate`) and the
+tests that run against it: examples, generated bodies, forced errors, request validation.
+"""
+
+# Where the mock listens: `rigel mock --from api.yaml --port 4010 --validate`.
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"

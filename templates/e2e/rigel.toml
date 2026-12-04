@@ -1,0 +1,45 @@
+name = "Full-stack end-to-end"
+format = 1
+description = """
+Starter: one sign-up checked from every side: the API answer, the database row, the welcome
+mail and the event the app publishes. Needs your app, Postgres and Kafka; see README.md.
+"""
+
+# Your app. The default is Rigel's mock of api.yaml (`rigel mock --from api.yaml --port
+# 4010`), which answers the HTTP calls only; environments/local.toml sets your app's URL.
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"
+
+[[variables]]
+key = "db_host"
+value = "localhost"
+
+[[variables]]
+key = "db_port"
+value = "5432"
+
+[[variables]]
+key = "db_name"
+value = "app"
+
+[[variables]]
+key = "kafka_brokers"
+value = "localhost:9092"
+
+[[variables]]
+key = "user_events_topic"
+value = "user-events"
+
+# Runs once after the last request, even after a failure: remove the test user, so every
+# run starts clean. Needs `allow_writes = true` in databases/app.toml.
+[scripts.teardown]
+code = '''
+pm.test("test user removed", async () => {
+  try {
+    await pm.db.exec("app", "DELETE FROM users WHERE email = $1", [pm.run.email("signup")]);
+  } catch (e) {
+    throw new Error(`connect your Postgres to clean up (databases/app.toml): ${e.message || e}`);
+  }
+});
+'''

@@ -1,0 +1,30 @@
+name = "01 Create an item"
+seq = 1
+method = "POST"
+url = "{{base_url}}/items"
+docs = '''
+Create, then keep the new id: the test script saves it as `{{item_id}}` for the next requests.
+
+What to change: the path, the body and the field that holds the id in your response.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "name": "Blue widget", "price": 9.5 }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("created (201)", () => pm.response.to.have.status(201));
+const item = pm.response.json();
+pm.test("has an id", () => pm.expect(item.id).to.be.a("string").and.not.empty);
+pm.test("echoes what we sent", () => {
+  pm.expect(item.name).to.equal("Blue widget");
+  pm.expect(item.price).to.equal(9.5);
+});
+
+// Pass the id to the next requests.
+pm.collectionVariables.set("item_id", item.id);
+pm.collectionVariables.set("item_deleted", "no");
+'''

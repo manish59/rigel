@@ -1,0 +1,33 @@
+name = "02 Verify: the app publishes user.verified"
+seq = 2
+method = "POST"
+url = "{{base_url}}/verify"
+docs = '''
+Step 2. Send the code from the welcome mail, then wait for the `user.verified` event the app
+must publish to Kafka for this user.
+
+What to change: the URL and body, the topic (`user_events_topic`) and the event match.
+'''
+
+[body]
+type = "json"
+text = '{"email": "run-{{$runId}}+signup@test.local", "code": "{{code}}"}'
+
+[scripts.tests]
+code = '''
+pm.test("verified", () => pm.response.to.have.status(200));
+
+pm.test("a user.verified event was published", async () => {
+  const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();
+  const [host, port] = first.split(":");
+  const up = await pm.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
+  if (!up.open) {
+    throw new Error(`connect your Kafka: nothing answers on ${first} (set kafka_brokers in your environment)`);
+  }
+  const m = await pm.messages.waitFor(
+    { source: "kafka:" + pm.variables.get("user_events_topic"), profile: "events",
+      match: { json: { path: "$.type", value: "user.verified" }, bodyContains: pm.run.email("signup") } },
+    { timeout: 10000 });
+  pm.expect(m.json.user_id).to.exist;
+});
+'''

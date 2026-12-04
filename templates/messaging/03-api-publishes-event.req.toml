@@ -1,0 +1,59 @@
+name = "03 The API call publishes an event"
+seq = 3
+method = "POST"
+url = "{{base_url}}/orders"
+docs = '''
+The end-to-end pattern: start listening, call the API, then wait for the event the app must
+publish because of that call.
+
+`pm.messages.listen` in the pre-request script buffers `{{order_events_topic}}` from before
+the request, so an event published while the request runs is not missed. `waitFor` then
+matches on the JSON body.
+
+Needs your app and Kafka. Against Rigel's mock the HTTP test passes and the event test fails
+with "connect your Kafka" or, with Kafka but no app, times out (nothing publishes).
+
+What to change: the URL and body, the topic, and the match.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "sku": "KB-1", "quantity": 1 }
+'''
+
+[scripts.pre_request]
+code = '''
+pm.test("listening for order events", async () => {
+  try {
+    await pm.messages.listen({ source: "kafka:" + pm.variables.get("order_events_topic"), profile: "events" });
+  } catch (e) {
+    throw new Error(`connect your Kafka (messaging/events.toml): ${e.message || e}`);
+  }
+});
+'''
+
+[scripts.tests]
+code = '''
+pm.test("order accepted", () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));
+const id = pm.response.json().id;
+
+pm.test("the app published order.created for this order", async () => {
+  const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();
+  const [host, port] = first.split(":");
+  const up = await pm.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
+  if (!up.open) {
+    throw new Error(`connect your Kafka: nothing answers on ${first} (set kafka_brokers in your environment)`);
+  }
+  let m;
+  try {
+    m = await pm.messages.waitFor(
+      { source: "kafka:" + pm.variables.get("order_events_topic"), profile: "events",
+        match: { json: { path: "$.type", value: "order.created" }, bodyContains: id } },
+      { timeout: 10000 });
+  } catch (e) {
+    throw new Error(`no order.created event for ${id}; connect your Kafka and your app: ${e.message || e}`);
+  }
+  pm.expect(m.json.order_id || m.json.id).to.equal(id);
+});
+'''

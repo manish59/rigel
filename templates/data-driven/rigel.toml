@@ -1,0 +1,11 @@
+name = "Data-driven"
+format = 1
+description = """
+Starter: one request, many cases. Each row of data/signups.csv (or .json) is one iteration
+with its own input and expected status. Runs offline against Rigel's mock; see README.md.
+"""
+
+# The mock (`rigel mock --from api.yaml --port 4010`).
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"

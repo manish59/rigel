@@ -1,0 +1,25 @@
+name = "01 Health: status, headers, timing, fields"
+seq = 1
+method = "GET"
+url = "{{base_url}}/health"
+docs = '''
+The basics on one response: the status code, a header, the response time and JSON fields.
+
+What to change: the path (`/health`) and the fields your health endpoint returns. Keep the
+response-time limit loose; CI machines are slow.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("content type is JSON", () => {
+  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/json");
+});
+pm.test("has a request id header", () => pm.response.to.have.header("X-Request-Id"));
+pm.test("answers within 1 second", () => pm.expect(pm.response.responseTime).to.be.below(1000));
+
+const body = pm.response.json();
+pm.test("status field is ok", () => pm.expect(body.status).to.equal("ok"));
+pm.test("version looks like 1.2.3", () => pm.expect(body.version).to.match(/^\d+\.\d+\.\d+$/));
+pm.test("database check is up", () => pm.expect(body).to.have.nested.property("checks.database", "up"));
+'''

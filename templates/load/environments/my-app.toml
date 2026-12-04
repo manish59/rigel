@@ -1,0 +1,7 @@
+# Your app, ideally a staging copy sized like production. Only load test systems you own
+# or are allowed to test; Rigel asks before loading a non-local host (`-y` confirms).
+name = "my-app"
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:8080"

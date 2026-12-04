@@ -1,0 +1,40 @@
+name = "02 List users: arrays and types"
+seq = 2
+method = "GET"
+url = "{{base_url}}/users"
+docs = '''
+Checks on a list: its length, the type of each field, and a rule every item must follow.
+
+What to change: the path and field names. Prefer rules that hold for any data ("every email
+has an @") over exact values, so the test survives new rows.
+'''
+
+[scripts.tests]
+code = '''
+const body = pm.response.json();
+
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("users is a non-empty array", () => {
+  pm.expect(body.users).to.be.an("array").that.is.not.empty;
+  pm.expect(body.total).to.equal(body.users.length);
+});
+pm.test("field types", () => {
+  const u = body.users[0];
+  pm.expect(u.id).to.be.a("number");
+  pm.expect(u.name).to.be.a("string");
+  pm.expect(u.active).to.be.a("boolean");
+});
+pm.test("every user has an id, a name and a valid email", () => {
+  body.users.forEach((u) => {
+    pm.expect(u).to.include.keys("id", "name", "email");
+    pm.expect(u.email).to.match(/^[^@\s]+@[^@\s]+$/);
+  });
+});
+pm.test("ids are unique", () => {
+  const ids = body.users.map((u) => u.id);
+  pm.expect(new Set(ids).size).to.equal(ids.length);
+});
+pm.test("roles are known", () => {
+  body.users.forEach((u) => pm.expect(u.role).to.be.oneOf(["admin", "user"]));
+});
+'''

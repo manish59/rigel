@@ -1,0 +1,43 @@
+name = "02 Kafka: wait for that record"
+seq = 2
+kind = "kafka"
+docs = '''
+Consume `{{orders_topic}}` from the start until a record with this run's key arrives (or 10
+seconds pass). Reading a Kafka topic never removes anything: other consumers see the same
+records.
+
+What to change: the filter (`key`, `body_contains`, or `json_path` + `json_value`) and the
+fields you check.
+'''
+
+[kafka]
+connection = "events"
+topic = "{{orders_topic}}"
+
+[kafka.consume]
+from = "earliest"
+limit = 1
+timeout_ms = 10000
+
+[kafka.consume.filter]
+key = "{{order_key}}"
+
+[scripts.pre_request]
+code = '''
+const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();
+pm.test("Kafka is reachable", async () => {
+  const [host, port] = first.split(":");
+  const r = await pm.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
+  if (!r.open) {
+    pm.execution.skipRequest();
+    throw new Error(`connect your Kafka: nothing answers on ${first} (set kafka_brokers in your environment)`);
+  }
+});
+'''
+
+[scripts.tests]
+code = '''
+const m = pm.response.json().messages[0];
+pm.test("the record from 01 arrived", () => pm.expect(m.key).to.equal(pm.collectionVariables.get("order_key")));
+pm.test("it is an order.created event", () => pm.expect(m.json.type).to.equal("order.created"));
+'''

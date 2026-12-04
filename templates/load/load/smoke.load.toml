@@ -1,0 +1,26 @@
+# A small load profile: ramp to 5 virtual users, hold, and fail the run if latency or the
+# error rate goes over budget. `rigel load . --profile smoke`; flags override any value
+# here (`--vus 20 --duration 1m`).
+name = "smoke"
+executor = "vus"
+think = "100ms-300ms"
+timeout_ms = 5000
+
+# Empty path: the whole collection, in order, is one journey.
+[target]
+path = ""
+
+[[stages]]
+duration = "5s"
+target = 5
+
+[[stages]]
+duration = "10s"
+target = 5
+
+[[thresholds]]
+expr = "p95<500ms"
+
+[[thresholds]]
+expr = "error_rate<1%"
+abort = true

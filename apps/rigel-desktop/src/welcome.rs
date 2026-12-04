@@ -262,6 +262,7 @@ impl AppView {
             let primary = id == "w-new" || id == "w-scratch";
             let ic = match id {
                 "w-new" => "folder-plus",
+                "w-template" => "layers",
                 "w-scratch" => "file-plus",
                 "w-open" => "folder-open",
                 "w-postman" => "download",
@@ -422,6 +423,18 @@ impl AppView {
                             .child(action("w-scratch", scratch_title, scratch_sub).on_click(
                                 cx.listener(|this, _, window, cx| this.just_start(window, cx)),
                             ))
+                            .child(
+                                action(
+                                    "w-template",
+                                    "Start from a template…",
+                                    "API checks, auth, CRUD, contract, load, mock…",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.open_new_collection_from_template(window, cx)
+                                    },
+                                )),
+                            )
                             .child(
                                 action(
                                     "w-open",

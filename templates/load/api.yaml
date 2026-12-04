@@ -1,0 +1,25 @@
+# A Products API to load. `rigel mock --from api.yaml --port 4010` serves it.
+openapi: 3.0.3
+info: {title: Products API, version: "1.0.0"}
+paths:
+  /products:
+    get:
+      responses:
+        "200":
+          description: The catalogue.
+          content:
+            application/json:
+              example:
+                - {id: 1, name: Keyboard, price: 49}
+                - {id: 2, name: Mouse, price: 15}
+                - {id: 3, name: Monitor, price: 189}
+  /products/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: One product.
+          content:
+            application/json:
+              example: {id: 2, name: Mouse, price: 15, stock: 120}

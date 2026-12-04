@@ -1,0 +1,30 @@
+name = "05 SQS: wait for that job"
+seq = 5
+kind = "message"
+docs = '''
+Wait until the message with this run's marker is on the queue (or 10 seconds pass).
+
+SQS has no peek, so Rigel uses Receive semantics: the wait takes only the message it
+matched and releases every other message it received at once (visibility 0), so the app's
+own consumers still get them. Each receive does raise a message's receive count. The
+desktop never watches a queue: its Receive tab reads N messages once and releases them.
+
+What to change: the filter (`body_contains`, or `json_path` + `json_value`).
+'''
+
+[message]
+source = "sqs:{{jobs_queue_url}}"
+connection = "jobs"
+
+[message.wait]
+timeout_ms = 10000
+
+[message.wait.filter]
+body_contains = "{{job_marker}}"
+
+[scripts.tests]
+code = '''
+const m = pm.response.json().messages[0];
+pm.test("the job from 04 arrived", () => pm.expect(m.body).to.include(pm.collectionVariables.get("job_marker")));
+pm.test("it is a send-receipt job", () => pm.expect(JSON.parse(m.body).type).to.equal("send-receipt"));
+'''

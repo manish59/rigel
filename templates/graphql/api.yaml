@@ -1,0 +1,39 @@
+# A GraphQL endpoint described as plain HTTP, so `rigel mock --from api.yaml --port 4010`
+# can serve canned answers. Each named example is one GraphQL response; requests pick
+# theirs with `Prefer: example=...` (the first one is the default).
+openapi: 3.0.3
+info: {title: GraphQL shop, version: "1.0.0"}
+paths:
+  /graphql:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string}
+                variables: {type: object}
+      responses:
+        "200":
+          description: A GraphQL response (data and/or errors).
+          content:
+            application/json:
+              examples:
+                user:
+                  value:
+                    data:
+                      user: {id: "2", name: Grace, email: grace@example.test, orders: [{id: ord_7, total: 30}]}
+                addOrder:
+                  value:
+                    data:
+                      addOrder: {id: ord_8, userId: "2", total: 12.5}
+                errors:
+                  value:
+                    data: null
+                    errors:
+                      - message: Cannot query field "nickname" on type "User".
+                        locations: [{line: 1, column: 21}]
+                        extensions: {code: GRAPHQL_VALIDATION_FAILED}

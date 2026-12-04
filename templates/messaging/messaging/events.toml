@@ -1,0 +1,10 @@
+# Kafka, where the app publishes its domain events. Items pick it with
+# `connection = "events"`, scripts with `profile: "events"`.
+#
+# No credentials in this file. For SASL, name the secret instead:
+#   sasl_mechanism = "scram-sha-512"
+#   sasl_username = "{{kafka_user}}"
+#   sasl_password_var = "KAFKA_PASSWORD"   # keychain in the app, RIGEL_SECRET_KAFKA_PASSWORD in CI
+#   tls = true
+kind = "kafka"
+brokers = "{{kafka_brokers}}"

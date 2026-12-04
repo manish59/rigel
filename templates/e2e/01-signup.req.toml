@@ -1,0 +1,63 @@
+name = "01 Sign up: API, database row, welcome mail"
+seq = 1
+method = "POST"
+url = "{{base_url}}/signup"
+docs = '''
+Step 1. Sign up a user whose address is unique to this run (`{{$runId}}`), then check three
+things:
+
+- the API accepted it (202);
+- the database has the user, not yet verified (`pm.db.one` on databases/app.toml);
+- the welcome mail reached Rigel's capture server (`pm.mail.waitFor`, needs `--capture`),
+  and its code is kept for step 2.
+
+The pre-request script starts listening on Kafka first, so the event in step 2 is not
+missed.
+
+What to change: the URL and body, the SQL (your table and columns), the mail subject.
+'''
+
+[body]
+type = "json"
+text = '{"email": "run-{{$runId}}+signup@test.local"}'
+
+[scripts.pre_request]
+code = '''
+pm.test("listening for user events", async () => {
+  try {
+    await pm.messages.listen({ source: "kafka:" + pm.variables.get("user_events_topic"), profile: "events" });
+  } catch (e) {
+    throw new Error(`connect your Kafka (messaging/events.toml): ${e.message || e}`);
+  }
+});
+'''
+
+[scripts.tests]
+code = '''
+pm.test("sign-up accepted", () => pm.expect(pm.response.code).to.be.oneOf([200, 201, 202]));
+
+pm.test("the user row exists, not verified yet", async () => {
+  let user;
+  try {
+    user = await pm.db.one("app", "SELECT id, email, verified FROM users WHERE email = $1", [pm.run.email("signup")]);
+  } catch (e) {
+    throw new Error(`connect your Postgres (databases/app.toml): ${e.message || e}`);
+  }
+  pm.expect(user, "no user row for this sign-up").to.exist;
+  pm.expect(Boolean(user.verified)).to.equal(false);
+});
+
+pm.test("the welcome mail has a code", async () => {
+  if (!pm.variables.get("rigel_smtp_port")) {
+    throw new Error("connect your app's mail to Rigel: run with --capture (desktop: turn Capture on) and point the app's SMTP at the capture server");
+  }
+  let mail;
+  try {
+    mail = await pm.mail.waitFor({ to: pm.run.email("signup"), subject: "Welcome", runOnly: true }, { timeout: 10000 });
+  } catch (e) {
+    const smtp = pm.variables.get("rigel_smtp_host") + ":" + pm.variables.get("rigel_smtp_port");
+    throw new Error(`no welcome mail: connect your app's SMTP to Rigel's capture server at ${smtp} (${e.message || e})`);
+  }
+  pm.collectionVariables.set("code", mail.code());
+});
+'''

@@ -1,0 +1,18 @@
+name = "03 A body generated from the schema"
+seq = 3
+method = "GET"
+url = "{{base_url}}/pets/1"
+docs = '''
+This operation has a schema but no example, so the mock generates a body that fits the
+schema. Test the shape, not the values.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("fits the schema", () => pm.response.to.have.jsonSchema({
+  type: "object",
+  required: ["id", "name", "kind"],
+  properties: { id: { type: "integer" }, name: { type: "string" }, kind: { enum: ["dog", "cat", "bird"] } },
+}));
+'''

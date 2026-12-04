@@ -1,0 +1,5 @@
+# A saved run: every row of data/signups.csv. `rigel run . --config runs/all-rows.run.toml`,
+# or pick "all-rows" in the desktop app's Runs view.
+name = "all-rows"
+description = "One iteration per row of data/signups.csv."
+data_file = "data/signups.csv"

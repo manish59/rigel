@@ -27,4 +27,7 @@ pub enum WorkspaceError {
     /// A new collection's name is unusable.
     #[error("invalid collection name: {0}")]
     InvalidName(String),
+    /// No starter template has this id.
+    #[error("unknown template `{0}` (see `rigel new --list-templates`)")]
+    UnknownTemplate(String),
 }

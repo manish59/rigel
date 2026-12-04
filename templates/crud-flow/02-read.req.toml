@@ -1,0 +1,18 @@
+name = "02 Read it back"
+seq = 2
+method = "GET"
+url = "{{base_url}}/items/{{item_id}}"
+docs = '''
+Read the item created by "01": the URL uses `{{item_id}}`, set by the previous test script.
+Run the collection (or the requests in order) so the id is there.
+
+What to change: the path and the fields you compare.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+const item = pm.response.json();
+pm.test("same id as created", () => pm.expect(item.id).to.equal(pm.collectionVariables.get("item_id")));
+pm.test("stored what we sent", () => pm.expect(item.name).to.equal("Blue widget"));
+'''

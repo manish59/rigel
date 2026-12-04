@@ -1,0 +1,19 @@
+name = "04 Unknown order: a documented error"
+seq = 4
+method = "GET"
+url = "{{base_url}}/orders/ord_999999"
+docs = '''
+Errors are part of the contract: the 404 must be documented and its body must match the
+`Error` schema. An undocumented status (a 500, say) fails `contract: GET /orders/{id}`.
+
+The `Prefer: code=404` header asks Rigel's mock for the documented 404. Your app ignores it.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "code=404"
+
+[scripts.tests]
+code = '''
+pm.test("status is 404", () => pm.response.to.have.status(404));
+'''

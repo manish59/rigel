@@ -1,0 +1,17 @@
+name = "01 The spec's example"
+seq = 1
+method = "GET"
+url = "{{base_url}}/pets?limit=10"
+docs = '''
+The mock answers with the first example the spec gives for the success response.
+
+What to change: add your own examples to api.yaml; restart the mock to pick them up.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("the spec's first example", () => {
+  pm.expect(pm.response.json().map((p) => p.name)).to.eql(["Rex", "Tom"]);
+});
+'''

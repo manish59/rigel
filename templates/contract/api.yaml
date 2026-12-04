@@ -1,0 +1,110 @@
+# The contract: an Orders API. `rigel run . --contract api.yaml` checks every exchange
+# against it; `rigel mock --from api.yaml --validate` serves it and rejects bad requests.
+# Replace it with your own spec (OpenAPI 3.x or Swagger 2.0, YAML or JSON).
+openapi: 3.0.3
+info:
+  title: Orders API
+  version: "1.0.0"
+  description: Orders of a small shop, the contract for the Contract / OpenAPI starter.
+  contact: {name: Your team, email: api-team@example.test}
+tags:
+  - {name: orders, description: Placing and reading orders.}
+components:
+  schemas:
+    Order:
+      type: object
+      required: [id, status, items, total]
+      additionalProperties: false
+      properties:
+        id: {type: string, pattern: "^ord_[0-9]+$"}
+        status: {type: string, enum: [pending, paid, shipped]}
+        items:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [sku, quantity]
+            properties:
+              sku: {type: string}
+              quantity: {type: integer, minimum: 1}
+        total: {type: number, minimum: 0}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      summary: List orders
+      description: Every order, optionally only those in one status.
+      tags: [orders]
+      parameters:
+        - {name: status, in: query, required: false, description: Only orders in this status., schema: {type: string, enum: [pending, paid, shipped]}}
+      responses:
+        "200":
+          description: Orders.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Order"}
+              example:
+                - {id: ord_1, status: paid, items: [{sku: KB-1, quantity: 1}], total: 49.0}
+                - {id: ord_2, status: paid, items: [{sku: MS-2, quantity: 2}], total: 30.0}
+    post:
+      operationId: createOrder
+      summary: Create an order
+      description: Places an order; it starts pending.
+      tags: [orders]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: object
+                    required: [sku, quantity]
+                    properties:
+                      sku: {type: string}
+                      quantity: {type: integer, minimum: 1}
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Order"}
+              example: {id: ord_3, status: pending, items: [{sku: KB-1, quantity: 2}], total: 98.0}
+        "400":
+          description: The request breaks the contract.
+          content:
+            application/problem+json:
+              schema: {type: object}
+  /orders/{id}:
+    get:
+      operationId: getOrder
+      summary: Get one order
+      description: One order by id.
+      tags: [orders]
+      parameters:
+        - {name: id, in: path, required: true, description: The order id (ord_...)., schema: {type: string}}
+      responses:
+        "200":
+          description: One order.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Order"}
+              example: {id: ord_1, status: paid, items: [{sku: KB-1, quantity: 1}], total: 49.0}
+        "404":
+          description: No such order.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+              example: {error: not found}

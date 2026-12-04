@@ -1,0 +1,26 @@
+name = "05 Reuse the token"
+seq = 5
+method = "GET"
+url = "{{base_url}}/orders"
+docs = '''
+Step 2 of token reuse: the token saved by "04 Log in" goes into the Authorization header.
+Run the two together (run the collection, or select both) so the variable is set.
+
+What to change: the path. Put the bearer auth on a folder or the collection instead, and
+every request inside inherits it.
+'''
+
+[auth]
+type = "bearer"
+token = "{{session_token}}"
+
+[scripts.tests]
+code = '''
+pm.test("sent the token from the login", () => {
+  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer " + pm.collectionVariables.get("session_token"));
+});
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("orders belong to the logged-in user", () => {
+  pm.expect(String(pm.response.json().owner)).to.equal(pm.collectionVariables.get("user_id"));
+});
+'''

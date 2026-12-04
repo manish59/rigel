@@ -1,0 +1,39 @@
+name = "01 Kafka: publish an event"
+seq = 1
+kind = "kafka"
+docs = '''
+Produce one record to `{{orders_topic}}` through the `events` connection
+(messaging/events.toml). The key is unique per run, so "02" can find exactly this record.
+
+Needs Kafka: set kafka_brokers in your environment. Without one, the pre-request check fails
+with "connect your Kafka" and the item is skipped.
+
+What to change: the topic, the key and the payload your consumers expect.
+'''
+
+[kafka]
+connection = "events"
+topic = "{{orders_topic}}"
+key = "{{order_key}}"
+value = '{"type": "order.created", "order_key": "{{order_key}}", "sku": "KB-1", "quantity": 1}'
+
+[scripts.pre_request]
+code = '''
+pm.collectionVariables.set("order_key", "order-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
+
+// Say what is missing instead of waiting for a timeout.
+const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();
+pm.test("Kafka is reachable", async () => {
+  const [host, port] = first.split(":");
+  const r = await pm.tcp.check(host || "localhost", Number(port || 9092), { timeout: 3000 });
+  if (!r.open) {
+    pm.execution.skipRequest();
+    throw new Error(`connect your Kafka: nothing answers on ${first} (set kafka_brokers in your environment)`);
+  }
+});
+'''
+
+[scripts.tests]
+code = '''
+pm.test("one record written", () => pm.expect(pm.response.json().count).to.equal(1));
+'''

@@ -1,0 +1,44 @@
+name = "02 WebSocket: send a message, check the reply"
+seq = 2
+kind = "websocket"
+docs = '''
+Connect to `{{ws_url}}`, send the saved messages in order, collect what the server sends for
+up to 3 seconds (or until one message arrived), then test it.
+
+Needs your WebSocket server (set ws_url in your environment). Without one the pre-request
+check fails with "connect your WebSocket server" and the item is skipped.
+
+What to change: the URL, the messages (text, JSON, base64 or hex), handshake headers, and
+the checks on `pm.response.messages`.
+'''
+
+[websocket]
+url = "{{ws_url}}"
+collect_secs = 3
+expect_messages = 1
+
+[[websocket.messages]]
+name = "ping"
+format = "json"
+body = '{"type": "ping"}'
+
+[scripts.pre_request]
+code = '''
+const url = String(pm.variables.get("ws_url") || "");
+pm.test("WebSocket server is reachable", async () => {
+  const m = url.match(/^wss?:\/\/([^/:]+)(?::(\d+))?/);
+  const port = m && m[2] ? Number(m[2]) : url.startsWith("wss:") ? 443 : 80;
+  const r = m ? await pm.tcp.check(m[1], port, { timeout: 3000 }) : { open: false };
+  if (!r.open) {
+    pm.execution.skipRequest();
+    throw new Error(`connect your WebSocket server: nothing answers at ${url} (set ws_url in your environment)`);
+  }
+});
+'''
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("connected", () => pm.expect(r.connected).to.equal(true));
+pm.test("the server answered", () => pm.expect(pm.response.messages.length).to.be.at.least(1));
+'''

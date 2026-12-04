@@ -1,0 +1,22 @@
+name = "01 List paid orders"
+seq = 1
+method = "GET"
+url = "{{base_url}}/orders?status=paid"
+docs = '''
+Run with `--contract api.yaml` and Rigel adds a test named `contract: GET /orders` to this
+request. It fails with one line per violation: an undocumented status, a wrong content type,
+a body that breaks the schema (with its JSON path), a bad query parameter.
+
+The tests below are the business rules the spec cannot express.
+
+What to change: the path and the rules. The contract check needs no change: it follows
+api.yaml.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("only paid orders", () => {
+  pm.response.json().forEach((o) => pm.expect(o.status).to.equal("paid"));
+});
+'''

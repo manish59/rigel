@@ -1,10 +1,12 @@
-//! "New collection": start from scratch with an empty collection.
+//! "New collection": start empty, or from a template for one kind of testing.
 //!
-//! A small dialog asks for a name (default "My API"), a parent folder (default
+//! A small dialog asks for a name (default "My API"), what to start from (a
+//! picker: Empty first, then the quick example and the starter templates of
+//! [`rigel_workspace::scaffold::templates`]), a parent folder (default
 //! `~/Documents/Rigel`) and whether to initialize git. The collection is written
-//! by [`rigel_workspace::scaffold`] (the same code as `rigel new`, empty
-//! template), trusted (the user made it) and opened with one blank "Untitled"
-//! request tab focused on the URL field.
+//! by [`rigel_workspace::scaffold`] (the same code as `rigel new`), trusted (the
+//! user made it) and opened: an empty one with a blank "Untitled" request tab
+//! focused on the URL field, a template with its first request.
 
 use std::path::{Path, PathBuf};
 
@@ -39,7 +41,28 @@ pub struct Dialog {
     pub busy: bool,
     /// Saving scratch requests: they move into the new collection.
     pub scratch: bool,
+    /// What the collection starts with (always empty when saving scratch requests).
+    pub template: Template,
     _sub: Subscription,
+}
+
+/// What [`create`] made.
+#[derive(Debug)]
+pub struct Created {
+    /// Collection root.
+    pub root: PathBuf,
+    /// Set when git could not be initialized (the collection is still usable).
+    pub warning: Option<String>,
+    /// The first request of a template (collection-relative), to open first.
+    pub first_request: Option<String>,
+}
+
+/// The name the dialog suggests for `t`: its display name for a starter template.
+pub fn suggested_name(t: Template) -> &'static str {
+    match t {
+        Template::Starter(_) => t.name(),
+        _ => DEFAULT_NAME,
+    }
 }
 
 /// Default parent folder: `~/Documents/Rigel` (or the OS equivalent). Test
@@ -58,12 +81,16 @@ pub fn default_parent() -> PathBuf {
         .unwrap_or_else(|| crate::paths::data_dir().join("collections"))
 }
 
-/// Create an empty collection named `name` under `parent`, optionally as a git
-/// repository, and trust it. Returns the root and a warning when git could not
-/// be initialized (the collection itself is still usable).
-pub fn create(parent: &Path, name: &str, git: bool) -> Result<(PathBuf, Option<String>), String> {
-    let root =
-        scaffold::create_collection_in(parent, name, Template::Empty).map_err(|e| e.to_string())?;
+/// Create a collection named `name` under `parent` from `template`, optionally as
+/// a git repository, and trust it.
+pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Result<Created, String> {
+    let root = scaffold::create_collection_in(parent, name, template).map_err(|e| e.to_string())?;
+    let first_request = match template {
+        Template::Empty => None,
+        _ => rigel_workspace::load_collection_parallel(&root)
+            .ok()
+            .and_then(|c| c.flatten().first().map(|(_, r)| r.path.clone())),
+    };
     let mut warning = None;
     if git {
         match rigel_vcs::init(&root) {
@@ -76,7 +103,11 @@ pub fn create(parent: &Path, name: &str, git: bool) -> Result<(PathBuf, Option<S
         }
     }
     crate::trust::WorkspaceTrust::trust_created(&root);
-    Ok((root, warning))
+    Ok(Created {
+        root,
+        warning,
+        first_request,
+    })
 }
 
 impl AppView {
@@ -115,8 +146,44 @@ impl AppView {
             error: None,
             busy: false,
             scratch: false,
+            template: Template::Empty,
             _sub: sub,
         });
+        cx.notify();
+    }
+
+    /// "Start from a template…": the dialog with the first starter template picked.
+    pub fn open_new_collection_from_template(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_new_collection(window, cx);
+        if let Some(first) = scaffold::templates::STARTERS.first() {
+            self.pick_new_collection_template(Template::Starter(first.id), window, cx);
+        }
+    }
+
+    /// Pick what the new collection starts with. A name the user has not changed
+    /// follows the template ("API checks", or "My API" for empty).
+    pub fn pick_new_collection_template(
+        &mut self,
+        template: Template,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.welcome.new_collection.as_mut() else {
+            return;
+        };
+        let before = suggested_name(d.template);
+        d.template = template;
+        d.error = None;
+        let name = d.name.clone();
+        if name.read(cx).value().trim() == before {
+            name.update(cx, |s, cx| {
+                s.set_value(suggested_name(template), window, cx)
+            });
+        }
         cx.notify();
     }
 
@@ -166,14 +233,24 @@ impl AppView {
             return;
         }
         let (parent, git) = (d.parent.clone(), d.git);
+        // Scratch requests move into an empty collection, never into a template.
+        let template = if d.scratch {
+            Template::Empty
+        } else {
+            d.template
+        };
         d.busy = true;
         d.error = None;
         cx.notify();
-        let job = runtime().spawn_blocking(move || create(&parent, &name, git));
+        let job = runtime().spawn_blocking(move || create(&parent, &name, git, template));
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
-                Ok((root, warning)) => {
+                Ok(Created {
+                    root,
+                    warning,
+                    first_request,
+                }) => {
                     if let Some(w) = warning {
                         this.toast(w, cx);
                     }
@@ -189,6 +266,7 @@ impl AppView {
                     }
                     this.welcome.new_collection = None;
                     this.welcome.fresh_root = Some(root.clone());
+                    this.welcome.open_after = first_request.into_iter().collect();
                     this.open_workspace(root, window, cx);
                 }
                 Err(e) => {
@@ -249,11 +327,12 @@ impl AppView {
         } else {
             (
                 "New collection",
-                "Start from scratch — an empty collection. No sample requests, environments or \
-                 example data.",
+                "Start empty, or from a template for the kind of testing you want to do. Every \
+                 template is documented and runs as it is.",
                 "Create collection",
             )
         };
+        let picker = (!scratch).then(|| self.render_template_picker(cx));
         let parent = d.parent.display().to_string();
         let checkbox = div()
             .id("nc-git")
@@ -312,7 +391,8 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap(s(10.))
-                            .w(s(460.))
+                            .w(s(if scratch { 460. } else { 836. }))
+                            .max_w(gpui::relative(0.94))
                             .p(s(18.))
                             .rounded(s(radius::L))
                             .bg(p.c(p.panel))
@@ -339,6 +419,7 @@ impl AppView {
                                     .text_color(p.c(p.muted))
                                     .child(intro),
                             )
+                            .children(picker)
                             .child(label("Name", p))
                             .child(Input::new(&d.name))
                             .child(label("Location", p))
@@ -472,6 +553,92 @@ impl AppView {
     }
 }
 
+impl AppView {
+    /// "Start from": one card per template (icon, name, one-line description), Empty
+    /// and the quick example first, then a line on what the picked one needs.
+    fn render_template_picker(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let picked = self
+            .welcome
+            .new_collection
+            .as_ref()
+            .map_or(Template::Empty, |d| d.template);
+        let cards = Template::all().into_iter().enumerate().map(|(i, t)| {
+            let on = t == picked;
+            div()
+                .id(("nc-tpl", i))
+                .debug_selector(move || format!("nc-tpl-{}", t.id()))
+                .flex()
+                .flex_col()
+                .gap(s(2.))
+                .w(s(193.))
+                .h(s(70.))
+                .px(s(10.))
+                .py(s(8.))
+                .rounded(s(radius::M))
+                .bg(p.c(if on { p.raised } else { p.bg }))
+                .border_1()
+                .border_color(p.c(if on { p.accent } else { p.border }))
+                .cursor_pointer()
+                .hover(move |h| h.border_color(p.c(p.accent)))
+                .focus(move |h| h.border_color(p.c(p.accent)))
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.pick_new_collection_template(t, window, cx)
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .text_size(s(font::S))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.c(p.text))
+                        .child(icon(t.icon(), 14.0, p.c(p.accent)))
+                        .child(div().truncate().child(t.name())),
+                )
+                .child(
+                    div()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.muted))
+                        .line_clamp(2)
+                        .child(t.description()),
+                )
+        });
+        let hint = match (picked, picked.needs()) {
+            (Template::Empty, _) => "No requests, environments or example data.".to_owned(),
+            (Template::Example, Some(n)) => format!("Needs {n}."),
+            (_, Some(n)) => format!(
+                "Needs {n}. Until it is connected, its tests say what to connect; README.md \
+                 explains how."
+            ),
+            (_, None) => "Runs offline against Rigel's mock of its api.yaml; README.md shows how \
+                          to point it at your app."
+                .to_owned(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(6.))
+            .child(label("Start from", p))
+            .child(
+                div()
+                    .id("nc-templates")
+                    .max_h(s(310.))
+                    .overflow_y_scroll()
+                    .child(div().flex().flex_wrap().gap(s(8.)).children(cards)),
+            )
+            .child(
+                div()
+                    .id("nc-template-hint")
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(hint),
+            )
+            .into_any_element()
+    }
+}
+
 /// Sidebar body of a collection with no requests yet.
 pub fn empty_sidebar_hint(cx: &mut Context<AppView>) -> AnyElement {
     let p = pal(cx);
@@ -523,7 +690,12 @@ mod tests {
     #[test]
     fn creates_an_empty_trusted_collection() {
         let dir = tempfile::tempdir().unwrap();
-        let (root, warning) = create(&dir.path().join("Rigel"), "My API", false).unwrap();
+        let Created {
+            root,
+            warning,
+            first_request,
+        } = create(&dir.path().join("Rigel"), "My API", false, Template::Empty).unwrap();
+        assert!(first_request.is_none());
         assert!(warning.is_none());
         assert_eq!(root, dir.path().join("Rigel/my-api"));
         assert!(!root.join(".git").exists());
@@ -544,7 +716,8 @@ mod tests {
             return;
         }
         let dir = tempfile::tempdir().unwrap();
-        let (root, warning) = create(dir.path(), "Shop", true).unwrap();
+        let Created { root, warning, .. } =
+            create(dir.path(), "Shop", true, Template::Empty).unwrap();
         assert!(warning.is_none(), "{warning:?}");
         assert!(root.join(".git").exists());
         let attrs = std::fs::read_to_string(root.join(".gitattributes")).unwrap();
@@ -556,7 +729,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("my-api")).unwrap();
         std::fs::write(dir.path().join("my-api/x"), "").unwrap();
-        let err = create(dir.path(), "My API", false).unwrap_err();
+        let err = create(dir.path(), "My API", false, Template::Empty).unwrap_err();
         assert!(err.contains("already exists and is not empty"), "{err}");
     }
 
@@ -646,6 +819,99 @@ mod tests {
             assert!(v.ws.is_none());
         });
         assert!(!dir.path().join("my-api/rigel.toml").exists());
+    }
+
+    #[gpui::test]
+    fn the_template_picker_creates_and_opens_a_starter_collection(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = welcome(cx);
+        let parent = dir.path().to_owned();
+        // Welcome → "Start from a template…": the first starter is picked and named.
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.open_new_collection_from_template(window, cx);
+                v.welcome.new_collection.as_mut().unwrap().parent = parent;
+            })
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let d = v.welcome.new_collection.as_ref().unwrap();
+            assert_eq!(d.template, Template::Starter("api-checks"));
+            assert_eq!(d.name.read(cx).value(), "API checks");
+        });
+        // Every template has a card; click "Chained CRUD flow".
+        for t in Template::all() {
+            let sel: &'static str = Box::leak(format!("nc-tpl-{}", t.id()).into_boxed_str());
+            assert!(cx.debug_bounds(sel).is_some(), "no card for {}", t.id());
+        }
+        let card = cx.debug_bounds("nc-tpl-crud-flow").unwrap();
+        cx.simulate_click(card.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            let d = v.welcome.new_collection.as_ref().unwrap();
+            assert_eq!(d.template, Template::Starter("crud-flow"));
+            assert_eq!(d.name.read(cx).value(), "Chained CRUD flow");
+        });
+        cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
+        crate::e2e_tests::wait_until(cx, "the template collection to open", |c| {
+            view.read_with(c, |v, _| v.ws.is_some() && !v.tabs.is_empty())
+        });
+        let root = std::fs::canonicalize(dir.path().join("chained-crud-flow")).unwrap();
+        view.read_with(cx, |v, _| {
+            let ws = v.ws.as_ref().unwrap();
+            assert_eq!(ws.root, root);
+            assert_eq!(ws.index.collection_name, "Chained CRUD flow");
+            assert_eq!(ws.index.requests().len(), 5);
+            assert!(v.welcome.new_collection.is_none());
+            // The first request opens, not a blank tab.
+            assert_eq!(v.tabs.len(), 1);
+            assert_eq!(v.tabs[0].src.as_deref(), Some("01-create.req.toml"));
+        });
+        assert!(root.join("api.yaml").exists() && root.join("README.md").exists());
+        assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
+    }
+
+    #[test]
+    fn every_template_icon_exists() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/icons");
+        for t in Template::all() {
+            assert!(
+                dir.join(format!("{}.svg", t.icon())).is_file(),
+                "{}: no icon {}",
+                t.id(),
+                t.icon()
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_typed_name_survives_a_template_change(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = welcome(cx);
+        start_dialog(&view, cx, dir.path());
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.pick_new_collection_template(Template::Starter("graphql"), window, cx);
+            })
+        });
+        let name = view.read_with(cx, |v, cx| {
+            let d = v.welcome.new_collection.as_ref().unwrap();
+            d.name.read(cx).value().to_string()
+        });
+        assert_eq!(name, "GraphQL");
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                let d = v.welcome.new_collection.as_ref().unwrap().name.clone();
+                d.update(cx, |s, cx| s.set_value("Shop API", window, cx));
+                v.pick_new_collection_template(Template::Starter("mock"), window, cx);
+                v.pick_new_collection_template(Template::Empty, window, cx);
+            })
+        });
+        view.read_with(cx, |v, cx| {
+            let d = v.welcome.new_collection.as_ref().unwrap();
+            assert_eq!(d.template, Template::Empty);
+            assert_eq!(d.name.read(cx).value(), "Shop API");
+        });
     }
 
     #[test]

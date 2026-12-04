@@ -1,0 +1,19 @@
+name = "01 List products"
+seq = 1
+method = "GET"
+url = "{{base_url}}/products"
+docs = '''
+Step 1 of the journey each virtual user repeats. Under load, tests still run on every
+response: a failed test counts as an error (`errors.assertion` in the report).
+
+What to change: the path, and keep the tests cheap (they run thousands of times).
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+const products = pm.response.json();
+pm.test("the catalogue is not empty", () => pm.expect(products).to.be.an("array").that.is.not.empty);
+// Open one of them next.
+pm.variables.set("product_id", String(products[products.length > 1 ? 1 : 0].id));
+'''

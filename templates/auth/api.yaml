@@ -1,0 +1,73 @@
+# An API with three ways in: a bearer token, an API key and OAuth2 client credentials,
+# plus a login endpoint. `rigel mock --from api.yaml --port 4010` serves it.
+openapi: 3.0.3
+info: {title: Auth demo API, version: "1.0.0"}
+paths:
+  /oauth/token:
+    post:
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                grant_type: {type: string}
+                scope: {type: string}
+      responses:
+        "200":
+          description: An access token (OAuth2 client credentials).
+          content:
+            application/json:
+              example: {access_token: example-oauth-access-token, token_type: Bearer, expires_in: 3600, scope: "read:reports"}
+  /login:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string}
+      responses:
+        "200":
+          description: A session token.
+          content:
+            application/json:
+              example: {token: example-session-token, expires_in: 900, user: {id: 7, name: Ada}}
+  /me:
+    get:
+      parameters:
+        - {name: Authorization, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: The signed-in user.
+          content:
+            application/json:
+              example: {id: 7, name: Ada, scopes: ["read:reports", "read:orders"]}
+        "401":
+          description: Missing or bad token.
+          content:
+            application/json:
+              example: {error: unauthorized}
+  /reports:
+    get:
+      parameters:
+        - {name: X-API-Key, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Reports for an API-key client.
+          content:
+            application/json:
+              example: {reports: [{id: r1, title: Daily sales}]}
+  /orders:
+    get:
+      parameters:
+        - {name: Authorization, in: header, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: The user's orders.
+          content:
+            application/json:
+              example: {owner: 7, orders: [{id: ord_1, total: 42.5}]}

@@ -1,0 +1,22 @@
+name = "02 Open a product"
+seq = 2
+method = "GET"
+url = "{{base_url}}/products/{{product_id}}"
+docs = '''
+Step 2 of the journey: open the product picked by "01". Each virtual user keeps its own
+variables, so users do not see each other's `{{product_id}}`.
+
+What to change: the path, and the steps of your own busiest journey.
+'''
+
+[scripts.pre_request]
+code = '''
+// Run on its own (no "01" before it): open product 1.
+if (!pm.variables.get("product_id")) pm.variables.set("product_id", "1");
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("has a price", () => pm.expect(pm.response.json().price).to.be.a("number"));
+'''

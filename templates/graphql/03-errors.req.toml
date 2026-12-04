@@ -1,0 +1,32 @@
+name = "03 Errors come back in the body"
+seq = 3
+method = "POST"
+url = "{{base_url}}/graphql"
+docs = '''
+A query for a field that does not exist. GraphQL servers answer 200 with an `errors` array
+(and often `data: null`), so a status check alone would pass: check the errors.
+
+The `Prefer` header picks the mock's `errors` answer. Your server ignores it.
+
+What to change: a query your server must refuse, and the message or code you expect.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "example=200 errors"
+
+[body]
+type = "graphql"
+query = '''
+query { user(id: "2") { nickname } }
+'''
+
+[scripts.tests]
+code = '''
+const body = pm.response.json();
+pm.test("the error is reported in the body", () => {
+  pm.expect(body.errors).to.be.an("array").that.is.not.empty;
+  pm.expect(body.errors[0].message).to.include("nickname");
+});
+pm.test("no partial data", () => pm.expect(body.data).to.be.null);
+'''
