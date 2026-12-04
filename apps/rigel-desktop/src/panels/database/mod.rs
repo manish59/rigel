@@ -2149,15 +2149,8 @@ impl DatabaseView {
                 .items_center()
                 .gap(s(6.))
                 .child(
-                    div()
-                        .id(("db-field", field as usize))
-                        .flex_1()
-                        .min_w_0()
-                        .rounded(s(radius::S))
-                        .border_1()
-                        .border_color(if bad { p.c(p.err) } else { p.c(p.border) })
-                        .bg(p.c(p.panel))
-                        .px(s(6.))
+                    crate::ui::field_box(p)
+                        .when(bad, |d| d.border_color(p.c(p.err)))
                         .child(Input::new(input).appearance(false).bordered(false)),
                 );
             if field == Field::File {
@@ -2568,30 +2561,36 @@ impl DatabaseView {
         match step {
             0 if self.ctx.is_some() && scenario.starts_with("form") && scenario != "form-saved" => {
                 self.demo = Some((scenario.clone(), 1));
-                self.open_form(window, cx);
-                self.set_form_kind(&form_kind, window, cx);
-                if scenario == "form-error" {
-                    if let Some(i) = self.form.as_ref().and_then(|f| f.input(Field::Name)) {
-                        i.update(cx, |i, cx| i.set_value("orders db/2", window, cx));
+                // Outside render, the way a click opens it.
+                cx.defer_in(window, move |this, window, cx| {
+                    this.open_form(window, cx);
+                    this.set_form_kind(&form_kind, window, cx);
+                    if scenario == "form-error" {
+                        if let Some(i) = this.form.as_ref().and_then(|f| f.input(Field::Name)) {
+                            i.update(cx, |i, cx| i.set_value("orders db/2", window, cx));
+                        }
+                        // After the input's Change event, as when a user types then saves.
+                        cx.defer_in(window, |this, _, cx| this.form_save(cx));
                     }
-                    self.form_save(cx);
-                }
+                });
             }
             0 if scenario == "form-saved" && !self.conns.is_empty() => {
                 // Add a second connection to the demo SQLite file, then run its starter query.
                 self.demo = Some((scenario.clone(), 1));
                 let file = self.conns[0].1.database.clone().unwrap_or_default();
-                self.open_form(window, cx);
-                self.set_form_kind("sqlite", window, cx);
-                if let Some(f) = &self.form {
-                    for (field, v) in [(Field::Name, "orders"), (Field::File, file.as_str())] {
-                        if let Some(i) = f.input(field) {
-                            let v = v.to_owned();
-                            i.update(cx, |i, cx| i.set_value(v, window, cx));
+                cx.defer_in(window, move |this, window, cx| {
+                    this.open_form(window, cx);
+                    this.set_form_kind("sqlite", window, cx);
+                    if let Some(f) = &this.form {
+                        for (field, v) in [(Field::Name, "orders"), (Field::File, file.as_str())] {
+                            if let Some(i) = f.input(field) {
+                                let v = v.to_owned();
+                                i.update(cx, |i, cx| i.set_value(v, window, cx));
+                            }
                         }
                     }
-                }
-                self.form_save(cx);
+                    this.form_save(cx);
+                });
             }
             1 if scenario == "form-saved"
                 && self.active.as_deref() == Some("orders")
