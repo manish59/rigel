@@ -1152,7 +1152,7 @@ async fn run_collection_once(
         .then(|| rigel_engine::history::History::load(dir, &summary.collection));
     let insights = history.as_ref().map(|h| h.report(&summary));
     if show_cli {
-        printer.summary(&summary);
+        printer.summary_with(&summary, baseline_ok);
         if let Some(rep) = &insights {
             printer.history(rep);
         }
