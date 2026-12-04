@@ -155,6 +155,11 @@ struct RecordArgs {
     /// Show what would be recorded without writing any file.
     #[arg(long)]
     dry_run: bool,
+    /// Trust this collection for this recording only (also: RIGEL_TRUST=1).
+    /// Untrusted collections record without scripts, request-level proxy/TLS
+    /// overrides or file reads.
+    #[arg(long)]
+    trust: bool,
     #[command(flatten)]
     policy: crate::cmd_policy::PolicyOpts,
 }
@@ -322,7 +327,7 @@ async fn record(args: RecordArgs, json: bool) -> Result<bool> {
     }
     overrides.extend(crate::parse_kv(&args.env_vars)?);
     let secret_resolver = crate::cmd_secrets::resolver_for(&collection, environment.as_ref())?;
-    let trust = crate::cmd_trust::decide(dir, false);
+    let trust = crate::cmd_trust::decide(dir, args.trust);
     if trust == rigel_engine::Trust::Restricted && !json {
         eprintln!("warning: {}", crate::cmd_trust::notice(dir));
     }

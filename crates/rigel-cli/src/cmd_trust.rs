@@ -85,10 +85,12 @@ pub fn run(args: TrustArgs, json: bool) -> Result<bool> {
     if !args.dir.is_dir() {
         bail!("{} is not a directory", args.dir.display());
     }
+    // Messages name the directory itself, not `.`.
+    let shown = std::fs::canonicalize(&args.dir).unwrap_or_else(|_| args.dir.clone());
     let changed = if args.revoke {
         let removed = store.revoke(&args.dir)?;
         if !removed {
-            eprintln!("{} was not listed as trusted itself", args.dir.display());
+            eprintln!("{} was not listed as trusted itself", shown.display());
         }
         removed
     } else {
@@ -99,14 +101,14 @@ pub fn run(args: TrustArgs, json: bool) -> Result<bool> {
         crate::json_out::emit(
             "trust",
             true,
-            &serde_json::json!({ "path": args.dir.display().to_string(), "changed": changed,
+            &serde_json::json!({ "path": shown.display().to_string(), "changed": changed,
                 "trusted": store.is_trusted(&args.dir) }),
             &[],
         );
     } else if args.revoke {
-        println!("revoked {}", args.dir.display());
+        println!("revoked {}", shown.display());
     } else {
-        println!("trusted {}", args.dir.display());
+        println!("trusted {}", shown.display());
     }
     Ok(true)
 }

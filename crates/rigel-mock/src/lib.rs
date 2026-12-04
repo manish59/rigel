@@ -194,17 +194,34 @@ impl Mock {
     fn find(&self, method: &str, path: &str, query: &str, headers: &HeaderMap) -> Option<&Route> {
         let q = query_pairs(query);
         let prefer = Prefer::from_headers(headers);
-        self.routes
+        let mut candidates: Vec<(usize, &Route)> = self
+            .routes
             .iter()
             .enumerate()
             .filter(|(_, r)| r.method.eq_ignore_ascii_case(method) && seg_match(&r.segs, path))
             .filter(|(_, r)| prefer.code.is_none_or(|c| r.example.status == c))
-            .filter(|(_, r)| {
-                prefer
-                    .example
-                    .as_deref()
-                    .is_none_or(|n| r.example.name == n)
-            })
+            .collect();
+        if let Some(n) = prefer.example.as_deref() {
+            let exact: Vec<_> = candidates
+                .iter()
+                .copied()
+                .filter(|(_, r)| r.example.name == n)
+                .collect();
+            candidates = if exact.is_empty() {
+                // `example=empty` also names `200 empty` (OpenAPI examples are
+                // named `<status> <key>`) when only one example has that key.
+                let bare: Vec<_> = candidates
+                    .iter()
+                    .copied()
+                    .filter(|(_, r)| bare_key(&r.example.name, r.example.status) == Some(n))
+                    .collect();
+                if bare.len() == 1 { bare } else { vec![] }
+            } else {
+                exact
+            };
+        }
+        candidates
+            .into_iter()
             .filter(|(_, r)| {
                 r.example
                     .match_query
@@ -261,6 +278,12 @@ impl Mock {
     pub fn router(self) -> Router {
         Router::new().fallback(handle).with_state(Arc::new(self))
     }
+}
+
+/// `key` of an example named `<status> <key>`.
+fn bare_key(name: &str, status: u16) -> Option<&str> {
+    let (code, key) = name.split_once(' ')?;
+    (code.parse::<u16>().ok() == Some(status)).then_some(key.trim())
 }
 
 /// The `Prefer` request header's `code=` and `example=` preferences.

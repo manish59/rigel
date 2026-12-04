@@ -127,7 +127,7 @@ impl ScriptEngine for QuickJsEngine {
         let result = ctx.with(|ctx| {
             let globals = ctx.globals();
             globals.set("__rigel_input", input_json).map_err(internal)?;
-            install_natives(&ctx, host, limits, base).map_err(internal)?;
+            install_natives(&ctx, host, limits, base, deadline.clone()).map_err(internal)?;
             let finish = match load_prelude(&ctx) {
                 Ok(f) => f,
                 Err(e) => {
@@ -139,9 +139,22 @@ impl ScriptEngine for QuickJsEngine {
                 }
             };
 
-            let mut error = match ctx.eval::<(), _>(code) {
-                Ok(()) => None,
-                Err(e) => Some(describe(&ctx, e)),
+            // Scripts that use `await` run with top-level await allowed: the
+            // eval returns a promise, settled by draining the job queue below.
+            let mut top_level: Option<rquickjs::Promise> = None;
+            let mut error = if code.contains("await") {
+                match ctx.eval_promise(code) {
+                    Ok(p) => {
+                        top_level = Some(p);
+                        None
+                    }
+                    Err(e) => Some(describe(&ctx, e)),
+                }
+            } else {
+                match ctx.eval::<(), _>(code) {
+                    Ok(()) => None,
+                    Err(e) => Some(describe(&ctx, e)),
+                }
             };
             // Always drain the whole queue (even after a throw) so no job can
             // leak into the next script; keep going past failing jobs and
@@ -162,6 +175,16 @@ impl ScriptEngine for QuickJsEngine {
                         }
                     }
                 }
+            }
+            if let Some(p) = top_level.take()
+                && error.is_none()
+                && !fired.load(Ordering::Relaxed)
+            {
+                error = match p.result::<Value>() {
+                    Some(Ok(_)) => None,
+                    Some(Err(e)) => Some(describe(&ctx, e)),
+                    None => Some("top-level await never finished".to_owned()),
+                };
             }
             if error.is_none()
                 && let Ok(list) = rejections.lock()
@@ -351,16 +374,37 @@ fn install_natives<'js>(
     host: Option<HostRef>,
     limits: &Limits,
     base: Instant,
+    deadline: Arc<AtomicU64>,
 ) -> rquickjs::Result<()> {
     let globals = ctx.globals();
-    let timeout = limits.timeout;
     let max_sends = limits.max_sends;
     let sends = Cell::new(0usize);
+    // Time added to the deadline for explicit waits, at most MAX_EXPLICIT_WAIT per run.
+    let extended = Cell::new(Duration::ZERO);
     globals.set(
         "__rigel_host",
         Function::new(ctx.clone(), move |op: String, arg: String| -> String {
-            let remaining = timeout.saturating_sub(base.elapsed());
-            host_call(host.as_deref(), &sends, max_sends, remaining, &op, &arg)
+            let started = base.elapsed();
+            let remaining =
+                Duration::from_nanos(deadline.load(Ordering::Relaxed)).saturating_sub(started);
+            // An explicit wait (`{timeout: 15000}`) gets its full time: the
+            // time spent blocked in it does not count against the script limit.
+            let allowance = MAX_EXPLICIT_WAIT.saturating_sub(extended.get());
+            let Some(wait) = requested_wait(&op, &arg)
+                .filter(|w| *w > remaining)
+                .map(|w| w.min(remaining + allowance))
+            else {
+                return host_call(host.as_deref(), &sends, max_sends, remaining, &op, &arg);
+            };
+            let reply = host_call(host.as_deref(), &sends, max_sends, wait, &op, &arg);
+            let blocked = base
+                .elapsed()
+                .saturating_sub(started)
+                .min(wait)
+                .min(allowance);
+            extended.set(extended.get() + blocked);
+            deadline.fetch_add(nanos(blocked), Ordering::Relaxed);
+            reply
         })?,
     )?;
     globals.set(
@@ -382,6 +426,31 @@ fn install_natives<'js>(
         })?,
     )?;
     Ok(())
+}
+
+/// Most time explicit waits can add to one script run beyond its own limit.
+pub(crate) const MAX_EXPLICIT_WAIT: Duration = Duration::from_secs(300);
+
+/// The wait a blocking host operation asks for with `timeout_ms` (at the top
+/// level or in `spec`) or `options.timeout` (capture waits), capped at
+/// [`MAX_EXPLICIT_WAIT`]. `None` for operations that do not wait or set no timeout.
+pub(crate) fn requested_wait(op: &str, arg: &str) -> Option<Duration> {
+    use serde_json::Value;
+    if !matches!(
+        op,
+        "messages" | "db" | "capture" | "storage" | "logs" | "traces" | "browser" | "probe"
+    ) || !arg.contains("timeout")
+    {
+        return None;
+    }
+    let arg: Value = serde_json::from_str(arg).ok()?;
+    let ms = arg
+        .get("timeout_ms")
+        .or_else(|| arg.get("spec").and_then(|s| s.get("timeout_ms")))
+        .or_else(|| arg.get("options").and_then(|o| o.get("timeout")))
+        .and_then(Value::as_f64)
+        .filter(|ms| ms.is_finite() && *ms > 0.0)?;
+    Some(Duration::from_millis(ms as u64).min(MAX_EXPLICIT_WAIT))
 }
 
 /// Dispatch one host operation; the reply is `{"ok": ...}` or `{"error": "..."}`.
@@ -443,6 +512,14 @@ pub(crate) fn host_call(
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
             "vault" => host.vault(&text("name")).map(Value::from),
             "library" => host.library(&text("path")).map(Value::from),
+            "interpolate" => {
+                let vars: crate::VariableScopes =
+                    serde_json::from_value(arg.get("vars").cloned().unwrap_or_default())
+                        .map_err(|e| e.to_string())?;
+                host.interpolate(&text("text"), &vars)
+                    .map(Value::from)
+                    .ok_or_else(|| "interpolation is not available here".to_owned())
+            }
             "db" => host.db(arg, remaining.max(Duration::from_millis(1))),
             "messages" => host.messages(arg, remaining.max(Duration::from_millis(1))),
             "storage" | "logs" | "traces" | "browser" => {
@@ -581,6 +658,37 @@ mod tests {
         );
         assert_eq!(out.error, None);
         assert_eq!(out.tests[0].status, TestStatus::Passed, "{:?}", out.tests);
+    }
+
+    #[test]
+    fn top_level_await_runs() {
+        let out = run(
+            r#"
+            const v = await Promise.resolve(41);
+            pm.environment.set("v", v + 1);
+            pm.test("after await", () => pm.expect(v).to.equal(41));
+            "#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error, None);
+        assert_eq!(out.variables.environment["v"], "42");
+        assert_eq!(out.tests[0].status, TestStatus::Passed, "{:?}", out.tests);
+    }
+
+    #[test]
+    fn top_level_await_errors_are_reported() {
+        let out = run(
+            r#"await Promise.resolve(1); throw new TypeError("boom");"#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error.as_deref(), Some("TypeError: boom"));
+        let out = run(
+            r#"await Promise.reject(new Error("nope"));"#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error.as_deref(), Some("nope"));
+        let out = run("await (", &input(Phase::PreRequest, None));
+        assert!(out.error.is_some());
     }
 
     #[test]

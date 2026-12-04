@@ -215,23 +215,58 @@ fn ensure_ignored(root: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Replace every secret value in `s` with `***`.
+/// Replace every secret value in `s` with `***` (short secrets only where
+/// they stand as a whole token, see [`replace_secret`]).
 pub fn mask(s: &str, secrets: &[String]) -> String {
     let mut out = s.to_owned();
-    for v in secrets.iter().filter(|v| !v.is_empty()) {
-        if out.contains(v.as_str()) {
-            out = out.replace(v.as_str(), "***");
+    for v in secrets {
+        if let Some(m) = replace_secret(&out, v) {
+            out = m;
         }
     }
     out
 }
 
+/// Secrets shorter than this are masked only as whole tokens: a short value
+/// such as `rigel` also occurs inside ordinary words (`rigel-test`).
+pub const SHORT_SECRET_LEN: usize = 8;
+
+/// `text` with `secret` replaced by `***`, or `None` when nothing matched.
+/// A secret shorter than [`SHORT_SECRET_LEN`] matches only where it is not
+/// part of a longer word (letters, digits, `_` and `-` on either side).
+pub fn replace_secret(text: &str, secret: &str) -> Option<String> {
+    if secret.is_empty() || !text.contains(secret) {
+        return None;
+    }
+    if secret.len() >= SHORT_SECRET_LEN {
+        return Some(text.replace(secret, "***"));
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (i, _) in text.match_indices(secret) {
+        let end = i + secret.len();
+        let joined = text[..i].chars().next_back().is_some_and(is_word)
+            || text[end..].chars().next().is_some_and(is_word);
+        if joined {
+            continue;
+        }
+        out.push_str(&text[last..i]);
+        out.push_str("***");
+        last = end;
+    }
+    if last == 0 {
+        return None;
+    }
+    out.push_str(&text[last..]);
+    Some(out)
+}
+
 fn mask_in_place(s: &mut String, secrets: &[String]) {
-    if secrets
-        .iter()
-        .any(|v| !v.is_empty() && s.contains(v.as_str()))
-    {
-        *s = mask(s, secrets);
+    for v in secrets {
+        if let Some(m) = replace_secret(s, v) {
+            *s = m;
+        }
     }
 }
 
@@ -1079,6 +1114,24 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(format_time(1_764_684_189_000), "2025-12-02 14:03:09");
         assert_eq!(civil(951_782_400_000).1, 2); // 2000-02-29
+    }
+
+    #[test]
+    fn short_secrets_mask_whole_tokens_only() {
+        let short = vec!["rigel".to_owned()];
+        assert_eq!(
+            mask("GET http://h/rigel-test", &short),
+            "GET http://h/rigel-test"
+        );
+        assert_eq!(mask("myrigel rigels", &short), "myrigel rigels");
+        assert_eq!(
+            mask("postgres://u:rigel@db password=rigel; \"rigel\"", &short),
+            "postgres://u:***@db password=***; \"***\""
+        );
+        assert_eq!(mask("rigel", &short), "***");
+        // Long secrets are still masked anywhere.
+        let long = vec!["s3cr3t-token-value".to_owned()];
+        assert_eq!(mask("xs3cr3t-token-valuey", &long), "x***y");
     }
 
     #[test]

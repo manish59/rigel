@@ -160,3 +160,50 @@ fn db_and_messages_are_denied_without_a_host_or_by_default() {
         );
     }
 }
+
+/// A host whose message wait blocks past the script's own time limit.
+#[derive(Default)]
+struct SlowHost {
+    given: Mutex<Vec<Duration>>,
+}
+
+impl ScriptHost for SlowHost {
+    fn messages(&self, arg: Value, t: Duration) -> Result<Value, String> {
+        self.given.lock().unwrap().push(t);
+        if arg["op"] == "wait" {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        Ok(json!({"key": "k"}))
+    }
+}
+
+/// `waitFor(…, {timeout})` longer than the script limit gets its full time,
+/// and the blocked time does not use up the script's budget.
+#[test]
+fn explicit_wait_timeout_is_honored_past_the_script_limit() {
+    let host = Arc::new(SlowHost::default());
+    let limits = Limits {
+        timeout: Duration::from_millis(250),
+        ..Limits::default()
+    };
+    let out = QuickJsEngine
+        .run_with_host(
+            r#"
+            pm.messages.listen("orders");
+            pm.messages.waitFor({ source: "orders" }, { timeout: 15000 }).then((m) => {
+                pm.test("after wait", () => pm.expect(m.key).to.equal("k"));
+            });
+            "#,
+            &input(),
+            &limits,
+            Some(host.clone() as Arc<dyn ScriptHost>),
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert_eq!(out.tests.len(), 1, "{:?}", out.tests);
+    assert_eq!(out.tests[0].status, TestStatus::Passed);
+    let given = host.given.lock().unwrap();
+    // `listen` has no timeout: it gets the remaining script time.
+    assert!(given[0] <= Duration::from_millis(250), "{given:?}");
+    assert_eq!(given[1], Duration::from_millis(15000), "{given:?}");
+}

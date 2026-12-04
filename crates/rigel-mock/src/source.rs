@@ -106,7 +106,10 @@ pub fn load(path: &Path) -> Result<FileSource, String> {
         importer.import(&text)
     }
     .map_err(|e| e.to_string())?;
-    Ok(finish(kind, imported.collection, root, imported.warnings))
+    // The mock serves on its own address, so a spec without `servers` is fine.
+    let mut warnings = imported.warnings;
+    warnings.retain(|w| w != rigel_import::openapi::NO_SERVERS_WARNING);
+    Ok(finish(kind, imported.collection, root, warnings))
 }
 
 fn finish(

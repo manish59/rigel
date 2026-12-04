@@ -101,6 +101,22 @@ async fn serves_spec_examples_with_prefer() {
         .await
         .unwrap();
     assert_eq!(js(r).await, json!([]));
+    // The bare key works when only one example has it.
+    let r = c
+        .get(format!("{base}/pets"))
+        .header("Prefer", "example=none")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(js(r).await, json!([]));
+    let r = c
+        .get(format!("{base}/pets"))
+        .header("Prefer", "example=nothing")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404, "unknown names match nothing");
     let r = c
         .get(format!("{base}/pets"))
         .header("Prefer", "code=404")
@@ -278,7 +294,10 @@ async fn record_round_trip_redacts_and_serves_offline() {
     assert!(!all.contains("very-secret-session"), "{all}");
     assert!(!all.contains("abc123abc123"), "{all}");
     assert!(!all.to_ascii_lowercase().contains("set-cookie"), "{all}");
-    assert!(all.contains("x-request-id"), "{all}");
+    // Volatile headers (`date`, request ids) would replay stale values.
+    assert!(!all.contains("x-request-id"), "{all}");
+    assert!(!all.to_ascii_lowercase().contains("\"date\""), "{all}");
+    assert!(all.contains("content-type"), "{all}");
 
     // Re-recording replaces, not appends.
     let again = rigel_mock::record::apply(&mut c, &out.recorded);

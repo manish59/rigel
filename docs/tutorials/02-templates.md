@@ -122,8 +122,8 @@ Tips:
 
 - Put strings into JSON with `|tojson`: it adds the quotes and escapes `"` and `\`. `note` is
   `She said "hi"`; pasted as `"{{note}}"` it would break the JSON.
-- `dict(name=customer, qty=qty)|tojson` builds a whole object. Inside a plain `{{ }}` write
-  `dict(...)`, not `{...}`: braces are only understood inside block text.
+- `dict(name=customer, qty=qty)|tojson` builds a whole object; so does a dict literal,
+  `{{ {"name": customer, "qty": qty}|tojson }}`.
 - `loop.index` (1-based), `loop.index0`, `loop.first`, `loop.last`, `loop.length` work in loops.
 
 ## Helpers, filters and tests

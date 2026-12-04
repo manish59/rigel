@@ -102,8 +102,19 @@ const finish = (function () {
     return undefined;
   }
 
+  // Through the host when there is one: dynamic variables (`{{$guid}}`),
+  // expressions and nesting then resolve exactly as in a request.
   function replaceIn(text) {
-    return String(text).replace(VAR_RE, (m, k) => {
+    const str = String(text);
+    if (str.indexOf("{{") >= 0 || str.indexOf("{%") >= 0) {
+      try {
+        const r = jsonParse(nativeHost("interpolate", jsonStringify({ text: str, vars: state.vars })));
+        if (r && typeof r.ok === "string") return r.ok;
+      } catch (_) {
+        // Fall back to plain lookup below.
+      }
+    }
+    return str.replace(VAR_RE, (m, k) => {
       const v = resolveVar(k.trim());
       return v === undefined ? m : v;
     });

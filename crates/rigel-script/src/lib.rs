@@ -304,6 +304,12 @@ pub trait ScriptHost: Send + Sync {
     ) -> Result<serde_json::Value, String> {
         Err("capture servers are not enabled (use `rigel run --capture`)".into())
     }
+    /// Interpolate `text` the way request fields are (`pm.variables.replaceIn`):
+    /// dynamic variables and template expressions included. `None` when not
+    /// available; the script then falls back to plain `{{name}}` lookup.
+    fn interpolate(&self, _text: &str, _vars: &VariableScopes) -> Option<String> {
+        None
+    }
     /// Database call behind `pm.db` (`{op: "query"|"one"|"exec"|"nosql", conn, ...}`);
     /// may block up to `timeout`.
     fn db(&self, _arg: serde_json::Value, _timeout: Duration) -> Result<serde_json::Value, String> {

@@ -32,7 +32,8 @@ How a response is chosen:
 - The spec's `example` or named `examples`. When several match, a 2xx wins, then the first one.
 - No example? A body is generated from the response schema (`GET /pets/{id}` here).
 - `Prefer: code=404` picks a documented status; `Prefer: example=200 empty` picks a named
-  example (the name is `<status> <example key>`, as in the table above).
+  example (the name is `<status> <example key>`, as in the table above). The bare key
+  (`Prefer: example=empty`) works too when only one example has it.
 
 ```sh
 curl -s -H 'Prefer: code=404' http://127.0.0.1:4010/pets/1

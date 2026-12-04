@@ -107,7 +107,7 @@ impl CliPrinter {
                 "{} {} {} ({} ms): {}",
                 st.kind, st.name, st.target, st.duration_ms, st.outcome
             );
-            if st.ok {
+            if st.ok || caught_refusal(st, r.failed()) {
                 println!("  {} {}", self.dim("·"), self.dim(&line));
             } else {
                 println!("  {} {}", self.red("✗"), line);
@@ -126,6 +126,12 @@ impl CliPrinter {
     }
 
     pub fn summary(&self, s: &RunSummary) {
+        self.summary_with(s, true);
+    }
+
+    /// Like [`Self::summary`]; `baseline_ok` false (a `--against-baseline`
+    /// difference) makes the run end as failing even when every test passed.
+    pub fn summary_with(&self, s: &RunSummary, baseline_ok: bool) {
         let st = &s.stats;
         let row = |label: &str, total: usize, failed: usize| {
             let f = if failed > 0 {
@@ -190,10 +196,9 @@ impl CliPrinter {
             "  {}",
             self.dim(&format!("seed: {} · run id: {}", s.seed, s.run_id))
         );
-        if s.success() {
-            println!("  {}", self.green("✓ all passed"));
-        } else {
-            println!("  {}", self.red("✗ failures"));
+        match verdict(s.success(), baseline_ok) {
+            (true, line) => println!("  {}", self.green(line)),
+            (false, line) => println!("  {}", self.red(line)),
         }
     }
 }
@@ -229,6 +234,22 @@ impl CliPrinter {
     }
 }
 
+/// The run's last line: whether it passed, and the text.
+fn verdict(success: bool, baseline_ok: bool) -> (bool, &'static str) {
+    match (success, baseline_ok) {
+        (true, true) => (true, "✓ all passed"),
+        (true, false) => (false, "✗ differs from baseline"),
+        (false, _) => (false, "✗ failures"),
+    }
+}
+
+/// A step refused by a safety guard (read-only connection, untrusted
+/// workspace) that the script caught: the request neither errored nor failed
+/// a test, so the refusal was expected and is not a failure.
+fn caught_refusal(st: &rigel_engine::steps::Step, request_failed: bool) -> bool {
+    !request_failed && st.outcome.contains("refused")
+}
+
 fn human_size(bytes: u64) -> String {
     match bytes {
         b if b < 1024 => format!("{b} B"),
@@ -238,3 +259,37 @@ fn human_size(bytes: u64) -> String {
 }
 
 pub use rigel_engine::report_junit::junit;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_difference_is_a_failing_verdict() {
+        assert_eq!(verdict(true, true), (true, "✓ all passed"));
+        assert_eq!(verdict(true, false), (false, "✗ differs from baseline"));
+        assert_eq!(verdict(false, false), (false, "✗ failures"));
+    }
+
+    fn step(outcome: &str) -> rigel_engine::steps::Step {
+        rigel_engine::steps::Step {
+            kind: "db".into(),
+            name: "exec".into(),
+            target: "main".into(),
+            at_ms: 0,
+            duration_ms: 1,
+            ok: false,
+            outcome: outcome.into(),
+            artifact: None,
+        }
+    }
+
+    #[test]
+    fn caught_refusals_are_neutral() {
+        let refused = step("refused: write; this connection is read-only");
+        assert!(caught_refusal(&refused, false));
+        assert!(!caught_refusal(&step("syntax error"), false));
+        // Uncaught: the script failed, so the refusal stays red.
+        assert!(!caught_refusal(&refused, true));
+    }
+}

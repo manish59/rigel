@@ -196,7 +196,8 @@ pub struct RunRuntime {
     pub wire_headers: Vec<Header>,
     /// Requests as sent (bodies omitted), capped at [`WIRE_CAP`] entries.
     pub wire: Vec<PreparedRequest>,
-    /// Restricted-mode notices (skipped scripts, ignored network overrides).
+    /// Notices for the user: restricted mode (skipped scripts, ignored network
+    /// overrides), template errors, secrets sent empty. Deduplicated.
     pub warnings: Vec<String>,
 }
 
@@ -210,9 +211,18 @@ pub(crate) struct RuntimeLog {
     headers: Mutex<BTreeSet<(String, String)>>,
     wire: Mutex<Vec<PreparedRequest>>,
     warnings: Mutex<BTreeSet<String>>,
+    /// Requests already checked by [`crate::diagnose`] (by address: the
+    /// collection is shared and unchanged for the whole run).
+    diagnosed: Mutex<std::collections::HashSet<usize>>,
 }
 
 impl RuntimeLog {
+    /// True the first time `req` is seen in this run.
+    pub(crate) fn first_check(&self, req: &rigel_model::Request) -> bool {
+        let mut d = self.diagnosed.lock().unwrap_or_else(|e| e.into_inner());
+        d.insert(std::ptr::from_ref(req) as usize)
+    }
+
     /// Record a deduplicated restricted-mode warning.
     pub(crate) fn warn(&self, msg: &str) {
         let mut w = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,7 +251,9 @@ impl RuntimeLog {
         let secrets = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = s.to_owned();
         for v in secrets.iter().filter(|v| v.len() >= 3) {
-            out = out.replace(v.as_str(), "***");
+            if let Some(m) = crate::run_store::replace_secret(&out, v) {
+                out = m;
+            }
         }
         out
     }
@@ -861,6 +873,17 @@ async fn execute_request_inner(
             break 'send (prep, resp);
         }
         let effective_auth = Collection::effective_auth(ancestors, req);
+        // Once per request per run: load tests send the same request thousands of times.
+        if p.log.first_check(req) {
+            crate::diagnose::check_request(
+                req,
+                &view,
+                effective_auth,
+                vars,
+                &p.secret_keys,
+                &p.log,
+            );
+        }
         let (mut prepared, display_url) = match prepare(
             req,
             &view,
@@ -1135,6 +1158,10 @@ impl RunnerHost {
 const SCRIPT_RESPONSE_CAP: u64 = 8 * 1024 * 1024;
 
 impl ScriptHost for RunnerHost {
+    fn interpolate(&self, text: &str, vars: &VariableScopes) -> Option<String> {
+        Some(crate::vars::interpolate(text, vars))
+    }
+
     fn send(&self, req: HostRequest, timeout: Duration) -> Result<ScriptResponse, String> {
         let prepared = PreparedRequest {
             method: req.method.to_uppercase(),

@@ -310,3 +310,35 @@ async fn send_request_response_is_size_capped() {
     }
     assert_eq!(res.tests.len(), 2);
 }
+
+/// `pm.variables.replaceIn` resolves like a request field: dynamic variables,
+/// expressions and nested variables, not only plain names.
+#[tokio::test]
+async fn replace_in_resolves_dynamic_variables_and_expressions() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut req = Request::new("R", "GET", format!("{}/ok", server.uri()));
+    req.scripts.pre_request = js(r#"
+        pm.variables.set("n", "3");
+        pm.variables.set("inner", "v{{n}}");
+        const guid = pm.variables.replaceIn("{{$guid}}");
+        pm.test("dynamic", () => pm.expect(guid).to.match(/^[0-9a-f-]{36}$/));
+        pm.test("expression", () => pm.expect(pm.variables.replaceIn("{{ n|int + 1 }}")).to.equal("4"));
+        pm.test("nested", () => pm.expect(pm.variables.replaceIn("x-{{inner}}")).to.equal("x-v3"));
+        pm.test("unknown kept", () => pm.expect(pm.variables.replaceIn("{{nope}}")).to.equal("{{nope}}"));
+    "#);
+    let dir = tempfile::tempdir().unwrap();
+    let col = collection(dir.path(), vec![req]);
+    let summary = Runner::default()
+        .run(&col, &RunOptions::default(), |_| {})
+        .await;
+    let r = &summary.results[0];
+    assert_eq!(r.error, None, "{r:#?}");
+    assert_eq!(r.tests.len(), 4, "{:#?}", r.tests);
+    for t in &r.tests {
+        assert_eq!(t.status, TestStatus::Passed, "{}: {:?}", t.name, t.error);
+    }
+}

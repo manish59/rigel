@@ -38,7 +38,7 @@ pub struct ExportArgs {
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Environment to export (required for `postman-env`; resolves variables for `curl`).
-    #[arg(long)]
+    #[arg(short = 'e', long, visible_alias = "environment")]
     pub env: Option<String>,
 }
 
@@ -135,4 +135,23 @@ pub fn run(args: ExportArgs, json: bool) -> Result<()> {
         eprintln!("warning: {w}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: super::ExportArgs,
+    }
+
+    #[test]
+    fn env_takes_the_short_flag_like_run() {
+        let c = Cli::try_parse_from(["export", "col", "--format", "curl", "-e", "local"]).unwrap();
+        assert_eq!(c.args.env.as_deref(), Some("local"));
+        let c = Cli::try_parse_from(["export", "col", "--env", "local"]).unwrap();
+        assert_eq!(c.args.env.as_deref(), Some("local"));
+    }
 }

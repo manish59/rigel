@@ -229,8 +229,8 @@ pub fn mask_text(text: &str, secrets: &[String]) -> String {
     for s in secrets.iter().filter(|s| s.len() >= MIN_SECRET_LEN) {
         for form in secret_forms(s) {
             let cur = out.as_deref().unwrap_or(text);
-            if cur.contains(form.as_str()) {
-                out = Some(cur.replace(form.as_str(), "***"));
+            if let Some(m) = super::replace_secret(cur, &form) {
+                out = Some(m);
             }
         }
     }

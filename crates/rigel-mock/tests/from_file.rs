@@ -116,6 +116,8 @@ async fn openapi_braced_params_and_dirs() {
     let src = load(&spec).unwrap();
     assert_eq!(src.kind, Kind::OpenApi);
     assert!(src.generated.is_empty());
+    // A mock serves on its own address: missing `servers` is no concern.
+    assert!(src.warnings.is_empty(), "{:?}", src.warnings);
     let base = serve(Mock::new(&src.collection, &src.root)).await;
     let (s, body) = get(&format!("{base}/items/42"), None).await;
     assert_eq!(s, 200, "{body}");
