@@ -1082,9 +1082,12 @@ async fn read_capped(mut resp: reqwest::Response, max: u64) -> Result<Bytes, Htt
     if resp.content_length().is_some_and(|n| n > max) {
         return Err(too_big());
     }
-    let mut buf = bytes::BytesMut::with_capacity(
-        resp.content_length().unwrap_or(0).min(max).min(1 << 20) as usize,
-    );
+    // A known length is reserved up front: growing by doubling would briefly
+    // hold 1.5x the body and leave up to 2x capacity behind (a 200 MB body
+    // peaked at ~384 MB). Untouched capacity is never committed, so a server
+    // that announces more than it sends costs address space, not memory.
+    let mut buf =
+        bytes::BytesMut::with_capacity(resp.content_length().unwrap_or(0).min(max) as usize);
     while let Some(chunk) = resp.chunk().await.map_err(transport)? {
         if buf.len() as u64 + chunk.len() as u64 > max {
             return Err(too_big());

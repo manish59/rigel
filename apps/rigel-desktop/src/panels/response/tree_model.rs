@@ -3,6 +3,7 @@
 //! tested; `tree.rs` renders it.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -101,7 +102,8 @@ impl Row {
 
 /// Expansion state plus the flattened rows.
 pub struct TreeModel {
-    root: Value,
+    /// Shared with the tree view's parsed document: no deep copy of a large response.
+    root: Arc<Value>,
     open: HashSet<String>,
     rows: Vec<Row>,
 }
@@ -133,9 +135,9 @@ fn preview_of(v: &Value) -> String {
 
 impl TreeModel {
     /// A model over `root`, with only the root open.
-    pub fn new(root: Value) -> Self {
+    pub fn new(root: impl Into<Arc<Value>>) -> Self {
         let mut m = Self {
-            root,
+            root: root.into(),
             open: HashSet::new(),
             rows: Vec::new(),
         };
@@ -151,7 +153,7 @@ impl TreeModel {
 
     /// The value at `segs`.
     pub fn resolve(&self, segs: &[Seg]) -> Option<&Value> {
-        let mut v = &self.root;
+        let mut v: &Value = &self.root;
         for s in segs {
             v = match (s, v) {
                 (Seg::Key(k), Value::Object(m)) => m.get(k)?,

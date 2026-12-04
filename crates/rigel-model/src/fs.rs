@@ -189,7 +189,43 @@ fn rel(root: &Path, path: &Path) -> String {
         .join("/")
 }
 
-fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError> {
+/// A request file to read: its path and, for a legacy `*.ws.toml`, its stem.
+struct Job {
+    path: PathBuf,
+    legacy_stem: Option<String>,
+}
+
+/// Directory entries sorted by path, with whether each is a directory (the
+/// entry itself: symlinks are not followed, like `symlink_metadata`).
+fn sorted_typed_entries(dir: &Path) -> Result<Vec<(PathBuf, bool)>, FsError> {
+    let rd = std::fs::read_dir(dir).map_err(|source| FsError::Io {
+        path: dir.to_owned(),
+        source,
+    })?;
+    let mut v: Vec<(PathBuf, bool)> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| {
+            let path = e.path();
+            let is_dir = match e.file_type() {
+                Ok(t) => t.is_dir(),
+                Err(_) => std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()),
+            };
+            (path, is_dir)
+        })
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(v)
+}
+
+/// Walk the folders and build the tree with a placeholder for every request;
+/// each placeholder's file is pushed to `jobs` in walk order. Items are not
+/// sorted yet (the order depends on the parsed `seq`).
+fn plan_folder(
+    root: &Path,
+    dir: &Path,
+    is_root: bool,
+    jobs: &mut Vec<Job>,
+) -> Result<Folder, FsError> {
     let meta_path = dir.join(FOLDER_FILE);
     let meta: FolderMeta = if !is_root && meta_path.is_file() {
         parse(&meta_path)?
@@ -202,7 +238,7 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
         .unwrap_or_default();
 
     let mut items = Vec::new();
-    for path in sorted_entries(dir)? {
+    for (path, is_dir) in sorted_typed_entries(dir)? {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -211,7 +247,7 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
             continue;
         }
         // Symlinked directories are not followed: `a -> .` loops would explode.
-        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+        if is_dir {
             if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
                 continue;
             }
@@ -219,24 +255,16 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
             if is_root && name == crate::run_config::RUNS_DIR && has_run_configs(&path) {
                 continue;
             }
-            items.push(Item::Folder(load_folder(root, &path, false)?));
-        } else if name.ends_with(REQUEST_EXT) {
-            let request: Request = parse(&path)?;
+            items.push(Item::Folder(plan_folder(root, &path, false, jobs)?));
+        } else if name.ends_with(REQUEST_EXT) || name.ends_with(LEGACY_WS_EXT) {
+            let legacy_stem = name.strip_suffix(LEGACY_WS_EXT).map(str::to_owned);
             items.push(Item::Request(RequestItem {
                 path: rel(root, &path),
-                request,
+                request: Request::default(),
             }));
-        } else if name.ends_with(LEGACY_WS_EXT) {
-            let legacy: crate::kinds::LegacyConnection = parse(&path)?;
-            let stem = name.trim_end_matches(LEGACY_WS_EXT);
-            items.push(Item::Request(RequestItem {
-                path: rel(root, &path),
-                request: legacy.into_request(stem),
-            }));
+            jobs.push(Job { path, legacy_stem });
         }
     }
-    items.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
-
     Ok(Folder {
         name: meta.name.unwrap_or(dir_name),
         seq: meta.seq,
@@ -248,6 +276,121 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
         },
         items,
     })
+}
+
+/// Every request placeholder of `f`, in walk order (the order of the jobs).
+fn request_slots<'a>(f: &'a mut Folder, out: &mut Vec<&'a mut Request>) {
+    for item in &mut f.items {
+        match item {
+            Item::Folder(sub) => request_slots(sub, out),
+            Item::Request(r) => out.push(&mut r.request),
+        }
+    }
+}
+
+fn sort_tree(f: &mut Folder) {
+    for item in &mut f.items {
+        if let Item::Folder(sub) = item {
+            sort_tree(sub);
+        }
+    }
+    f.items.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+}
+
+fn parse_request(job: &Job, text: &str) -> Result<Request, FsError> {
+    let err = |source| FsError::Parse {
+        path: job.path.clone(),
+        source,
+    };
+    Ok(match &job.legacy_stem {
+        Some(stem) => toml::from_str::<crate::kinds::LegacyConnection>(text)
+            .map_err(err)?
+            .into_request(stem),
+        None => toml::from_str(text).map_err(err)?,
+    })
+}
+
+/// Read and parse every job, handing each request to `put` in job order.
+/// With many jobs the files are read on up to 8 threads (reads dominate
+/// opening thousands of requests) and parsed on this thread, so each request
+/// is written once, into its final place, and the first error reported is
+/// the first in walk order. Stops at the first error.
+fn parse_in_order(jobs: &[Job], mut put: impl FnMut(usize, Request)) -> Result<(), FsError> {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    if threads <= 1 || jobs.len() < 64 {
+        for (i, job) in jobs.iter().enumerate() {
+            put(i, parse_request(job, &read(&job.path)?)?);
+        }
+        return Ok(());
+    }
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        // Bounded: readers run at most 256 files ahead of the parser. When the
+        // parser stops at an error, `rx` is dropped and blocked readers exit.
+        let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Result<String, FsError>)>(256);
+        for _ in 0..threads {
+            let tx = tx.clone();
+            let next = &next;
+            s.spawn(move || {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(job) = jobs.get(i) else { break };
+                    if tx.send((i, read(&job.path))).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        let mut want = 0;
+        let mut step = |want: &mut usize, text: Result<String, FsError>| -> Result<(), FsError> {
+            if let Some(job) = jobs.get(*want) {
+                put(*want, parse_request(job, &text?)?);
+            }
+            *want += 1;
+            Ok(())
+        };
+        // Readers finish nearly in order; a text that arrives early waits here.
+        let mut early: HashMap<usize, Result<String, FsError>> = HashMap::new();
+        for (i, text) in rx {
+            if i != want {
+                early.insert(i, text);
+                continue;
+            }
+            step(&mut want, text)?;
+            while let Some(text) = early.remove(&want) {
+                step(&mut want, text)?;
+            }
+        }
+        // Only when a reader panicked: finish the rest here.
+        while let Some(job) = jobs.get(want) {
+            let text = early.remove(&want).unwrap_or_else(|| read(&job.path));
+            step(&mut want, text)?;
+        }
+        Ok(())
+    })
+}
+
+/// Load the folder tree under `dir`. Request files are read in parallel; the
+/// result, and the first failing request file in walk order, are the same as
+/// a sequential walk (a bad `folder.toml` is reported before any request).
+fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError> {
+    let mut jobs = Vec::new();
+    let mut folder = plan_folder(root, dir, is_root, &mut jobs)?;
+    let mut slots = Vec::with_capacity(jobs.len());
+    request_slots(&mut folder, &mut slots);
+    parse_in_order(&jobs, |i, request| {
+        if let Some(slot) = slots.get_mut(i) {
+            **slot = request;
+        }
+    })?;
+    drop(slots);
+    sort_tree(&mut folder);
+    Ok(folder)
 }
 
 // ---------------------------------------------------------------------------
@@ -315,7 +458,8 @@ pub fn save_request(path: &Path, request: &Request) -> Result<(), FsError> {
 /// Returns how many files were migrated. Existing `*.req.toml` files win.
 pub fn migrate_legacy_realtime(root: &Path) -> Result<usize, FsError> {
     fn walk(dir: &Path, n: &mut usize) -> Result<(), FsError> {
-        for path in sorted_entries(dir)? {
+        // Runs before every open: the entry's own type, not an lstat per file.
+        for (path, is_dir) in sorted_typed_entries(dir)? {
             let name = path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -323,7 +467,7 @@ pub fn migrate_legacy_realtime(root: &Path) -> Result<usize, FsError> {
             if name.starts_with('.') || name == "target" || name == "node_modules" {
                 continue;
             }
-            if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            if is_dir {
                 walk(&path, n)?;
             } else if let Some(stem) = name.strip_suffix(LEGACY_WS_EXT) {
                 let dest = path.with_file_name(format!("{stem}{REQUEST_EXT}"));
@@ -746,6 +890,63 @@ mod tests {
             load_collection(dir.path()),
             Err(FsError::NotACollection(_))
         ));
+    }
+
+    /// Enough files for the parallel reader: order, `seq` sorting and the
+    /// first error in walk order must match a sequential load.
+    #[test]
+    fn many_requests_load_in_order_and_report_the_first_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(COLLECTION_FILE), "name = \"big\"\n").unwrap();
+        for f in 0..4 {
+            let sub = root.join(format!("f{f}"));
+            std::fs::create_dir_all(&sub).unwrap();
+            for r in 0..50 {
+                // Reverse `seq`: the sorted order is the opposite of the file order.
+                let body = format!(
+                    "name = \"r{f}-{r:02}\"\nseq = {}\nmethod = \"GET\"\nurl = \"http://x/{r}\"\n",
+                    100 - r
+                );
+                std::fs::write(sub.join(format!("r{r:02}.req.toml")), body).unwrap();
+            }
+        }
+        let c = load_collection(root).unwrap();
+        let folders: Vec<&Folder> = c
+            .root
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Folder(f) => Some(f),
+                Item::Request(_) => None,
+            })
+            .collect();
+        assert_eq!(folders.len(), 4);
+        for (f, folder) in folders.iter().enumerate() {
+            let names: Vec<&str> = folder
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Request(r) => Some(r.request.name.as_str()),
+                    Item::Folder(_) => None,
+                })
+                .collect();
+            let want: Vec<String> = (0..50).rev().map(|r| format!("r{f}-{r:02}")).collect();
+            assert_eq!(names, want);
+            let Some(Item::Request(first)) = folder.items.first() else {
+                panic!("no request");
+            };
+            assert_eq!(first.path, format!("f{f}/r49.req.toml"));
+            assert_eq!(first.request.url, "http://x/49");
+        }
+
+        // Two broken files: the one earlier in walk order is reported.
+        std::fs::write(root.join("f3/r10.req.toml"), "not = [toml").unwrap();
+        std::fs::write(root.join("f1/r40.req.toml"), "not = [toml").unwrap();
+        match load_collection(root) {
+            Err(FsError::Parse { path, .. }) => assert!(path.ends_with("f1/r40.req.toml")),
+            other => panic!("expected a parse error, got {other:?}"),
+        }
     }
 }
 

@@ -1,8 +1,14 @@
-//! A minimal, fast HTTP/1.1 keep-alive server for `scripts/bench-load.sh`.
+//! A minimal, fast HTTP/1.1 keep-alive server for `scripts/bench-load.sh` and
+//! `scripts/bench-scale.sh`.
 //!
 //! Answers every request with a small JSON body (POST bodies are read and
 //! discarded). Prints `listening 127.0.0.1:<port>` on stdout. It exists so the
-//! load benchmark measures the load generator, not the target.
+//! benchmarks measure Rigel, not the target.
+//!
+//! Two extra routes for the scale benchmark:
+//! * `GET /kb/<n>/...` answers with a JSON body of about `n` KiB.
+//! * `GET /files/<name>` answers with the file `<name>` from the directory in
+//!   `BENCH_FILES_DIR` (a plain file name: no `/`, no `..`).
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -20,6 +26,50 @@ fn content_length(head: &[u8]) -> usize {
         .find_map(|l| l.strip_prefix("content-length:"))
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0)
+}
+
+/// The request target (`/path?query`) of a request head.
+fn target(head: &[u8]) -> &str {
+    let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
+    std::str::from_utf8(line)
+        .ok()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap_or("/")
+}
+
+fn json_head(len: usize) -> Vec<u8> {
+    format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {len}\r\n\r\n")
+        .into_bytes()
+}
+
+/// `{"ok":true,"pad":"xxxx…"}` of about `kb` KiB.
+fn sized(kb: usize) -> Vec<u8> {
+    let pad = (kb * 1024).saturating_sub(20);
+    let body = format!("{{\"ok\":true,\"pad\":\"{}\"}}", "x".repeat(pad));
+    let mut out = json_head(body.len());
+    out.extend_from_slice(body.as_bytes());
+    out
+}
+
+async fn reply_for(t: &str) -> Option<Vec<u8>> {
+    let path = t.split('?').next().unwrap_or(t);
+    if let Some(rest) = path.strip_prefix("/kb/") {
+        let kb = rest.split('/').next()?.parse::<usize>().ok()?;
+        return Some(sized(kb.min(64 * 1024)));
+    }
+    if let Some(name) = path.strip_prefix("/files/") {
+        if name.is_empty() || name.contains('/') || name.contains("..") {
+            return None;
+        }
+        let dir = std::env::var_os("BENCH_FILES_DIR")?;
+        let body = tokio::fs::read(std::path::Path::new(&dir).join(name))
+            .await
+            .ok()?;
+        let mut out = json_head(body.len());
+        out.extend_from_slice(&body);
+        return Some(out);
+    }
+    None
 }
 
 #[tokio::main]
@@ -43,8 +93,10 @@ async fn main() {
                     if buf.len() < need {
                         break;
                     }
+                    let extra = reply_for(target(&buf[..end])).await;
                     buf.drain(..need);
-                    if sock.write_all(REPLY).await.is_err() {
+                    let out = extra.as_deref().unwrap_or(REPLY);
+                    if sock.write_all(out).await.is_err() {
                         return;
                     }
                 }

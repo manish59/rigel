@@ -1,0 +1,60 @@
+# Scale budgets checked by scripts/bench-scale.sh (fails when a metric is more
+# than 20 % over). Measurements and the machine they come from are in
+# docs/perf/budgets.md. Units are in the metric name (_ms, _mb, _pct).
+#
+# Desktop prefixes: d10k_* / d50k_* = `rigel-desktop --bench-scale` on the
+# generated 10,000 / 50,000-request collection; *_cold = empty index cache,
+# *_warm = second open; demo_* = the `--bench` run on the demo collection.
+
+[budget]
+# ---- CLI (the same scenarios run in Docker with --memory=2g --cpus=2)
+cli_load_10k_ms = 1000
+cli_load_10k_rss_mb = 150
+cli_load_50k_ms = 5000
+cli_load_50k_rss_mb = 400
+cli_run_10k_rss_mb = 150
+cli_run_10k_stored_rss_mb = 150
+cli_run_data100k_rss_mb = 150
+cli_run_1000_collections_rss_mb = 400
+# `git clone` of the 223 MB, 52k-file fixture repo is ~95 % of it; discovery is ~0.5 s.
+cli_clone_discover_1000_ms = 30000
+
+# ---- desktop: start and open
+demo_startup_ms = 1000
+demo_idle_cpu_pct = 1
+d10k_cold_startup_ms = 1000
+d10k_cold_open_ms = 1000
+d10k_warm_open_ms = 300
+d50k_warm_open_ms = 1000
+d10k_warm_open_footprint_mb = 200
+d50k_warm_open_footprint_mb = 400
+d50k_warm_tabs_footprint_mb = 400
+
+# ---- desktop: interaction (a frame is 16.7 ms; over 100 ms is a visible stall)
+d10k_warm_filter_type_max_ms = 100
+d50k_warm_filter_type_max_ms = 100
+d50k_warm_filter_query_max_ms = 100
+d50k_warm_expand_all_ms = 150
+d50k_warm_tree_scroll_max_ms = 100
+d50k_warm_tab_switch_p99_ms = 50
+d50k_warm_tab_open_max_ms = 100
+
+# ---- desktop: responses (delta = peak footprint minus before the send; ~2x body)
+d10k_warm_resp_50mb_show_ms = 1500
+d10k_warm_resp_50mb_scroll_max_ms = 100
+d10k_warm_resp_50mb_oneline_scroll_max_ms = 100
+d10k_warm_resp_200mb_show_ms = 5000
+d10k_warm_resp_200mb_delta_mb = 400
+d10k_warm_resp_200mb_scroll_max_ms = 100
+d10k_warm_resp_200mb_raw_switch_ms = 100
+
+# ---- desktop: idle and hangs
+d10k_warm_idle_cpu_pct = 1
+d50k_warm_idle_cpu_pct = 1
+d10k_warm_stalls = 0
+d50k_warm_stalls = 0
+
+# ---- no scenario may be killed (OOM in the 2 GB container)
+killed_processes = 0
+# ---- desktop scenarios need an unlocked screen (gpui draws no frames otherwise)
+desktop_screen_locked = 0

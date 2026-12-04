@@ -1,0 +1,67 @@
+name: Scale benchmark
+
+# On demand only: the scale scenarios take ~15 minutes and need release builds.
+# Fails when a metric in docs/perf/budgets.toml is more than 20 % over budget.
+on:
+  workflow_dispatch:
+    inputs:
+      parts:
+        description: "Scenarios: cli, desktop or both (desktop needs macOS)"
+        default: "cli"
+      quick:
+        description: "Only the 10k-request scenarios (QUICK=1)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cli-linux-2g:
+    name: CLI scenarios (Linux, 2 GB / 2 CPUs)
+    if: contains(inputs.parts, 'cli')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libclang-dev libdbus-1-dev
+      - run: cargo build --release --locked -p rigel-cli --bin rigel --example bench_server
+      # The runner has more memory: the scenarios run inside a 2 GB, 2-CPU cgroup
+      # (a 2 GB laptop). The budget check still applies; an OOM kill fails the step.
+      - name: Run inside a 2 GB container
+        run: |
+          docker run --rm --memory=2g --memory-swap=2g --cpus=2 \
+            -v "$PWD":/work -w /work -e PARTS=cli -e NOBUILD=1 \
+            -e QUICK=${{ inputs.quick && '1' || '' }} \
+            ubuntu:24.04 bash -c 'apt-get update -qq && apt-get install -y -qq python3 git libdbus-1-3 >/dev/null && scripts/bench-scale.sh'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-scale-linux
+          path: target/bench-scale.json
+          if-no-files-found: ignore
+
+  desktop-macos:
+    name: Desktop + CLI scenarios (macOS)
+    if: contains(inputs.parts, 'desktop')
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p rigel-cli --bin rigel --example bench_server
+      - run: cargo build --release --locked -p rigel-desktop
+      # Hosted runners are slower and share CPUs: allow 50 % instead of 20 %.
+      - run: PARTS="cli desktop" NOBUILD=1 TOLERANCE=0.5 QUICK=${{ inputs.quick && '1' || '' }} scripts/bench-scale.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-scale-macos
+          path: |
+            target/bench-scale.json
+            target/bench-stalls/
+          if-no-files-found: ignore

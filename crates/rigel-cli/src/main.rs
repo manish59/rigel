@@ -1052,7 +1052,13 @@ async fn run_collection_once(
         }
         notices.push(w.clone());
     }
-    let mut summary_json = serde_json::to_value(&summary)?;
+    // A JSON tree of every result is as large again as the summary: build it
+    // only for `--json` or the JSON reporter (100k results: ~250 MB).
+    let mut summary_json = if json || args.reporters.contains(&Reporter::Json) {
+        serde_json::to_value(&summary)?
+    } else {
+        serde_json::Value::Null
+    };
     if let Some(o) = summary_json.as_object_mut() {
         o.insert(
             "trust".into(),
@@ -1158,10 +1164,14 @@ async fn run_collection_once(
         }
     }
     if args.reporters.contains(&Reporter::Json) {
-        std::fs::write(
-            report_path(&args.report_json, dir, multi, &suffix),
-            serde_json::to_string_pretty(&summary_json)?,
-        )
+        // Streamed to the file: no second copy of the report in memory.
+        (|| -> Result<()> {
+            let f = std::fs::File::create(report_path(&args.report_json, dir, multi, &suffix))?;
+            let mut w = std::io::BufWriter::new(f);
+            serde_json::to_writer_pretty(&mut w, &summary_json)?;
+            std::io::Write::flush(&mut w)?;
+            Ok(())
+        })()
         .with_context(|| format!("writing {}", args.report_json.display()))?;
     }
     if args.reporters.contains(&Reporter::Junit) {

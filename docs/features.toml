@@ -99,7 +99,7 @@ features = [
   { id = "run.monitors", area = "Runner & automation", name = "Scheduled monitors", status = "todo" },
   { id = "run.perf", area = "Runner & automation", name = "Performance / load testing (VUs, stages, arrival rate, thresholds, CLI + desktop, JSON/HTML reports); multi-core: thread-per-core workers, merged metrics (docs/load-testing.md#performance)", status = "done", verify = ["unit", "mock"], tested = true },
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "partial", verify = ["unit"], task = "wave6-action" },
-  { id = "run.bench", area = "Runner & automation", name = "Reproducible benchmarks vs Postman/Newman, Bruno, Hurl, k6 (startup, memory, throughput, import)", status = "todo" },
+  { id = "run.bench", area = "Runner & automation", name = "Reproducible benchmarks vs Postman/Newman, Bruno, Hurl, k6 (startup, memory, throughput, import)", status = "partial", verify = ["bench"] },
 
   # ---- End-to-end testing
   { id = "test.hooks", area = "End-to-end testing", name = "Setup / teardown hooks (collection, folder, run); teardown always runs", status = "done", verify = ["unit", "mock"], task = "wave8-test-core" },
@@ -207,6 +207,7 @@ features = [
   { id = "perf.workspace-index", area = "Desktop GUI", name = "Workspace index cache (instant sidebar on open)", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
   { id = "gui.session-restore", area = "Desktop GUI", name = "Session restore (tabs, drafts, scroll)", status = "done", verify = ["unit", "review"], task = "workspace-fast-open", tested = true },
   { id = "perf.response-cache", area = "Desktop GUI", name = "Memory-mapped response cache", status = "done", verify = ["unit", "review"], task = "workspace-fast-open" },
+  { id = "perf.scale-budgets", area = "Desktop GUI", name = "Scale budgets checked on demand: 10k/50k-request collections, 1,000 collections, 200 MB responses, 100k data rows, CLI in a 2 GB container (scripts/bench-scale.sh, docs/perf/budgets.md)", status = "partial", verify = ["bench"] },
   { id = "gui.spike", area = "Desktop GUI", name = "Framework benchmark spike (gpui vs iced vs Tauri)", status = "done", verify = ["bench"], task = "gui-spike-gpui" },
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "done", verify = ["unit", "live", "review"], task = "desktop-foundation" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "partial", verify = ["unit", "live", "review"], defects = 1, task = "desktop-foundation" },
