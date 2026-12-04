@@ -199,9 +199,17 @@ m.json; m.body; m.key; m.headers;
 
 Sources: `kafka:<topic>`, `sqs:<queue url>`, `redis:<stream>` / `redis:stream:<name>` /
 `redis:channel:<name>`, `mqtt:<topic filter>`, `amqp:<queue>`, `nats:<subject>`. `pm.messages.publish` sends to these too (see the testing guide). Connection
-settings come from `messaging/<kind>.toml` (or `messaging/<profile>.toml` with
-`{ source, profile }`); secrets are `*_env` keys naming environment variables and literal
-secrets are rejected. A source opened once keeps buffering for the rest of the run.
+settings come from `messaging/<kind>.toml`, or from a named connection
+`messaging/<name>.toml` with `kind = "<kind>"` picked with `{ source, connection }` (items set
+`connection = "<name>"` in `[message]` / `[kafka]`; `profile` still works). Files hold no
+credentials: `password_var = "NAME"` (also `user_var`, `url_var`, `sasl_password_var`, …)
+resolves from variables, then the OS keychain for the collection and environment, then
+`RIGEL_SECRET_<NAME>` in CI. Literal secrets are rejected; `*_env` keys and passwords in URLs
+still load with a warning. `environments = ["dev", "staging"]` limits where a connection
+exists (absent: everywhere); `rigel run -e prod` with a connection tagged elsewhere fails with
+"connection `x` is not available in environment 'prod' (it exists in dev, staging)".
+Publishing in a production environment needs `--allow-prod-publish`. A source opened once
+keeps buffering for the rest of the run. Format: `docs/decisions/0023-reusable-messaging-and-storage-connections.md`.
 
 ## One report
 
