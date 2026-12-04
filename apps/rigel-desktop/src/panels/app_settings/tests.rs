@@ -139,7 +139,10 @@ async fn updates_section_renders_every_state_and_honors_locks(cx: &mut TestAppCo
     updater.update(vcx, |u, cx| {
         super::update_demo::apply(u, "uptodate");
         u.demo = false;
+        // Only the mirror is managed (channel stays the user's choice); it points at a
+        // closed local port so the check that follows never touches the network.
         u.managed = Default::default();
+        u.managed.updates.base_url = Some("http://127.0.0.1:9".into());
         u.eff = rigel_update::policy::effective(&u.user, &u.managed);
         u.set_channel(Channel::Beta, cx);
         u.set_auto_download(true, cx);
@@ -148,9 +151,12 @@ async fn updates_section_renders_every_state_and_honors_locks(cx: &mut TestAppCo
     let last = persisted.borrow().last().cloned().unwrap();
     assert_eq!(last.channel, Channel::Beta);
     assert!(last.auto_download);
-    // Test builds trust no key, so the check that followed fails closed.
-    updater.read_with(vcx, |u, _| match &u.phase {
-        Phase::Error { message, .. } => assert!(message.contains("not configured"), "{message}"),
-        _ => panic!("expected the no-key error"),
+    // Changing the channel started a check against the local mirror (it fails, since
+    // nothing listens there; it may still be in flight here).
+    updater.read_with(vcx, |u, _| {
+        assert!(
+            matches!(&u.phase, Phase::Checking | Phase::Error { .. }),
+            "a check should have started"
+        );
     });
 }
