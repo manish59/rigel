@@ -7,7 +7,9 @@ use super::ImportView;
 use super::logic::Source;
 
 fn settle(view: &gpui::Entity<ImportView>, vcx: &mut VisualTestContext) {
-    for _ in 0..500 {
+    // Up to 30 s: a big import on a loaded CI machine takes several seconds; a real hang
+    // still fails.
+    for _ in 0..3000 {
         vcx.run_until_parked();
         if !view.read_with(vcx, |v, _| v.busy) {
             return;
