@@ -2,7 +2,7 @@
 //! streaming statements in batches. No gpui; always called on the shared tokio
 //! runtime, never on the UI thread.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ use rigel_db::{
     ResolveContext, WritePolicy, classify,
 };
 use rigel_script::VariableScopes;
+use rigel_secrets::SecretKey;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Rows per message to the UI.
@@ -52,18 +53,57 @@ pub fn registry() -> &'static Registry {
     })
 }
 
+/// Keychain scope of a collection (the canonical root, so resolving and saving agree).
+fn secret_scope(root: &Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    rigel_secrets::scope_for_root(&root)
+}
+
+/// Store typed connection secrets as collection-level keychain entries (blocking).
+/// On failure nothing stays half-written: entries already stored are removed.
+pub fn store_secrets(root: &Path, secrets: &[(String, String)]) -> Result<(), String> {
+    let store = crate::panels::env::secrets::default_store();
+    let scope = secret_scope(root);
+    for (i, (name, value)) in secrets.iter().enumerate() {
+        if let Err(e) = store.set(&SecretKey::new(&scope, None, name), value) {
+            for (n, _) in &secrets[..i] {
+                let _ = store.delete(&SecretKey::new(&scope, None, n));
+            }
+            return Err(format!("Cannot save the secret in the keychain: {e}"));
+        }
+    }
+    Ok(())
+}
+
+/// Remove keychain entries written by [`store_secrets`] (a save that failed later).
+pub fn forget_secrets(root: &Path, names: &[String]) {
+    let store = crate::panels::env::secrets::default_store();
+    let scope = secret_scope(root);
+    for n in names {
+        let _ = store.delete(&SecretKey::new(&scope, None, n));
+    }
+}
+
+/// A copy of `ctx` that also knows `secrets` (typed in the form, not saved yet), in memory only.
+pub fn with_unsaved_secrets(ctx: &DbContext, secrets: &[(String, String)]) -> DbContext {
+    let mut c = ctx.clone();
+    for (n, v) in secrets {
+        c.scopes.local.insert(n.clone(), v.clone());
+    }
+    c
+}
+
 /// Resolve `{{vars}}` and secret references. Blocking when a secret comes from the keychain.
 pub fn resolve(
     ctx: &DbContext,
     config: &ConnectionConfig,
     allow_writes: bool,
 ) -> DbResult<rigel_db::ConnectionSpec> {
-    let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
-    let scope = rigel_secrets::scope_for_root(&root);
-    let keychain = rigel_secrets::KeychainStore::new();
+    let scope = secret_scope(&ctx.root);
+    let keychain = crate::panels::env::secrets::default_store();
     let rc = ResolveContext {
         vars: &ctx.scopes,
-        store: Some(&keychain),
+        store: Some(keychain.as_ref()),
         scope: &scope,
         environment: ctx.env_name.as_deref(),
     };
