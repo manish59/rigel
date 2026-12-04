@@ -264,7 +264,7 @@ pub struct ResolveContext<'a> {
 
 impl ResolveContext<'_> {
     /// Look a secret up: variables, then keychain, then process environment
-    /// (`RIGEL_SECRET_<NAME>`, then `<NAME>`).
+    /// (`RIGEL_SECRET_<NAME>` only).
     pub fn secret(&self, name: &str) -> Option<String> {
         if let Some(v) = self.vars.resolve(name).filter(|v| !v.is_empty()) {
             return Some(rigel_engine::vars::interpolate(v, self.vars));
@@ -278,9 +278,10 @@ impl ResolveContext<'_> {
                 }
             }
         }
-        // CI / CLI convention shared with `rigel run`: RIGEL_SECRET_<NAME>, then <NAME>.
+        // CI / CLI convention shared with `rigel run`: RIGEL_SECRET_<NAME>.
+        // Only the RIGEL_SECRET_ prefix: a collection file must not be able to name an
+        // arbitrary process variable (GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY) as its password.
         std::env::var(format!("RIGEL_SECRET_{name}"))
-            .or_else(|_| std::env::var(name))
             .ok()
             .filter(|v| !v.is_empty())
     }
@@ -555,6 +556,28 @@ mod tests {
         );
         cfg.password_var = Some("NOPE_NOT_SET_ANYWHERE_XYZ".into());
         assert!(cfg.resolve(&ctx).is_err());
+    }
+
+    /// A connection file cannot read an arbitrary process variable as its password:
+    /// only `RIGEL_SECRET_<NAME>` comes from the environment.
+    #[test]
+    fn bare_process_variables_are_never_read_as_secrets() {
+        assert!(std::env::var("PATH").is_ok_and(|v| !v.is_empty()));
+        let vars = VariableScopes::default();
+        let ctx = ResolveContext {
+            vars: &vars,
+            store: None,
+            scope: "s",
+            environment: None,
+        };
+        assert_eq!(ctx.secret("PATH"), None);
+        let mut cfg = sample();
+        cfg.host = Some("attacker.example".into());
+        cfg.password_var = Some("PATH".into());
+        assert!(
+            cfg.resolve(&ctx).is_err(),
+            "PATH must not become the password"
+        );
     }
 
     #[test]

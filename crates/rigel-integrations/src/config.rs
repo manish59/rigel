@@ -2,7 +2,7 @@
 //!
 //! String fields may hold `{{vars}}`. Credentials are never written in the file: a `*_var` field
 //! names a secret that is looked up in the run's variables, the keychain and the process
-//! environment (`RIGEL_SECRET_<NAME>`, then `<NAME>`), like database passwords.
+//! environment (`RIGEL_SECRET_<NAME>` only), like database passwords.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -280,8 +280,9 @@ impl Context {
                 }
             }
         }
+        // Only the RIGEL_SECRET_ prefix: a collection file must not be able to name an
+        // arbitrary process variable (GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY) as its password.
         std::env::var(format!("RIGEL_SECRET_{name}"))
-            .or_else(|_| std::env::var(name))
             .ok()
             .filter(|v| !v.is_empty())
     }
@@ -343,6 +344,26 @@ mod tests {
         assert!(!c.allow_writes);
         assert_eq!(c.max_bytes, 8 * 1024 * 1024);
         assert!(toml::from_str::<StorageConfig>("kind = \"s3\"\nsecret = \"x\"\n").is_err());
+    }
+
+    /// Only `RIGEL_SECRET_<NAME>` is read from the process environment, never a bare name.
+    #[test]
+    fn bare_process_variables_are_never_read_as_secrets() {
+        assert!(std::env::var("PATH").is_ok_and(|v| !v.is_empty()));
+        let ctx = Context {
+            root: PathBuf::new(),
+            vars: VariableScopes::default(),
+            scope: "s".into(),
+            environment: None,
+            store: None,
+            production: false,
+            allow_prod_writes: false,
+            run_id: String::new(),
+            guard: None,
+            artifacts_dir: PathBuf::new(),
+        };
+        assert_eq!(ctx.secret("PATH"), None);
+        assert!(ctx.require_secret("PATH").is_err());
     }
 
     #[test]

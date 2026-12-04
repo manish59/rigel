@@ -364,7 +364,7 @@ fn s3_missing_object_and_read_only_put_fail_correctly() {
     if !enabled() {
         return;
     }
-    let envs = [("S3_SECRET_KEY", "rigelminio-secret")];
+    let envs = [("RIGEL_SECRET_S3_SECRET_KEY", "rigelminio-secret")];
     let c = single(
         "storage/s3.toml",
         S3_READ_ONLY,
@@ -385,7 +385,12 @@ fn s3_missing_object_and_read_only_put_fail_correctly() {
         S3_READ_ONLY,
         "pm.test('check', async () => { await pm.storage.list('s3', 'rigel-test'); });",
     );
-    assert_fails(&c, &[], &[("S3_SECRET_KEY", "wrong-secret")], "");
+    assert_fails(
+        &c,
+        &[],
+        &[("RIGEL_SECRET_S3_SECRET_KEY", "wrong-secret")],
+        "",
+    );
 }
 
 #[test]

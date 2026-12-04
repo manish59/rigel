@@ -739,7 +739,8 @@ Your app writes to a database; a good end-to-end test checks the row, not only t
 
 **1. `rigel db` from the shell or CI.** It is read-only unless the connection file says
 `allow_writes = true` or you pass `--allow-writes`; `--production` asks for confirmation on writes. Secrets
-(passwords, URLs) come from `password_var` / `url_var`, never from the file. Supported kinds include
+(passwords, URLs) come from `password_var` / `url_var`, never from the file: a secret variable,
+the keychain, or the `RIGEL_SECRET_<NAME>` environment variable (a bare `<NAME>` is not read). Supported kinds include
 SQLite, PostgreSQL, MySQL (MariaDB) and SQL Server.
 
 **2. `--json` for any language.** Every `rigel db` command prints one JSON envelope on stdout

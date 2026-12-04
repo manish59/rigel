@@ -340,20 +340,20 @@ struct Sql {
 const PG: Sql = Sql {
     name: "pg",
     conn: "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = 15432\ndatabase = \"rigel\"\nuser = \"rigel\"\npassword_var = \"PG_PASSWORD\"\n",
-    password_env: ("PG_PASSWORD", "rigel"),
+    password_env: ("RIGEL_SECRET_PG_PASSWORD", "rigel"),
     create: "CREATE TABLE {t} (id INT PRIMARY KEY, n VARCHAR(50))",
 };
 const MSSQL: Sql = Sql {
     name: "ms",
     // `tempdb` exists on every server; the container's certificate is self-signed.
     conn: "kind = \"mssql\"\nhost = \"127.0.0.1\"\nport = 11433\ndatabase = \"tempdb\"\nuser = \"sa\"\npassword_var = \"MSSQL_PASSWORD\"\n[tls]\nverify = \"none\"\n",
-    password_env: ("MSSQL_PASSWORD", "Rigel_pass1"),
+    password_env: ("RIGEL_SECRET_MSSQL_PASSWORD", "Rigel_pass1"),
     create: "CREATE TABLE {t} (id INT PRIMARY KEY, n VARCHAR(50))",
 };
 const MYSQL: Sql = Sql {
     name: "my",
     conn: "kind = \"mysql\"\nhost = \"127.0.0.1\"\nport = 13306\ndatabase = \"rigel\"\nuser = \"rigel\"\npassword_var = \"MYSQL_PASSWORD\"\n",
-    password_env: ("MYSQL_PASSWORD", "rigel"),
+    password_env: ("RIGEL_SECRET_MYSQL_PASSWORD", "rigel"),
     create: "CREATE TABLE {t} (id INT PRIMARY KEY, n VARCHAR(50))",
 };
 
