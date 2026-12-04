@@ -10,7 +10,8 @@
 //!
 //! Env: `RIGEL_BENCH_FILES_URL` (base URL serving the response fixtures, e.g.
 //! `http://127.0.0.1:PORT/files`), `RIGEL_BENCH_RESPONSES` (comma-separated
-//! file names), `RIGEL_BENCH_STALL_DIR` (where stall samples go).
+//! file names), `RIGEL_BENCH_STALL_DIR` (where stall samples go),
+//! `RIGEL_BENCH_IDLE_SECS` (length of the idle measurement, default 3).
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -255,7 +256,14 @@ pub async fn run(view: WeakEntity<AppView>, cx: &mut Cx) -> Option<()> {
     sleep(Duration::from_millis(1500)).await;
     o.mem("open");
 
-    // 2. Sidebar filter: typing a word, then a few one-shot queries.
+    // 2. Sidebar filter: typing a word, then a few one-shot queries. Typed
+    // the way a user does: into the focused field, which loses focus after.
+    // (`set_value` on an unfocused gpui-component input starts a cursor blink
+    // that never stops, redrawing the window twice a second.)
+    view.update_in(cx, |this, window, cx| {
+        this.filter.update(cx, |s, cx| s.focus(window, cx))
+    })
+    .ok()?;
     let mut typing = Vec::new();
     let word = "customer";
     for n in 1..=word.len() {
@@ -268,6 +276,8 @@ pub async fn run(view: WeakEntity<AppView>, cx: &mut Cx) -> Option<()> {
         shots.push(filter_to(&view, cx, q).await?);
     }
     o.num("filter_query_max_ms", max(&shots));
+    view.update_in(cx, |this, window, _| window.focus(&this.focus))
+        .ok()?;
 
     // 3. Expand every folder, then scroll the tree.
     let (rows, _, lat) = act(&view, cx, move |this, _, cx| {
@@ -469,10 +479,14 @@ pub async fn run(view: WeakEntity<AppView>, cx: &mut Cx) -> Option<()> {
                 .status();
         });
     }
+    let idle_secs = std::env::var("RIGEL_BENCH_IDLE_SECS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3);
     let r0 = RENDERS.load(Ordering::Relaxed);
     let c0 = sys::cpu_time();
     let w0 = Instant::now();
-    sleep(Duration::from_secs(3)).await;
+    sleep(Duration::from_secs(idle_secs)).await;
     let cpu = (sys::cpu_time() - c0).as_secs_f64();
     o.num("idle_cpu_pct", cpu / w0.elapsed().as_secs_f64() * 100.0);
     o.num(
