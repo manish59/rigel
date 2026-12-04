@@ -242,7 +242,9 @@ impl RuntimeLog {
         let secrets = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
         let mut out = s.to_owned();
         for v in secrets.iter().filter(|v| v.len() >= 3) {
-            out = out.replace(v.as_str(), "***");
+            if let Some(m) = crate::run_store::replace_secret(&out, v) {
+                out = m;
+            }
         }
         out
     }
