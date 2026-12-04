@@ -2,7 +2,8 @@
 //!
 //! Each command is preceded by a comment naming its folder and request. The
 //! text re-imports through [`crate::curl::CurlImporter`]. `{{variables}}`
-//! stay as written unless an environment is given to resolve them against.
+//! stay as written unless an environment is given to resolve them against;
+//! then dynamic variables (`{{$guid}}`) get one generated value each.
 
 use std::collections::HashMap;
 
@@ -95,6 +96,12 @@ impl Cx {
             let name = tail[2..end].trim();
             if let Some(v) = self.vars.get(name) {
                 out.push_str(v);
+            } else if let Some(v) = name
+                .strip_prefix('$')
+                .and_then(rigel_engine::vars::dynamic_var)
+            {
+                // `{{$guid}}`, `{{$randomProductName}}`, ...: one value now.
+                out.push_str(&v);
             } else {
                 if self.secrets.contains(name) {
                     self.unresolved_secrets.insert(name.to_owned());
@@ -219,6 +226,8 @@ impl Cx {
                 if !has(&headers, "content-type") {
                     headers.push(("Content-Type".into(), "application/json".into()));
                 }
+                // The editor's trailing newline is not part of the JSON.
+                let text = text.trim_end_matches(['\n', '\r']);
                 body_args.push(format!("--data-raw {}", q(&self.sub(text))));
             }
             Body::Raw { text, content_type } => {

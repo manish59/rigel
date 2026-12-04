@@ -277,6 +277,27 @@ fn curl_resolves_against_environment_but_not_secrets() {
 }
 
 #[test]
+fn curl_resolves_dynamic_variables_and_trims_json_newline() {
+    let mut c = sample();
+    let mut r = req("Make", "POST", "https://x.test/p");
+    r.body = Body::Json {
+        text: "{\"name\": \"{{$randomProductName}}\", \"id\": \"{{ $guid }}\"}\n".into(),
+    };
+    c.root.items = vec![item(r)];
+    let env = c.environments[0].clone();
+    let out = super::curl_with_warnings(&c, Some(&env));
+    assert!(!out.text.contains("{{"), "{}", out.text);
+    assert!(
+        out.text.contains("\"}' \n") || out.text.contains("\"}'\n"),
+        "{}",
+        out.text
+    );
+    // Without an environment nothing is resolved.
+    let out = super::curl_with_warnings(&c, None);
+    assert!(out.text.contains("{{$randomProductName}}"), "{}", out.text);
+}
+
+#[test]
 fn curl_quotes_single_quotes_and_warns_on_scripts() {
     let mut c = empty_collection("Q");
     let mut r = req("It's", "POST", "https://x.test");
