@@ -181,17 +181,30 @@ pub fn plan(q: &Query) -> Result<Plan> {
             Plan::Insert(docs)
         }
         "update" => Plan::Update {
-            filter: doc_or_empty(&m, "filter")?,
+            filter: write_filter(&m, flag("all"))?,
             update: opt_doc(&m, "update")?.context("update needs `update`")?,
             many: flag("many"),
             upsert: flag("upsert"),
         },
         "delete" => Plan::Delete {
-            filter: doc_or_empty(&m, "filter")?,
+            filter: write_filter(&m, flag("all"))?,
             many: flag("many"),
         },
         other => bail!("unknown MongoDB operation `{other}`"),
     })
+}
+
+/// The filter of an update or delete. An empty one matches every document, which is far
+/// more often a mistake than a wish, so it needs `"all": true`.
+fn write_filter(m: &serde_json::Map<String, Value>, all: bool) -> Result<Document> {
+    let f = doc_or_empty(m, "filter")?;
+    if f.is_empty() && !all {
+        bail!(
+            "an update or delete with an empty `filter` matches every document; \
+             add a filter, or pass \"all\": true to mean it"
+        );
+    }
+    Ok(f)
 }
 
 /// BSON to relaxed extended JSON.
@@ -434,6 +447,29 @@ mod tests {
     }
 
     #[test]
+    fn empty_filter_writes_need_all() {
+        let p = |op: &str, args: Value| plan(&Query::new(op, Some("c")).with_args(args));
+        assert!(p("delete", json!({"many": true})).is_err());
+        assert!(p("delete", json!({"filter": {}})).is_err());
+        assert!(
+            p(
+                "update",
+                json!({"update": {"$set": {"a": 1}}, "many": true})
+            )
+            .is_err()
+        );
+        assert!(p("delete", json!({"many": true, "all": true})).is_ok());
+        assert!(p("delete", json!({"filter": {"a": 1}})).is_ok());
+        assert!(
+            p(
+                "update",
+                json!({"filter": {"a": 1}, "update": {"$set": {"a": 2}}})
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
     fn writes_are_classified() {
         let w = |op: &str, args: Value| {
             plan(&Query::new(op, Some("c")).with_args(args))
@@ -443,9 +479,9 @@ mod tests {
         assert!(w("insert", json!({"document": {"a": 1}})));
         assert!(w(
             "update",
-            json!({"filter": {}, "update": {"$set": {"a": 1}}})
+            json!({"filter": {"a": 0}, "update": {"$set": {"a": 1}}})
         ));
-        assert!(w("delete", json!({"filter": {}})));
+        assert!(w("delete", json!({"filter": {"a": 0}})));
         assert!(w(
             "aggregate",
             json!({"pipeline": [{"$match": {}}, {"$out": "x"}]})
@@ -488,7 +524,7 @@ mod tests {
         })
         .await
         .unwrap();
-        let q = Query::new("delete", Some("c")).with_args(json!({"filter": {}}));
+        let q = Query::new("delete", Some("c")).with_args(json!({"filter": {"a": 1}}));
         let e = m.query(&q).await.unwrap_err().to_string();
         assert!(e.contains("read-only"), "{e}");
     }

@@ -445,7 +445,7 @@ mod tests {
         let (w, back) = parse_statement(&s).unwrap();
         assert!(!w);
         assert_eq!(back, q);
-        let w = Query::new("delete", Some("users")).with_args(json!({"filter": {}}));
+        let w = Query::new("delete", Some("users")).with_args(json!({"filter": {"id": 1}}));
         assert!(statement("mongodb", &w).unwrap().starts_with("UPDATE "));
         assert!(
             statement("redis", &Query::new("set", Some("k")))

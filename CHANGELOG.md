@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
 - `rigel db query` and `rigel db schema` refuse an untrusted collection; pass `--trust` or set
   `RIGEL_TRUST=1`. `[ssh]` user and host values that start with `-`, contain spaces or `@` are
   refused.
+- MongoDB `update` and `delete` with an empty (or missing) `filter` are refused unless the
+  arguments include `"all": true`.
 
 ### Security
 - Mock server reads example `body_file`s only from inside the collection.
