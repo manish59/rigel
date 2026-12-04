@@ -5,7 +5,7 @@
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The run finished but requests or tests failed |
+| 1 | The run finished but requests or tests failed, or `rigel run` skipped scripts because the workspace is not trusted (no tests ran) |
 | 2 | Usage error (bad flags or arguments) |
 | 3 | Network or file I/O failure |
 | 4 | Configuration error (invalid collection, environment or import input) |
@@ -82,7 +82,9 @@ A collection you did not create is untrusted until you say otherwise. `rigel run
 untrusted directory runs **restricted**: no scripts (so no tests), request-level proxy/TLS
 overrides and `verify_tls = false` are ignored, and file body parts are refused. One notice
 line says so. With `--json`, the document has `"trust": "restricted"` and `"incomplete": true`
-when scripts were skipped; the exit code is unchanged.
+when scripts were skipped. A run that skipped scripts exits 1: it checked nothing, so CI must
+not report it as a pass. In CI, pass `--trust` or set `RIGEL_TRUST=1` (the GitHub Action has a
+`trust` input).
 
 - `rigel trust <dir>`: trust a directory (and everything under it).
 - `rigel trust --list`: list trusted directories, with git remote and date.

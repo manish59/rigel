@@ -1234,7 +1234,14 @@ async fn run_collection_once(
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
-    let mut ok = summary.success() && baseline_ok;
+    // A run whose scripts were skipped checked nothing: never report it as a pass.
+    if incomplete {
+        eprintln!(
+            "error: no tests ran because the workspace is not trusted; \
+             pass --trust (or set RIGEL_TRUST=1) to run its scripts"
+        );
+    }
+    let mut ok = summary.success() && baseline_ok && !incomplete;
     if let Some(g) = &policy_guard {
         let denied = g.denials();
         if !denied.is_empty() {

@@ -76,8 +76,10 @@ async fn untrusted_run_is_restricted_and_incomplete() {
 
     let o = rigel(&store, &["run", c, "--no-interactive", "--json"], false).await;
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    assert!(o.status.success(), "{}", text(&o));
+    // Skipped scripts are never a pass: CI must not go green on a run that checked nothing.
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], false, "{out}");
     assert_eq!(v["data"]["incomplete"], true, "{out}");
     assert_eq!(v["data"]["trust"], "restricted");
     assert_eq!(v["data"]["stats"]["tests_passed"], 0);
@@ -86,6 +88,8 @@ async fn untrusted_run_is_restricted_and_incomplete() {
     // Human output carries the one-line notice.
     let o = rigel(&store, &["run", c, "--no-interactive"], false).await;
     assert!(text(&o).contains("workspace not trusted"), "{}", text(&o));
+    assert!(text(&o).contains("no tests ran"), "{}", text(&o));
+    assert_eq!(o.status.code(), Some(1));
 }
 
 #[tokio::test]
