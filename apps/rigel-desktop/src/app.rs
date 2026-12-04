@@ -221,6 +221,8 @@ pub enum AfterUnsaved {
     Quit,
     /// Open another collection.
     Open(PathBuf),
+    /// Close this collection's title-bar tab (see `coll_tabs.rs`).
+    Close(PathBuf),
 }
 
 /// Inline rename state.
@@ -368,6 +370,9 @@ pub struct AppView {
     reval_running: Option<u64>,
     /// A slow background re-scan is running ("Refreshing" in the status bar).
     pub(crate) reval_shown: bool,
+    /// Collection tabs in the title bar: transient UI state (the list itself
+    /// is `settings.open_collections`).
+    pub(crate) colls: crate::coll_tabs::CollTabsUi,
     _subs: Vec<Subscription>,
 }
 
@@ -556,6 +561,7 @@ impl AppView {
             opening: None,
             reval_running: None,
             reval_shown: false,
+            colls: Default::default(),
             _subs: subs,
         };
         // Last chance: write the session synchronously when the app quits.
@@ -574,6 +580,10 @@ impl AppView {
         this.apply_theme(window, cx);
         if let Some(root) = root {
             this.open_workspace(root, window, cx);
+        } else if !ephemeral && !cfg!(test) {
+            // The collection tabs of the last run come back; the active one opens.
+            // (Tests call `restore_collection_tabs` themselves.)
+            this.restore_collection_tabs(window, cx);
         }
         this
     }
@@ -652,11 +662,13 @@ impl AppView {
     /// Open a collection folder: index from cache, session restore,
     /// background revalidation. The window has already painted.
     ///
-    /// With unsaved tabs open it asks first (Save all / Discard / Cancel).
+    /// With unsaved tabs open it asks first (Save all / Discard / Cancel),
+    /// unless their drafts are safely in the session store (they come back when
+    /// the collection's title-bar tab is activated again).
     pub fn open_workspace(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.dirty_count();
         // Scratch tabs are kept in the session store, so leaving needs no prompt.
-        if self.ws.is_some() && count > 0 && !self.is_scratch() {
+        if self.ws.is_some() && count > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
             self.confirm = Some(Confirm::Unsaved {
                 then: AfterUnsaved::Open(root),
                 count,
@@ -778,7 +790,9 @@ impl AppView {
         let loaded = match res {
             Opened::Ready(l) => l,
             Opened::Failed(message) => {
+                self.coll_open_failed(&root);
                 self.open_failed(root, message, window, cx);
+                self.coll_drop_closed(cx);
                 return;
             }
             Opened::NotACollection(found) => {
@@ -795,6 +809,7 @@ impl AppView {
                     }
                 });
                 self.restore_window_title(window);
+                self.coll_drop_closed(cx);
                 cx.notify();
                 return;
             }
@@ -808,10 +823,11 @@ impl AppView {
             branch,
             trust,
         } = *loaded;
+        self.coll_opened(&root, &index.collection_name);
         if !self.ephemeral && !crate::scratch::is_scratch_root(&root) {
             self.settings.push_recent(&root);
-            self.save_settings();
         }
+        self.save_settings();
         window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
         self.ws = Some(Workspace {
             root: root.clone(),
@@ -1953,6 +1969,7 @@ impl AppView {
                 cx.quit();
             }
             AfterUnsaved::Open(root) => self.open_workspace_now(root, window, cx),
+            AfterUnsaved::Close(root) => self.close_collection_now(&root, window, cx),
         }
     }
 
@@ -2021,6 +2038,19 @@ impl AppView {
     pub fn flush_session(&self, cx: &App) {
         self.save_session(cx);
         self.writer.flush();
+    }
+
+    /// Write the session now and read it back: `true` only when every tab and
+    /// draft on disk equals what is in memory, so leaving the collection loses
+    /// nothing (drafts come back when it opens again). `false` for demo runs,
+    /// which keep no session.
+    pub(crate) fn drafts_parked(&self, cx: &App) -> bool {
+        let Some((path, state)) = self.snapshot_session(cx) else {
+            return false;
+        };
+        self.writer.submit(path.clone(), state.clone());
+        self.writer.flush();
+        rigel_workspace::load_session(&path) == state
     }
 
     /// Autosave after edits: at most one snapshot per 400 ms.

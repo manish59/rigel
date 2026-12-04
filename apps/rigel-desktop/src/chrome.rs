@@ -151,7 +151,7 @@ impl AppView {
         } else {
             14.0
         };
-        let ws_name = self.ws.as_ref().map(|w| w.index.collection_name.clone());
+        let coll_strip = self.render_coll_strip(cx);
         let env_name = self.ws.as_ref().and_then(|w| {
             w.active_env
                 .and_then(|i| w.envs.get(i))
@@ -201,26 +201,9 @@ impl AppView {
                             .child("Rigel"),
                     ),
             )
-            // A long collection name truncates; it never pushes the controls out.
-            .children(ws_name.map(|n| {
-                div()
-                    .id("title-crumb")
-                    .flex()
-                    .flex_shrink()
-                    .min_w_0()
-                    .items_center()
-                    .gap(s(6.))
-                    .tooltip(crate::ui::tip(n.clone()))
-                    .child(icon("chevron-right", 13.0, p.c(p.faint)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(s(font::M))
-                            .text_color(p.c(p.muted))
-                            .child(n),
-                    )
-            }))
+            // Collection tabs (`coll_tabs.rs`): they shrink, then scroll; they
+            // never push the controls out.
+            .children(coll_strip)
             .child(
                 div()
                     .flex_1()
@@ -322,6 +305,7 @@ impl AppView {
                     format!("Command palette ({}K)", mod_key()),
                     p,
                 )
+                .debug_selector(|| "open-palette".into())
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
             )
             .children(self.window_buttons(window, p))
@@ -874,6 +858,7 @@ impl AppView {
                     match then {
                         AfterUnsaved::Quit => "quitting",
                         AfterUnsaved::Open(_) => "opening another collection",
+                        AfterUnsaved::Close(_) => "closing this collection",
                     }
                 ),
                 "Discard",

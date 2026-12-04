@@ -397,6 +397,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, _, cx| a.import_curl_clipboard(cx),
     },
     Cmd {
+        title: "Next collection",
+        keys: "",
+        run: |a, w, cx| a.step_collection(1, w, cx),
+    },
+    Cmd {
+        title: "Previous collection",
+        keys: "",
+        run: |a, w, cx| a.step_collection(-1, w, cx),
+    },
+    Cmd {
         title: "Show welcome screen",
         keys: "",
         run: |a, _, cx| a.close_workspace(cx),
@@ -503,6 +513,21 @@ pub const COMMANDS: &[Cmd] = &[
     },
 ];
 
+/// A palette row: a command from [`COMMANDS`] or a collection tab.
+struct Entry {
+    title: gpui::SharedString,
+    keys: &'static str,
+    run: Go,
+}
+
+/// What a palette row does.
+enum Go {
+    /// Run a command from [`COMMANDS`].
+    Cmd(Run),
+    /// Activate collection tab `n`.
+    Collection(usize),
+}
+
 /// Palette state.
 pub struct PaletteState {
     /// Query input.
@@ -553,15 +578,32 @@ impl AppView {
         }
     }
 
-    fn matches(&self, cx: &gpui::App) -> Vec<&'static Cmd> {
+    fn matches(&self, cx: &gpui::App) -> Vec<Entry> {
         let q = self
             .palette
             .as_ref()
             .map(|p| p.input.read(cx).value().to_string())
             .unwrap_or_default();
-        let mut v: Vec<(u32, &'static Cmd)> = COMMANDS
+        // "Switch to <name>", one per collection tab (see `coll_tabs.rs`).
+        let tabs = &self.settings.open_collections;
+        let switch = tabs
             .iter()
-            .filter_map(|c| fuzzy(&q, c.title).map(|s| (s, c)))
+            .enumerate()
+            .filter(|_| tabs.len() > 1)
+            .map(|(i, c)| Entry {
+                title: format!("Switch to {}", c.name).into(),
+                keys: "",
+                run: Go::Collection(i),
+            });
+        let mut v: Vec<(u32, Entry)> = COMMANDS
+            .iter()
+            .map(|c| Entry {
+                title: c.title.into(),
+                keys: c.keys,
+                run: Go::Cmd(c.run),
+            })
+            .chain(switch)
+            .filter_map(|e| fuzzy(&q, &e.title).map(|s| (s, e)))
             .collect();
         v.sort_by_key(|(s, _)| *s);
         v.into_iter().map(|(_, c)| c).collect()
@@ -570,11 +612,14 @@ impl AppView {
     fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let list = self.matches(cx);
         let sel = self.palette.as_ref().map(|p| p.sel).unwrap_or(0);
-        let Some(cmd) = list.get(sel).copied() else {
+        let Some(cmd) = list.into_iter().nth(sel) else {
             return;
         };
         self.close_palette(window, cx);
-        (cmd.run)(self, window, cx);
+        match cmd.run {
+            Go::Cmd(run) => run(self, window, cx),
+            Go::Collection(ix) => self.switch_collection(ix, window, cx),
+        }
     }
 
     /// Render the palette overlay.
@@ -611,11 +656,11 @@ impl AppView {
                         .items_center()
                         .gap(s(10.))
                         .child(crate::ui::icon(
-                            cmd_icon(c.title),
+                            cmd_icon(&c.title),
                             15.0,
                             if on { p.c(p.accent) } else { p.c(p.faint) },
                         ))
-                        .child(div().child(c.title)),
+                        .child(div().child(c.title.clone())),
                 )
                 .child(div().flex().gap(s(4.)).children(shortcut_chips(c.keys, p)))
         });

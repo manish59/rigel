@@ -33,3 +33,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0023](0023-reusable-messaging-and-storage-connections.md) | Reusable messaging, storage and observability connections: same model as databases, Kafka in messaging/ | accepted |
 | [0024](0024-cloud-queues-receive-n-and-release.md) | Cloud queues (SQS, Pub/Sub, Service Bus): "Receive N" and release at once, never watched; waits take only the match | accepted |
 | [0025](0025-open-folder-never-walks-unbounded.md) | Opening a folder never walks an unbounded tree: a bounded search shows a chooser; loading and errors show in place | accepted |
+| [0026](0026-collection-tabs-in-the-title-bar.md) | Collection tabs in the title bar reuse the one open path; drafts park in the session store, else the prompt | accepted |

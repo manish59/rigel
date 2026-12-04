@@ -364,7 +364,7 @@ pub fn scratch_sidebar_hint(cx: &mut Context<AppView>) -> AnyElement {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -538,7 +538,7 @@ mod tests {
 
     /// The scratch collection is one folder per process: `cargo test` runs tests on threads
     /// of one process, so scratch tests take turns (nextest runs each in its own process).
-    fn scratch_turn() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn scratch_turn() -> std::sync::MutexGuard<'static, ()> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
         TURN.lock().unwrap_or_else(|e| e.into_inner())
     }

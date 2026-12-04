@@ -49,6 +49,10 @@ pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowC
         }
         sleep(30).await;
     }
+    if let Some(step) = scene.strip_prefix("coll-tabs") {
+        coll_tabs(&view, step, cx).await;
+        return;
+    }
     if let Some(step) = scene.strip_prefix("connections-") {
         connections(&view, step, cx).await;
         return;
@@ -72,6 +76,42 @@ pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowC
 /// `autocomplete-<url|header|body|dynamic>`: the `{{` popup in that field.
 /// Named messaging connections on the demo's Redis item: the filtered list, the sign-in
 /// prompt, or the New connection form (filled, not saved; nothing touches the keychain).
+/// `coll-tabs` / `coll-tabs-menu`: collection tabs in the title bar. Opens the
+/// folders listed in `RIGEL_SCENE_COLLS` (platform path list) after the demo
+/// collection, then shows the demo again; `-menu` opens the "+" menu.
+async fn coll_tabs(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowContext) {
+    let dirs: Vec<std::path::PathBuf> = std::env::var_os("RIGEL_SCENE_COLLS")
+        .map(|v| {
+            std::env::split_paths(&v)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    for d in dirs {
+        let _ = view.update_in(cx, |this, window, cx| this.open_workspace(d, window, cx));
+        loop {
+            sleep(60).await;
+            let busy = view
+                .update(cx, |this, _| this.opening.is_some())
+                .unwrap_or(false);
+            if !busy {
+                break;
+            }
+        }
+    }
+    let _ = view.update_in(cx, |this, window, cx| {
+        this.switch_collection(0, window, cx);
+    });
+    sleep(500).await;
+    let _ = view.update_in(cx, |this, window, cx| {
+        this.open_request("users/list-users.req.toml", window, cx);
+        if step == "-menu" {
+            this.colls.menu_open = true;
+            cx.notify();
+        }
+    });
+}
+
 async fn connections(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowContext) {
     use crate::panels::protocols::connections::Draft;
     use crate::panels::protocols::tab::ProtoView;
