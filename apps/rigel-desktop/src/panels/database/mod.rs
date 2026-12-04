@@ -652,6 +652,8 @@ impl DatabaseView {
                     }
                     Ok(Err(OpenErr::SignIn(vars))) => {
                         this.states.remove(&name);
+                        // Nothing to load until signed in: no "Loading…" row.
+                        this.expanded.remove(&model::conn_key(&name));
                         this.set_status(model::sign_in_title(&name, this.env_name()), Level::Info);
                         this.pending_sign_in = Some((name.clone(), vars, then));
                         if this.hosted {
@@ -2811,8 +2813,9 @@ impl DatabaseView {
                  the environment (or RIGEL_SECRET_<NAME> in CI)."
             }
             _ => {
-                "Passwords and URLs are saved in the OS keychain; databases/<name>.toml only \
-                 names them, so it is safe to commit. Host and port may use {{variables}}."
+                "User names, passwords and URLs are saved in the OS keychain; \
+                 databases/<name>.toml only names them, so it is safe to commit. Host and port \
+                 may use {{variables}}."
             }
         };
         col = col.child(

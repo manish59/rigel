@@ -561,6 +561,14 @@ impl AppView {
         let Ok(name) = std::env::var("RIGEL_OPEN_TOOL") else {
             return;
         };
+        // Screenshot runs: `RIGEL_DEMO_ENV=<n>` selects environment `n` first.
+        if let Some(ix) = std::env::var("RIGEL_DEMO_ENV")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            && self.ws.as_ref().is_some_and(|w| w.active_env.is_none())
+        {
+            self.set_env(Some(ix), cx);
+        }
         if self.tabs.is_empty() {
             let first = self
                 .rows
