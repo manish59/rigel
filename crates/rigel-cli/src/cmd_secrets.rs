@@ -128,10 +128,12 @@ pub fn mask_summary(s: &mut RunSummary, red: &Redactor) {
     }
 }
 
-/// A redactor holding every value the resolver has fetched, plus `extra`.
-pub fn redactor(resolver: &SecretsResolver, extra: &[String]) -> Redactor {
+/// A redactor holding every value the resolver (if any) has fetched, plus `extra`.
+pub fn redactor(resolver: Option<&SecretsResolver>, extra: &[String]) -> Redactor {
     let mut red = Redactor::new();
-    red.extend(resolver.cached_values().iter().map(String::as_str));
+    if let Some(resolver) = resolver {
+        red.extend(resolver.cached_values().iter().map(String::as_str));
+    }
     red.extend(extra.iter().map(String::as_str));
     red
 }

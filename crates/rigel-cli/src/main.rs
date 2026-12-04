@@ -742,6 +742,12 @@ async fn run_collection_once(
             collection_overrides.insert(v.key.clone(), val);
         }
     }
+    // Values of secret variables known before the run: masked in streamed output.
+    let known_secrets: Vec<String> = overrides
+        .values()
+        .chain(collection_overrides.values())
+        .cloned()
+        .collect();
     let mut env_vars = parse_kv(&args.env_vars)?;
     env_vars.extend(pairs.iter().cloned());
     secret_keys.extend(env_vars.keys().cloned());
@@ -1015,21 +1021,24 @@ async fn run_collection_once(
                     w.push(r);
                 }
                 if stream {
-                    match &secret_resolver {
-                        Some(res) => printer.result(&cmd_secrets::mask_result(
-                            r,
-                            &cmd_secrets::redactor(res, &[]),
-                        )),
-                        None => printer.result(r),
-                    }
+                    printer.result(&cmd_secrets::mask_result(
+                        r,
+                        &cmd_secrets::redactor(secret_resolver.as_deref(), &known_secrets),
+                    ));
                 }
             },
         ))
         .await;
     har.write(args.har.as_deref(), &runtime.secrets)?;
-    if let Some(res) = &secret_resolver {
-        // Resolved values must not reach the console summary, reports or history.
-        cmd_secrets::mask_summary(&mut summary, &cmd_secrets::redactor(res, &runtime.secrets));
+    // Secret values (keychain, RIGEL_SECRET_*, vault references, ones scripts set) must not
+    // reach the console summary, reports or history.
+    {
+        let mut extra = runtime.secrets.clone();
+        extra.extend(known_secrets.iter().cloned());
+        cmd_secrets::mask_summary(
+            &mut summary,
+            &cmd_secrets::redactor(secret_resolver.as_deref(), &extra),
+        );
     }
     if show_cli && multi {
         printer.header(

@@ -835,9 +835,8 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
     let ok =
         expectations.iter().all(|e| e.ok) && tests.iter().all(|t| t.status != TestStatus::Failed);
     // Resolved secret values never reach the output.
-    let red = secret_resolver
-        .as_ref()
-        .map(|r| cmd_secrets::redactor(r, &out.runtime.secrets));
+    let red = (secret_resolver.is_some() || !out.runtime.secrets.is_empty())
+        .then(|| cmd_secrets::redactor(secret_resolver.as_deref(), &out.runtime.secrets));
     let mask = |s: &str| -> String {
         match &red {
             Some(r) => r.mask(s).into_owned(),
