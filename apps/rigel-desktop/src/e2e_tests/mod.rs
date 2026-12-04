@@ -9,6 +9,7 @@
 mod autocomplete;
 mod database;
 mod http;
+mod open_folder;
 mod protocols;
 mod runner;
 mod safety;

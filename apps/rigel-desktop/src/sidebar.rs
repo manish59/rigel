@@ -107,10 +107,13 @@ impl AppView {
                     .pt(s(10.))
                     .pb(s(4.))
                     .child(
+                        // Shares the row with the buttons (a long name truncates);
+                        // wraps above them only in a very narrow sidebar.
                         div()
                             .flex()
                             .flex_col()
-                            .flex_none()
+                            .flex_grow()
+                            .flex_basis(s(110.))
                             .max_w_full()
                             .min_w(s(110.))
                             .child(label("Collection", p).whitespace_nowrap())
@@ -126,6 +129,7 @@ impl AppView {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .gap(s(2.))
                             .child(
                                 icon_btn("sb-import", "@import", "Import a collection (⇧⌘I)", p)
@@ -253,9 +257,9 @@ impl AppView {
                     .text_size(s(font::XS))
                     .text_color(p.c(p.faint))
                     .child(if filtering {
-                        format!("{shown} of {count} requests")
+                        format!("{shown} of {count} {}", plural(count, "request"))
                     } else {
-                        format!("{count} requests")
+                        format!("{count} {}", plural(count, "request"))
                     }),
             )
     }
@@ -346,6 +350,12 @@ impl AppView {
 
         let label_el: AnyElement = match renaming {
             Some(input) => div()
+                // Esc in the field cancels (the field passes it up as its own action).
+                .on_action(
+                    cx.listener(|this, _: &gpui_component::input::Escape, window, cx| {
+                        this.cancel_rename(window, cx)
+                    }),
+                )
                 .flex_1()
                 .w_full()
                 .min_w(s(140.))
@@ -563,6 +573,14 @@ impl AppView {
             _sub: sub,
         });
         cx.notify();
+    }
+
+    /// Drop the inline rename (Esc): the name stays as it was.
+    pub fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename.take().is_some() {
+            window.focus(&self.focus);
+            cx.notify();
+        }
     }
 
     /// Apply the inline rename.
@@ -801,4 +819,13 @@ pub fn method_badge(method: &str, p: Palette, w: f32) -> impl IntoElement {
         .font_weight(FontWeight::BOLD)
         .text_color(p.c(p.method(method)))
         .child(short_method(method).to_owned())
+}
+
+/// `word` or `word` + "s" for `n` of them.
+fn plural(n: usize, word: &str) -> String {
+    if n == 1 {
+        word.to_owned()
+    } else {
+        format!("{word}s")
+    }
 }

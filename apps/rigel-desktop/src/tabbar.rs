@@ -365,6 +365,11 @@ impl AppView {
                                 .border_1()
                                 .border_color(p.c(p.accent))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_action(cx.listener(
+                                    |this, _: &gpui_component::input::Escape, window, cx| {
+                                        this.cancel_rename(window, cx)
+                                    },
+                                ))
                                 .child(
                                     gpui_component::input::Input::new(&input)
                                         .w_full()

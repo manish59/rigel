@@ -4,6 +4,7 @@
 //! * [`WorkspaceIndex`]: compact binary sidebar index, validated in the
 //!   background by mtime/size.
 //! * [`SessionState`]: restore tabs, drafts and scroll positions.
+//! * [`find_collections`]: bounded search for collections in a folder.
 //! * [`scaffold`]: create a new (empty or example) collection.
 //! * [`ResponseCache`]: content-addressed, memory-mapped response bodies.
 //!
@@ -11,6 +12,7 @@
 //! private directory, never inside a collection.
 
 mod error;
+mod find;
 mod index;
 mod loader;
 mod response_cache;
@@ -21,6 +23,7 @@ mod util;
 mod walk;
 
 pub use error::WorkspaceError;
+pub use find::{FindLimits, FindResult, FoundCollection, find_collections, is_collection};
 pub use index::{
     Freshness, Index, IndexDelta, IndexFolder, IndexItem, IndexRequest, ScanError, WorkspaceIndex,
     default_cache_dir, env_dir,

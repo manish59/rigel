@@ -113,3 +113,27 @@ fn background_window_parks_the_text_focus(cx: &mut TestAppContext) {
     assert!(cx.update(|window, _| handle.is_focused(window)));
     assert!(view.read_with(cx, |v, _| v.parked_focus.is_none()));
 }
+
+/// Esc in the inline rename field cancels it (the field passes Esc up as its
+/// own action, which the app-wide Esc binding never saw).
+#[gpui::test]
+fn escape_cancels_an_inline_rename(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    c.file(
+        "a.req.toml",
+        "name = \"A\"\nmethod = \"GET\"\nurl = \"http://h/\"\n",
+    );
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| !v.rows.is_empty())
+    });
+    cx.update(|window, app| view.update(app, |v, cx| v.start_rename("a.req.toml", window, cx)));
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.rename.is_some()));
+    cx.simulate_keystrokes("x escape");
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |v, _| v.rename.is_none()));
+    // Nothing was renamed.
+    assert!(c.dir.join("a.req.toml").exists());
+    assert!(view.read_with(cx, |v, _| v.rows.iter().any(|r| r.label.as_ref() == "A")));
+}

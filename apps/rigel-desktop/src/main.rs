@@ -24,6 +24,7 @@ mod json;
 mod menu_tests;
 mod model;
 mod new_collection;
+mod open_ui;
 mod ops;
 mod palette;
 mod panels;
