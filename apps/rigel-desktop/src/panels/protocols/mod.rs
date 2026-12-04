@@ -74,7 +74,9 @@ impl AppView {
                     })
                     .clone();
                 view.update(cx, |v, cx| v.set_context(scopes, root, cx));
-                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                if self.ephemeral
+                    && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
+                    && !self.tools.protocols.demoed
                 {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
@@ -88,7 +90,9 @@ impl AppView {
                     .get_or_insert_with(|| cx.new(|cx| GrpcView::new(tz_offset_min(), window, cx)))
                     .clone();
                 view.update(cx, |v, _| v.set_context(scopes, root));
-                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                if self.ephemeral
+                    && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
+                    && !self.tools.protocols.demoed
                 {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
@@ -109,7 +113,9 @@ impl AppView {
                     v.set_context(root, trusted);
                     v.set_scopes(scopes);
                 });
-                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                if self.ephemeral
+                    && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
+                    && !self.tools.protocols.demoed
                 {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
@@ -125,7 +131,9 @@ impl AppView {
                     })
                     .clone();
                 view.update(cx, |v, _| v.set_context(scopes));
-                if std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some() && !self.tools.protocols.demoed
+                if self.ephemeral
+                    && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
+                    && !self.tools.protocols.demoed
                 {
                     self.tools.protocols.demoed = true;
                     view.update(cx, |v, cx| v.demo(window, cx));
