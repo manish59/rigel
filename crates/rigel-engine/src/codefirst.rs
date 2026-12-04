@@ -277,9 +277,6 @@ impl Runner {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned());
         self.http.set_base_dir(opts.base_dir.clone());
-        if let Some(n) = &opts.network {
-            self.http.set_network(n.clone());
-        }
         let collection = Arc::new(collection.clone());
         let template = SendOptions {
             environment: opts.environment.clone(),
