@@ -33,6 +33,7 @@ rigel-policy.workspace = true
 rigel-runner = { path = "../rigel-runner" }
 rigel-mock = { path = "../rigel-mock" }
 rigel-secretscan = { path = "../rigel-secretscan" }
+rigel-diag = { path = "../rigel-diag" }
 uuid.workspace = true
 rigel-stream.workspace = true
 rigel-messaging.workspace = true

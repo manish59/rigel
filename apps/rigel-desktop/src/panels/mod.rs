@@ -21,6 +21,7 @@ pub mod import;
 pub mod inbox;
 pub mod load;
 pub mod protocols;
+pub mod report;
 pub mod request;
 pub mod response;
 pub mod runner;

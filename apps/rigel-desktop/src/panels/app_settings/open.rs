@@ -52,6 +52,10 @@ impl AppView {
                     cx.notify();
                 }
                 AppSettingsEvent::AllowOutside(on) => this.set_allow_outside_files(*on, cx),
+                AppSettingsEvent::ReportProblem => {
+                    this.close_tool(cx);
+                    this.open_report(rigel_diag::issue::Kind::Bug, false, window, cx);
+                }
             },
         ));
         self.tools.app_settings = Some(view);

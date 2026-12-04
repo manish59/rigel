@@ -44,6 +44,7 @@ rigel-messaging.workspace = true
 rigel-policy.workspace = true
 rigel-plugin.workspace = true
 rigel-secretscan = { path = "../../crates/rigel-secretscan" }
+rigel-diag = { path = "../../crates/rigel-diag" }
 rigel-spec.workspace = true
 rigel-mock = { path = "../../crates/rigel-mock" }
 rigel-update.workspace = true

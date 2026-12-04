@@ -27,3 +27,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0017](0017-testenv-real-service-stack.md) | One local Docker stack for the live suites; RustFS stands in for MinIO | accepted |
 | [0018](0018-auto-update.md) | Auto-update with an Ed25519-signed manifest, independent of OS code signing | accepted |
 | [0019](0019-git-native-team-mode.md) | Git-native team mode: collaboration through the git host, tickets via a collection request, server paused | accepted |
+| [0020](0020-problem-reports-without-telemetry.md) | Problem reports through prefilled GitHub issues, no telemetry | accepted |

@@ -8752,6 +8752,7 @@ dependencies = [
  "rigel-codegen",
  "rigel-db",
  "rigel-db-nosql",
+ "rigel-diag",
  "rigel-engine",
  "rigel-grpc",
  "rigel-import",
@@ -8858,6 +8859,7 @@ dependencies = [
  "rigel-codegen",
  "rigel-db",
  "rigel-db-nosql",
+ "rigel-diag",
  "rigel-engine",
  "rigel-grpc",
  "rigel-import",
@@ -8884,6 +8886,19 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml 1.2.3+spec-1.1.0",
+ "url",
+]
+
+[[package]]
+name = "rigel-diag"
+version = "0.1.0"
+dependencies = [
+ "directories",
+ "regex",
+ "rigel-secretscan",
+ "serde",
+ "serde_json",
+ "tempfile",
  "url",
 ]
 

@@ -59,6 +59,8 @@ actions!(
         SaveExample,
         CopyAsCurl,
         OpenAppSettings,
+        ReportProblem,
+        RequestFeature,
         // Viewer-local
         ViewerCopy,
         ViewerSelectAll,
