@@ -25,6 +25,7 @@ impl MessagingView {
         form::set_text(&self.sub, target, window, cx);
         let p = m.publish.unwrap_or_default();
         self.set_payload(&p.value, window, cx);
+        self.format = format_ix(&p.format, &p.value);
         form::set_text(
             &self.headers,
             &bind::lines_from_headers(&p.headers),
@@ -52,6 +53,7 @@ impl MessagingView {
         if !(m.publish.is_none() && m.wait.is_some()) {
             let mut p = m.publish.take().unwrap_or_default();
             p.value = self.payload.read(cx).text();
+            p.format = format_to_save(&p.format, self.format, &p.value);
             p.headers = bind::headers_from_lines(&form::text(&self.headers, cx));
             m.publish = Some(p);
         }
@@ -68,5 +70,65 @@ impl MessagingView {
     /// Current payload editor height (0: default).
     pub fn payload_height(&self) -> f32 {
         self.payload_h
+    }
+}
+
+/// Saved names of the Format choices, in `FORMATS` order.
+const FORMAT_KEYS: [&str; 3] = ["text", "json", "base64"];
+
+/// The Format choice for a saved item: the stored one, else detected from the payload.
+pub(crate) fn format_ix(stored: &str, value: &str) -> usize {
+    FORMAT_KEYS
+        .iter()
+        .position(|k| k.eq_ignore_ascii_case(stored.trim()))
+        .unwrap_or_else(|| detect_ix(value))
+}
+
+fn detect_ix(value: &str) -> usize {
+    match form::language_for(value) {
+        rigel_app_core::editor::Language::Json => 1,
+        _ => 0,
+    }
+}
+
+/// The format to write: kept once stored, and written when the choice differs from
+/// what detection would give, so an untouched older item stays unchanged.
+pub(crate) fn format_to_save(stored: &str, ix: usize, value: &str) -> String {
+    let key = FORMAT_KEYS.get(ix).copied().unwrap_or("text");
+    if !stored.trim().is_empty() || ix != detect_ix(value) {
+        key.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_detects_json_when_none_is_stored() {
+        assert_eq!(format_ix("", "{\"a\":1}"), 1);
+        assert_eq!(format_ix("", "  [1,2]"), 1);
+        assert_eq!(format_ix("", "hello"), 0);
+        assert_eq!(format_ix("base64", "{\"a\":1}"), 2);
+        assert_eq!(format_ix("TEXT", "{}"), 0);
+        assert_eq!(format_ix("bogus", "{}"), 1);
+    }
+
+    #[test]
+    fn format_is_saved_only_when_chosen() {
+        // Untouched old item: detection already gives the same answer.
+        assert_eq!(format_to_save("", 1, "{}"), "");
+        assert_eq!(format_to_save("", 0, "hi"), "");
+        // A choice that differs from detection is written.
+        assert_eq!(format_to_save("", 0, "{}"), "text");
+        assert_eq!(format_to_save("", 2, "aGk="), "base64");
+        // Once stored, it stays stored.
+        assert_eq!(format_to_save("json", 1, "{}"), "json");
+        // Saving then loading gives the same choice back.
+        for (ix, v) in [(0, "{}"), (1, "{}"), (2, "aGk="), (0, "x")] {
+            assert_eq!(format_ix(&format_to_save("", ix, v), v), ix);
+        }
     }
 }

@@ -284,6 +284,10 @@ pub struct PublishSpec {
     /// Headers / attributes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<KeyValue>,
+    /// Payload format chosen in the editor: `text`, `json` or `base64`.
+    /// Empty (older items): detected from the payload.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub format: String,
 }
 
 /// `[message].wait`: wait for a matching message.
@@ -452,6 +456,30 @@ mod connection_tests {
         });
         let back: Request = toml::from_str(&toml::to_string(&r).unwrap()).unwrap();
         assert_eq!(back, r);
+    }
+
+    #[test]
+    fn publish_format_round_trips_and_defaults_to_detect() {
+        let mut r = Request::of_kind("pub", RequestKind::Message);
+        r.message = Some(MessageSpec {
+            source: "mqtt:t".into(),
+            publish: Some(PublishSpec {
+                value: "aGk=".into(),
+                format: "base64".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let text = toml::to_string(&r).unwrap();
+        assert!(text.contains("format = \"base64\""), "{text}");
+        let back: Request = toml::from_str(&text).unwrap();
+        assert_eq!(back, r);
+        // An older item has no format: it stays empty (auto-detect) and is not written.
+        let old = "name = \"m\"\nkind = \"message\"\n\n[message]\nsource = \"redis:q\"\n\n[message.publish]\nvalue = \"{}\"\n";
+        let r: Request = toml::from_str(old).unwrap();
+        let p = r.message.clone().unwrap().publish.unwrap();
+        assert!(p.format.is_empty());
+        assert!(!toml::to_string(&r).unwrap().contains("format"));
     }
 
     #[test]
