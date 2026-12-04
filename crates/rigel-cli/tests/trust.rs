@@ -152,3 +152,51 @@ async fn rigel_new_trusts_the_collection() {
     let o = rigel(&store, &["trust", "--list"], false).await;
     assert!(text(&o).contains("mine"), "{}", text(&o));
 }
+
+#[tokio::test]
+async fn trust_dot_prints_the_absolute_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("trusted.toml");
+    let col = dir.path().join("here");
+    std::fs::create_dir(&col).unwrap();
+    let cwd = col.clone();
+    let o = tokio::task::spawn_blocking(move || {
+        Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .env("RIGEL_TRUST_FILE", store)
+            .env_remove("RIGEL_TRUST")
+            .current_dir(cwd)
+            .args(["trust", "."])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(o.status.success(), "{}", text(&o));
+    let expected = std::fs::canonicalize(&col).unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        format!("trusted {}", expected.display())
+    );
+}
+
+#[tokio::test]
+async fn mock_record_accepts_trust_for_one_run() {
+    let api = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let col = dir.path().join("col");
+    std::fs::create_dir(&col).unwrap();
+    collection(&col, &api.uri());
+    let store = dir.path().join("trusted.toml");
+    let c = col.to_str().unwrap();
+
+    let o = rigel(&store, &["mock", "record", c, "--dry-run"], false).await;
+    assert!(text(&o).contains("--trust"), "{}", text(&o));
+    let o = rigel(
+        &store,
+        &["mock", "record", c, "--dry-run", "--trust"],
+        false,
+    )
+    .await;
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("not trusted"), "{}", text(&o));
+}
