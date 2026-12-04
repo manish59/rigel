@@ -402,9 +402,12 @@ impl Runner {
             template: TemplateCtx::with_seed(Some(seed)),
             run_id: run_id.clone(),
         };
-        scope_run(
-            ctx,
-            self.run_inner(collection, opts, seed, run_id, on_result),
+        crate::netlog::scope_source(
+            crate::netlog::Source::Runner,
+            scope_run(
+                ctx,
+                self.run_inner(collection, opts, seed, run_id, on_result),
+            ),
         )
         .await
     }

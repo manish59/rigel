@@ -143,9 +143,11 @@ impl Ctx {
         ));
         o.delay = sh.think.map(|(lo, hi)| rng.between(lo, hi));
         let rec = self.rec.clone();
-        self.runner
-            .run(&sh.collection, &o, move |r| rec.record(r))
-            .await;
+        crate::netlog::scope(
+            sh.netlog.clone(),
+            self.runner.run(&sh.collection, &o, move |r| rec.record(r)),
+        )
+        .await;
         self.rec.iteration_done();
     }
 
@@ -209,6 +211,8 @@ struct Shared {
     in_flight: AtomicU32,
     /// A worker that could not start.
     fatal: Mutex<Option<String>>,
+    /// Network-log scope of every journey: sampled (failures + the first few).
+    netlog: crate::netlog::NetScope,
 }
 
 impl Shared {
@@ -318,6 +322,13 @@ pub async fn run(
         tickets: AtomicU64::new(0),
         in_flight: AtomicU32::new(0),
         fatal: Mutex::new(None),
+        netlog: crate::netlog::NetScope {
+            source: crate::netlog::Source::Load,
+            sampler: Some(Arc::new(crate::netlog::Sampler::new(
+                crate::netlog::LOAD_SAMPLE_FIRST,
+            ))),
+            ..crate::netlog::current().unwrap_or_default()
+        },
     });
     let _guard = StopOnDrop(shared.clone());
 

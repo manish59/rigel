@@ -22,8 +22,7 @@ use rigel_script::{
 
 use crate::auth::{self, AuthContext, TokenCache};
 use crate::http::{
-    HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest, Timing, prepare,
-    script_view,
+    HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest, Timing, script_view,
 };
 use crate::runner::RequestResult;
 
@@ -86,6 +85,10 @@ pub struct SendOptions {
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
     /// Checks the exchange against an API contract (OpenAPI).
     pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
+    /// Seed for dynamic variables and template helpers (`{{$guid}}`, `random.*`).
+    /// The same seed makes [`crate::prepared::preview_one`] show exactly the
+    /// values a send with that seed transmits. `None`: fresh random values.
+    pub seed: Option<u64>,
 }
 
 impl Default for SendOptions {
@@ -111,6 +114,7 @@ impl Default for SendOptions {
             protocols: None,
             secret_resolver: None,
             contract: None,
+            seed: None,
         }
     }
 }
@@ -342,28 +346,44 @@ pub(crate) fn secret_keys(collection: &Collection, env: Option<&Environment>) ->
 }
 
 /// Send `req`, recording every hop (headers as sent) on the wire log. With a
-/// guard, it is consulted before the request and each redirect hop.
+/// guard, it is consulted before the request and each redirect hop. Every
+/// send of the engine goes through here, so this is also where the exchange
+/// is handed to the network log (see [`crate::netlog`]).
 pub(crate) async fn guarded_send(
     http: &HttpClient,
     req: &PreparedRequest,
     settings: &RequestSettings,
     guard: Option<&Arc<dyn SendGuard>>,
     log: &RuntimeLog,
+    role: crate::netlog::Role,
 ) -> Result<HttpResponse, HttpError> {
     let filter = guard.and_then(|g| g.address_filter(&req.method));
-    http.send_filtered(
-        req,
-        settings,
-        &|method, url, headers| {
-            if let Some(g) = guard {
-                g.check(method, url)?;
-            }
-            log.record_wire(method, url, headers);
-            Ok(())
-        },
-        filter,
-    )
-    .await
+    let recording = crate::netlog::Recording::start(http, req, role);
+    let hops: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let res = http
+        .send_filtered(
+            req,
+            settings,
+            &|method, url, headers| {
+                if let Some(g) = guard {
+                    g.check(method, url)?;
+                }
+                log.record_wire(method, url, headers);
+                if recording.is_some() {
+                    hops.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(url.to_owned());
+                }
+                Ok(())
+            },
+            filter,
+        )
+        .await;
+    if let Some(r) = recording {
+        let hops = hops.into_inner().unwrap_or_else(|e| e.into_inner());
+        r.finish(&res, hops, log.secret_values());
+    }
+    res
 }
 
 /// What happens after a request, per `pm.execution.setNextRequest`.
@@ -543,6 +563,50 @@ pub async fn send_item_stage(
     opts: &SendOptions,
     stage: ItemStage,
 ) -> anyhow::Result<SendOutcome> {
+    let tokens = opts.tokens.clone().unwrap_or_default();
+    let (ancestors, mut vars, params) = single_setup(http, collection, path, opts, stage).await?;
+    let exec = with_seed(
+        opts.seed,
+        execute_request(
+            http, engines, &tokens, &ancestors, path, request, &mut vars, &params,
+        ),
+    )
+    .await;
+    Ok(SendOutcome {
+        visualizer: exec.result.visualizer.clone(),
+        response: exec.response.map(FullResponse::from),
+        result: exec.result,
+        variables: vars,
+        runtime: params.log.finish(),
+    })
+}
+
+/// Run `fut` with dynamic variables and template helpers drawing from `seed`
+/// (unseeded when `None`). Sends and previews with the same seed produce the
+/// same values.
+pub(crate) async fn with_seed<F: std::future::Future>(seed: Option<u64>, fut: F) -> F::Output {
+    match seed {
+        Some(seed) => {
+            let ctx = crate::template::RunContext {
+                template: crate::template::TemplateCtx::with_seed(Some(seed)),
+                run_id: format!("{:08x}", (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32)),
+            };
+            crate::template::scope_run(ctx, fut).await
+        }
+        None => fut.await,
+    }
+}
+
+/// Everything a one-off send (or preview) of `path` needs before the
+/// pipeline runs: folder chain, starting variables (secret references
+/// resolved) and the per-request parameters.
+pub(crate) async fn single_setup<'a>(
+    http: &HttpClient,
+    collection: &'a Collection,
+    path: &str,
+    opts: &'a SendOptions,
+    stage: ItemStage,
+) -> anyhow::Result<(Vec<&'a Folder>, VariableScopes, ExecParams<'a>)> {
     http.set_base_dir(opts.base_dir.clone());
     let collection_net = (opts.trust == Trust::Full)
         .then_some(collection.meta.network.as_ref())
@@ -558,14 +622,6 @@ pub async fn send_item_stage(
         &opts.environment_overrides,
         &opts.collection_overrides,
     );
-    let local_tokens;
-    let tokens: &TokenCache = match &opts.tokens {
-        Some(t) => t,
-        None => {
-            local_tokens = TokenCache::default();
-            &local_tokens
-        }
-    };
     let log = Arc::new(RuntimeLog::default());
     if let Some(resolver) = &opts.secret_resolver {
         let keys = secret_keys(collection, opts.environment.as_ref());
@@ -602,22 +658,15 @@ pub async fn send_item_stage(
         )),
         secret_resolver: opts.secret_resolver.clone(),
         steps: Arc::default(),
-        log: log.clone(),
+        log,
         secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
-        run: RunScope::default(),
+        run: RunScope {
+            seed: opts.seed,
+            ..RunScope::default()
+        },
         contract: opts.contract.clone(),
     };
-    let exec = execute_request(
-        http, engines, tokens, &ancestors, path, request, &mut vars, &params,
-    )
-    .await;
-    Ok(SendOutcome {
-        visualizer: exec.result.visualizer.clone(),
-        response: exec.response.map(FullResponse::from),
-        result: exec.result,
-        variables: vars,
-        runtime: log.finish(),
-    })
+    Ok((ancestors, vars, params))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -731,43 +780,23 @@ async fn execute_request_inner(
     // ---- pre-request scripts: collection -> folders -> request
     let mut view = script_view(req);
     if p.run_scripts && !matches!(p.stage, ItemStage::Post { .. }) {
-        let pre: Vec<&Script> = ancestors
-            .iter()
-            .filter_map(|f| f.scripts.pre_request.as_ref())
-            .chain(req.scripts.pre_request.as_ref())
-            .collect();
-        for script in pre {
-            let input = Arc::new(ScriptInput {
-                phase: Phase::PreRequest,
-                variables: vars.clone(),
-                request: view.clone(),
-                response: None,
-                info: p.run.info_for(&info),
-            });
-            match run_script(http, engines, script, input, p, settings).await {
-                Ok(out) => {
-                    *vars = out.variables;
-                    p.log.note_secrets(&p.secret_keys, vars);
-                    view = out.request;
-                    result.console.extend(out.console);
-                    result.tests.extend(out.tests);
-                    skip |= out.skip_request;
-                    if out.next_request.is_some() {
-                        next = out.next_request;
-                    }
-                    if out.visualizer.is_some() {
-                        result.visualizer = out.visualizer;
-                    }
-                    if let Some(e) = out.error {
-                        result.error = Some(format!("pre-request script: {e}"));
-                        break;
-                    }
-                }
-                Err(e) => {
-                    result.error = Some(format!("pre-request script: {e}"));
-                    break;
-                }
-            }
+        let pre = run_pre_request(
+            http,
+            engines,
+            ancestors,
+            req,
+            view,
+            vars,
+            p,
+            settings,
+            &info,
+            &mut result,
+        )
+        .await;
+        view = pre.view;
+        skip |= pre.skip;
+        if pre.next.is_some() {
+            next = pre.next;
         }
     }
     result.method = view.method.clone();
@@ -861,44 +890,60 @@ async fn execute_request_inner(
             break 'send (prep, resp);
         }
         let effective_auth = Collection::effective_auth(ancestors, req);
-        let (mut prepared, display_url) = match prepare(
+        let auth_ctx = AuthContext {
+            http,
+            tokens,
+            interactive: p.interactive,
+        };
+        let correlate = p.run.correlate.then_some(p.run.run_id.as_str());
+        let built = match crate::prepared::build_http(
             req,
             &view,
             effective_auth,
             vars,
             p.base_dir,
             p.allow_outside_files,
+            &auth_ctx,
+            correlate,
+            crate::prepared::BuildMode::Send,
         )
         .await
         {
-            Ok(x) => x,
-            Err(e) => return fail(result, next, e.to_string()),
+            Ok(b) => b,
+            Err(e) => return fail(result, next, e),
         };
-        let resolved_auth = auth::resolve(effective_auth, vars);
-        let auth_ctx = AuthContext {
-            http,
-            tokens,
-            interactive: p.interactive,
-        };
-        if let Err(e) = auth::apply(&resolved_auth, &mut prepared, &auth_ctx).await {
-            return fail(result, next, e.to_string());
-        }
-        if p.run.correlate {
-            inject_correlation(&mut prepared, &p.run.run_id);
-        }
+        let mut prepared = built.prepared;
+        let resolved_auth = built.resolved_auth;
         result.method = prepared.method.clone();
         // Report the URL as it was before credentials were added to the query.
-        result.url = display_url;
+        result.url = built.display_url;
 
-        let mut response =
-            match guarded_send(http, &prepared, settings, p.guard.as_ref(), &p.log).await {
-                Ok(r) => r,
-                Err(e) => return fail(result, next, e.to_string()),
-            };
+        let mut response = match guarded_send(
+            http,
+            &prepared,
+            settings,
+            p.guard.as_ref(),
+            &p.log,
+            crate::netlog::Role::Main,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(e) => return fail(result, next, e.to_string()),
+        };
         if response.status == 401 {
             match auth::challenge(&resolved_auth, &prepared, &response, &auth_ctx).await {
                 Ok(Some(retry)) => {
-                    match guarded_send(http, &retry, settings, p.guard.as_ref(), &p.log).await {
+                    match guarded_send(
+                        http,
+                        &retry,
+                        settings,
+                        p.guard.as_ref(),
+                        &p.log,
+                        crate::netlog::Role::Retry,
+                    )
+                    .await
+                    {
                         Ok(r) => {
                             response = r;
                             prepared = retry;
@@ -1024,6 +1069,75 @@ async fn execute_request_inner(
     }
 }
 
+/// What the pre-request scripts left behind.
+pub(crate) struct PreOutcome {
+    /// The (possibly script-modified) request view.
+    pub view: ScriptRequest,
+    /// A script asked to skip the request.
+    pub skip: bool,
+    /// `setNextRequest` target, if a script set one.
+    pub next: Option<NextRequest>,
+}
+
+/// Run the collection, folder and request pre-request scripts in order,
+/// updating `vars` and collecting console, tests and errors into `result`.
+/// Shared by sends and "Run script and preview".
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_pre_request(
+    http: &HttpClient,
+    engines: &Arc<Engines>,
+    ancestors: &[&Folder],
+    req: &Request,
+    mut view: ScriptRequest,
+    vars: &mut VariableScopes,
+    p: &ExecParams<'_>,
+    settings: &RequestSettings,
+    info: &ScriptInfo,
+    result: &mut RequestResult,
+) -> PreOutcome {
+    let mut skip = false;
+    let mut next = None;
+    let pre: Vec<&Script> = ancestors
+        .iter()
+        .filter_map(|f| f.scripts.pre_request.as_ref())
+        .chain(req.scripts.pre_request.as_ref())
+        .collect();
+    for script in pre {
+        let input = Arc::new(ScriptInput {
+            phase: Phase::PreRequest,
+            variables: vars.clone(),
+            request: view.clone(),
+            response: None,
+            info: p.run.info_for(info),
+        });
+        match run_script(http, engines, script, input, p, settings).await {
+            Ok(out) => {
+                *vars = out.variables;
+                p.log.note_secrets(&p.secret_keys, vars);
+                view = out.request;
+                result.console.extend(out.console);
+                result.tests.extend(out.tests);
+                skip |= out.skip_request;
+                if out.next_request.is_some() {
+                    next = out.next_request;
+                }
+                if out.visualizer.is_some() {
+                    result.visualizer = out.visualizer;
+                }
+                if let Some(e) = out.error {
+                    result.error = Some(format!("pre-request script: {e}"));
+                    break;
+                }
+            }
+            Err(e) => {
+                result.error = Some(format!("pre-request script: {e}"));
+                break;
+            }
+        }
+    }
+    PreOutcome { view, skip, next }
+}
+
 /// Add `traceparent` (W3C Trace Context) and `x-rigel-run-id` unless the request sets them.
 pub(crate) fn inject_correlation(req: &mut PreparedRequest, run_id: &str) {
     let has =
@@ -1085,6 +1199,7 @@ pub(crate) async fn run_script(
         fixtures: p.run.fixtures.clone(),
         cancel: p.run.cancel.clone(),
         rigel: None,
+        netlog: crate::netlog::current(),
     });
     // Scripts are CPU-bound; keep them off the async worker threads.
     tokio::task::spawn_blocking(move || {
@@ -1118,6 +1233,9 @@ pub(crate) struct RunnerHost {
     pub(crate) cancel: Option<Arc<AtomicBool>>,
     /// Handler of the code-first test API (`rigel test` only).
     pub(crate) rigel: Option<RigelCall>,
+    /// Network-log scope of the request that runs the script (scripts run on
+    /// a blocking thread, outside the task-local scope).
+    pub(crate) netlog: Option<crate::netlog::NetScope>,
 }
 
 /// Handler behind `rigel.send` / `rigel.request`.
@@ -1151,14 +1269,18 @@ impl ScriptHost for RunnerHost {
         };
         let res = self
             .handle
-            .block_on(crate::http::BODY_CAP.scope(
-                SCRIPT_RESPONSE_CAP,
-                guarded_send(
-                    &self.http,
-                    &prepared,
-                    &settings,
-                    self.guard.as_ref(),
-                    &self.log,
+            .block_on(crate::netlog::rescope(
+                self.netlog.clone(),
+                crate::http::BODY_CAP.scope(
+                    SCRIPT_RESPONSE_CAP,
+                    guarded_send(
+                        &self.http,
+                        &prepared,
+                        &settings,
+                        self.guard.as_ref(),
+                        &self.log,
+                        crate::netlog::Role::Script,
+                    ),
                 ),
             ))
             .map_err(|e| e.to_string())?;

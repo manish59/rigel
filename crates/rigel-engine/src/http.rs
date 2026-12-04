@@ -658,6 +658,11 @@ impl HttpClient {
             .store(t.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// The `User-Agent` this client sends unless a request sets its own.
+    pub fn user_agent(&self) -> &str {
+        &self.inner.user_agent
+    }
+
     /// The cookie jar shared by every request this client sends.
     pub fn cookie_jar(&self) -> &Arc<dyn reqwest::cookie::CookieStore> {
         &self.inner.jar
