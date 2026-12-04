@@ -11,10 +11,10 @@ use crate::UpdateError;
 
 /// Base64 Ed25519 public keys trusted for release manifests.
 ///
-/// Empty until the project owner runs `rigel-release-sign keygen`, stores the seed in the
-/// `RIGEL_UPDATE_SIGNING_KEY` Actions secret and pastes the public key here. While empty,
-/// update checks fail with [`UpdateError::NoKeys`] instead of trusting anything.
-pub const RELEASE_KEYS: &[&str] = &[];
+/// The seed lives only in the owner's keeping and the `RIGEL_UPDATE_SIGNING_KEY` Actions
+/// secret. If this list is ever empty, update checks fail with [`UpdateError::NoKeys`]
+/// instead of trusting anything.
+pub const RELEASE_KEYS: &[&str] = &["w9y6BGA3iMZ05+pYumTDMtm7TUHoQqFPWF0vedDPTaM="];
 
 /// Most keys trusted at once (current plus next, for rotation).
 pub const MAX_KEYS: usize = 2;
