@@ -134,6 +134,21 @@ impl DatabaseView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.hosted = true;
+        // Screenshot-only (`--demo`, `RIGEL_DB_DEMO=tab-form`): the New connection form in
+        // the tab's Connection sub-tab.
+        if id == "connection"
+            && self
+                .demo
+                .as_ref()
+                .is_some_and(|(sc, st)| sc == "tab-form" && *st == 0)
+            && self
+                .ctx
+                .as_ref()
+                .is_some_and(|c| super::conn::is_demo_root(&c.root))
+        {
+            self.demo = Some(("tab-form".into(), 1));
+            cx.defer_in(window, |t, w, cx| t.open_form(w, cx));
+        }
         self.apply_pending_file(window, cx);
         self.apply_pending_sign_in(window, cx);
         let p = pal(cx);

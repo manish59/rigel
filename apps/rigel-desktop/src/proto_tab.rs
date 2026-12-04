@@ -100,7 +100,7 @@ impl AppView {
         let db = root.clone().map(|root| {
             let env = self.active_env_color();
             let production = env.as_ref().is_some_and(|(name, c)| {
-                crate::panels::database::conn::is_production(
+                rigel_model::env::is_production(
                     name,
                     *c == Some(crate::panels::env::color::EnvColor::Red),
                 )
@@ -987,7 +987,18 @@ impl AppView {
                     .border_color(p.c(p.hairline))
                     .children(tabs),
             )
-            .child(div().flex_1().min_h_0().child(panel))
+            // The panel scrolls when it is taller than the space above the splitter (long
+            // connection forms); panels that fill and scroll on their own keep doing so.
+            .child(
+                div()
+                    .id("proto-panel")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(panel),
+            )
             .into_any_element()
     }
 
