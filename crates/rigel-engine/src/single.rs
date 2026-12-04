@@ -196,7 +196,8 @@ pub struct RunRuntime {
     pub wire_headers: Vec<Header>,
     /// Requests as sent (bodies omitted), capped at [`WIRE_CAP`] entries.
     pub wire: Vec<PreparedRequest>,
-    /// Restricted-mode notices (skipped scripts, ignored network overrides).
+    /// Notices for the user: restricted mode (skipped scripts, ignored network
+    /// overrides), template errors, secrets sent empty. Deduplicated.
     pub warnings: Vec<String>,
 }
 
@@ -861,6 +862,7 @@ async fn execute_request_inner(
             break 'send (prep, resp);
         }
         let effective_auth = Collection::effective_auth(ancestors, req);
+        crate::diagnose::check_request(req, &view, effective_auth, vars, &p.secret_keys, &p.log);
         let (mut prepared, display_url) = match prepare(
             req,
             &view,
