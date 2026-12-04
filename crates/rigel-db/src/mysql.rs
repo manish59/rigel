@@ -158,8 +158,10 @@ fn decode_cell(row: &MySqlRow, i: usize) -> DbValue {
             .ok()
             .filter(|b| b.len() <= 8)
             .map(|b| DbValue::Int(b.iter().fold(0i64, |a, x| (a << 8) | i64::from(*x)))),
+        // MySQL 8 reports many text columns (information_schema names among them) with
+        // the binary collation: show them as text when the bytes read as text.
         "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB" | "BINARY" | "VARBINARY" => {
-            row.try_get::<Vec<u8>, _>(i).ok().map(DbValue::Bytes)
+            row.try_get::<Vec<u8>, _>(i).ok().map(bytes_or_text)
         }
         _ => row.try_get::<String, _>(i).ok().map(DbValue::Text),
     };
@@ -167,8 +169,24 @@ fn decode_cell(row: &MySqlRow, i: usize) -> DbValue {
         Ok(s) => DbValue::Text(s),
         Err(_) => row
             .try_get_unchecked::<Vec<u8>, _>(i)
-            .map_or(DbValue::Null, DbValue::Bytes),
+            .map_or(DbValue::Null, bytes_or_text),
     })
+}
+
+/// Bytes that are valid UTF-8 text (no control characters but tab and line breaks) become
+/// `Text`; anything else stays `Bytes` and shows as hex.
+fn bytes_or_text(b: Vec<u8>) -> DbValue {
+    match String::from_utf8(b) {
+        Ok(s)
+            if !s
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) =>
+        {
+            DbValue::Text(s)
+        }
+        Ok(s) => DbValue::Bytes(s.into_bytes()),
+        Err(e) => DbValue::Bytes(e.into_bytes()),
+    }
 }
 
 sqlx_conn! {
@@ -267,6 +285,32 @@ impl DbConnection for Conn {
 mod tests {
     use super::*;
     use crate::config::TlsSpec;
+
+    #[test]
+    fn binary_columns_holding_text_show_as_text() {
+        // `rigel` as information_schema.TABLE_SCHEMA returns it on MySQL 8.
+        assert_eq!(
+            bytes_or_text(b"rigel".to_vec()),
+            DbValue::Text("rigel".into())
+        );
+        assert_eq!(
+            bytes_or_text("café\tok\n".as_bytes().to_vec()),
+            DbValue::Text("café\tok\n".into())
+        );
+        // Real binary data keeps its bytes (shown as hex).
+        let png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+        assert_eq!(bytes_or_text(png.clone()), DbValue::Bytes(png));
+        assert_eq!(
+            bytes_or_text(vec![0xff, 0xfe, 0x00]),
+            DbValue::Bytes(vec![0xff, 0xfe, 0x00])
+        );
+        // Valid UTF-8 with NUL / control bytes is still binary.
+        assert_eq!(
+            bytes_or_text(vec![0x00, 0x01, 0x02]),
+            DbValue::Bytes(vec![0x00, 0x01, 0x02])
+        );
+        assert_eq!(bytes_or_text(Vec::new()), DbValue::Text(String::new()));
+    }
 
     #[test]
     fn options_from_fields() {
