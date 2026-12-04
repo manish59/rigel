@@ -70,9 +70,10 @@ impl AppView {
 
     /// Back to the welcome screen.
     pub fn close_workspace(&mut self, cx: &mut Context<Self>) {
-        self.save_session(cx);
+        self.flush_session(cx);
         self.close_all_protos(cx);
         self.ws = None;
+        self.welcome.scratch_saved = None;
         self.tabs.clear();
         self.rows.clear();
         cx.notify();
@@ -227,8 +228,19 @@ impl AppView {
     /// Render the welcome screen.
     pub fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
+        let (scratch_title, scratch_sub) = if self.scratch_saved_count() > 0 {
+            (
+                "Resume scratch",
+                "Your unsaved scratch requests, as you left them",
+            )
+        } else {
+            ("Just start", "A blank request, no folder needed")
+        };
         let action = |id: &'static str, title: &'static str, sub: &'static str| {
+            let primary = id == "w-new" || id == "w-scratch";
             let ic = match id {
+                "w-new" => "folder-plus",
+                "w-scratch" => "file-plus",
                 "w-open" => "folder-open",
                 "w-postman" => "download",
                 "w-curl" => "terminal",
@@ -246,7 +258,7 @@ impl AppView {
                 .rounded(s(radius::L))
                 .bg(p.c(p.panel))
                 .border_1()
-                .border_color(p.c(p.border))
+                .border_color(p.c(if primary { p.accent } else { p.border }))
                 .cursor_pointer()
                 .hover(move |h| h.border_color(p.c(p.accent)).bg(p.c(p.raised)))
                 .focus(move |h| h.border_color(p.c(p.accent)))
@@ -361,6 +373,14 @@ impl AppView {
                             .flex()
                             .flex_wrap()
                             .gap(s(10.))
+                            .child(
+                                action("w-new", "New collection…", "Start from scratch — an empty collection")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_new_collection(window, cx))),
+                            )
+                            .child(
+                                action("w-scratch", scratch_title, scratch_sub)
+                                    .on_click(cx.listener(|this, _, window, cx| this.just_start(window, cx))),
+                            )
                             .child(
                                 action("w-open", "Open folder…", "Open a Rigel collection directory")
                                     .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),

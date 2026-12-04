@@ -112,6 +112,31 @@ Start your own collection with `rigel new my-api`.
 
 ![The getting-started collection open in Rigel](img/01-collection.png)
 
+## Start from scratch
+
+**No folder at all.** **Just start** on the welcome screen (or "Just start" in the Cmd+K
+palette) opens a blank **Untitled** request with the cursor in the URL field and a sidebar that
+reads "Unsaved scratch requests". Send works and environments and globals apply as usual;
+nothing is written to a folder of yours. Scratch requests are kept in the app's own data
+directory, so quitting does not ask about them and they come back next time (the welcome card
+then reads **Resume scratch**). Press **Cmd+S** to keep them: Rigel asks for a new collection
+(the dialog below) or **Existing collection…**, moves every scratch request into it and opens
+it.
+
+**A new, empty collection.** To begin with nothing pre-filled but a folder, choose
+**New collection…** on the welcome screen (also **File > New Collection…** or
+**New collection** in the Cmd+K palette, even with another collection open). Give it a name (default "My API") and a location (default
+`~/Documents/Rigel`, created if missing). Rigel creates `<location>/<name as a slug>/` holding
+only `rigel.toml` and a `.gitignore` for local state (`.rigel/`): no sample requests, no
+environments, no example data. A folder that already exists and is not empty is refused, so
+nothing is overwritten. Tick **Initialize git repository** to run `git init` and add a
+`.gitattributes` that keeps `*.toml` files at LF line endings on every OS.
+
+You made the collection, so it opens trusted, with an empty sidebar ("No requests yet") and one
+blank **Untitled** request with the cursor in the URL field. Type a URL, press **Cmd+Enter** to
+send and **Cmd+S** to save it into the collection. From the terminal, `rigel new my-api` writes
+a collection with two example requests instead.
+
 ## Environments and variables
 
 `{{base}}` comes from `environments/local.toml`. Add `staging.toml` next to it with another

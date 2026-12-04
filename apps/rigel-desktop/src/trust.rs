@@ -89,7 +89,6 @@ impl WorkspaceTrust {
 
     /// Trust a collection the app just created (the user made it). Imports are
     /// not "created": their content comes from someone else and stays restricted.
-    #[allow(dead_code)] // the app has no "new collection" flow yet
     pub fn trust_created(root: &Path) {
         if let Some(s) = store() {
             let _ = s.trust(root);

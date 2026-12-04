@@ -252,6 +252,15 @@ pub struct WelcomeState {
     pub message: Option<String>,
     /// A long operation is running.
     pub busy: bool,
+    // ---- new collection (see `new_collection.rs`) ----
+    /// Open "New collection" dialog.
+    pub new_collection: Option<crate::new_collection::Dialog>,
+    /// Root of a collection just created here, until it has opened.
+    pub fresh_root: Option<PathBuf>,
+    /// Requests (collection-relative) to open once `fresh_root` has opened.
+    pub open_after: Vec<String>,
+    /// Scratch requests kept from the last session (`None`: not read yet).
+    pub scratch_saved: Option<usize>,
 }
 
 /// The root view.
@@ -607,7 +616,8 @@ impl AppView {
     /// With unsaved tabs open it asks first (Save all / Discard / Cancel).
     pub fn open_workspace(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let count = self.dirty_count();
-        if self.ws.is_some() && count > 0 {
+        // Scratch tabs are kept in the session store, so leaving needs no prompt.
+        if self.ws.is_some() && count > 0 && !self.is_scratch() {
             self.confirm = Some(Confirm::Unsaved {
                 then: AfterUnsaved::Open(root),
                 count,
@@ -675,7 +685,7 @@ impl AppView {
                 }
                 Ok(((index, tree), _fresh)) => {
                     this.welcome.message = None;
-                    if !this.ephemeral {
+                    if !this.ephemeral && !crate::scratch::is_scratch_root(&root) {
                         this.settings.push_recent(&root);
                         this.save_settings();
                     }
@@ -704,6 +714,7 @@ impl AppView {
                     }
                     this.rebuild_rows(cx);
                     this.restore_session(session, window, cx);
+                    this.after_open_new_collection(&root, window, cx);
                     this.revalidate_with(true, cx);
                     cx.notify();
                 }
@@ -1606,7 +1617,11 @@ impl AppView {
 
     /// Save the active request to its file.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = window;
+        if self.is_scratch() {
+            // Scratch requests are saved into a collection (see `scratch.rs`).
+            self.save_scratch(window, cx);
+            return;
+        }
         let ix = self.active;
         if ix >= self.tabs.len() {
             return;
@@ -1797,7 +1812,7 @@ impl AppView {
     /// flushed); otherwise the unsaved-changes prompt is shown.
     pub fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
         let count = self.dirty_count();
-        if count > 0 && !self.ephemeral {
+        if count > 0 && !self.ephemeral && !self.is_scratch() {
             self.confirm = Some(Confirm::Unsaved {
                 then: AfterUnsaved::Quit,
                 count,

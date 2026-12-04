@@ -334,6 +334,15 @@ pub fn clone(url: &str, dest: &Path, opts: &CloneOpts) -> Result<Repo> {
     Repo::open(dest)
 }
 
+/// Initialize a new git repository at `dir` (created if missing).
+pub fn init(dir: &Path) -> Result<Repo> {
+    let path = dir.to_string_lossy().into_owned();
+    let args = ["init", "-q", "--", path.as_str()];
+    let out = base_command().args(args).output().map_err(spawn_err)?;
+    check_output(&args, out)?;
+    Repo::open(dir)
+}
+
 impl Repo {
     /// Open the repository containing `path`.
     pub fn open(path: &Path) -> Result<Repo> {
@@ -851,6 +860,25 @@ mod tests {
         assert!(msg.contains("git config user.name") && msg.contains("--global"));
         assert!(crate::is_identity_error(&msg));
         assert!(!crate::is_identity_error("git push failed: rejected"));
+    }
+
+    #[test]
+    fn init_creates_a_repository() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return; // no git on this machine
+        }
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("new collection");
+        let r = super::init(&dir).unwrap();
+        assert!(dir.join(".git").exists());
+        assert_eq!(
+            std::fs::canonicalize(r.root()).unwrap(),
+            std::fs::canonicalize(&dir).unwrap()
+        );
     }
 
     #[test]

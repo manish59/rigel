@@ -8,6 +8,7 @@ actions!(
     [
         Quit,
         OpenFolder,
+        NewCollection,
         NewRequest,
         NewFolder,
         CloseTab,

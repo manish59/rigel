@@ -18,4 +18,13 @@ pub enum WorkspaceError {
     /// Encoding a cache or session file failed.
     #[error("encode {what}: {message}")]
     Encode { what: &'static str, message: String },
+    /// A new collection's folder exists and has files in it.
+    #[error("{0} already exists and is not empty; choose another name or folder")]
+    NotEmpty(PathBuf),
+    /// The folder already holds a `rigel.toml`.
+    #[error("{0} already contains a collection")]
+    AlreadyCollection(PathBuf),
+    /// A new collection's name is unusable.
+    #[error("invalid collection name: {0}")]
+    InvalidName(String),
 }
