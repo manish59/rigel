@@ -139,9 +139,22 @@ impl ScriptEngine for QuickJsEngine {
                 }
             };
 
-            let mut error = match ctx.eval::<(), _>(code) {
-                Ok(()) => None,
-                Err(e) => Some(describe(&ctx, e)),
+            // Scripts that use `await` run with top-level await allowed: the
+            // eval returns a promise, settled by draining the job queue below.
+            let mut top_level: Option<rquickjs::Promise> = None;
+            let mut error = if code.contains("await") {
+                match ctx.eval_promise(code) {
+                    Ok(p) => {
+                        top_level = Some(p);
+                        None
+                    }
+                    Err(e) => Some(describe(&ctx, e)),
+                }
+            } else {
+                match ctx.eval::<(), _>(code) {
+                    Ok(()) => None,
+                    Err(e) => Some(describe(&ctx, e)),
+                }
             };
             // Always drain the whole queue (even after a throw) so no job can
             // leak into the next script; keep going past failing jobs and
@@ -162,6 +175,16 @@ impl ScriptEngine for QuickJsEngine {
                         }
                     }
                 }
+            }
+            if let Some(p) = top_level.take()
+                && error.is_none()
+                && !fired.load(Ordering::Relaxed)
+            {
+                error = match p.result::<Value>() {
+                    Some(Ok(_)) => None,
+                    Some(Err(e)) => Some(describe(&ctx, e)),
+                    None => Some("top-level await never finished".to_owned()),
+                };
             }
             if error.is_none()
                 && let Ok(list) = rejections.lock()
@@ -589,6 +612,37 @@ mod tests {
         );
         assert_eq!(out.error, None);
         assert_eq!(out.tests[0].status, TestStatus::Passed, "{:?}", out.tests);
+    }
+
+    #[test]
+    fn top_level_await_runs() {
+        let out = run(
+            r#"
+            const v = await Promise.resolve(41);
+            pm.environment.set("v", v + 1);
+            pm.test("after await", () => pm.expect(v).to.equal(41));
+            "#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error, None);
+        assert_eq!(out.variables.environment["v"], "42");
+        assert_eq!(out.tests[0].status, TestStatus::Passed, "{:?}", out.tests);
+    }
+
+    #[test]
+    fn top_level_await_errors_are_reported() {
+        let out = run(
+            r#"await Promise.resolve(1); throw new TypeError("boom");"#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error.as_deref(), Some("TypeError: boom"));
+        let out = run(
+            r#"await Promise.reject(new Error("nope"));"#,
+            &input(Phase::PreRequest, None),
+        );
+        assert_eq!(out.error.as_deref(), Some("nope"));
+        let out = run("await (", &input(Phase::PreRequest, None));
+        assert!(out.error.is_some());
     }
 
     #[test]
