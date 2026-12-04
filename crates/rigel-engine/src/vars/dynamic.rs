@@ -1266,7 +1266,7 @@ mod tests {
             let card = gen_seeded("randomCreditCardMask", seed);
             assert!(card.len() == 4 && card.bytes().all(|b| b.is_ascii_digit()));
             let price: f64 = gen_seeded("randomPrice", seed).parse().unwrap();
-            assert!(price >= 1.0 && price < 1000.0);
+            assert!((1.0..1000.0).contains(&price));
             let semver = gen_seeded("randomSemver", seed);
             assert_eq!(semver.split('.').count(), 3);
             let phone = gen_seeded("randomPhoneNumber", seed);
