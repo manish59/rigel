@@ -63,6 +63,10 @@ impl AppView {
     ) {
         let scopes = self.scopes();
         let root = self.ws.as_ref().map(|w| w.root.clone());
+        let trusted = self
+            .ws
+            .as_ref()
+            .is_none_or(|w| w.trust.level() == rigel_engine::Trust::Full);
         match tool {
             Tool::Realtime => {
                 let view = self
@@ -73,7 +77,7 @@ impl AppView {
                         cx.new(|cx| RealtimeView::new(tz_offset_min(), window, cx))
                     })
                     .clone();
-                view.update(cx, |v, cx| v.set_context(scopes, root, cx));
+                view.update(cx, |v, cx| v.set_context(scopes, root, trusted, cx));
                 if self.ephemeral
                     && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
                     && !self.tools.protocols.demoed
@@ -89,7 +93,7 @@ impl AppView {
                     .grpc
                     .get_or_insert_with(|| cx.new(|cx| GrpcView::new(tz_offset_min(), window, cx)))
                     .clone();
-                view.update(cx, |v, _| v.set_context(scopes, root));
+                view.update(cx, |v, _| v.set_context(scopes, root, trusted));
                 if self.ephemeral
                     && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
                     && !self.tools.protocols.demoed
@@ -99,10 +103,6 @@ impl AppView {
                 }
             }
             Tool::Kafka => {
-                let trusted = self
-                    .ws
-                    .as_ref()
-                    .is_none_or(|w| w.trust.level() == rigel_engine::Trust::Full);
                 let view = self
                     .tools
                     .protocols

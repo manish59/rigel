@@ -28,6 +28,8 @@ All notable changes to this project are documented here. The format follows
 - SQL read-only checks: SQL Server `DENY`/`DBCC`/`OPENQUERY`/`xp_`, Postgres `set_config()` and
   other side-effect functions, MySQL `/*! */` executable comments. Redis `EVAL`/`FCALL`/`FUNCTION`
   and server administration commands are never allowed.
+- A Kafka profile's `tls.insecure_skip_verify` needs `rigel kafka --insecure`; desktop WebSocket
+  and gRPC items from an untrusted workspace no longer connect with certificate checks off.
 
 ### Added
 - End-to-end integrations (JavaScript and Python): `pm.storage` (S3, MinIO, R2, GCS), `pm.logs` (Loki,

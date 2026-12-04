@@ -308,7 +308,8 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** none.
 
 #### SEC-10 Kafka profile `tls.insecure_skip_verify` bypasses the trust gate
-- **Severity:** Medium. **Status:** Open (Verified). Reported by the security (F13) and
+- **Severity:** Medium. **Status:** Fixed in the P0-11 commit: refused unless `--insecure`
+  (`rigel kafka`); trusted run steps honour it, as trusted HTTP honours `verify_tls = false`. Reported by the security (F13) and
   messaging (F5) audits.
 - **Evidence:** `crates/rigel-stream/src/config.rs:354-356` sets
   `enable.ssl.certificate.verification=false` when `insecure_skip_verify` is true. The same key
@@ -322,7 +323,11 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** none.
 
 #### SEC-11 Realtime, gRPC and messaging `insecure` flags and gRPC proto paths ignore trust
-- **Severity:** Medium. **Status:** Open (Verified). Reported by the security (F10) and
+- **Severity:** Medium. **Status:** Partly fixed in the P0-11 commit. Correction: `rigel run`
+  already refuses every non-HTTP item when untrusted (`crates/rigel-engine/src/single.rs`, "item
+  refused: workspace not trusted"), so the CLI items were never reachable untrusted. Desktop
+  realtime and gRPC views now refuse an `insecure` that came from an untrusted saved item until
+  the user picks it. **Open:** desktop messaging view `insecure`, gRPC `proto` path containment. Reported by the security (F10) and
   messaging (F9) audits.
 - **Evidence:** `apps/rigel-desktop/src/panels/protocols/tab.rs:205-222`: only the Kafka view
   gets `ctx.trusted`. `insecure` is loaded from the request file

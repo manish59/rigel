@@ -94,3 +94,32 @@ fn grpc_message_is_a_multi_line_editor(cx: &mut gpui::TestAppContext) {
     let h = view.read_with(vcx, |v, _| v.payload_height());
     assert!(h == 0.0 || h >= super::form::PAYLOAD_MIN_H);
 }
+
+/// An untrusted saved gRPC item set to "TLS (skip verify)" does not connect.
+#[gpui::test]
+async fn untrusted_saved_grpc_item_cannot_skip_tls_verification(cx: &mut TestAppContext) {
+    let mut req = rigel_model::Request::new("g", "POST", "127.0.0.1:1");
+    req.kind = rigel_model::RequestKind::Grpc;
+    req.grpc = Some(rigel_model::GrpcSpec {
+        target: "127.0.0.1:1".into(),
+        tls: true,
+        insecure: true,
+        ..Default::default()
+    });
+    let (view, vcx) = open_view(cx, |w, cx| GrpcView::new(0, w, cx));
+    view.update_in(vcx, |v, w, cx| {
+        v.set_context(Default::default(), None, false);
+        v.load_request(&req, w, cx);
+        v.load_schema(cx);
+    });
+    view.read_with(vcx, |v, _| {
+        assert_eq!(v.status(), Some(super::realtime::SKIP_VERIFY_UNTRUSTED));
+    });
+    view.update(vcx, |v, cx| {
+        v.set_context(Default::default(), None, true);
+        v.load_schema(cx);
+    });
+    view.read_with(vcx, |v, _| {
+        assert_ne!(v.status(), Some(super::realtime::SKIP_VERIFY_UNTRUSTED));
+    });
+}

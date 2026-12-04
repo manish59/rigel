@@ -364,7 +364,15 @@ async fn kafka(topic: &str, t: &toml::Table, root: &Path, p: &Publish) -> Result
     use rigel_stream::StreamClient;
     let value = kafka_value(t, root, p).await?;
     let spec = kafka_spec(topic, p, value);
-    let client = rigel_stream::kafka::KafkaClient::new(&kafka_profile(t, root)?)?;
+    let client = rigel_stream::kafka::KafkaClient::with_trust(
+        &kafka_profile(t, root)?,
+        // The engine runs these steps only for trusted workspaces, where weakened TLS is
+        // honoured as it is for HTTP (`verify_tls = false`); token commands stay off.
+        rigel_stream::config::ProfileTrust {
+            allow_token_command: false,
+            allow_insecure_properties: true,
+        },
+    )?;
     let summary = tokio::time::timeout(Duration::from_secs(30), client.produce(spec))
         .await
         .map_err(|_| anyhow!("kafka produce timed out"))??;

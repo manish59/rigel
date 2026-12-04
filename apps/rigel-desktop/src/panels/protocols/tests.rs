@@ -221,3 +221,43 @@ fn bind_adapters_round_trip() {
     let h = headers_from_lines("A: 1\nB: 2");
     assert_eq!(lines_from_headers(&h), "A: 1\nB: 2");
 }
+
+/// A saved item from an untrusted workspace cannot turn certificate checks off on Connect;
+/// the user's own choice (flipping the toggle) still can.
+#[gpui::test]
+async fn untrusted_saved_item_cannot_skip_tls_verification(cx: &mut TestAppContext) {
+    let mut req = rigel_model::Request::new("ws", "GET", "wss://127.0.0.1:1/");
+    req.kind = rigel_model::RequestKind::Websocket;
+    req.websocket = Some(rigel_model::WebsocketSpec {
+        url: "wss://127.0.0.1:1/".into(),
+        insecure: true,
+        ..Default::default()
+    });
+    let (view, vcx) = open_view(cx, |w, cx| RealtimeView::new(0, w, cx));
+    view.update_in(vcx, |v, w, cx| {
+        v.set_context(Default::default(), None, false, cx);
+        v.load_request(&req, w, cx);
+        v.connect(cx);
+    });
+    view.read_with(vcx, |v, _| {
+        assert_eq!(
+            v.status(),
+            Some(super::realtime::SKIP_VERIFY_UNTRUSTED),
+            "untrusted insecure item must not connect"
+        );
+        assert!(!v.state().active());
+    });
+    // Trusted: the same item connects (and fails, nothing listens on port 1).
+    view.update(vcx, |v, cx| {
+        v.set_context(Default::default(), None, true, cx);
+        v.connect(cx);
+    });
+    wait_for(vcx, "attempt", |c| {
+        view.read_with(c, |v, _| {
+            matches!(
+                v.state(),
+                crate::panels::protocols::model::ConnState::Failed(_)
+            )
+        })
+    });
+}

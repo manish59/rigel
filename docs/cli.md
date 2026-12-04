@@ -96,6 +96,12 @@ when scripts were skipped. A run that skipped scripts exits 1: it checked nothin
 not report it as a pass. In CI, pass `--trust` or set `RIGEL_TRUST=1` (the GitHub Action has a
 `trust` input).
 
+Database, Kafka, message, WebSocket, SSE, Socket.IO, GraphQL-over-WebSocket and gRPC items are
+refused in a restricted run. A Kafka profile that sets `tls.insecure_skip_verify` (or a
+TLS-weakening `[properties]` key) is used by `rigel kafka` only with `--insecure`. In the desktop,
+a saved WebSocket or gRPC item from an untrusted workspace that skips certificate checks does not
+connect until you pick that option yourself.
+
 - `rigel trust <dir>`: trust a directory (and everything under it).
 - `rigel trust --list`: list trusted directories, with git remote and date.
 - `rigel trust --revoke <dir>`: stop trusting it.
