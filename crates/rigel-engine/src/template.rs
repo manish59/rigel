@@ -292,13 +292,13 @@ fn preview_inner(text: &str, vars: &VariableScopes) -> Result<String, TemplateEr
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else {
+        let Some(end) = crate::vars::find_close(after) else {
             out.push_str(&rest[start..]);
             return Ok(out);
         };
         let raw = &after[..end];
         let name = raw.trim();
-        if name.is_empty() || name.contains("{{") || name.contains('}') {
+        if name.is_empty() || name.contains("{{") || !crate::vars::braces_balanced(name) {
             out.push_str("{{");
             base += start + 2;
             rest = after;

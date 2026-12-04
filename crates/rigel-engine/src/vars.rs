@@ -71,13 +71,13 @@ fn interpolate_depth(
         }
         emit(out, &rest[..start], budget);
         let after = &rest[start + 2..];
-        let Some(end) = after.find("}}") else {
+        let Some(end) = find_close(after) else {
             emit(out, &rest[start..], budget);
             return;
         };
         let name = after[..end].trim();
         // `{{` inside the name means the first `{{` was literal text.
-        if name.is_empty() || name.contains("{{") || name.contains('}') {
+        if name.is_empty() || name.contains("{{") || !braces_balanced(name) {
             emit(out, "{{", budget);
             rest = after;
             continue;
@@ -101,6 +101,62 @@ fn interpolate_depth(
     }
     // Remaining text (including unexpanded tokens when the budget ran out).
     emit(out, rest, budget);
+}
+
+/// Byte offset in `after` (the text following `{{`) of the closing `}}`.
+/// Braces inside the expression (dict literals such as `{"a": 1}`) and
+/// quoted strings inside them are skipped, so `{{ {"a":1}|tojson }}` closes
+/// at the end. Falls back to the first `}}` when the braces never balance.
+pub(crate) fn find_close(after: &str) -> Option<usize> {
+    match scan_braces(after, true) {
+        Scan::Close(i) => Some(i),
+        _ => after.find("}}"),
+    }
+}
+
+/// True when every `}` in `name` closes an earlier `{` (quotes inside
+/// braces are skipped) and no brace is left open.
+pub(crate) fn braces_balanced(name: &str) -> bool {
+    matches!(scan_braces(name, false), Scan::End(0))
+}
+
+enum Scan {
+    /// A `}}` at depth zero starts here.
+    Close(usize),
+    /// A `}` with no matching `{`.
+    Stray,
+    /// Reached the end at this depth.
+    End(usize),
+}
+
+fn scan_braces(text: &str, stop_at_close: bool) -> Scan {
+    let bytes = text.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 1;
+            } else if b == q {
+                quote = None;
+            }
+        } else {
+            match b {
+                b'"' | b'\'' if depth > 0 => quote = Some(b),
+                b'{' => depth += 1,
+                b'}' if depth > 0 => depth -= 1,
+                b'}' if stop_at_close && bytes.get(i + 1) == Some(&b'}') => {
+                    return Scan::Close(i);
+                }
+                b'}' => return Scan::Stray,
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    Scan::End(depth)
 }
 
 fn lookup(name: &str, vars: &VariableScopes) -> Option<String> {
@@ -196,6 +252,18 @@ mod tests {
             "{{missing}} {{ }} {{id"
         );
         assert_eq!(interpolate("{{{{id}}}}", &v), "{{42}}");
+    }
+
+    #[test]
+    fn dict_literals_inside_braces() {
+        let v = scopes();
+        assert_eq!(interpolate(r#"{{ {"a":1}|tojson }}"#, &v), r#"{"a":1}"#);
+        assert_eq!(
+            interpolate(r#"x {{ {"a":{"b":"}}"}}|tojson }} {{id}}"#, &v),
+            r#"x {"a":{"b":"}}"}} 42"#
+        );
+        // Stray closing braces still leave the token literal.
+        assert_eq!(interpolate("{{ a } }}", &v), "{{ a } }}");
     }
 
     #[test]
