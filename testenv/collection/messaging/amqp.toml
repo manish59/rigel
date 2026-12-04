@@ -1,3 +1,6 @@
-# Throwaway testenv credentials (testenv/docker-compose.yml).
-url = "amqp://rigel:rigel@127.0.0.1:15672"
+# The RabbitMQ of testenv/docker-compose.yml. Only the user is in the URL: the password is
+# a named secret (here the AMQP_PASSWORD variable of environments/testenv.toml; in a real
+# collection a secret variable, the OS keychain or RIGEL_SECRET_AMQP_PASSWORD).
+url = "amqp://rigel@127.0.0.1:15672"
+password_var = "AMQP_PASSWORD"
 declare = true

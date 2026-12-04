@@ -2,16 +2,20 @@
 //!
 //! A source is `kind:target` (`kafka:orders`, `sqs:https://...`, `redis:stream:events`,
 //! `redis:channel:news`, `mqtt:orders/+`, `amqp:queue`, `nats:orders.>`). Connection
-//! settings come from `messaging/<profile>.toml` in the collection (the profile defaults
-//! to the kind); secrets are referenced by environment variable name (`*_env`), never
-//! written in the file. `mem:<name>` is an in-process source registered by the embedder
+//! settings come from the named connection `messaging/<name>.toml` in the collection (the
+//! item's `connection`, or `profile`; it defaults to the source kind, so the older
+//! `messaging/amqp.toml` layout keeps working). See [`rigel_model::connection`] for the
+//! format: `kind`, `environments` (the run's environment must be one of them), string values
+//! with `{{variables}}`, and secrets named by `*_var` keys (variables, OS keychain,
+//! `RIGEL_SECRET_<NAME>`), never written in the file. The older `*_env` keys still read the
+//! named process variable. `mem:<name>` is an in-process source registered by the embedder
 //! (tests).
 //!
 //! Each source is opened once per run and keeps buffering until the run ends, so call
 //! `pm.messages.listen(source)` before the request that triggers the message.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +48,57 @@ const SECRET_KEYS: &[&str] = &[
 
 type SourceMap = HashMap<String, Box<dyn MessageSource>>;
 
+/// The run's environment, variables and secrets, for connection files.
+#[derive(Clone, Default)]
+pub struct HubContext {
+    /// Variables for `{{placeholders}}` and `*_var` secrets.
+    pub vars: rigel_script::VariableScopes,
+    /// Active environment name.
+    pub env_name: Option<String>,
+    /// Keychain scope (`rigel_secrets::scope_for_root`).
+    pub scope: String,
+    /// OS keychain (or a test store).
+    pub store: Option<Arc<dyn rigel_secrets::SecretStore>>,
+    /// The run is production (`--production`, or the shared rule on the environment).
+    pub production: bool,
+    /// `--allow-prod-publish`: publishing in a production run is permitted.
+    pub allow_prod_publish: bool,
+}
+
+impl std::fmt::Debug for HubContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubContext")
+            .field("env_name", &self.env_name)
+            .field("production", &self.production)
+            .field("allow_prod_publish", &self.allow_prod_publish)
+            .finish_non_exhaustive()
+    }
+}
+
+impl HubContext {
+    /// Look a named secret up (variables, keychain, `RIGEL_SECRET_<NAME>`).
+    fn lookup(&self, name: &str) -> Option<String> {
+        let vars = |n: &str| {
+            self.vars
+                .resolve(n)
+                .map(|v| rigel_engine::vars::interpolate(v, &self.vars))
+        };
+        rigel_secrets::lookup_named(
+            &vars,
+            self.store.as_deref(),
+            &self.scope,
+            self.env_name.as_deref(),
+            name,
+        )
+    }
+}
+
+/// A loaded connection: its listing (name, environments) and its settings.
+pub(crate) struct Conn {
+    pub info: rigel_model::connection::ConnectionInfo,
+    pub table: toml::Table,
+}
+
 /// Opens and caches message sources for a run.
 pub struct MessageHub {
     root: PathBuf,
@@ -52,6 +107,8 @@ pub struct MessageHub {
     memory: std::sync::Mutex<SourceMap>,
     sinks: std::sync::Mutex<HashMap<String, mpsc::Sender<Message>>>,
     guard: std::sync::OnceLock<Arc<dyn SendGuard>>,
+    ctx: std::sync::OnceLock<HubContext>,
+    warned: std::sync::Mutex<HashSet<String>>,
 }
 
 impl std::fmt::Debug for MessageHub {
@@ -72,7 +129,63 @@ impl MessageHub {
             memory: std::sync::Mutex::default(),
             sinks: std::sync::Mutex::default(),
             guard: std::sync::OnceLock::new(),
+            ctx: std::sync::OnceLock::new(),
+            warned: std::sync::Mutex::default(),
         })
+    }
+
+    /// Set the run's environment, variables and secret store (once).
+    pub fn set_context(&self, ctx: HubContext) {
+        let _ = self.ctx.set(ctx);
+    }
+
+    fn context(&self) -> HubContext {
+        self.ctx.get().cloned().unwrap_or_default()
+    }
+
+    /// Print each warning once per run.
+    fn warn(&self, warnings: Vec<String>) {
+        let mut seen = self.warned.lock().unwrap_or_else(|e| e.into_inner());
+        for w in warnings {
+            if seen.insert(w.clone()) {
+                eprintln!("{w}");
+            }
+        }
+    }
+
+    /// The settings for a source of `kind` through connection `name` (empty: the kind),
+    /// checked against the environment, with variables and named secrets filled in.
+    fn settings(&self, kind: &str, name: &str, arg: &Value) -> Result<(Conn, toml::Table)> {
+        let ctx = self.context();
+        let name = if name.is_empty() { kind } else { name };
+        let (conn, warnings) =
+            connection_for(&self.root, kind, name, arg, ctx.env_name.as_deref())?;
+        self.warn(warnings);
+        let mut t = conn.table.clone();
+        interpolate_table(&mut t, &|s| rigel_engine::vars::interpolate(s, &ctx.vars));
+        resolve_named_secrets(&mut t, &conn.info.name, ctx.env_name.as_deref(), &|n| {
+            ctx.lookup(n)
+        })?;
+        Ok((conn, t))
+    }
+
+    /// Refuse a publish in a production run without `--allow-prod-publish`.
+    fn check_production(&self, conn: &Conn) -> Result<()> {
+        let ctx = self.context();
+        // A connection tagged only for other environments never gets here (the environment
+        // check refuses it first), so the run's environment decides.
+        if ctx.production && !ctx.allow_prod_publish {
+            bail!(
+                "publishing through `{}` in a production environment{} is refused: pass \
+                 --allow-prod-publish to permit it",
+                conn.info.name,
+                ctx.env_name
+                    .as_deref()
+                    .map(|e| format!(" (`{e}`)"))
+                    .unwrap_or_default()
+            );
+        }
+        Ok(())
     }
 
     /// Check every publish's broker hosts against the run's policy.
@@ -110,8 +223,8 @@ impl MessageHub {
                 .ok_or_else(|| anyhow!("no in-process sink `{target}`"))?;
             return crate::e2e_publish::to_sink(&sink, target, &p);
         }
-        let profile_name = if profile.is_empty() { kind } else { profile };
-        let table = table_for(&self.root, kind, profile_name, arg)?;
+        let (conn, table) = self.settings(kind, profile, arg)?;
+        self.check_production(&conn)?;
         crate::e2e_publish::publish(
             kind,
             target,
@@ -163,8 +276,7 @@ impl MessageHub {
                 .remove(target)
                 .ok_or_else(|| anyhow!("no in-process source `{target}`"));
         }
-        let profile_name = if profile.is_empty() { kind } else { profile };
-        let table = table_for(&self.root, kind, profile_name, arg)?;
+        let (_, table) = self.settings(kind, profile, arg)?;
         open_source(kind, target, &table, &self.root, from).await
     }
 
@@ -174,7 +286,11 @@ impl MessageHub {
         if source.is_empty() {
             bail!("pm.messages: `source` is required");
         }
-        let profile = text("profile");
+        // `connection` (the newer name) or `profile`.
+        let profile = match text("connection") {
+            c if c.is_empty() => text("profile"),
+            c => c,
+        };
         let from = text("from");
         let key = format!(
             "{source}\u{0}{profile}\u{0}{}",
@@ -271,14 +387,20 @@ fn message_json(m: &Message) -> Value {
 
 // ---------------------------------------------------------------- profiles
 
-pub(crate) fn load_profile(root: &Path, name: &str) -> Result<toml::Table> {
-    if name.contains(['/', '\\']) || name.starts_with('.') {
-        bail!("invalid messaging profile name `{name}`");
+/// Read `messaging/<name>.toml` as a connection for a source of `kind`: a file without
+/// `kind` takes the source's (the older layout), one with another kind is refused. Literal
+/// secrets are refused; the warnings (a password in a URL, `*_env` keys) come back.
+pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Conn, Vec<String>)> {
+    use rigel_model::connection::{
+        ConnectionInfo, Family, environments_of, is_reference, valid_name,
+    };
+    if !valid_name(name) {
+        bail!("invalid messaging connection name `{name}`");
     }
     let path = root.join(MESSAGING_DIR).join(format!("{name}.toml"));
     let text = std::fs::read_to_string(&path).with_context(|| {
         format!(
-            "no messaging profile `{name}` (expected {}; secrets go in `*_env` entries naming environment variables)",
+            "no messaging profile `{name}` (expected {}; secrets go in `*_var` entries naming a secret)",
             path.display()
         )
     })?;
@@ -286,14 +408,100 @@ pub(crate) fn load_profile(root: &Path, name: &str) -> Result<toml::Table> {
         .parse()
         .with_context(|| format!("{}: invalid TOML", path.display()))?;
     for k in SECRET_KEYS {
-        if table.contains_key(*k) {
+        if table
+            .get(*k)
+            .is_some_and(|v| v.as_str().is_none_or(|s| !is_reference(s)))
+        {
             bail!(
-                "{}: `{k}` is not allowed: secrets are never stored in the collection. Use `{k}_env` naming an environment variable",
+                "{}: `{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the OS keychain or RIGEL_SECRET_<NAME>)",
                 path.display()
             );
         }
     }
-    Ok(table)
+    let file_kind = match table.get("kind") {
+        None => kind.to_owned(),
+        Some(v) => v
+            .as_str()
+            .map(|k| k.trim().to_ascii_lowercase())
+            .with_context(|| format!("{}: `kind` must be a string", path.display()))?,
+    };
+    if file_kind != kind {
+        bail!(
+            "connection `{name}` ({}) is a `{file_kind}` connection; the source is `{kind}:`",
+            path.display()
+        );
+    }
+    let environments = environments_of(&table).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    let info = ConnectionInfo {
+        name: name.to_owned(),
+        family: Family::Messaging,
+        kind: file_kind,
+        environments,
+        path,
+        error: None,
+    };
+    let mut warnings = rigel_model::connection::load_warnings(&info, &table);
+    for k in table.keys().filter(|k| k.ends_with("_env")) {
+        warnings.push(format!(
+            "warning: {}: `{k}` reads a process variable by name; prefer `{}_var` (a secret \
+             variable, the OS keychain or RIGEL_SECRET_<NAME>)",
+            info.path.display(),
+            k.trim_end_matches("_env")
+        ));
+    }
+    Ok((Conn { info, table }, warnings))
+}
+
+/// Replace `{{variables}}` in every string value of `t` (nested tables and arrays too).
+pub(crate) fn interpolate_table(t: &mut toml::Table, f: &dyn Fn(&str) -> String) {
+    fn walk(v: &mut toml::Value, f: &dyn Fn(&str) -> String) {
+        match v {
+            toml::Value::String(s) if s.contains("{{") => *s = f(s),
+            toml::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, f)),
+            toml::Value::Table(t) => t.iter_mut().for_each(|(_, x)| walk(x, f)),
+            _ => {}
+        }
+    }
+    t.iter_mut().for_each(|(_, v)| walk(v, f));
+}
+
+/// Fill the secrets `*_var` keys name: a top-level `password_var` becomes the in-memory
+/// `password__inline` (what [`secret`] reads); a nested `[sasl] password_var` becomes
+/// `password`. A missing secret is an error that says how to sign in.
+pub(crate) fn resolve_named_secrets(
+    t: &mut toml::Table,
+    conn: &str,
+    env: Option<&str>,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<()> {
+    let missing = |var: &str| {
+        anyhow!(
+            "connection `{conn}`{}: secret `{var}` is not set. Sign in to {conn} in the desktop \
+             app (stored in the OS keychain), add it as a secret variable of the environment, \
+             or set RIGEL_SECRET_{var} (CI)",
+            env.map(|e| format!(" ({e})")).unwrap_or_default()
+        )
+    };
+    let named: Vec<(String, String)> = t
+        .iter()
+        .filter_map(|(k, v)| Some((k.strip_suffix("_var")?.to_owned(), v.as_str()?.to_owned())))
+        .collect();
+    for (base, var) in named {
+        let v = lookup(&var).ok_or_else(|| missing(&var))?;
+        t.insert(format!("{base}__inline"), toml::Value::String(v));
+    }
+    for sub in t.iter_mut().filter_map(|(_, v)| v.as_table_mut()) {
+        let named: Vec<(String, String)> = sub
+            .iter()
+            .filter_map(|(k, v)| Some((k.strip_suffix("_var")?.to_owned(), v.as_str()?.to_owned())))
+            .collect();
+        for (base, var) in named {
+            let v = lookup(&var).ok_or_else(|| missing(&var))?;
+            sub.remove(&format!("{base}_var"));
+            sub.insert(base, toml::Value::String(v));
+        }
+    }
+    Ok(())
 }
 
 /// The connection settings saved on the item (`[kafka].brokers`, `[message].address`, ...),
@@ -305,25 +513,57 @@ fn inline_of(arg: &Value) -> Option<&serde_json::Map<String, Value>> {
     })
 }
 
-/// The settings for `kind`: the messaging profile (when its file exists) with the
-/// connection saved on the item laid over it. An item that names its own broker or
-/// address needs no profile file.
-pub(crate) fn table_for(
+/// The connection for `kind`: the messaging connection (when its file exists) with the
+/// settings saved on the item laid over it, checked against the run's environment. An item
+/// that names its own broker or address needs no connection file.
+pub(crate) fn connection_for(
     root: &Path,
     kind: &str,
-    profile_name: &str,
+    name: &str,
     arg: &Value,
-) -> Result<toml::Table> {
+    env: Option<&str>,
+) -> Result<(Conn, Vec<String>)> {
     let inline = inline_of(arg);
-    let mut table = match load_profile(root, profile_name) {
-        Ok(t) => t,
-        Err(_) if inline.is_some() => toml::Table::new(),
+    let (mut conn, warnings) = match load_connection(root, kind, name) {
+        Ok(c) => c,
+        Err(_)
+            if inline.is_some()
+                && !root
+                    .join(MESSAGING_DIR)
+                    .join(format!("{name}.toml"))
+                    .is_file() =>
+        {
+            (
+                Conn {
+                    info: rigel_model::connection::ConnectionInfo {
+                        name: name.to_owned(),
+                        family: rigel_model::connection::Family::Messaging,
+                        kind: kind.to_owned(),
+                        environments: vec![],
+                        path: PathBuf::new(),
+                        error: None,
+                    },
+                    table: toml::Table::new(),
+                },
+                vec![],
+            )
+        }
         Err(e) => return Err(e),
     };
+    conn.info
+        .check_environment(env)
+        .map_err(|e| anyhow!("{e}"))?;
     if let Some(m) = inline {
-        apply_inline(kind, m, &mut table);
+        apply_inline(kind, m, &mut conn.table);
     }
-    Ok(table)
+    Ok((conn, warnings))
+}
+
+/// [`connection_for`] without an environment check, as a settings table (tests).
+#[cfg(test)]
+pub(crate) fn table_for(root: &Path, kind: &str, name: &str, arg: &Value) -> Result<toml::Table> {
+    let (c, _) = connection_for(root, kind, name, arg, None)?;
+    Ok(c.table)
 }
 
 /// Lay the item's saved connection settings over `t` (non-empty values only).
@@ -692,15 +932,16 @@ pub(crate) fn kafka_profile(
 ) -> Result<rigel_stream::config::KafkaProfile> {
     use rigel_stream::config::KafkaProfile;
     let mut p = match s(t, "profile") {
-        Some(name) => KafkaProfile::resolve(&name, root)?,
+        Some(name) => {
+            let (p, warning) = KafkaProfile::resolve_noting(&name, root)?;
+            warn_once(warning);
+            p
+        }
         None => {
-            let brokers = s(t, "brokers").context(
-                "kafka needs `brokers` on the item, or a `profile` (messaging/kafka.toml)",
-            )?;
-            KafkaProfile {
-                brokers,
-                ..Default::default()
+            if s(t, "brokers").is_none() {
+                bail!("kafka needs `brokers` on the item, or a connection (messaging/kafka.toml)");
             }
+            KafkaProfile::from_table(t)?
         }
     };
     if let Some(b) = s(t, "brokers") {
@@ -727,6 +968,21 @@ pub(crate) fn kafka_profile(
         }
     }
     Ok(p)
+}
+
+/// Print a warning once per process (the Kafka profile is read on every publish).
+fn warn_once(w: Option<String>) {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashSet<String>>> =
+        std::sync::OnceLock::new();
+    if let Some(w) = w
+        && SEEN
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(w.clone())
+    {
+        eprintln!("{w}");
+    }
 }
 
 fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dyn MessageSource>> {
@@ -878,5 +1134,227 @@ mod inline_tests {
         let t = table_for(dir.path(), "amqp", "amqp", &arg).unwrap();
         let cfg = amqp_config(&t).unwrap();
         assert_eq!(cfg.username, "alice");
+    }
+}
+
+#[cfg(test)]
+mod connection_tests {
+    use super::*;
+    use rigel_secrets::{MemoryStore, SecretKey, SecretStore};
+    use serde_json::json;
+
+    fn write(root: &Path, rel: &str, text: &str) {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    }
+
+    fn ctx(env: &str, store: Arc<dyn SecretStore>) -> HubContext {
+        let mut vars = rigel_script::VariableScopes::default();
+        vars.environment
+            .insert("rabbit_host".into(), "mq.dev.internal".into());
+        HubContext {
+            vars,
+            env_name: Some(env.into()),
+            scope: "scope".into(),
+            store: Some(store),
+            production: rigel_model::env::is_production(env, false),
+            allow_prod_publish: false,
+        }
+    }
+
+    const ORDERS: &str = "kind = \"amqp\"\nenvironments = [\"dev\", \"staging\"]\nurl = \"amqp://app@{{rabbit_host}}:5672\"\npassword_var = \"ORDERS_RABBIT_PASSWORD\"\n";
+
+    /// Every messaging file of testenv/collection still loads as the connection named after
+    /// its kind, untagged, with no literal secret.
+    #[test]
+    fn testenv_messaging_files_load_unchanged() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testenv/collection");
+        let mut n = 0;
+        for c in rigel_model::connection::list(&root, rigel_model::connection::Family::Messaging) {
+            let (conn, warnings) = load_connection(&root, &c.kind, &c.name).unwrap();
+            assert_eq!(conn.info.name, conn.info.kind);
+            assert!(conn.info.available_in(Some("testenv")));
+            assert!(warnings.is_empty(), "{}: {warnings:?}", c.name);
+            n += 1;
+        }
+        assert_eq!(n, 5);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn named_connection_resolves_variables_and_keychain_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "messaging/orders-rabbit.toml", ORDERS);
+        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        hub.set_context(ctx("dev", store.clone()));
+        // Not signed in yet: the error says how.
+        let e = hub
+            .settings("amqp", "orders-rabbit", &json!({}))
+            .err()
+            .unwrap();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("ORDERS_RABBIT_PASSWORD") && e.contains("Sign in to orders-rabbit"),
+            "{e}"
+        );
+        // Signed in: stored in the keychain for this collection and environment.
+        store
+            .set(
+                &SecretKey::new("scope", Some("dev"), "ORDERS_RABBIT_PASSWORD"),
+                "from-keychain",
+            )
+            .unwrap();
+        let (conn, t) = hub.settings("amqp", "orders-rabbit", &json!({})).unwrap();
+        assert_eq!(conn.info.environments, ["dev", "staging"]);
+        let cfg = amqp_config(&t).unwrap();
+        assert_eq!(cfg.host, "mq.dev.internal");
+        assert_eq!(cfg.username, "app");
+        assert_eq!(cfg.password.as_deref(), Some("from-keychain"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_connection_not_tagged_for_the_environment_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "messaging/orders-rabbit.toml", ORDERS);
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        hub.set_context(ctx("prod", Arc::new(MemoryStore::new())));
+        let e = format!(
+            "{:#}",
+            hub.settings("amqp", "orders-rabbit", &json!({}))
+                .err()
+                .unwrap()
+        );
+        assert!(
+            e.contains("orders-rabbit") && e.contains("`prod`") && e.contains("dev, staging"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn kinds_must_match_and_literals_are_refused_but_references_load() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "messaging/orders-rabbit.toml", ORDERS);
+        let e = load_connection(dir.path(), "kafka", "orders-rabbit")
+            .err()
+            .unwrap();
+        assert!(format!("{e:#}").contains("`amqp` connection"), "{e:#}");
+        write(
+            dir.path(),
+            "messaging/lit.toml",
+            "kind = \"redis\"\npassword = \"hunter2\"\n",
+        );
+        let e = load_connection(dir.path(), "redis", "lit").err().unwrap();
+        assert!(format!("{e:#}").contains("password_var"), "{e:#}");
+        write(
+            dir.path(),
+            "messaging/vars.toml",
+            "kind = \"redis\"\npassword = \"{{REDIS_PW}}\"\n",
+        );
+        assert!(load_connection(dir.path(), "redis", "vars").is_ok());
+    }
+
+    /// The URL password the old testenv amqp.toml had still loads, with a warning that never
+    /// prints the password; the URL is redacted wherever it is shown.
+    #[test]
+    fn a_password_in_the_url_loads_with_a_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "messaging/amqp.toml",
+            "url = \"amqp://rigel:rigel-secret@127.0.0.1:15672\"\ndeclare = true\n",
+        );
+        let (conn, warnings) = load_connection(dir.path(), "amqp", "amqp").unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("password_var"), "{warnings:?}");
+        assert!(!warnings[0].contains("rigel-secret"));
+        let cfg = amqp_config(&conn.table).unwrap();
+        assert_eq!(cfg.password.as_deref(), Some("rigel-secret"));
+        assert!(!format!("{cfg:?}").contains("rigel-secret"), "{cfg:?}");
+        let url = s(&conn.table, "url").unwrap();
+        assert_eq!(
+            rigel_queues::redis_client::redact_url(&url),
+            "amqp://rigel:***@127.0.0.1:15672"
+        );
+        // `*_env` keys still work and warn.
+        write(
+            dir.path(),
+            "messaging/redis.toml",
+            "password_env = \"SOME_VAR\"\n",
+        );
+        let (_, w) = load_connection(dir.path(), "redis", "redis").unwrap();
+        assert!(w[0].contains("password_var"), "{w:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn production_publish_needs_the_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "messaging/redis.toml",
+            "url = \"redis://127.0.0.1:1\"\n",
+        );
+        write(
+            dir.path(),
+            "messaging/billing.toml",
+            "kind = \"redis\"\nenvironments = [\"production\"]\nurl = \"redis://127.0.0.1:1\"\n",
+        );
+        let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        hub.set_context(ctx("eu-prod", store.clone()));
+        let e = hub
+            .publish(&json!({"value": "x"}), "redis:channel:c", "")
+            .await
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("--allow-prod-publish"), "{e:#}");
+        // Staging is not production; the publish goes on (and fails to connect to port 1).
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        hub.set_context(ctx("preprod", store.clone()));
+        let e = hub
+            .publish(&json!({"value": "x"}), "redis:channel:c", "")
+            .await
+            .unwrap_err();
+        assert!(!format!("{e:#}").contains("--allow-prod-publish"), "{e:#}");
+        // With the flag, production publishes are allowed.
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        let mut c = ctx("eu-prod", store.clone());
+        c.allow_prod_publish = true;
+        hub.set_context(c);
+        let e = hub
+            .publish(&json!({"value": "x"}), "redis:channel:c", "")
+            .await
+            .unwrap_err();
+        assert!(!format!("{e:#}").contains("--allow-prod-publish"), "{e:#}");
+        // A production-only connection used with no environment is refused, naming it.
+        let hub = MessageHub::new(dir.path().to_path_buf());
+        let mut c = ctx("x", store);
+        c.env_name = None;
+        c.production = false;
+        hub.set_context(c);
+        let e = hub
+            .publish(&json!({"value": "x"}), "redis:channel:c", "billing")
+            .await
+            .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("billing") && e.contains("production"), "{e}");
+    }
+
+    #[test]
+    fn kafka_connections_take_nested_secrets_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t: toml::Table = "kind = \"kafka\"\nbrokers = \"b:9093\"\nsasl_mechanism = \"plain\"\nsasl_username = \"app\"\nsasl_password_var = \"EVENTS_PW\"\n[tls]\nenabled = true\nkey_password_var = \"KEY_PW\"\n"
+            .parse()
+            .unwrap();
+        resolve_named_secrets(&mut t, "events", Some("dev"), &|n| Some(format!("v-{n}"))).unwrap();
+        let p = kafka_profile(&t, dir.path()).unwrap();
+        assert_eq!(
+            p.sasl.as_ref().unwrap().password.as_deref(),
+            Some("v-EVENTS_PW")
+        );
+        assert_eq!(
+            p.tls.as_ref().unwrap().key_password.as_deref(),
+            Some("v-KEY_PW")
+        );
+        assert_eq!(p.security_protocol(), "SASL_SSL");
     }
 }
