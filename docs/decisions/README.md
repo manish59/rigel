@@ -29,3 +29,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0019](0019-git-native-team-mode.md) | Git-native team mode: collaboration through the git host, tickets via a collection request, server paused | accepted |
 | [0020](0020-problem-reports-without-telemetry.md) | Problem reports through prefilled GitHub issues, no telemetry | accepted |
 | [0021](0021-windows-first-class.md) | Windows is a first-class, release-blocking platform | accepted |
+| [0022](0022-reusable-connections.md) | Reusable named connections: in the collection, without credentials, tagged by environment | accepted |

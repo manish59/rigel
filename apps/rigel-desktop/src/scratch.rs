@@ -212,16 +212,45 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reqs = self.scratch_requests(cx);
+        let mut reqs = self.scratch_requests(cx);
         if let Some(d) = self.welcome.new_collection.as_mut() {
             d.busy = true;
         }
         let r2 = root.clone();
-        let job = runtime().spawn_blocking(move || write_requests(&r2, &reqs));
+        let from = self.ws.as_ref().map(|w| w.root.clone());
+        let job = runtime().spawn_blocking(move || {
+            // Database connections (and their environment values and keychain entries)
+            // the requests use come along, so they work in the collection.
+            let carried = match &from {
+                Some(from) if r2.join(rigel_model::fs::COLLECTION_FILE).exists() => {
+                    crate::panels::database::carry::carry_connections(
+                        from,
+                        &r2,
+                        &mut reqs,
+                        crate::panels::env::secrets::default_store().as_ref(),
+                    )
+                }
+                _ => Default::default(),
+            };
+            write_requests(&r2, &reqs).map(|p| (p, carried))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
-                Ok(paths) => {
+                Ok((paths, carried)) => {
+                    crate::panels::database::connections_changed(cx);
+                    for (old, new) in &carried.renamed {
+                        this.toast(
+                            format!(
+                                "The collection already has a different connection named {old}: \
+                                 saved yours as {new}"
+                            ),
+                            cx,
+                        );
+                    }
+                    for w in &carried.warnings {
+                        this.toast(w.clone(), cx);
+                    }
                     this.welcome.new_collection = None;
                     // The requests now live in `root`: drop them from scratch
                     // (the session store is rewritten on open).

@@ -1086,6 +1086,11 @@ impl AppView {
         if let Some(live) = &self.tabs[ix].live {
             // Each tab owns its URL input: switching never calls `set_value`.
             self.url_input = live.url.clone();
+            if let Some(pr) = &live.proto {
+                // Lists read from disk (database connections) may have changed meanwhile.
+                let view = pr.view.clone();
+                view.refresh_lists(cx);
+            }
         }
         self.reveal_tab = true;
         self.save_session(cx);

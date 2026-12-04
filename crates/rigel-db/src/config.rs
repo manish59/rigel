@@ -113,15 +113,22 @@ pub struct ConnectionConfig {
     /// Database name, or the file path for SQLite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<String>,
-    /// User name.
+    /// User name written in the file (older files and the CLI; the desktop form uses
+    /// `user_var` so the file holds no credentials).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Name of the secret variable (or keychain entry) holding the user name; wins over `user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_var: Option<String>,
     /// Name of the secret variable (or keychain entry) holding the password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_var: Option<String>,
     /// Name of the secret variable (or keychain entry) holding a full connection string.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url_var: Option<String>,
+    /// Environments the connection exists in; empty means every environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environments: Vec<String>,
     /// Driver-specific options (e.g. `application_name`).
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub options: IndexMap<String, String>,
@@ -157,8 +164,10 @@ impl ConnectionConfig {
             port: None,
             database: None,
             user: None,
+            user_var: None,
             password_var: None,
             url_var: None,
+            environments: Vec::new(),
             options: IndexMap::new(),
             tls: None,
             ssh: None,
@@ -188,8 +197,48 @@ impl ConnectionConfig {
         toml::to_string_pretty(self).map_err(|e| DbError::Config(e.to_string()))
     }
 
-    /// Resolve `{{vars}}` and secrets into a [`ConnectionSpec`].
+    /// True when the connection exists in environment `env`: it lists no environments, it
+    /// lists `env`, or no environment is active.
+    pub fn available_in(&self, env: Option<&str>) -> bool {
+        match env {
+            None => true,
+            Some(e) => self.environments.is_empty() || self.environments.iter().any(|x| x == e),
+        }
+    }
+
+    /// Why connection `name` cannot be used in environment `env`, or `None` when it can.
+    pub fn environment_problem(&self, name: &str, env: Option<&str>) -> Option<String> {
+        if self.available_in(env) {
+            return None;
+        }
+        Some(format!(
+            "connection `{name}` is not available in environment '{}' (it exists in {})",
+            env.unwrap_or_default(),
+            self.environments.join(", ")
+        ))
+    }
+
+    /// Secret names (`user_var`, `password_var`, `url_var`) with no value in `ctx`: what a
+    /// person must fill in (sign in) before connecting.
+    pub fn missing_secrets(&self, ctx: &ResolveContext<'_>) -> Vec<String> {
+        [&self.user_var, &self.password_var, &self.url_var]
+            .into_iter()
+            .flatten()
+            .filter(|n| ctx.secret(n).is_none())
+            .cloned()
+            .collect()
+    }
+
+    /// Resolve `{{vars}}` and secrets into a [`ConnectionSpec`]. A connection tagged with
+    /// environments refuses to resolve in any other environment.
     pub fn resolve(&self, ctx: &ResolveContext<'_>) -> DbResult<ConnectionSpec> {
+        if !self.available_in(ctx.environment) {
+            return Err(DbError::Config(format!(
+                "not available in environment '{}' (it exists in {})",
+                ctx.environment.unwrap_or_default(),
+                self.environments.join(", ")
+            )));
+        }
         let interp = |s: &str| rigel_engine::vars::interpolate(s, ctx.vars);
         let opt = |s: &Option<String>| s.as_deref().map(interp);
         let port = |p: &Option<PortValue>| -> DbResult<Option<u16>> {
@@ -228,7 +277,10 @@ impl ConnectionConfig {
             host: opt(&self.host),
             port: port(&self.port)?,
             database: opt(&self.database),
-            user: opt(&self.user),
+            user: match &self.user_var {
+                Some(_) => secret(&self.user_var)?,
+                None => opt(&self.user),
+            },
             password: secret(&self.password_var)?,
             url: secret(&self.url_var)?,
             options: self
@@ -502,6 +554,84 @@ mod tests {
             .count();
         assert_eq!(leftovers, 2);
         assert!(load_connection(dir.path(), "../x").is_err());
+    }
+
+    #[test]
+    fn environments_and_user_var_round_trip_and_old_files_parse() {
+        let mut c = ConnectionConfig::new("postgres");
+        c.host = Some("{{orders_db_host}}".into());
+        c.user_var = Some("DB_ORDERS_USER".into());
+        c.password_var = Some("DB_ORDERS_PASSWORD".into());
+        c.environments = vec!["dev".into(), "staging".into()];
+        let text = c.to_toml().unwrap();
+        assert!(text.contains("environments = ["), "{text}");
+        assert!(text.contains("user_var = \"DB_ORDERS_USER\""), "{text}");
+        assert!(!text.contains("\nuser ="), "{text}");
+        assert_eq!(ConnectionConfig::from_toml(&text).unwrap(), c);
+        // Files written before the fields existed parse unchanged.
+        let old = ConnectionConfig::from_toml("kind = \"mysql\"\nuser = \"app\"\n").unwrap();
+        assert!(old.environments.is_empty() && old.user_var.is_none());
+        assert_eq!(old.user.as_deref(), Some("app"));
+        assert!(!old.to_toml().unwrap().contains("environments"));
+        // Unknown fields are still refused.
+        assert!(ConnectionConfig::from_toml("kind = \"mysql\"\nenvs = []\n").is_err());
+    }
+
+    #[test]
+    fn environments_limit_where_a_connection_resolves() {
+        let mut c = ConnectionConfig::new("sqlite");
+        c.database = Some(":memory:".into());
+        c.environments = vec!["dev".into(), "staging".into()];
+        assert!(c.available_in(Some("dev")) && c.available_in(None));
+        assert!(!c.available_in(Some("prod")));
+        assert_eq!(
+            c.environment_problem("orders", Some("prod")).unwrap(),
+            "connection `orders` is not available in environment 'prod' (it exists in dev, staging)"
+        );
+        let vars = VariableScopes::default();
+        let ctx = |env| ResolveContext {
+            vars: &vars,
+            store: None,
+            scope: "s",
+            environment: env,
+        };
+        let err = c.resolve(&ctx(Some("prod"))).unwrap_err().to_string();
+        assert!(err.contains("not available in environment 'prod'"), "{err}");
+        assert!(c.resolve(&ctx(Some("staging"))).is_ok());
+        c.environments.clear();
+        assert!(c.resolve(&ctx(Some("prod"))).is_ok());
+    }
+
+    #[test]
+    fn user_var_resolves_from_the_keychain_per_environment() {
+        let store = MemoryStore::new();
+        store
+            .set(&SecretKey::new("s", Some("dev"), "DB_X_USER"), "ada")
+            .unwrap();
+        let mut c = ConnectionConfig::new("postgres");
+        c.user = Some("ignored".into());
+        c.user_var = Some("DB_X_USER".into());
+        c.password_var = Some("DB_X_PASSWORD".into());
+        let vars = VariableScopes::default();
+        let ctx = ResolveContext {
+            vars: &vars,
+            store: Some(&store),
+            scope: "s",
+            environment: Some("dev"),
+        };
+        assert_eq!(c.missing_secrets(&ctx), ["DB_X_PASSWORD"]);
+        store
+            .set(&SecretKey::new("s", Some("dev"), "DB_X_PASSWORD"), "pw")
+            .unwrap();
+        assert!(c.missing_secrets(&ctx).is_empty());
+        let spec = c.resolve(&ctx).unwrap();
+        assert_eq!(spec.user.as_deref(), Some("ada"));
+        // Another environment has no user yet.
+        let other = ResolveContext {
+            environment: Some("prod"),
+            ..ctx
+        };
+        assert_eq!(c.missing_secrets(&other), ["DB_X_USER", "DB_X_PASSWORD"]);
     }
 
     #[test]

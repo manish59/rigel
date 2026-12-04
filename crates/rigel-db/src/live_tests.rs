@@ -125,3 +125,44 @@ async fn mssql_live_params() {
     )
     .await;
 }
+
+/// MySQL 8 returns information_schema names with the binary collation: they must read as
+/// text, while a real binary value keeps its bytes.
+#[tokio::test]
+async fn mysql_live_binary_collation_text() {
+    let Ok(url) = std::env::var("RIGEL_TEST_MYSQL_URL") else {
+        eprintln!("skipped: RIGEL_TEST_MYSQL_URL not set");
+        return;
+    };
+    let mut spec = ConnectionSpec::new("mysql");
+    spec.url = Some(url);
+    spec.timeout_ms = 10_000;
+    let db = Database::open(&Registry::with_builtin(), &spec, WritePolicy::default())
+        .await
+        .unwrap();
+    let r = db
+        .query(
+            "SELECT TABLE_SCHEMA, TABLE_NAME FROM information_schema.TABLES \
+             WHERE TABLE_SCHEMA = 'information_schema' LIMIT 1",
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        r.rows[0][0],
+        DbValue::Text("information_schema".into()),
+        "{:?}",
+        r.columns
+    );
+    assert!(matches!(r.rows[0][1], DbValue::Text(_)), "{:?}", r.rows[0]);
+    let r = db
+        .query("SELECT CAST(X'89504E470D0A1A0A' AS BINARY) AS b", &[], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        r.rows[0][0],
+        DbValue::Bytes(vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    db.close().await.unwrap();
+}

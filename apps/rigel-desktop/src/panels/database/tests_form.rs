@@ -17,6 +17,7 @@ pub(super) fn context(dir: &Path) -> DbContext {
     DbContext {
         root: dir.to_path_buf(),
         env_name: Some("local".into()),
+        trusted: true,
         ..DbContext::default()
     }
 }

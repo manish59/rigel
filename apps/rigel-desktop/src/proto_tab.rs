@@ -108,6 +108,7 @@ impl AppView {
                 scopes: self.scopes(),
                 env_name: env.map(|(n, _)| n),
                 production,
+                trusted,
             }
         });
         AppCtx {
@@ -131,9 +132,17 @@ impl AppView {
         view.set_context(&self.proto_ctx(cx), cx);
         view.load_request(req, window, cx);
         let saved = view.to_request(req, cx);
-        let subs = view.observe_all(window, cx, move |this: &mut Self, _, cx| {
+        let mut subs = view.observe_all(window, cx, move |this: &mut Self, _, cx| {
             this.proto_refresh(id, cx)
         });
+        if let ProtoView::Db(v) = &view {
+            subs.push(cx.subscribe(
+                v,
+                |this: &mut Self, v, ev: &crate::panels::database::DbEvent, cx| match ev {
+                    crate::panels::database::DbEvent::TrustRequested => this.trust_from_db(v, cx),
+                },
+            ));
+        }
         // `{{` autocomplete in targets, message fields and payload editors
         // (database tabs keep their own SQL completion).
         if !matches!(view, ProtoView::Db(_)) {
@@ -188,6 +197,9 @@ impl AppView {
             && let Some(ix) = pr.view.subtabs(cx).iter().position(|s| s.id == g)
         {
             pr.sub = ix;
+        }
+        if pr.view.take_open_choices(cx) {
+            pr.menu = Some(ProtoMenu::Choice);
         }
         if let Some(name) = pr.view.take_resp_goto(cx)
             && let Some(ix) = pr.view.resp_tabs(cx).iter().position(|n| *n == name)
@@ -462,6 +474,7 @@ impl AppView {
         }
         if let Some(v) = view {
             self.sync_proto_sub(&v, cx);
+            v.refresh_lists(cx);
         }
         cx.notify();
     }
@@ -486,6 +499,11 @@ impl AppView {
             .and_then(|l| l.proto.as_mut())
         {
             pr.menu = if pr.menu == Some(m) { None } else { Some(m) };
+            if pr.menu == Some(ProtoMenu::Choice) {
+                // Connections saved since the tab opened show up while the menu is open.
+                let view = pr.view.clone();
+                view.refresh_lists(cx);
+            }
         }
         cx.notify();
     }
