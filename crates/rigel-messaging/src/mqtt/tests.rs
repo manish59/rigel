@@ -264,6 +264,29 @@ async fn refused_connection_is_error() {
     assert!(e.to_string().contains("refused"), "{e}");
 }
 
+#[tokio::test]
+async fn dropping_the_client_closes_the_connection() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (gone_tx, gone_rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let (s, _) = l.accept().await.unwrap();
+        let (mut r, mut w) = s.into_split();
+        let _ = read_packet(&mut r).await;
+        w.write_all(&frame(0x20, &[0, 0])).await.unwrap();
+        // Read until the client goes away (EOF or reset).
+        let mut buf = [0u8; 64];
+        while matches!(r.read(&mut buf).await, Ok(n) if n > 0) {}
+        let _ = gone_tx.send(());
+    });
+    let c = MqttClient::connect(&cfg(port)).await.unwrap();
+    drop(c);
+    tokio::time::timeout(Duration::from_secs(1), gone_rx)
+        .await
+        .expect("connection still open 1 s after the client was dropped")
+        .unwrap();
+}
+
 #[test]
 fn validates_inputs() {
     assert!(qos(3).is_err());

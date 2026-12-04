@@ -523,8 +523,8 @@ impl KafkaView {
         cx.notify();
     }
 
-    /// Stop the consume: the view stops listening now; the broker session
-    /// ends at its next record or when its duration passes.
+    /// Stop the consume: the view stops listening now, and the broker
+    /// session closes within a fraction of a second (records or not).
     pub fn stop_consume(&mut self, cx: &mut Context<Self>) {
         self.stop.store(true, Ordering::Relaxed);
         if self.consuming {

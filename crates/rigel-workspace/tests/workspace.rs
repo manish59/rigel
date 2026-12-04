@@ -309,6 +309,51 @@ fn load_request_parses_one_file() {
     assert!(load_request(&dir.path().join("nope.req.toml")).is_err());
 }
 
+#[test]
+fn config_dirs_without_requests_are_left_out() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    write(root, "rigel.toml", "name = \"Cfg\"\n");
+    write(root, "databases/pg.toml", "url = \"postgres://x\"\n");
+    write(root, "kafka/local.toml", "brokers = \"x\"\n");
+    write(root, "messaging/redis.toml", "url = \"x\"\n");
+    write(root, "fixtures/users/seed.toml", "x = 1\n");
+    write(root, "runs/keep.txt", "");
+    // A config-named folder that holds requests stays.
+    write(root, "mocks/deep/a.req.toml", &req("Mocked", 1));
+    // Below the top level the names mean nothing special.
+    write(root, "users/databases/b.req.toml", &req("Nested", 1));
+    write(root, "users/kafka/note.txt", "x");
+    write(root, "plain/c.req.toml", &req("Plain", 1));
+
+    let cache = tempdir().unwrap();
+    let (idx, _) = WorkspaceIndex::open(root, cache.path()).unwrap();
+    let folders = |f: &IndexFolder| -> Vec<String> {
+        f.items
+            .iter()
+            .filter_map(|i| match i {
+                IndexItem::Folder(f) => Some(f.path.clone()),
+                IndexItem::Request(_) => None,
+            })
+            .collect()
+    };
+    assert_eq!(folders(&idx.root), ["mocks", "plain", "users"]);
+    let Some(IndexItem::Folder(users)) = idx
+        .root
+        .items
+        .iter()
+        .find(|i| matches!(i, IndexItem::Folder(f) if f.path == "users"))
+    else {
+        panic!("users folder missing");
+    };
+    assert_eq!(folders(users), ["users/databases", "users/kafka"]);
+
+    // The parallel loader walks the same way, so the index and the loaded
+    // collection line up item for item.
+    let loaded = load_collection_parallel(root).unwrap();
+    assert_matches(&idx, &loaded);
+}
+
 // ---------------------------------------------------------------- session
 
 fn sample_session() -> SessionState {

@@ -15,7 +15,6 @@ use gpui_component::input::{InputEvent, InputState};
 use rigel_messaging::PayloadFormat;
 use rigel_script::VariableScopes;
 use tokio::sync::mpsc::unbounded_channel;
-use tokio::task::AbortHandle;
 
 use self::model::{Form, Source};
 use super::form::{
@@ -78,7 +77,7 @@ pub struct MessagingView {
     state: ConnState,
     status: Option<String>,
     subscribing: bool,
-    abort: Option<AbortHandle>,
+    abort: Option<session::Subscription>,
     scopes: VariableScopes,
     log: Entity<LogPane>,
     sent: Entity<LogPane>,
@@ -349,7 +348,7 @@ impl MessagingView {
     /// Stop the subscription.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(a) = self.abort.take() {
-            a.abort();
+            a.stop();
         }
         if self.subscribing {
             self.subscribing = false;

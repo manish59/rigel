@@ -174,7 +174,18 @@ pub struct MqttClient {
     client: AsyncClient,
     shared: Arc<Shared>,
     acks: watch::Receiver<u64>,
-    task: tokio::task::JoinHandle<()>,
+    /// The event loop; `None` once [`MqttClient::disconnect`] has taken it.
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for MqttClient {
+    /// A client dropped without `disconnect` (an aborted task) must not leave its
+    /// event loop, and with it the broker session, running.
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
 }
 
 impl std::fmt::Debug for MqttClient {
@@ -208,7 +219,7 @@ impl MqttClient {
             client,
             shared,
             acks,
-            task,
+            task: Some(task),
         })
     }
 
@@ -308,10 +319,12 @@ impl MqttClient {
     }
 
     /// Send DISCONNECT and stop the background task.
-    pub async fn disconnect(self) {
+    pub async fn disconnect(mut self) {
         let _ = self.client.disconnect().await;
         // Give the event loop a moment to flush DISCONNECT.
-        let _ = timeout(Duration::from_millis(500), self.task).await;
+        if let Some(t) = self.task.take() {
+            let _ = timeout(Duration::from_millis(500), t).await;
+        }
     }
 }
 

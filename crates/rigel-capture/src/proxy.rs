@@ -155,6 +155,8 @@ pub struct Entry {
     pub rule: Option<String>,
     /// Why the exchange failed, if it did.
     pub error: Option<String>,
+    /// Still in flight: listed when it starts, filled in when it completes.
+    pub pending: bool,
 }
 
 /// The shared log and rules of one proxy.
@@ -181,7 +183,8 @@ impl ProxyState {
         self.tx.subscribe()
     }
 
-    /// All entries, oldest first.
+    /// All entries in the order they started, oldest first. An exchange is
+    /// listed (as `pending`) when it starts and updated in place when it ends.
     pub fn entries(&self) -> Vec<Entry> {
         self.entries
             .lock()
@@ -217,14 +220,28 @@ impl ProxyState {
             .cloned()
     }
 
-    fn push(&self, mut e: Entry) {
+    /// List `e` as started (pending) and give it its id.
+    fn begin(&self, e: &mut Entry) {
         e.id = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let id = e.id;
+        e.pending = true;
         if let Ok(mut q) = self.entries.lock() {
             if q.len() >= MAX_ENTRIES {
                 q.pop_front();
             }
-            q.push_back(e);
+            q.push_back(e.clone());
+        }
+        let _ = self.tx.send(e.id);
+    }
+
+    /// Replace the started entry with its completed form, in place. An entry
+    /// cleared or evicted meanwhile stays gone.
+    fn finish(&self, mut e: Entry) {
+        e.pending = false;
+        let id = e.id;
+        if let Ok(mut q) = self.entries.lock()
+            && let Some(slot) = q.iter_mut().rev().find(|x| x.id == id)
+        {
+            *slot = e;
         }
         let _ = self.tx.send(id);
     }
@@ -398,6 +415,7 @@ fn blank(kind: Kind, method: &str, url: &str, host: &str) -> Entry {
         duration_ms: 0,
         rule: None,
         error: None,
+        pending: false,
     }
 }
 
@@ -448,6 +466,7 @@ async fn serve_conn(mut client: TcpStream, st: Arc<ProxyState>) -> std::io::Resu
     body.truncate(want);
     e.req_body = text(&body);
     e.bytes_up = body.len() as u64;
+    st.begin(&mut e);
 
     if let Some(r) = st.rule_for(&host) {
         e.rule = Some(r.describe());
@@ -456,7 +475,7 @@ async fn serve_conn(mut client: TcpStream, st: Arc<ProxyState>) -> std::io::Resu
                 reply(&mut client, code, "blocked by a Rigel proxy rule").await;
                 e.status = code;
                 e.duration_ms = started.elapsed().as_millis() as u64;
-                st.push(e);
+                st.finish(e);
                 return Ok(());
             }
             HostAction::Respond(code, text_body) => {
@@ -464,7 +483,7 @@ async fn serve_conn(mut client: TcpStream, st: Arc<ProxyState>) -> std::io::Resu
                 e.status = code;
                 e.resp_body = text_body;
                 e.duration_ms = started.elapsed().as_millis() as u64;
-                st.push(e);
+                st.finish(e);
                 return Ok(());
             }
             HostAction::Delay(d) => tokio::time::sleep(d).await,
@@ -543,7 +562,7 @@ async fn serve_conn(mut client: TcpStream, st: Arc<ProxyState>) -> std::io::Resu
         }
     }
     e.duration_ms = started.elapsed().as_millis() as u64;
-    st.push(e);
+    st.finish(e);
     Ok(())
 }
 
@@ -558,6 +577,7 @@ async fn tunnel(
         None => (target.to_owned(), 443),
     };
     let mut e = blank(Kind::Tunnel, "CONNECT", target, &host);
+    st.begin(&mut e);
     if let Some(r) = st.rule_for(&host) {
         e.rule = Some(r.describe());
         match r.action {
@@ -565,7 +585,7 @@ async fn tunnel(
                 reply(&mut client, code, "blocked by a Rigel proxy rule").await;
                 e.status = code;
                 e.duration_ms = started.elapsed().as_millis() as u64;
-                st.push(e);
+                st.finish(e);
                 return Ok(());
             }
             HostAction::Delay(d) => tokio::time::sleep(d).await,
@@ -580,7 +600,7 @@ async fn tunnel(
             e.status = 502;
             e.error = Some(err.to_string());
             e.duration_ms = started.elapsed().as_millis() as u64;
-            st.push(e);
+            st.finish(e);
             return Ok(());
         }
         Err(_) => {
@@ -588,7 +608,7 @@ async fn tunnel(
             e.status = 504;
             e.error = Some("connect timed out".into());
             e.duration_ms = started.elapsed().as_millis() as u64;
-            st.push(e);
+            st.finish(e);
             return Ok(());
         }
     };
@@ -604,7 +624,7 @@ async fn tunnel(
         Err(err) => e.error = Some(err.to_string()),
     }
     e.duration_ms = started.elapsed().as_millis() as u64;
-    st.push(e);
+    st.finish(e);
     Ok(())
 }
 
@@ -618,6 +638,19 @@ mod tests {
         Proxy::start("127.0.0.1:0".parse().unwrap(), rules, false)
             .await
             .unwrap()
+    }
+
+    /// The log once it holds `n` entries and none is still in flight.
+    async fn settled(p: &Proxy, n: usize) -> Vec<Entry> {
+        let t = Instant::now();
+        loop {
+            let log = p.state.entries();
+            if log.len() >= n && log.iter().all(|e| !e.pending) {
+                return log;
+            }
+            assert!(t.elapsed() < Duration::from_secs(5), "log never settled");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     fn client(p: &Proxy) -> reqwest::Client {
@@ -660,7 +693,7 @@ mod tests {
             .unwrap();
         assert_eq!(r.status(), 201);
         assert_eq!(r.text().await.unwrap(), "{\"id\":1}");
-        let e = p.state.entries().pop().unwrap();
+        let e = settled(&p, 1).await.pop().unwrap();
         assert_eq!(
             (e.kind, e.method.as_str(), e.status),
             (Kind::Http, "POST", 201)
@@ -673,6 +706,79 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "x-trace" && v == "t1")
         );
+    }
+
+    #[tokio::test]
+    async fn entries_keep_start_order_and_update_in_place() {
+        let origin = MockServer::start().await;
+        Mock::given(path("/slow"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_string("slow")
+                    .set_delay(Duration::from_millis(600)),
+            )
+            .mount(&origin)
+            .await;
+        Mock::given(path("/fast"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("fast"))
+            .mount(&origin)
+            .await;
+        let p = proxy(vec![]).await;
+        let c = client(&p);
+        let slow = tokio::spawn({
+            let c = c.clone();
+            let url = format!("{}/slow", origin.uri());
+            async move { c.get(url).send().await.unwrap().text().await.unwrap() }
+        });
+        // The slow exchange is listed as soon as it starts.
+        let t = Instant::now();
+        while p.state.entries().is_empty() {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "slow request never listed"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let first = p.state.entries();
+        assert!(first[0].pending && first[0].url.ends_with("/slow"));
+        let fast = c
+            .get(format!("{}/fast", origin.uri()))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(fast.text().await.unwrap(), "fast");
+        assert_eq!(slow.await.unwrap(), "slow");
+        // Let the proxy record the completions.
+        let t = Instant::now();
+        while p.state.entries().iter().any(|e| e.pending) {
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "entries stayed pending"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let log = p.state.entries();
+        let urls: Vec<&str> = log
+            .iter()
+            .map(|e| e.url.rsplit('/').next().unwrap())
+            .collect();
+        // Start order, though the slow one completed last.
+        assert_eq!(urls, ["slow", "fast"]);
+        assert_eq!(log[0].id, first[0].id, "updated in place, same id");
+        assert!(log[0].id < log[1].id && log[0].at_ms <= log[1].at_ms);
+        assert!(log[0].duration_ms >= 600 && log[0].status == 200);
+    }
+
+    #[tokio::test]
+    async fn clearing_drops_an_in_flight_entry_for_good() {
+        let st = ProxyState::new(vec![]);
+        let mut e = blank(Kind::Http, "GET", "http://h/", "h");
+        st.begin(&mut e);
+        assert_eq!(st.entries().len(), 1);
+        st.clear();
+        e.status = 200;
+        st.finish(e);
+        assert!(st.entries().is_empty());
     }
 
     #[tokio::test]
@@ -715,7 +821,7 @@ mod tests {
             "real"
         );
         assert!(t.elapsed() >= Duration::from_millis(150));
-        let log = p.state.entries();
+        let log = settled(&p, 3).await;
         assert_eq!(log.len(), 3);
         assert!(log[0].rule.as_deref().unwrap().contains("block"));
     }
@@ -745,8 +851,9 @@ mod tests {
         assert_eq!(&back, b"hello");
         drop(c);
         let mut rx = p.state.subscribe();
+        // Listed while open; wait for the completed entry.
         let e = loop {
-            if let Some(e) = p.state.entries().pop() {
+            if let Some(e) = p.state.entries().pop().filter(|e| !e.pending) {
                 break e;
             }
             rx.recv().await.unwrap();
@@ -769,7 +876,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(), 502);
-        assert!(p.state.entries()[0].error.is_some());
+        assert!(settled(&p, 1).await[0].error.is_some());
     }
 
     #[tokio::test]

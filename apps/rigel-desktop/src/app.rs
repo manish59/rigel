@@ -15,7 +15,7 @@ use gpui::{
 use gpui_component::input::{InputEvent, InputState};
 use rigel_engine::HttpClient;
 use rigel_engine::auth::TokenCache;
-use rigel_model::{Environment, Request, Variable};
+use rigel_model::{Auth, Environment, Request, Variable};
 use rigel_script::VariableScopes;
 use rigel_workspace::{
     ResponseCache, ResponseMeta, ResponseRef, SessionState, SessionWriter, TabState,
@@ -810,22 +810,10 @@ impl AppView {
             q: &str,
             out: &mut Vec<Row>,
         ) {
-            fn requests(f: &IndexFolder) -> usize {
-                f.items
-                    .iter()
-                    .map(|i| match i {
-                        IndexItem::Request(_) => 1,
-                        IndexItem::Folder(sub) => requests(sub),
-                    })
-                    .sum()
-            }
             for it in &f.items {
                 match it {
                     IndexItem::Folder(sub) => {
                         if !q.is_empty() && !has_match(q, sub) {
-                            continue;
-                        }
-                        if crate::model::is_config_dir(depth, &sub.name, requests(sub)) {
                             continue;
                         }
                         let is_open = !q.is_empty() || open.contains(&sub.path);
@@ -1283,6 +1271,9 @@ impl AppView {
             return;
         }
         self.ensure_live(ix, window, cx);
+        if self.block_unset_vars(cx) {
+            return;
+        }
         if let Some(r) = self.active_live().map(|l| l.draft.read(cx).request.clone())
             && self.defer_send_for_capture(&r, window, cx)
         {
@@ -1411,6 +1402,44 @@ impl AppView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Refuse to send the active HTTP request when one of its `{{variables}}`
+    /// is not set and nothing (a pre-request script, a scope, a dynamic
+    /// variable, an expression default) can set it. The response pane shows
+    /// why. `true` when the send was refused.
+    fn block_unset_vars(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(live) = self.active_live() else {
+            return false;
+        };
+        let draft = live.draft.clone();
+        let view = live.resp.clone();
+        let mut scopes = self.scopes();
+        let left = {
+            let req = &draft.read(cx).request;
+            // Fast path, no file reads: everything already resolves.
+            let quick = crate::send_gate::unset_vars(req, &Auth::None, false, &scopes);
+            if quick.is_empty() && !req.auth.is_inherit() {
+                return false;
+            }
+            let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
+            let root = base_dir_for(self.root(), &self.cache_dir);
+            let ctx = exec::read_context(&root, src.as_deref());
+            for v in ctx.variables.iter().filter(|v| v.enabled) {
+                scopes
+                    .collection
+                    .entry(v.key.clone())
+                    .or_insert_with(|| v.value.clone());
+            }
+            let scripted = crate::send_gate::has_pre_request(req, &ctx.collection);
+            crate::send_gate::unset_vars(req, &ctx.auth, scripted, &scopes)
+        };
+        let Some(msg) = crate::panels::protocols::model::unresolved_error(&left) else {
+            return false;
+        };
+        view.update(cx, |v, cx| v.set_state(RespState::Error(msg), cx));
+        cx.notify();
+        true
     }
 
     /// Cancel the active tab's in-flight request.
