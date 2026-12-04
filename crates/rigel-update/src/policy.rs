@@ -291,9 +291,19 @@ impl Default for UserSettings {
         Self {
             check_automatically: true,
             auto_download: false,
-            channel: Channel::Stable,
+            channel: default_channel(&Version::current()),
             last_checked: None,
         }
+    }
+}
+
+/// The channel a fresh install follows: a pre-release build follows beta (pre-releases are
+/// published only there, and stable releases are published to both), a release follows stable.
+pub fn default_channel(running: &Version) -> Channel {
+    if running.is_prerelease() {
+        Channel::Beta
+    } else {
+        Channel::Stable
     }
 }
 
@@ -499,5 +509,17 @@ mod tests {
         let e = effective(&user, &pinned);
         assert_eq!(e.pin.unwrap().to_string(), "1.4.2");
         assert!(e.locked.pin && e.locked.channel && !e.locked.enabled);
+    }
+
+    #[test]
+    fn a_prerelease_build_follows_the_beta_channel() {
+        let beta: Version = "0.9.0-beta.1".parse().unwrap();
+        let release: Version = "1.0.0".parse().unwrap();
+        assert_eq!(default_channel(&beta), Channel::Beta);
+        assert_eq!(default_channel(&release), Channel::Stable);
+        assert_eq!(
+            UserSettings::default().channel,
+            default_channel(&Version::current())
+        );
     }
 }

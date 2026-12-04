@@ -136,7 +136,7 @@ async fn updates_section_renders_every_state_and_honors_locks(cx: &mut TestAppCo
     });
 
     // Unmanaged: switching the channel persists the choice.
-    updater.update(vcx, |u, cx| {
+    let other = updater.update(vcx, |u, cx| {
         super::update_demo::apply(u, "uptodate");
         u.demo = false;
         // Only the mirror is managed (channel stays the user's choice); it points at a
@@ -144,12 +144,20 @@ async fn updates_section_renders_every_state_and_honors_locks(cx: &mut TestAppCo
         u.managed = Default::default();
         u.managed.updates.base_url = Some("http://127.0.0.1:9".into());
         u.eff = rigel_update::policy::effective(&u.user, &u.managed);
-        u.set_channel(Channel::Beta, cx);
+        // Switch to the channel this build does not follow by default (a beta build
+        // starts on Beta).
+        let other = if u.user.channel == Channel::Beta {
+            Channel::Stable
+        } else {
+            Channel::Beta
+        };
+        u.set_channel(other, cx);
         u.set_auto_download(true, cx);
+        other
     });
     vcx.run_until_parked();
     let last = persisted.borrow().last().cloned().unwrap();
-    assert_eq!(last.channel, Channel::Beta);
+    assert_eq!(last.channel, other);
     assert!(last.auto_download);
     // Changing the channel started a check against the local mirror (it fails, since
     // nothing listens there; it may still be in flight here).
