@@ -11,6 +11,7 @@ mod http;
 mod protocols;
 mod runner;
 mod safety;
+mod sidebar;
 mod tabs;
 mod traffic;
 mod vcs;

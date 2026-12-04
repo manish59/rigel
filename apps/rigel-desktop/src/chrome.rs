@@ -517,7 +517,7 @@ impl AppView {
                     .and_then(|i| w.envs.get(i))
                     .map(|e| e.name.clone()),
                 w.branch.clone(),
-                w.index.request_count(),
+                w.tree.request_count(),
             ),
             None => (None, None, 0),
         };

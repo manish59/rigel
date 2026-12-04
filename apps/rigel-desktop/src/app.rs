@@ -10,7 +10,7 @@ use std::time::Instant;
 use gpui::Focusable as _;
 use gpui::{
     AnyView, App, AppContext as _, Bounds, Context, Entity, FocusHandle, Pixels, Point,
-    Subscription, Window,
+    SharedString, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 use rigel_engine::HttpClient;
@@ -36,6 +36,8 @@ use crate::{ops, theme};
 pub static T0: OnceLock<Instant> = OnceLock::new();
 /// Milliseconds from process start to the first presented frame.
 pub static STARTUP_MS: OnceLock<f64> = OnceLock::new();
+/// Trees up to this many nodes are filtered inline (well under a millisecond).
+const SYNC_FILTER_NODES: usize = 5_000;
 /// Number of root renders (diagnostics for the idle benchmark).
 pub static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -43,8 +45,10 @@ pub static RENDERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 pub struct Workspace {
     /// Collection root directory.
     pub root: PathBuf,
-    /// Sidebar index.
-    pub index: WorkspaceIndex,
+    /// Sidebar index (shared: background revalidation reads it without a copy).
+    pub index: Arc<WorkspaceIndex>,
+    /// Flat search index of `index` for the sidebar rows and filter.
+    pub tree: Arc<crate::sidebar_index::TreeIndex>,
     /// Environments from `environments/`.
     pub envs: Vec<Environment>,
     /// Selected environment.
@@ -105,9 +109,9 @@ pub struct Row {
     /// Nesting depth.
     pub depth: usize,
     /// Label.
-    pub label: String,
+    pub label: SharedString,
     /// Collection-relative path.
-    pub path: String,
+    pub path: SharedString,
     /// Folder or request.
     pub kind: RowKind,
 }
@@ -124,8 +128,38 @@ pub enum RowKind {
     /// A request.
     Req {
         /// HTTP method.
-        method: String,
+        method: SharedString,
     },
+}
+
+impl RowKind {
+    /// A folder row.
+    pub fn folder(open: bool, count: usize) -> Self {
+        RowKind::Folder { open, count }
+    }
+
+    /// A request row.
+    pub fn req(method: &SharedString) -> Self {
+        RowKind::Req {
+            method: method.clone(),
+        }
+    }
+}
+
+/// Matching requests and the tree they index into.
+pub type FilterMatches = (Arc<crate::sidebar_index::TreeIndex>, Arc<Vec<u32>>);
+
+/// The sidebar filter's current result.
+#[derive(Default)]
+pub struct FilterState {
+    /// Bumped on every query change; a result for an older one is dropped.
+    pub generation: u64,
+    /// Normalized query the matches belong to (empty: no filter).
+    pub query: String,
+    /// Matching requests, when a filter is applied.
+    pub matches: Option<FilterMatches>,
+    /// The filter running in the background, if any.
+    pub task: Option<gpui::Task<()>>,
 }
 
 /// What a context menu acts on.
@@ -230,6 +264,10 @@ pub struct AppView {
     pub expanded: HashSet<String>,
     /// Sidebar filter input.
     pub filter: Entity<InputState>,
+    /// Sidebar filter result (computed off the UI thread for large trees).
+    pub filtering: FilterState,
+    /// Focus taken away while the window is in the background (restored on return).
+    pub parked_focus: Option<FocusHandle>,
     /// Open tabs.
     pub tabs: Vec<Tab>,
     /// Active tab index.
@@ -355,8 +393,7 @@ impl AppView {
             window,
             |this: &mut Self, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
-                    this.rebuild_rows(cx);
-                    cx.notify();
+                    this.filter_changed(cx);
                 }
             },
         ));
@@ -406,6 +443,11 @@ impl AppView {
             },
         ));
         subs.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        subs.push(
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.window_activation_changed(window, cx)
+            }),
+        );
         let focus = cx.focus_handle();
         window.focus(&focus);
 
@@ -414,6 +456,8 @@ impl AppView {
             rows: Vec::new(),
             expanded: HashSet::new(),
             filter,
+            filtering: FilterState::default(),
+            parked_focus: None,
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
@@ -587,9 +631,13 @@ impl AppView {
         let gen_ = self.open_gen;
         let ephemeral = self.ephemeral;
         let job = runtime().spawn_blocking(move || {
-            // Earlier `*.ws.toml` connections become ordinary saved items.
-            let _ = rigel_model::fs::migrate_legacy_realtime(&r2);
-            let idx = WorkspaceIndex::open(&r2, &cache_dir);
+            // The sidebar shows from the cached index first; the legacy
+            // migration (a walk of the whole tree) runs in the first
+            // revalidation, which then picks up what it converted.
+            let idx = WorkspaceIndex::open(&r2, &cache_dir).map(|(i, fresh)| {
+                let tree = Arc::new(crate::sidebar_index::TreeIndex::build(&i));
+                ((Arc::new(i), tree), fresh)
+            });
             let mut session = rigel_workspace::load_session(&session_path);
             if session.tabs.is_empty() {
                 // Sessions written before they were keyed per collection.
@@ -625,7 +673,7 @@ impl AppView {
                     this.welcome.message = Some(format!("Cannot open {}: {e}", root.display()));
                     cx.notify();
                 }
-                Ok((index, _fresh)) => {
+                Ok(((index, tree), _fresh)) => {
                     this.welcome.message = None;
                     if !this.ephemeral {
                         this.settings.push_recent(&root);
@@ -635,6 +683,7 @@ impl AppView {
                     this.ws = Some(Workspace {
                         root: root.clone(),
                         index,
+                        tree,
                         envs,
                         active_env: None,
                         branch,
@@ -655,7 +704,7 @@ impl AppView {
                     }
                     this.rebuild_rows(cx);
                     this.restore_session(session, window, cx);
-                    this.revalidate(cx);
+                    this.revalidate_with(true, cx);
                     cx.notify();
                 }
             })
@@ -666,12 +715,21 @@ impl AppView {
 
     /// Re-stat the collection in the background and apply what changed.
     pub fn revalidate(&mut self, cx: &mut Context<Self>) {
+        self.revalidate_with(false, cx)
+    }
+
+    /// [`Self::revalidate`]; with `migrate`, first turn earlier `*.ws.toml`
+    /// connections into ordinary saved items (once per open).
+    fn revalidate_with(&mut self, migrate: bool, cx: &mut Context<Self>) {
         let Some(ws) = &self.ws else { return };
         let (root, index) = (ws.root.clone(), ws.index.clone());
         let cache_dir = self.cache_dir.clone();
         self.reval_gen += 1;
         let gen_ = self.reval_gen;
         let job = runtime().spawn_blocking(move || {
+            if migrate {
+                let _ = rigel_model::fs::migrate_legacy_realtime(&root);
+            }
             let res = index.revalidate(&root);
             let res = res.map(|(new, mut delta)| {
                 // A file that fails to parse still exists: not a deletion.
@@ -683,6 +741,12 @@ impl AppView {
             {
                 let _ = new.save(&cache_dir);
             }
+            // The flat sidebar index is rebuilt here, off the UI thread.
+            let res = res.map(|(new, delta)| {
+                let tree = (!delta.is_empty())
+                    .then(|| Arc::new(crate::sidebar_index::TreeIndex::build(&new)));
+                (new, delta, tree)
+            });
             (root, res)
         });
         cx.spawn(async move |this, cx| {
@@ -691,11 +755,12 @@ impl AppView {
                 if this.reval_gen != gen_ {
                     return; // superseded by a newer revalidate or a new open
                 }
-                if let (Some(ws), Ok((new, delta))) = (&mut this.ws, res)
+                if let (Some(ws), Ok((new, delta, Some(tree)))) = (&mut this.ws, res)
                     && ws.root == root
                     && !delta.is_empty()
                 {
-                    ws.index = new;
+                    ws.index = Arc::new(new);
+                    ws.tree = tree;
                     let removed: Vec<String> = delta.removed;
                     this.rebuild_rows(cx);
                     // Refresh titles/methods of open tabs from the new index.
@@ -782,83 +847,121 @@ impl AppView {
 
     // ---- rows ------------------------------------------------------------------
 
-    /// Rebuild visible sidebar rows from the index, expansion and filter.
+    /// Rebuild visible sidebar rows from the flat index, the expansion state
+    /// and the current filter result. Cheap (no tree walk, no string copies),
+    /// so expanding a folder or applying a filter result never stalls.
     pub fn rebuild_rows(&mut self, cx: &App) {
-        use rigel_workspace::{IndexFolder, IndexItem};
         let Some(ws) = &self.ws else {
             self.rows.clear();
             return;
         };
-        let q = self.filter.read(cx).value().trim().to_lowercase();
-        fn matches(q: &str, r: &rigel_workspace::IndexRequest) -> bool {
-            crate::model::fuzzy(q, &r.name).is_some()
-                || r.method.to_lowercase().contains(q)
-                || r.url.to_lowercase().contains(q)
+        let tree = ws.tree.clone();
+        let q = crate::sidebar_index::normalize_query(&self.filter.read(cx).value());
+        if q.is_empty() {
+            self.rows = tree.rows(&self.expanded, None);
+            return;
         }
-        fn has_match(q: &str, f: &IndexFolder) -> bool {
-            f.items.iter().any(|i| match i {
-                IndexItem::Request(r) => matches(q, r),
-                IndexItem::Folder(sub) => has_match(q, sub),
-            })
-        }
-        fn count_matches(q: &str, f: &IndexFolder) -> usize {
-            f.items
-                .iter()
-                .map(|i| match i {
-                    IndexItem::Request(r) => usize::from(matches(q, r)),
-                    IndexItem::Folder(sub) => count_matches(q, sub),
-                })
-                .sum()
-        }
-        fn walk(
-            f: &IndexFolder,
-            depth: usize,
-            open: &HashSet<String>,
-            q: &str,
-            out: &mut Vec<Row>,
-        ) {
-            for it in &f.items {
-                match it {
-                    IndexItem::Folder(sub) => {
-                        if !q.is_empty() && !has_match(q, sub) {
-                            continue;
-                        }
-                        let is_open = !q.is_empty() || open.contains(&sub.path);
-                        out.push(Row {
-                            depth,
-                            label: sub.name.clone(),
-                            path: sub.path.clone(),
-                            kind: RowKind::Folder {
-                                open: is_open,
-                                count: if q.is_empty() {
-                                    sub.items.len()
-                                } else {
-                                    count_matches(q, sub)
-                                },
-                            },
-                        });
-                        if is_open {
-                            walk(sub, depth + 1, open, q, out);
-                        }
-                    }
-                    IndexItem::Request(r) => {
-                        if q.is_empty() || matches(q, r) {
-                            out.push(Row {
-                                depth,
-                                label: r.name.clone(),
-                                path: r.path.clone(),
-                                kind: RowKind::Req {
-                                    method: crate::proto_tab::badge_case(&r.method),
-                                },
-                            });
-                        }
-                    }
-                }
+        // The result belongs to this tree and query: use it. Otherwise (the
+        // tree was just replaced, or a result is still on its way) filter now.
+        let current = self
+            .filtering
+            .matches
+            .as_ref()
+            .filter(|(t, _)| Arc::ptr_eq(t, &tree) && self.filtering.query == q)
+            .map(|(_, m)| m.clone());
+        let m = match current {
+            Some(m) => m,
+            None => {
+                let m = Arc::new(tree.filter(&q, None));
+                self.filtering.matches = Some((tree.clone(), m.clone()));
+                self.filtering.query = q;
+                m
             }
+        };
+        self.rows = tree.rows(&self.expanded, Some(&m));
+    }
+
+    /// The filter text changed: filter the flat index (narrowing the last
+    /// result when the query only grew), off the UI thread for large trees.
+    /// Only the newest query's result is applied.
+    pub fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        self.filtering.generation += 1;
+        let generation = self.filtering.generation;
+        let Some(tree) = self.ws.as_ref().map(|w| w.tree.clone()) else {
+            return;
+        };
+        let q = crate::sidebar_index::normalize_query(&self.filter.read(cx).value());
+        if q.is_empty() {
+            self.filtering.task = None;
+            self.filtering.matches = None;
+            self.filtering.query.clear();
+            self.rebuild_rows(cx);
+            cx.notify();
+            return;
         }
-        let mut rows = Vec::new();
-        walk(&ws.index.root, 0, &self.expanded, &q, &mut rows);
-        self.rows = rows;
+        let base = self
+            .filtering
+            .matches
+            .as_ref()
+            .filter(|(t, _)| {
+                Arc::ptr_eq(t, &tree)
+                    && !self.filtering.query.is_empty()
+                    && q.starts_with(self.filtering.query.as_str())
+            })
+            .map(|(_, m)| m.clone());
+        if tree.len() <= SYNC_FILTER_NODES {
+            let m = tree.filter(&q, base.as_deref().map(Vec::as_slice));
+            self.apply_filter(generation, q, tree, m, cx);
+            return;
+        }
+        let job = cx.background_executor().spawn(async move {
+            let m = tree.filter(&q, base.as_deref().map(Vec::as_slice));
+            (q, tree, m)
+        });
+        self.filtering.task = Some(cx.spawn(async move |this, cx| {
+            let (q, tree, m) = job.await;
+            this.update(cx, |this, cx| this.apply_filter(generation, q, tree, m, cx))
+                .ok();
+        }));
+    }
+
+    fn apply_filter(
+        &mut self,
+        generation: u64,
+        q: String,
+        tree: Arc<crate::sidebar_index::TreeIndex>,
+        m: Vec<u32>,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.filtering.generation {
+            return; // a newer query is on its way
+        }
+        self.filtering.task = None;
+        self.filtering.query = q;
+        self.filtering.matches = Some((tree, Arc::new(m)));
+        self.rebuild_rows(cx);
+        cx.notify();
+    }
+
+    /// True while a filter result is still being computed.
+    pub fn filter_pending(&self) -> bool {
+        self.filtering.task.is_some()
+    }
+
+    /// In the background a focused text field would keep blinking its cursor,
+    /// and every blink redraws the window: park the focus until the window is
+    /// active again, so an idle background window does no work.
+    pub fn window_activation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            if let Some(h) = self.parked_focus.take()
+                && window.focused(cx).is_none()
+            {
+                window.focus(&h);
+            }
+        } else if let Some(h) = window.focused(cx) {
+            self.parked_focus = Some(h);
+            window.blur();
+        }
     }
 
     // ---- tabs ----------------------------------------------------------------
@@ -1821,12 +1924,22 @@ impl AppView {
         if s.collections.first() != Some(&ws.root) {
             return;
         }
-        let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = ws
-            .index
-            .requests()
-            .into_iter()
-            .map(|r| (r.path.as_str(), r))
+        // Only the restored tabs' requests (not a map of every request).
+        let wanted: HashSet<&str> = s
+            .tabs
+            .iter()
+            .filter_map(|t| t.request_path.as_deref())
             .collect();
+        let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = if wanted.is_empty() {
+            HashMap::new()
+        } else {
+            ws.index
+                .requests()
+                .into_iter()
+                .filter(|r| wanted.contains(r.path.as_str()))
+                .map(|r| (r.path.as_str(), r))
+                .collect()
+        };
         for ts in s.tabs {
             let (title, method) = match &ts.request_path {
                 Some(p) => reqs

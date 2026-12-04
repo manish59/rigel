@@ -51,6 +51,7 @@ pub fn request_var_names(r: &Request, url: &str) -> Vec<String> {
             if let Segment::Var(_, name) = seg
                 && !name.is_empty()
                 && !name.starts_with('$')
+                && !rigel_engine::template::looks_like_expression(&name)
                 && !out.contains(&name)
             {
                 out.push(name);

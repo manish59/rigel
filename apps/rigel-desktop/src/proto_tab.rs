@@ -12,7 +12,6 @@ use gpui_component::input::{Input, InputState};
 use rigel_model::{Request, RequestKind};
 
 use crate::app::AppView;
-use crate::model::{Segment, var_segments};
 use crate::panels::protocols::tab::{AppCtx, Bar, COMMON, ProtoView, Status, SubTab, Tone};
 use crate::panels::request::{PANELS, PanelCtx};
 use crate::panels::response::tests::TestsView;
@@ -607,11 +606,13 @@ impl AppView {
             None => div().into_any_element(),
         };
 
-        let sc = self.scopes();
+        let ctx = rigel_app_core::state::variables::VarContext::new(self.scopes());
         let target_text = bar.target_text.clone();
-        let unresolved = crate::request_bar::unresolved_in(&sc, &target_text);
+        let issues = crate::request_bar::span_issues(&ctx, &target_text);
         let (target_el, focused) = match &bar.target {
-            Some(input) => self.target_field(input, &target_text, bar.placeholder, &sc, window, cx),
+            Some(input) => {
+                self.target_field(input, &target_text, bar.placeholder, &ctx, window, cx)
+            }
             None => {
                 let shown = if target_text.is_empty() {
                     bar.placeholder.to_owned()
@@ -845,21 +846,13 @@ impl AppView {
                 .child(crate::ui::icon("circle-alert", 13.0, p.c(p.err)))
                 .child(div().min_w_0().truncate().child(n))
         });
-        let warn = (!unresolved.is_empty()).then(|| {
+        let warn = issues.message().map(|msg| {
             div()
                 .px(s(16.))
                 .pb(s(4.))
                 .text_size(s(font::S))
                 .text_color(p.c(p.err))
-                .child(format!(
-                    "Unresolved variable{}: {}",
-                    if unresolved.len() > 1 { "s" } else { "" },
-                    unresolved
-                        .iter()
-                        .map(|v| format!("{{{{{v}}}}}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
+                .child(msg)
         });
         let var_names = self
             .active_live()
@@ -931,7 +924,7 @@ impl AppView {
         input: &Entity<InputState>,
         text: &str,
         placeholder: &'static str,
-        sc: &rigel_script::VariableScopes,
+        ctx: &rigel_app_core::state::variables::VarContext,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (AnyElement, bool) {
@@ -951,25 +944,20 @@ impl AppView {
             );
         }
         let mut hl = Vec::new();
-        for seg in var_segments(text) {
-            if let Segment::Var(r, name) = seg {
-                let ok = sc.collection.contains_key(&name)
-                    || sc.environment.contains_key(&name)
-                    || sc.globals.contains_key(&name);
-                hl.push((
-                    r,
-                    HighlightStyle {
-                        color: Some(p.c(if ok { p.accent } else { p.err })),
-                        font_weight: Some(FontWeight::SEMIBOLD),
-                        underline: (!ok).then(|| UnderlineStyle {
-                            thickness: px(1.),
-                            color: Some(p.c(p.err)),
-                            wavy: true,
-                        }),
-                        ..Default::default()
-                    },
-                ));
-            }
+        for (r, ok) in crate::request_bar::span_highlights(ctx, text) {
+            hl.push((
+                r,
+                HighlightStyle {
+                    color: Some(p.c(if ok { p.accent } else { p.err })),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    underline: (!ok).then(|| UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(p.c(p.err)),
+                        wavy: true,
+                    }),
+                    ..Default::default()
+                },
+            ));
         }
         let styled = StyledText::new(SharedString::from(text.to_owned())).with_highlights(hl);
         let handle = focus.clone();

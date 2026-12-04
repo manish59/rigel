@@ -50,6 +50,17 @@ pub fn validate_raw(lang: RawLanguage, text: &str) -> Option<(bool, String)> {
     if text.trim().is_empty() || text.len() > VALIDATE_LIMIT {
         return None;
     }
+    let masked;
+    let text = if lang == RawLanguage::Json && text.contains("{{") {
+        if text.contains("{%") {
+            // A block template: its JSON shape is only known once rendered.
+            return None;
+        }
+        masked = mask_json_templates(text);
+        masked.as_str()
+    } else {
+        text
+    };
     Some(
         match rigel_app_core::editor::format::beautify(
             l,
@@ -60,6 +71,48 @@ pub fn validate_raw(lang: RawLanguage, text: &str) -> Option<(bool, String)> {
             Err(e) => (false, format!("Invalid {name} at {e}")),
         },
     )
+}
+
+/// `text` with every `{{ }}` span replaced by a JSON-neutral stand-in of the
+/// same length (so error positions stay put): inside a string, `x`s; elsewhere
+/// a `0` padded with spaces (a span there yields a value, e.g. `tojson`).
+fn mask_json_templates(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut at = 0;
+    fn scan(s: &str, in_string: &mut bool, escaped: &mut bool) {
+        for b in s.bytes() {
+            if *escaped {
+                *escaped = false;
+            } else if *in_string && b == b'\\' {
+                *escaped = true;
+            } else if b == b'"' {
+                *in_string = !*in_string;
+            }
+        }
+    }
+    for span in rigel_app_core::state::variables::find_spans(text) {
+        let before = &text[at..span.start];
+        scan(before, &mut in_string, &mut escaped);
+        out.push_str(before);
+        let mut first = true;
+        for c in text[span.start..span.end].chars() {
+            out.push(if in_string {
+                'x'
+            } else if c == '\n' {
+                '\n'
+            } else if first {
+                '0'
+            } else {
+                ' '
+            });
+            first = false;
+        }
+        at = span.end;
+    }
+    out.push_str(&text[at..]);
+    out
 }
 
 /// Replace the text of a raw body in place, keeping its content type.
@@ -194,6 +247,34 @@ mod tests {
         let (ok, msg) = validate_raw(RawLanguage::Json, "{\n\"a\": }").unwrap();
         assert!(!ok && msg.starts_with("Invalid JSON at 2:"), "{msg}");
         assert!(validate_raw(RawLanguage::Xml, "<a><b></a>").is_some_and(|(ok, _)| !ok));
+    }
+
+    #[test]
+    fn templated_json_bodies_are_valid() {
+        // FINDINGS #6: these send correctly and must not read "Invalid JSON".
+        for body in [
+            r#"{"customer": {{customer|tojson}}}"#,
+            r#"{"page": {{ page|default(1) }}, "n": {{ 1 + 2 }}}"#,
+            r#"{"id": "{{$guid}}", "name": "{{ "a" ~ name }}", "tags": [{{a}}, {{b}}]}"#,
+            "{\n  \"q\": \"x\\\"{{v}}\",\n  \"r\": {{r}}\n}",
+        ] {
+            assert_eq!(
+                validate_raw(RawLanguage::Json, body),
+                Some((true, "Valid JSON".into())),
+                "{body}"
+            );
+        }
+        // Real errors still show, at the same place.
+        let (ok, msg) = validate_raw(RawLanguage::Json, "{\"a\": {{x}},\n\"b\": }").unwrap();
+        assert!(!ok && msg.starts_with("Invalid JSON at 2:"), "{msg}");
+        // Block templates are not checked.
+        assert_eq!(
+            validate_raw(
+                RawLanguage::Json,
+                "[{% for i in range(2) %}{{i}}{% endfor %}]"
+            ),
+            None
+        );
     }
 
     #[test]

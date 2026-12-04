@@ -34,6 +34,7 @@ mod scene;
 mod send_gate;
 mod session_ui;
 mod sidebar;
+mod sidebar_index;
 mod smoke;
 mod sys;
 mod tabbar;

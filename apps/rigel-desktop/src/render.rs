@@ -695,7 +695,7 @@ impl AppView {
             .rows
             .iter()
             .filter(|r| matches!(r.kind, crate::app::RowKind::Req { .. }))
-            .map(|r| r.path.clone())
+            .map(|r| r.path.to_string())
             .collect();
         if let Some(n) = tabs {
             for i in 0..n {

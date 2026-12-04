@@ -1,0 +1,115 @@
+//! Sidebar and idle behaviour. The sidebar filter on a collection large
+//! enough to filter off the UI thread: results arrive asynchronously, only the
+//! newest query's result is shown, and growing a query narrows the previous
+//! result correctly.
+
+use gpui::TestAppContext;
+
+use super::{Collection, open_app, wait_until};
+use crate::app::RowKind;
+
+/// 60 folders x 100 requests (more than the inline-filter limit).
+fn big_collection() -> Collection {
+    let c = Collection::new();
+    for f in 0..60 {
+        for r in 0..100 {
+            let name = if f == 42 && r == 7 {
+                "Refund unicorn".to_owned()
+            } else {
+                format!("List customer {f}-{r}")
+            };
+            c.file(
+                &format!("team-{f:02}/r{r:03}.req.toml"),
+                format!("name = \"{name}\"\nseq = {r}\nmethod = \"GET\"\nurl = \"{{{{base}}}}/c/{f}/{r}\"\n"),
+            );
+        }
+    }
+    c
+}
+
+fn shown(
+    view: &gpui::Entity<crate::app::AppView>,
+    cx: &mut gpui::VisualTestContext,
+) -> Vec<String> {
+    view.read_with(cx, |v, _| {
+        v.rows
+            .iter()
+            .map(|r| match r.kind {
+                RowKind::Folder { count, .. } => format!("{} ({count})", r.label),
+                RowKind::Req { .. } => r.label.to_string(),
+            })
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn large_sidebar_filter_shows_the_newest_query(cx: &mut TestAppContext) {
+    let c = big_collection();
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| !v.rows.is_empty())
+    });
+    let top = shown(&view, cx);
+    // Top-level folders open on load.
+    assert_eq!(top.len(), 6060);
+    assert_eq!(top[0], "team-00 (100)");
+
+    // Type quickly: every keystroke starts a background filter; earlier
+    // results must never replace a later one.
+    for q in ["u", "un", "uni", "unic", "unicorn"] {
+        view.update_in(cx, |v, window, cx| {
+            v.filter.update(cx, |s, cx| s.set_value(q, window, cx));
+        });
+    }
+    wait_until(cx, "the filter result", |c| {
+        view.read_with(c, |v, _| !v.filter_pending())
+    });
+    assert_eq!(shown(&view, cx), ["team-42 (1)", "Refund unicorn"]);
+
+    // Growing a query narrows the last result; the counts stay right.
+    for q in ["customer 4", "customer 41-"] {
+        view.update_in(cx, |v, window, cx| {
+            v.filter.update(cx, |s, cx| s.set_value(q, window, cx));
+        });
+        wait_until(cx, "the filter result", |c| {
+            view.read_with(c, |v, _| !v.filter_pending())
+        });
+    }
+    let rows = shown(&view, cx);
+    assert_eq!(rows.len(), 101, "{rows:?}");
+    assert_eq!(rows[0], "team-41 (100)");
+
+    // Clearing the filter brings the tree back at once.
+    view.update_in(cx, |v, window, cx| {
+        v.filter.update(cx, |s, cx| s.set_value("", window, cx));
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.rows.len()), 6060);
+}
+
+/// A background window parks the text focus (no cursor blink, so no redraw
+/// twice a second) and gets it back when it is active again.
+#[gpui::test]
+fn background_window_parks_the_text_focus(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+    let c = Collection::new();
+    let (view, cx) = open_app(cx, &c.dir);
+    let filter = view.read_with(cx, |v, _| v.filter.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let handle = cx.update(|window, cx| {
+        let h = filter.read(cx).focus_handle(cx);
+        window.focus(&h);
+        h
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| handle.is_focused(window)));
+
+    cx.deactivate_window();
+    assert!(cx.update(|window, cx| window.focused(cx).is_none()));
+    assert!(view.read_with(cx, |v, _| v.parked_focus.is_some()));
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| handle.is_focused(window)));
+    assert!(view.read_with(cx, |v, _| v.parked_focus.is_none()));
+}
