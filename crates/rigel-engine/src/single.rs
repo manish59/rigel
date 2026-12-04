@@ -211,9 +211,18 @@ pub(crate) struct RuntimeLog {
     headers: Mutex<BTreeSet<(String, String)>>,
     wire: Mutex<Vec<PreparedRequest>>,
     warnings: Mutex<BTreeSet<String>>,
+    /// Requests already checked by [`crate::diagnose`] (by address: the
+    /// collection is shared and unchanged for the whole run).
+    diagnosed: Mutex<std::collections::HashSet<usize>>,
 }
 
 impl RuntimeLog {
+    /// True the first time `req` is seen in this run.
+    pub(crate) fn first_check(&self, req: &rigel_model::Request) -> bool {
+        let mut d = self.diagnosed.lock().unwrap_or_else(|e| e.into_inner());
+        d.insert(std::ptr::from_ref(req) as usize)
+    }
+
     /// Record a deduplicated restricted-mode warning.
     pub(crate) fn warn(&self, msg: &str) {
         let mut w = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
@@ -864,7 +873,17 @@ async fn execute_request_inner(
             break 'send (prep, resp);
         }
         let effective_auth = Collection::effective_auth(ancestors, req);
-        crate::diagnose::check_request(req, &view, effective_auth, vars, &p.secret_keys, &p.log);
+        // Once per request per run: load tests send the same request thousands of times.
+        if p.log.first_check(req) {
+            crate::diagnose::check_request(
+                req,
+                &view,
+                effective_auth,
+                vars,
+                &p.secret_keys,
+                &p.log,
+            );
+        }
         let (mut prepared, display_url) = match prepare(
             req,
             &view,

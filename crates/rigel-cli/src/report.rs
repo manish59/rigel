@@ -107,7 +107,7 @@ impl CliPrinter {
                 "{} {} {} ({} ms): {}",
                 st.kind, st.name, st.target, st.duration_ms, st.outcome
             );
-            if st.ok || caught_refusal(st, r.error.is_some()) {
+            if st.ok || caught_refusal(st, r.failed()) {
                 println!("  {} {}", self.dim("·"), self.dim(&line));
             } else {
                 println!("  {} {}", self.red("✗"), line);
@@ -244,10 +244,10 @@ fn verdict(success: bool, baseline_ok: bool) -> (bool, &'static str) {
 }
 
 /// A step refused by a safety guard (read-only connection, untrusted
-/// workspace) that the script caught: the request did not error, so the
-/// refusal was expected and is not a failure.
-fn caught_refusal(st: &rigel_engine::steps::Step, request_errored: bool) -> bool {
-    !request_errored && st.outcome.contains("refused")
+/// workspace) that the script caught: the request neither errored nor failed
+/// a test, so the refusal was expected and is not a failure.
+fn caught_refusal(st: &rigel_engine::steps::Step, request_failed: bool) -> bool {
+    !request_failed && st.outcome.contains("refused")
 }
 
 fn human_size(bytes: u64) -> String {
