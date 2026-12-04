@@ -158,14 +158,12 @@ impl Item {
 /// One line, at most [`PREVIEW_CHARS`] characters, with `…` when cut.
 pub fn one_line_preview(value: &str) -> String {
     let mut out = String::new();
-    let mut n = 0;
-    for c in value.chars() {
+    for (n, c) in value.chars().enumerate() {
         if n == PREVIEW_CHARS {
             out.push('…');
             return out;
         }
         out.push(if c.is_control() { ' ' } else { c });
-        n += 1;
     }
     out
 }
@@ -346,35 +344,59 @@ pub fn match_tier(name: &str, lower: &str, q: &str) -> Option<u8> {
         .then_some(4)
 }
 
-/// Rank `items` against `query` (case-insensitive, fuzzy): best tier first,
-/// then shorter names, then the list's own order.
-pub fn rank<'a>(items: &'a [Item], query: &str) -> Vec<&'a Item> {
+/// Rank `items` against `query` (case-insensitive, fuzzy): indices of the
+/// matches, best tier first, then shorter names, then the list's own order.
+pub fn rank(items: &[Item], query: &str) -> Vec<usize> {
     let q = query.to_lowercase();
-    let mut hits: Vec<(u8, usize, usize, &Item)> = items
+    let mut hits: Vec<(u8, usize, usize)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| {
-            match_tier(&it.name, &it.lower, &q).map(|t| (t, it.name.len(), i, it))
-        })
+        .filter_map(|(i, it)| match_tier(&it.name, &it.lower, &q).map(|t| (t, it.name.len(), i)))
         .collect();
     if !q.is_empty() {
-        hits.sort_by_key(|h| (h.0, h.1, h.2));
+        hits.sort_unstable();
     }
-    hits.into_iter().map(|h| h.3).collect()
+    hits.into_iter().map(|h| h.2).collect()
+}
+
+/// One popup entry: an index into the variable list or a built-in list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// Index into the variables passed to [`candidates`].
+    Var(usize),
+    /// Index into [`dynamic_items`].
+    Dynamic(usize),
+    /// Index into [`filter_items`].
+    Filter(usize),
+}
+
+impl Hit {
+    /// The item this entry stands for.
+    pub fn item(self, vars: &[Item]) -> Option<&Item> {
+        match self {
+            Hit::Var(i) => vars.get(i),
+            Hit::Dynamic(i) => dynamic_items().get(i),
+            Hit::Filter(i) => filter_items().get(i),
+        }
+    }
 }
 
 /// The popup's entries for `ctx`: variables, then `$dynamic` ones (only those
 /// when the query starts with `$`), or filters after `|`.
-pub fn candidates<'a>(vars: &'a [Item], ctx: &BraceCtx) -> Vec<&'a Item> {
+pub fn candidates(vars: &[Item], ctx: &BraceCtx) -> Vec<Hit> {
+    let q = ctx.query.as_str();
     match ctx.kind {
-        QueryKind::Filter => rank(filter_items(), &ctx.query),
+        QueryKind::Filter => rank(filter_items(), q)
+            .into_iter()
+            .map(Hit::Filter)
+            .collect(),
         QueryKind::Name => {
-            let q = ctx.query.as_str();
+            let dynamic = rank(dynamic_items(), q).into_iter().map(Hit::Dynamic);
             if q.starts_with('$') {
-                return rank(dynamic_items(), q);
+                return dynamic.collect();
             }
-            let mut out = rank(vars, q);
-            out.extend(rank(dynamic_items(), q));
+            let mut out: Vec<Hit> = rank(vars, q).into_iter().map(Hit::Var).collect();
+            out.extend(dynamic);
             out
         }
     }
@@ -544,8 +566,14 @@ mod tests {
         )
     }
 
-    fn names(v: Vec<&Item>) -> Vec<&str> {
-        v.into_iter().map(|i| i.name.as_str()).collect()
+    fn names(items: &[Item], ix: Vec<usize>) -> Vec<&str> {
+        ix.into_iter().map(|i| items[i].name.as_str()).collect()
+    }
+
+    fn hit_names(vars: &[Item], hits: Vec<Hit>) -> Vec<&str> {
+        hits.into_iter()
+            .map(|h| h.item(vars).unwrap().name.as_str())
+            .collect()
     }
 
     #[test]
@@ -555,18 +583,18 @@ mod tests {
             .map(item)
             .collect();
         assert_eq!(
-            names(rank(&items, "ba")),
+            names(&items, rank(&items, "ba")),
             ["bar", "Base", "basic", "base_url", "api_base", "xbayz"]
         );
         assert_eq!(
-            names(rank(&items, "BASE")),
+            names(&items, rank(&items, "BASE")),
             ["Base", "base_url", "api_base"]
         );
         // Fuzzy subsequence, case-insensitive.
-        assert_eq!(names(rank(&items, "bsu")), ["base_url"]);
+        assert_eq!(names(&items, rank(&items, "bsu")), ["base_url"]);
         // camelCase hump counts as a word start.
         let camel: Vec<Item> = ["xuserid", "authUser"].into_iter().map(item).collect();
-        assert_eq!(names(rank(&camel, "user")), ["authUser", "xuserid"]);
+        assert_eq!(names(&camel, rank(&camel, "user")), ["authUser", "xuserid"]);
         // Empty query keeps the list's order.
         assert_eq!(rank(&items, "").len(), items.len());
     }
@@ -575,19 +603,19 @@ mod tests {
     fn candidates_list_variables_then_dynamic_and_filters() {
         let vars: Vec<Item> = ["base_url", "token"].into_iter().map(item).collect();
         let c = ctx_at("{{^").unwrap();
-        let all = candidates(&vars, &c);
-        assert_eq!(all[0].name, "base_url");
-        assert_eq!(all[1].name, "token");
-        assert!(all[2].name.starts_with('$'));
+        let all = hit_names(&vars, candidates(&vars, &c));
+        assert_eq!(all[0], "base_url");
+        assert_eq!(all[1], "token");
+        assert!(all[2].starts_with('$'));
         assert_eq!(all.len(), 2 + DYNAMIC_VARS.len());
 
         let c = ctx_at("{{$gu^").unwrap();
-        let d = candidates(&vars, &c);
-        assert_eq!(d[0].name, "$guid");
-        assert!(d.iter().all(|i| i.name.starts_with('$')));
+        let d = hit_names(&vars, candidates(&vars, &c));
+        assert_eq!(d[0], "$guid");
+        assert!(d.iter().all(|n| n.starts_with('$')));
 
         let c = ctx_at("{{ token|to^").unwrap();
-        assert_eq!(names(candidates(&vars, &c))[0], "tojson");
+        assert_eq!(hit_names(&vars, candidates(&vars, &c))[0], "tojson");
     }
 
     #[test]
@@ -694,7 +722,7 @@ mod tests {
             ],
         );
         let items = variable_items(&ctx);
-        assert_eq!(names(items.iter().collect()), ["long", "token", "url"]);
+        assert_eq!(names(&items, vec![0, 1, 2]), ["long", "token", "url"]);
         let tok = &items[1];
         assert_eq!(tok.preview, MASK);
         assert_eq!(
@@ -730,7 +758,7 @@ mod tests {
         for _ in 0..100 {
             let _ = candidates(&items, &c);
         }
-        assert_eq!(candidates(&items, &c)[0].name, "var_0000");
+        assert_eq!(candidates(&items, &c)[0], Hit::Var(0));
         // Generous bound for slow CI; typically well under 50 ms total.
         assert!(t.elapsed().as_millis() < 2000, "{:?}", t.elapsed());
     }

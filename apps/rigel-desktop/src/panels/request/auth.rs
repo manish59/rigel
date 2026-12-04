@@ -199,6 +199,7 @@ impl AuthPanel {
                     .masked(masked)
             });
             input.update(cx, |st, cx| st.set_value(value, window, cx));
+            crate::widgets::var_complete::attach_input(&input, window, cx);
             let id = spec.id;
             let sub = cx.subscribe(&input, move |this: &mut Self, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {

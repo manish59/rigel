@@ -215,6 +215,7 @@ impl BodyPanel {
                 }
                 let lang = editor_language(self.last_lang);
                 let ed = cx.new(|cx| CodeEditor::new(&text, lang, cx));
+                crate::widgets::var_complete::attach_editor(&ed, window, cx);
                 self.ed_subs.push(cx.subscribe(
                     &ed,
                     |this: &mut Self, ed, _: &EditorEdited, cx| {
@@ -243,6 +244,7 @@ impl BodyPanel {
                         cx,
                     )
                 });
+                crate::widgets::var_complete::attach_editor(&v, window, cx);
                 for ed in [&q, &v] {
                     self.ed_subs.push(
                         cx.subscribe(ed, |this: &mut Self, _, _: &EditorEdited, cx| {
@@ -418,6 +420,7 @@ impl BodyPanel {
     fn make_row(&self, init: RowInit, window: &mut Window, cx: &mut Context<Self>) -> TRow {
         let (key, s1) = self.table_input("Key", &init.key, window, cx);
         let (value, s2) = self.table_input("Value", &init.value, window, cx);
+        crate::widgets::var_complete::attach_input(&value, window, cx);
         let (ctype, s3) = self.table_input(
             if init.is_file { "auto" } else { "none" },
             &init.content_type,
@@ -591,6 +594,7 @@ impl BodyPanel {
                 .placeholder(hint)
         });
         input.update(cx, |st, cx| st.set_value(text, window, cx));
+        crate::widgets::var_complete::attach_input(&input, window, cx);
         self.bulk_sub = Some(cx.subscribe(
             &input,
             |this: &mut Self, input, ev: &InputEvent, cx| {

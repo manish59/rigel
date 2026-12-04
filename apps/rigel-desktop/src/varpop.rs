@@ -74,6 +74,42 @@ impl AppView {
         })
     }
 
+    /// What the `{{` autocomplete lists: every variable of every scope
+    /// (secrets masked) and where "Create variable" would put a new one.
+    pub fn var_complete_source(&self) -> crate::widgets::var_complete::Source {
+        use rigel_app_core::state::var_complete::variable_items;
+        use rigel_app_core::state::variables::VarContext;
+        let mut ctx = VarContext::new(Default::default());
+        ctx.add_variables(VarScope::Global, &self.env_panel.globals);
+        let mut create_in = None;
+        if let Some(ws) = &self.ws {
+            ctx.add_variables(VarScope::Collection, &ws.vars);
+            let env = ws.active_env.and_then(|i| ws.envs.get(i));
+            if let Some(env) = env {
+                ctx.add_variables(VarScope::Environment, &env.variables);
+            }
+            create_in = Some(match env {
+                Some(e) => format!("environment '{}'", e.name),
+                None => "the collection variables".to_owned(),
+            });
+        }
+        crate::widgets::var_complete::Source {
+            vars: variable_items(&ctx),
+            create_in,
+        }
+    }
+
+    /// "Create variable" from the autocomplete: open the environment editor
+    /// (on the active environment, else the collection variables) with a new
+    /// row named `name`, its value focused.
+    pub fn create_variable(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_env_editor(window, cx);
+        if let Some(ed) = self.env_panel.editor.clone() {
+            let name = name.to_owned();
+            ed.update(cx, |ed, cx| ed.add_named_row(&name, window, cx));
+        }
+    }
+
     /// Open (or close) the popover for `name`.
     pub fn toggle_var_pop(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         if self.var_pop.as_ref().is_some_and(|v| v.name == name) {

@@ -6,6 +6,7 @@
 //! `<type>_<option>_fails_correctly`, the latter proving a wrong server answer is
 //! shown as a red test with the failure text and the right counts.
 
+mod autocomplete;
 mod database;
 mod http;
 mod protocols;
