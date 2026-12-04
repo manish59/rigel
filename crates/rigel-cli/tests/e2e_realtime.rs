@@ -37,6 +37,9 @@ fn websocket_sends_text_json_hex_and_base64_frames_and_gets_them_echoed() {
         "--json",
         "-n",
         "5",
+        // Safety net: under heavy load a lost frame must fail the test, not hang it.
+        "--duration",
+        "20",
         "--send",
         "plain text",
         "--send-json",
@@ -184,6 +187,8 @@ fn sse_streams_events_with_ids_names_and_multi_line_data() {
         "-n",
         "3",
         "--json",
+        "--duration",
+        "20",
         "-H",
         "X-Token: t1",
         "--bearer",
