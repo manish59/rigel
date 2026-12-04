@@ -273,7 +273,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** none.
 
 #### SEC-08 Database connection files read any process env var as a password; DB window, `rigel db` and fixtures have no trust gate
-- **Severity:** High. **Status:** Partly fixed in `7a860e4` (only `RIGEL_SECRET_<NAME>` is read from the environment); the trust gate and ssh hardening are open.
+- **Severity:** High. **Status:** Fixed: `7a860e4` (only `RIGEL_SECRET_<NAME>` is read), `c95da7f` (`rigel db` trust gate, ssh argv), `13bc6c0` (desktop DB window, tabs and fixtures trust gate, from the peer database lane).
 - **Evidence:** `crates/rigel-db/src/config.rs:268-286` `ResolveContext::secret` falls back to
   `std::env::var(format!("RIGEL_SECRET_{name}"))` and then `std::env::var(name)`. `host`, `port`,
   `kind`, `options.endpoint` and `ssh.*` also come from the file. The desktop DB context
@@ -517,7 +517,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** environment model change.
 
 #### DB-04 Fixtures runner bypasses read-only and the production guard
-- **Severity:** High. **Status:** Partly fixed in `eba3d55` (`allow_writes` honoured); the production confirmation is open.
+- **Severity:** High. **Status:** Fixed in `eba3d55` (`allow_writes` honoured) and `09804f8` (production-named or production-tagged connections refused outright, no confirmation path). The rule moves to the shared one in P1-05.
 - **Evidence:** `apps/rigel-desktop/src/panels/coll_settings/fixtures.rs:236-260` `run_sql` calls
   `conn::open(&ctx, &cfg, true /*allow_writes*/, false /*production*/, AtomicBool::new(true)
   /*confirmed*/)` with no environment. Only check: `is_production(&conn, false)` on the

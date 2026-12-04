@@ -236,7 +236,7 @@ jobs:
           # MSI versions are numeric only (0.9.0-beta.1 -> 0.9.0); MajorUpgrade allows the
           # same version so a later beta replaces an earlier one.
           cargo wix -p rigel-desktop --no-build --nocapture --install-version "${VERSION%%-*}" \
-            -o "dist/rigel-desktop-$VERSION-$t.msi" packaging/windows/rigel-desktop.wxs
+            -o "dist/rigel-desktop-$VERSION-$t.msi" --include packaging/windows/rigel-desktop.wxs
       - name: Sign MSI
         if: env.HAS_WIN_CERT == 'true'
         shell: pwsh

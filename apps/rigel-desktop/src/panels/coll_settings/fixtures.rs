@@ -250,6 +250,13 @@ pub async fn run_sql(
         ));
     }
     let cfg = rigel_db::load_connection(&root, &conn).map_err(|e| e.to_string())?;
+    // A connection that exists in a production environment is production too,
+    // whatever its own name says.
+    if let Some(env) = cfg.environments.iter().find(|e| production_env(e)) {
+        return Err(format!(
+            "{conn} is used in the {env} environment; fixtures never run on production connections"
+        ));
+    }
     // Fixtures write, so the connection itself must allow writes: the file's
     // `allow_writes` is the user's decision, never overridden here.
     if !cfg.allow_writes {
@@ -291,6 +298,14 @@ pub async fn run_sql(
             stmts.len()
         )),
     }
+}
+
+/// An environment name that means production (`prod`, `production`, `live`...): the
+/// name rule the database view and the environment colours use.
+fn production_env(name: &str) -> bool {
+    super::super::database::conn::is_production(name, false)
+        || crate::panels::env::color::suggest(name)
+            == Some(crate::panels::env::color::EnvColor::Red)
 }
 
 /// What a pending click on a Run button would do.
@@ -867,6 +882,14 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
+            root.join("databases/shared.toml"),
+            format!(
+                "kind = \"sqlite\"\ndatabase = {:?}\nallow_writes = true\nenvironments = [\"dev\", \"live\"]\n",
+                file.to_string_lossy()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
             root.join("databases/prod-main.toml"),
             "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
         )
@@ -903,6 +926,19 @@ mod tests {
             ))
             .unwrap_err();
         assert!(err.contains("production"), "{err}");
+        // Tagged with a production environment: refused even with a harmless name.
+        let tagged = rt
+            .block_on(run_sql(
+                root.clone(),
+                "shared".into(),
+                "SELECT 1".into(),
+                true,
+            ))
+            .unwrap_err();
+        assert!(
+            tagged.contains("live") && tagged.contains("production"),
+            "{tagged}"
+        );
         // A read-only connection file stays read-only for fixtures too.
         let ro = rt
             .block_on(run_sql(
