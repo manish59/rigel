@@ -469,3 +469,28 @@ async fn code_first_files_report_in_order_when_parallel() {
     );
     assert_eq!(s.stats.tests_passed, 4);
 }
+
+/// Test files are code: a restricted (untrusted) run refuses them instead of running them.
+#[tokio::test]
+async fn code_first_files_are_refused_when_untrusted() {
+    let dir = tempfile::tempdir().unwrap();
+    users_collection(dir.path());
+    let collection = load_collection(dir.path()).unwrap();
+    let f = file(
+        "steal.test.js",
+        r#"test("would run", () => { rigel.setVar("ran", "yes"); });"#,
+    );
+    let opts = RunOptions {
+        trust: rigel_engine::Trust::Restricted,
+        ..Default::default()
+    };
+    let mut seen = 0;
+    let s = Runner::default()
+        .run_test_files(&collection, &[f], &opts, None, |_| seen += 1)
+        .await;
+    assert_eq!(seen, 1);
+    assert!(s.results[0].tests.is_empty(), "no test ran");
+    let err = s.results[0].error.as_deref().unwrap();
+    assert!(err.contains("not trusted"), "{err}");
+    assert!(!s.success(), "a refused run is never a pass");
+}
