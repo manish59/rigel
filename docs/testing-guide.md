@@ -827,7 +827,22 @@ await pm.eventually(async () => { /* GET /orders/ord-1 must be 200 */ });
 await pm.messages.waitFor({ source: "kafka:order-events", match: { json: { path: "$.type", value: "order.processed" } } });
 ```
 
-What each source accepts (connection settings come from `messaging/<kind>.toml`, secrets as `*_env` keys):
+What each source accepts. Connection settings come from `messaging/<kind>.toml` or a named
+connection (`messaging/<name>.toml` with `kind = "amqp"`, picked with `connection: "<name>"`);
+secrets are named with `*_var` keys (variables, OS keychain, `RIGEL_SECRET_<NAME>`), never
+written in the file. For example:
+
+```toml
+# messaging/orders-rabbit.toml (safe to commit)
+kind = "amqp"
+environments = ["dev", "staging"]   # absent: every environment
+url = "amqp://app@{{rabbit_host}}:5672"
+password_var = "ORDERS_RABBIT_PASSWORD"
+```
+
+Kafka connections live in the same folder (`kind = "kafka"`, `brokers`, `sasl_mechanism`,
+`sasl_username`, `sasl_password_var`, or the nested `[sasl]`/`[tls]`/`[registry]` tables);
+`kafka/<name>.kafka.toml` still loads with a one-line deprecation warning.
 
 | Source | Sends | Receipt | Extra options |
 |---|---|---|---|
@@ -855,8 +870,11 @@ Publishing is a side effect, so it is guarded:
 * Each publish is a `messages publish` step in the end-to-end timeline with its source and the
   receipt; payloads, keys, headers and secret values are never written to reports.
 
+* In a production environment (red, or a name containing "prod" but not "preprod"/"non-prod"),
+  publishing needs `--allow-prod-publish`; the desktop asks you to type the environment's name.
+
 `rigel test` (code-first) and `rigel send` on a request file wire `pm.db` and `pm.messages` the same way
-as `rigel run`, and take `--production` / `--allow-prod-writes`.
+as `rigel run`, and take `--production` / `--allow-prod-writes` / `--allow-prod-publish`.
 
 To try the example without a broker, the test suite swaps the two Kafka sources for in-process ones
 (`cargo test -p rigel-cli orders_example`). Kafka publishing against a real broker runs with

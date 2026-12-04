@@ -1,4 +1,9 @@
-//! Kafka connection profile (`kafka/*.kafka.toml`) and its mapping to librdkafka settings.
+//! Kafka connection profile and its mapping to librdkafka settings.
+//!
+//! Kafka connections live with the other messaging connections, in
+//! `messaging/<name>.toml` (`kind = "kafka"`; the file `messaging/kafka.toml` needs no
+//! `kind`). The older `kafka/<name>.kafka.toml` files are still read, with a one-line
+//! deprecation warning (see [`KafkaProfile::locate`]).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -68,12 +73,19 @@ pub struct SaslConfig {
     /// Environment variable holding the password.
     #[serde(default)]
     pub password_env: Option<String>,
+    /// Name of the secret holding the password (variables, keychain, `RIGEL_SECRET_<NAME>`;
+    /// see [`KafkaProfile::fill_named_secrets`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_var: Option<String>,
     /// Static OAuth bearer token.
     #[serde(default)]
     pub oauth_token: Option<String>,
     /// Environment variable holding the OAuth token.
     #[serde(default)]
     pub oauth_token_env: Option<String>,
+    /// Name of the secret holding the OAuth token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_token_var: Option<String>,
     /// Command (run via `sh -c`) printing a fresh token on stdout; re-run on refresh.
     #[serde(default)]
     pub oauth_token_command: Option<String>,
@@ -100,6 +112,9 @@ pub struct TlsConfig {
     /// Private key password.
     #[serde(default)]
     pub key_password: Option<String>,
+    /// Name of the secret holding the private key password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_password_var: Option<String>,
     /// Skip server certificate verification (insecure).
     #[serde(default)]
     pub insecure_skip_verify: bool,
@@ -142,8 +157,10 @@ impl std::fmt::Debug for SaslConfig {
             .field("username", &self.username)
             .field("password", &redact(&self.password))
             .field("password_env", &self.password_env)
+            .field("password_var", &self.password_var)
             .field("oauth_token", &redact(&self.oauth_token))
             .field("oauth_token_env", &self.oauth_token_env)
+            .field("oauth_token_var", &self.oauth_token_var)
             .field("oauth_token_command", &self.oauth_token_command)
             .field("aws_msk_iam_region", &self.aws_msk_iam_region)
             .finish()
@@ -158,6 +175,7 @@ impl std::fmt::Debug for TlsConfig {
             .field("cert_file", &self.cert_file)
             .field("key_file", &self.key_file)
             .field("key_password", &redact(&self.key_password))
+            .field("key_password_var", &self.key_password_var)
             .field("insecure_skip_verify", &self.insecure_skip_verify)
             .finish()
     }
@@ -203,33 +221,242 @@ const INSECURE_PROPERTIES: &[&str] = &[
     "ssl.endpoint.identification.algorithm",
 ];
 
+/// Folder of Kafka connections (shared with the other messaging connections).
+pub const CONNECTIONS_DIR: &str = "messaging";
+/// The older folder of Kafka profiles (`kafka/<name>.kafka.toml`), still read.
+pub const LEGACY_DIR: &str = "kafka";
+
+/// Where a named Kafka connection was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Located {
+    /// The file.
+    pub path: PathBuf,
+    /// In the deprecated `kafka/` folder.
+    pub legacy: bool,
+}
+
+/// Keys of a messaging connection file that are not profile settings.
+const CONNECTION_KEYS: &[&str] = &[
+    "kind",
+    "environments",
+    "allow_publish",
+    "group",
+    "profile",
+    "tls",
+    "sasl_mechanism",
+    "sasl_username",
+    "sasl_password_env",
+    "sasl_password_var",
+    "sasl_password",
+];
+
+/// Whether a messaging connection file is a Kafka one: `kind = "kafka"`, or no `kind` (the
+/// older one-file-per-kind layout, where items name the file with `profile`).
+fn is_kafka_table(t: &toml::Table) -> bool {
+    t.get("kind")
+        .and_then(toml::Value::as_str)
+        .is_none_or(|k| k.trim().eq_ignore_ascii_case("kafka"))
+}
+
 impl KafkaProfile {
     /// Parses a profile from TOML.
     pub fn from_toml(text: &str) -> Result<Self> {
         toml::from_str(text).context("invalid Kafka profile")
     }
 
-    /// Loads `path`.
+    /// A profile from a messaging connection file (`messaging/<name>.toml`): the profile
+    /// settings (`brokers`, `[sasl]`, `[tls]`, `[registry]`, `[properties]`) plus the flat
+    /// keys items use (`tls = true`, `sasl_mechanism`, `sasl_username`, `sasl_password_var`).
+    pub fn from_table(t: &toml::Table) -> Result<Self> {
+        let mut rest = t.clone();
+        for k in CONNECTION_KEYS {
+            if *k != "tls" || !rest.get("tls").is_some_and(toml::Value::is_table) {
+                rest.remove(*k);
+            }
+        }
+        let mut p: Self = rest.try_into().context("invalid Kafka connection")?;
+        let flat = |k: &str| t.get(k).and_then(toml::Value::as_str).map(str::to_owned);
+        if t.get("tls").and_then(toml::Value::as_bool) == Some(true) {
+            p.tls.get_or_insert_with(Default::default).enabled = true;
+        }
+        if let Some(m) = flat("sasl_mechanism") {
+            let sasl = p.sasl.get_or_insert_with(Default::default);
+            sasl.mechanism = Some(m.parse()?);
+            if let Some(u) = flat("sasl_username") {
+                sasl.username = Some(u);
+            }
+            let oauth = sasl.mechanism == Some(SaslMechanism::OAuthBearer);
+            if let Some(v) = flat("sasl_password_var") {
+                if oauth {
+                    sasl.oauth_token_var = Some(v);
+                } else {
+                    sasl.password_var = Some(v);
+                }
+            }
+            // A value filled in memory from `sasl_password_var` (never saved like this).
+            if let Some(v) = flat("sasl_password") {
+                if oauth {
+                    sasl.oauth_token = Some(v);
+                } else {
+                    sasl.password = Some(v);
+                }
+            }
+            if let Some(v) = flat("sasl_password_env") {
+                if oauth {
+                    sasl.oauth_token_env = Some(v);
+                } else {
+                    sasl.password_env = Some(v);
+                }
+            }
+        }
+        Ok(p)
+    }
+
+    /// Loads `path`: a messaging connection file, or an older `*.kafka.toml` profile.
     pub fn load(path: &Path) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        Self::from_toml(&text).with_context(|| path.display().to_string())
+        let legacy = path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().ends_with(".kafka.toml"));
+        if legacy {
+            return Self::from_toml(&text).with_context(|| path.display().to_string());
+        }
+        let t: toml::Table = text
+            .parse()
+            .with_context(|| format!("{}: invalid TOML", path.display()))?;
+        Self::from_table(&t).with_context(|| path.display().to_string())
     }
 
-    /// Finds a profile by path, or by name under `<dir>/kafka/<name>.kafka.toml`.
-    pub fn resolve(name_or_path: &str, dir: &Path) -> Result<Self> {
+    /// Where the connection `name` lives under the collection `dir`: `messaging/<name>.toml`
+    /// (a Kafka connection), else the deprecated `kafka/<name>.kafka.toml`.
+    pub fn locate(name: &str, dir: &Path) -> Option<Located> {
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return None;
+        }
+        let current = dir.join(CONNECTIONS_DIR).join(format!("{name}.toml"));
+        let is_kafka = std::fs::read_to_string(&current)
+            .ok()
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .is_some_and(|t| is_kafka_table(&t));
+        if is_kafka {
+            return Some(Located {
+                path: current,
+                legacy: false,
+            });
+        }
+        let old = dir.join(LEGACY_DIR).join(format!("{name}.kafka.toml"));
+        old.is_file().then_some(Located {
+            path: old,
+            legacy: true,
+        })
+    }
+
+    /// The one-line warning for a profile read from the deprecated folder.
+    pub fn legacy_warning(path: &Path) -> String {
+        format!(
+            "warning: {} is in the deprecated kafka/ folder: move it to messaging/<name>.toml \
+             with kind = \"kafka\" (same settings)",
+            path.display()
+        )
+    }
+
+    /// Finds a profile by path, or by name (see [`Self::locate`]); also returns the
+    /// deprecation warning when it came from the old folder.
+    pub fn resolve_noting(name_or_path: &str, dir: &Path) -> Result<(Self, Option<String>)> {
         let direct = Path::new(name_or_path);
         if direct.is_file() {
-            return Self::load(direct);
+            return Ok((Self::load(direct)?, None));
         }
-        let named = dir.join("kafka").join(format!("{name_or_path}.kafka.toml"));
-        if named.is_file() {
-            return Self::load(&named);
+        match Self::locate(name_or_path, dir) {
+            Some(l) => {
+                let warning = l.legacy.then(|| Self::legacy_warning(&l.path));
+                Ok((Self::load(&l.path)?, warning))
+            }
+            None => bail!(
+                "no Kafka connection `{name_or_path}` (looked for the path, {} and {})",
+                dir.join(CONNECTIONS_DIR)
+                    .join(format!("{name_or_path}.toml"))
+                    .display(),
+                dir.join(LEGACY_DIR)
+                    .join(format!("{name_or_path}.kafka.toml"))
+                    .display()
+            ),
         }
-        bail!(
-            "no Kafka profile `{name_or_path}` (looked for the path and {})",
-            named.display()
-        )
+    }
+
+    /// Finds a profile by path, or by name (see [`Self::locate`]); prints the deprecation
+    /// warning to stderr when it came from the old folder.
+    pub fn resolve(name_or_path: &str, dir: &Path) -> Result<Self> {
+        let (p, warning) = Self::resolve_noting(name_or_path, dir)?;
+        if let Some(w) = warning {
+            eprintln!("{w}");
+        }
+        Ok(p)
+    }
+
+    /// Fill the secrets named by `*_var` keys (`sasl.password_var`, `sasl.oauth_token_var`,
+    /// `tls.key_password_var`, `registry.password_var`, `registry.bearer_token_var`) through
+    /// `lookup` (variables, keychain, `RIGEL_SECRET_<NAME>`). A named secret that cannot be
+    /// found is an error naming it.
+    pub fn fill_named_secrets(&mut self, lookup: &dyn Fn(&str) -> Option<String>) -> Result<()> {
+        let get = |name: &str, key: &str| -> Result<String> {
+            lookup(name).with_context(|| {
+                format!(
+                    "secret `{name}` ({key}) not found: set it as a secret variable of the \
+                     environment, sign in to store it in the keychain, or set RIGEL_SECRET_{name}"
+                )
+            })
+        };
+        if let Some(s) = &mut self.sasl {
+            if let Some(n) = s.password_var.clone() {
+                s.password = Some(get(&n, "sasl.password_var")?);
+            }
+            if let Some(n) = s.oauth_token_var.clone() {
+                s.oauth_token = Some(get(&n, "sasl.oauth_token_var")?);
+            }
+        }
+        if let Some(t) = &mut self.tls
+            && let Some(n) = t.key_password_var.clone()
+        {
+            t.key_password = Some(get(&n, "tls.key_password_var")?);
+        }
+        if let Some(r) = &mut self.registry {
+            if let Some(n) = r.password_var.clone() {
+                r.password = Some(get(&n, "registry.password_var")?);
+            }
+            if let Some(n) = r.bearer_token_var.clone() {
+                r.bearer_token = Some(get(&n, "registry.bearer_token_var")?);
+            }
+        }
+        Ok(())
+    }
+
+    /// The secret names this profile needs (`*_var` keys) and are not filled yet.
+    pub fn named_secrets(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        if let Some(s) = &self.sasl {
+            if s.password.is_none() {
+                v.extend(s.password_var.clone());
+            }
+            if s.oauth_token.is_none() {
+                v.extend(s.oauth_token_var.clone());
+            }
+        }
+        if let Some(t) = &self.tls
+            && t.key_password.is_none()
+        {
+            v.extend(t.key_password_var.clone());
+        }
+        if let Some(r) = &self.registry {
+            if r.password.is_none() {
+                v.extend(r.password_var.clone());
+            }
+            if r.bearer_token.is_none() {
+                v.extend(r.bearer_token_var.clone());
+            }
+        }
+        v
     }
 
     /// The effective security protocol.
@@ -710,5 +937,71 @@ username = "k"
             "h:9092"
         );
         assert!(KafkaProfile::resolve("nope", d.path()).is_err());
+    }
+
+    #[test]
+    fn messaging_folder_wins_and_the_old_folder_warns() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("kafka")).unwrap();
+        std::fs::create_dir(d.path().join("messaging")).unwrap();
+        std::fs::write(
+            d.path().join("kafka/dev.kafka.toml"),
+            "brokers = \"old:9092\"",
+        )
+        .unwrap();
+        let (p, w) = KafkaProfile::resolve_noting("dev", d.path()).unwrap();
+        assert_eq!(p.brokers, "old:9092");
+        let w = w.unwrap();
+        assert!(w.contains("deprecated") && w.contains("messaging/"), "{w}");
+        assert_eq!(w.lines().count(), 1);
+        std::fs::write(
+            d.path().join("messaging/dev.toml"),
+            "kind = \"kafka\"\nenvironments = [\"dev\"]\nbrokers = \"new:9092\"\n",
+        )
+        .unwrap();
+        let (p, w) = KafkaProfile::resolve_noting("dev", d.path()).unwrap();
+        assert_eq!((p.brokers.as_str(), w), ("new:9092", None));
+        // A messaging file of another kind is not a Kafka connection.
+        std::fs::write(d.path().join("messaging/q.toml"), "kind = \"amqp\"\n").unwrap();
+        assert!(KafkaProfile::locate("q", d.path()).is_none());
+        assert!(KafkaProfile::locate("../x", d.path()).is_none());
+    }
+
+    #[test]
+    fn connection_tables_take_nested_and_flat_keys() {
+        let t: toml::Table = r#"
+kind = "kafka"
+environments = ["prod"]
+brokers = "b:9093"
+tls = true
+sasl_mechanism = "scram-sha-512"
+sasl_username = "app"
+sasl_password_var = "EVENTS_PASSWORD"
+[registry]
+url = "https://r"
+bearer_token_var = "REG_TOKEN"
+"#
+        .parse()
+        .unwrap();
+        let mut p = KafkaProfile::from_table(&t).unwrap();
+        assert!(p.tls.as_ref().unwrap().enabled);
+        assert_eq!(p.security_protocol(), "SASL_SSL");
+        assert_eq!(p.named_secrets(), ["EVENTS_PASSWORD", "REG_TOKEN"]);
+        let missing = p.clone().fill_named_secrets(&|_| None).unwrap_err();
+        assert!(format!("{missing:#}").contains("RIGEL_SECRET_EVENTS_PASSWORD"));
+        p.fill_named_secrets(&|n| Some(format!("value-of-{n}")))
+            .unwrap();
+        assert_eq!(
+            p.sasl.as_ref().unwrap().password.as_deref(),
+            Some("value-of-EVENTS_PASSWORD")
+        );
+        assert!(p.named_secrets().is_empty());
+        assert!(!format!("{p:?}").contains("value-of"));
+        let nested: toml::Table =
+            "kind = \"kafka\"\nbrokers = \"b\"\n[tls]\nenabled = true\nkey_password_var = \"K\"\n"
+                .parse()
+                .unwrap();
+        let p = KafkaProfile::from_table(&nested).unwrap();
+        assert_eq!(p.named_secrets(), ["K"]);
     }
 }

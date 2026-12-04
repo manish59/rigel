@@ -14,6 +14,8 @@ impl MessagingView {
         if let Some(src) = bind::source_of(scheme) {
             self.set_source(src, window, cx);
         }
+        let named = Some(m.connection_name().to_owned()).filter(|n| !n.is_empty());
+        self.conn.update(cx, |c, cx| c.select(named, cx));
         form::set_text(&self.addr, &m.address, window, cx);
         form::set_text(&self.user, &m.user, window, cx);
         form::set_text(&self.secret, &m.secret, window, cx);
@@ -44,6 +46,13 @@ impl MessagingView {
             bind::scheme(self.source),
             form::text(&self.target, cx).trim()
         );
+        m.connection = self.conn.read(cx).selected().unwrap_or_default().to_owned();
+        if !m.connection.is_empty() {
+            // `connection` names it; an older `profile` naming the same file is redundant.
+            if m.profile == m.connection {
+                m.profile.clear();
+            }
+        }
         m.address = form::text(&self.addr, cx).trim().to_owned();
         m.user = form::text(&self.user, cx).trim().to_owned();
         m.secret = form::text(&self.secret, cx);

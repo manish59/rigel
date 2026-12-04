@@ -229,9 +229,14 @@ pub struct ConsumeSpec {
 }
 
 /// `[kafka]`: produce (`topic`, `key`, `value`, `headers`) or consume (`consume`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KafkaSpec {
-    /// Messaging profile (`messaging/<profile>.toml`); empty: `kafka`.
+    /// Named connection (`messaging/<connection>.toml`, `kind = "kafka"`); wins over
+    /// `profile`. Empty: `profile`, else `messaging/kafka.toml`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection: String,
+    /// Messaging profile (`messaging/<profile>.toml`); empty: `kafka`. Older name of
+    /// `connection`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
     /// Bootstrap servers (`host:9092,host2:9092`); `{{variables}}` allowed,
@@ -248,8 +253,8 @@ pub struct KafkaSpec {
     /// SASL user name (`{{variables}}` allowed).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sasl_username: String,
-    /// SASL password or OAuth token. Prefer `{{variable}}` or a secret
-    /// reference (`vault://...`); a literal value is saved as typed.
+    /// SASL password or OAuth token: a `{{variable}}` or a secret reference
+    /// (`vault://...`). The desktop refuses to save a literal.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub sasl_password: String,
     /// Connect over TLS.
@@ -305,12 +310,15 @@ pub struct WaitSpec {
 }
 
 /// `[message]`: publish to or wait on a queue/topic (`kind:target`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageSpec {
     /// `kafka:orders`, `sqs:queue`, `redis:chan`, `mqtt:topic`, ...
     #[serde(default)]
     pub source: String,
-    /// Messaging profile; empty: the source kind.
+    /// Named connection (`messaging/<connection>.toml`); wins over `profile`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub connection: String,
+    /// Messaging profile; empty: the source kind. Older name of `connection`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile: String,
     /// Address, URL or servers of the source (`{{variables}}` allowed,
@@ -320,8 +328,8 @@ pub struct MessageSpec {
     /// User name or profile (`{{variables}}` allowed).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub user: String,
-    /// Password, token or connection string. Prefer `{{variable}}` or a
-    /// secret reference; a literal value is saved as typed.
+    /// Password, token or connection string: a `{{variable}}` or a secret
+    /// reference. The desktop refuses to save a literal.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub secret: String,
     /// The source's extra field (database, vhost, region, ...).
@@ -339,6 +347,91 @@ pub struct MessageSpec {
     /// Wait for a message (used when `publish` is absent).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<WaitSpec>,
+}
+
+fn redacted(v: &str) -> &'static str {
+    if v.is_empty() { "" } else { "<redacted>" }
+}
+
+impl KafkaSpec {
+    /// The connection name to use: `connection`, else `profile` (empty: the default).
+    pub fn connection_name(&self) -> &str {
+        if self.connection.is_empty() {
+            &self.profile
+        } else {
+            &self.connection
+        }
+    }
+}
+
+impl MessageSpec {
+    /// The connection name to use: `connection`, else `profile` (empty: the source kind).
+    pub fn connection_name(&self) -> &str {
+        if self.connection.is_empty() {
+            &self.profile
+        } else {
+            &self.connection
+        }
+    }
+}
+
+impl std::fmt::Debug for KafkaSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KafkaSpec")
+            .field("connection", &self.connection)
+            .field("profile", &self.profile)
+            .field("brokers", &self.brokers)
+            .field("client_id", &self.client_id)
+            .field("sasl_mechanism", &self.sasl_mechanism)
+            .field("sasl_username", &self.sasl_username)
+            .field("sasl_password", &redacted(&self.sasl_password))
+            .field("tls", &self.tls)
+            .field("topic", &self.topic)
+            .field("key", &self.key)
+            .field("value_len", &self.value.len())
+            .field("headers", &self.headers.len())
+            .field("consume", &self.consume)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for MessageSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MessageSpec")
+            .field("source", &self.source)
+            .field("connection", &self.connection)
+            .field("profile", &self.profile)
+            .field("address", &crate::connection::redact_url(&self.address))
+            .field("user", &self.user)
+            .field("secret", &redacted(&self.secret))
+            .field("extra", &self.extra)
+            .field("tls", &self.tls)
+            .field("insecure", &self.insecure)
+            .field("publish", &self.publish.as_ref().map(|p| p.value.len()))
+            .field("wait", &self.wait)
+            .finish()
+    }
+}
+
+/// Credentials typed literally into a message or Kafka item (a password that is not a
+/// `{{variable}}` or reference, or a URL with a password). Empty when there are none.
+pub fn item_credentials(kafka: Option<&KafkaSpec>, message: Option<&MessageSpec>) -> Vec<String> {
+    use crate::connection::{is_reference, url_password};
+    let mut out = Vec::new();
+    if let Some(k) = kafka
+        && !is_reference(&k.sasl_password)
+    {
+        out.push("[kafka].sasl_password holds a literal password".to_owned());
+    }
+    if let Some(m) = message {
+        if !is_reference(&m.secret) {
+            out.push("[message].secret holds a literal password".to_owned());
+        }
+        if url_password(&m.address).is_some_and(|p| !is_reference(p)) {
+            out.push("[message].address has a password in the URL".to_owned());
+        }
+    }
+    out
 }
 
 /// `[db]`: one query against a connection from `databases/`.
@@ -504,5 +597,60 @@ mod connection_tests {
         });
         let text = toml::to_string(&r).unwrap();
         assert!(!text.contains("brokers") && !text.contains("tls"));
+    }
+}
+
+#[cfg(test)]
+mod named_connection_tests {
+    use super::*;
+
+    #[test]
+    fn connection_names_round_trip_and_win_over_profile() {
+        let m: MessageSpec = toml::from_str(
+            "source = \"amqp:orders\"\nconnection = \"orders-rabbit\"\nprofile = \"old\"\n",
+        )
+        .unwrap();
+        assert_eq!(m.connection_name(), "orders-rabbit");
+        let back: MessageSpec = toml::from_str(&toml::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+        let old: MessageSpec = toml::from_str("source = \"amqp:q\"\nprofile = \"p\"\n").unwrap();
+        assert_eq!(old.connection_name(), "p");
+        assert!(!toml::to_string(&old).unwrap().contains("connection"));
+        let k: KafkaSpec = toml::from_str("topic = \"t\"\nconnection = \"events\"\n").unwrap();
+        assert_eq!(k.connection_name(), "events");
+    }
+
+    #[test]
+    fn debug_never_prints_passwords() {
+        let m = MessageSpec {
+            address: "amqp://u:topsecret1@h".into(),
+            secret: "topsecret2".into(),
+            ..Default::default()
+        };
+        let k = KafkaSpec {
+            sasl_password: "topsecret3".into(),
+            ..Default::default()
+        };
+        let d = format!("{m:?} {k:?}");
+        assert!(!d.contains("topsecret"), "{d}");
+        assert!(d.contains("<redacted>"));
+    }
+
+    #[test]
+    fn literal_item_credentials_are_reported() {
+        let mut m = MessageSpec {
+            secret: "{{PW}}".into(),
+            address: "amqp://u@h".into(),
+            ..Default::default()
+        };
+        assert!(item_credentials(None, Some(&m)).is_empty());
+        m.secret = "pw".into();
+        m.address = "amqp://u:p@h".into();
+        assert_eq!(item_credentials(None, Some(&m)).len(), 2);
+        let k = KafkaSpec {
+            sasl_password: "vault://kv/a#b".into(),
+            ..Default::default()
+        };
+        assert!(item_credentials(Some(&k), None).is_empty());
     }
 }

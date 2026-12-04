@@ -29,6 +29,10 @@ pub struct E2eArgs {
     /// Let `pm.db` write to connections with `allow_writes` even in a production run.
     #[arg(long = "allow-prod-writes")]
     pub allow_prod_writes: bool,
+    /// Let items and `pm.messages.publish` publish in a production run (an environment that
+    /// is production by the shared rule: red, or named `prod`, not `preprod`/`non-prod`).
+    #[arg(long = "allow-prod-publish")]
+    pub allow_prod_publish: bool,
     /// Send a W3C `traceparent` and an `x-rigel-run-id` header with every request, so
     /// `pm.logs` / `pm.traces` can find what the app emitted for it.
     #[arg(long)]
@@ -394,6 +398,19 @@ pub fn build_hubs(
         if let Some(g) = &i.guard {
             h.set_guard(g.clone());
         }
+        let store: Arc<dyn rigel_secrets::SecretStore> =
+            Arc::new(rigel_secrets::KeychainStore::new());
+        h.set_context(crate::e2e_messages::HubContext {
+            vars: scopes_of(i),
+            env_name: env_name.clone(),
+            scope: rigel_secrets::scope_for_root(&root),
+            store: Some(store),
+            // The rule shared with the desktop (`rigel_model::env`).
+            production: i.e2e.production
+                || i.environment
+                    .is_some_and(rigel_model::env::is_production_env),
+            allow_prod_publish: i.e2e.allow_prod_publish,
+        });
         Some(h)
     };
     (db, msg)

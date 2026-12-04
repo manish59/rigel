@@ -17,6 +17,8 @@ use rigel_script::VariableScopes;
 use tokio::sync::mpsc::unbounded_channel;
 
 use self::model::{Form, Source};
+use super::conn_panel::{ConnEvent, ConnPanel};
+use super::connections::{OpenError, Scope};
 use super::form::{
     self, boxed, button, cell, field, payload_box, seg, seg_sized, state_pill, toggle,
 };
@@ -95,6 +97,16 @@ pub struct MessagingView {
     pub(in crate::panels::protocols) resp_goto: Option<&'static str>,
     /// Result of the last one-shot publish, shown while not subscribed.
     outcome: Option<(String, Tone)>,
+    /// Named connections of the collection (picker, sign-in, New connection form).
+    pub conn: Entity<ConnPanel>,
+    _conn_sub: Subscription,
+    /// Collection, environment, production and trust.
+    scope: Scope,
+    /// A publish waits for the typed production confirmation.
+    confirming: bool,
+    /// The confirmation was typed: the next publish goes out (once).
+    confirmed: bool,
+    confirm: Entity<InputState>,
 }
 
 impl MessagingView {
@@ -135,7 +147,30 @@ impl MessagingView {
                 this.run_console(cx);
             }
         });
+        let conn = cx.new(|cx| {
+            ConnPanel::new(
+                rigel_model::connection::Family::Messaging,
+                vec!["redis"],
+                window,
+                cx,
+            )
+        });
+        let conn_sub = cx.subscribe(&conn, |this: &mut Self, _, ev: &ConnEvent, cx| {
+            if *ev == ConnEvent::Changed {
+                this.status = None;
+                cx.notify();
+            }
+        });
         let mut v = MessagingView {
+            conn,
+            _conn_sub: conn_sub,
+            scope: Scope {
+                trusted: true,
+                ..Default::default()
+            },
+            confirming: false,
+            confirmed: false,
+            confirm: form::input(window, cx, "", ""),
             source: Source::Redis,
             tab: Tab::Publish,
             addr: form::input(window, cx, "", ""),
@@ -217,6 +252,136 @@ impl MessagingView {
         self.trusted = trusted;
     }
 
+    /// The collection, environment (production or not) and trust; the connection picker
+    /// lists the collection's connections for the active environment.
+    pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.scopes = scope.scopes.clone();
+        self.trusted = scope.trusted;
+        self.scope = scope.clone();
+        self.conn.update(cx, |c, cx| c.set_scope(scope, cx));
+    }
+
+    /// Re-read the collection's connection files.
+    pub fn refresh_connections(&mut self, cx: &mut Context<Self>) {
+        self.conn.update(cx, |c, cx| c.reload(cx));
+    }
+
+    /// The form to connect with: the chosen named connection (resolved: variables, keychain)
+    /// or the item's own fields. `None` (with the reason shown) when it cannot be used.
+    fn conn_form(&mut self, cx: &mut Context<Self>) -> Option<Form> {
+        let mut f = self.form(cx);
+        // `mut`: a named connection's settings are laid over the form.
+        let kind = super::bind::scheme(self.source);
+        let Some(resolved) = self.conn.read(cx).resolve(kind) else {
+            return Some(f);
+        };
+        let err = match resolved {
+            Ok(r) => match f.apply_connection(&r.table) {
+                Ok(()) => {
+                    if let Some(w) = r.warnings.first() {
+                        self.status = Some(w.clone());
+                    }
+                    return Some(f);
+                }
+                Err(e) => e,
+            },
+            Err(OpenError::SignIn(_)) => {
+                let title = self
+                    .conn
+                    .read(cx)
+                    .sign_in_title()
+                    .unwrap_or_else(|| "Sign in".into());
+                format!("{title}: open the Connection tab and enter your credentials")
+            }
+            Err(OpenError::Other(e)) => e,
+        };
+        self.status = Some(err);
+        cx.notify();
+        None
+    }
+
+    /// `true` when publishing may go ahead: not production, or the typed confirmation
+    /// matched. Otherwise the confirmation box is shown.
+    fn production_ok(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.scope.production || self.confirmed {
+            self.confirmed = false;
+            return true;
+        }
+        self.confirming = true;
+        self.status = Some(format!(
+            "Production environment: type {} below to publish",
+            self.scope.env.clone().unwrap_or_default()
+        ));
+        cx.notify();
+        false
+    }
+
+    /// The typed confirmation was accepted: publish once.
+    fn confirm_publish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let env = self.scope.env.clone().unwrap_or_default();
+        if !super::connections::confirm_matches(&form::text(&self.confirm, cx), &env) {
+            return;
+        }
+        form::set_text(&self.confirm, "", window, cx);
+        self.confirming = false;
+        self.confirmed = true;
+        self.status = None;
+        self.publish(cx);
+    }
+
+    fn confirm_box(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if !self.confirming {
+            return None;
+        }
+        let p = pal(cx);
+        let env = self.scope.env.clone().unwrap_or_default();
+        let ok = super::connections::confirm_matches(&form::text(&self.confirm, cx), &env);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(8.))
+                .p(s(12.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.err))
+                .child(
+                    div()
+                        .text_size(s(font::M))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.c(p.err))
+                        .child("Publish to a production environment"),
+                )
+                .child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(format!(
+                            "This sends a real message in {env}. Type {env} to confirm."
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(div().w(s(240.)).child(boxed(&self.confirm, p)))
+                        .child(
+                            button("msg-confirm-publish", "Publish", ok, p)
+                                .when(!ok, |d| d.opacity(0.45))
+                                .on_click(cx.listener(|t, _, w, cx| t.confirm_publish(w, cx))),
+                        )
+                        .child(button("msg-confirm-cancel", "Cancel", false, p).on_click(
+                            cx.listener(|t, _, _, cx| {
+                                t.confirming = false;
+                                t.status = None;
+                                cx.notify();
+                            }),
+                        )),
+                ),
+        )
+    }
+
     /// False (with the reason shown) when an untrusted saved item asks to skip
     /// certificate checks and the user has not chosen that themselves.
     fn tls_allowed(&mut self, cx: &mut Context<Self>) -> bool {
@@ -231,6 +396,19 @@ impl MessagingView {
     /// Connection state.
     pub fn state(&self) -> &ConnState {
         &self.state
+    }
+
+    /// The status line and whether the production confirmation is showing (tests).
+    #[cfg(test)]
+    pub fn status_and_confirming(&self) -> (Option<String>, bool) {
+        (self.status.clone(), self.confirming)
+    }
+
+    /// Type the production confirmation and accept it (tests).
+    #[cfg(test)]
+    pub fn type_confirmation(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        form::set_text(&self.confirm, text, window, cx);
+        self.confirm_publish(window, cx);
     }
 
     /// The subscribe log.
@@ -254,6 +432,8 @@ impl MessagingView {
             self.stop(cx);
         }
         self.source = src;
+        let kind = super::bind::scheme(src);
+        self.conn.update(cx, |c, cx| c.set_kinds(vec![kind], cx));
         if !src.can_subscribe() && self.tab == Tab::Subscribe {
             self.tab = Tab::Publish;
         }
@@ -341,7 +521,9 @@ impl MessagingView {
         if self.subscribing || !self.tls_allowed(cx) {
             return;
         }
-        let f = self.form(cx);
+        let Some(f) = self.conn_form(cx) else {
+            return;
+        };
         self.arm_secrets(&f, cx);
         if !f.source.can_subscribe() {
             self.status = Some("SNS is publish only".into());
@@ -400,9 +582,14 @@ impl MessagingView {
         if !self.tls_allowed(cx) {
             return;
         }
-        let f = self.form(cx);
+        let Some(f) = self.conn_form(cx) else {
+            return;
+        };
         self.arm_secrets(&f, cx);
         if !self.check_vars(&f, cx) {
+            return;
+        }
+        if !self.production_ok(cx) {
             return;
         }
         self.status = None;
@@ -439,7 +626,9 @@ impl MessagingView {
             return;
         }
         let line = form::text(&self.console, cx);
-        let f = self.form(cx);
+        let Some(f) = self.conn_form(cx) else {
+            return;
+        };
         self.arm_secrets(&f, cx);
         let args = match model::split_args(&line) {
             Ok(a) => a,
@@ -527,6 +716,20 @@ impl MessagingView {
     }
 
     fn conn_fields(&mut self, cx: &mut Context<Self>) -> gpui::Div {
+        let named = self.conn.read(cx).selected().is_some();
+        let picker = div().child(self.conn.clone());
+        if named {
+            return div().flex().flex_col().gap(s(8.)).child(picker);
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .child(picker)
+            .child(self.inline_fields(cx))
+    }
+
+    fn inline_fields(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let l = self.source.labels();
         let col = |w: f32, caption: &str, e: &Entity<InputState>| {
@@ -631,6 +834,7 @@ impl MessagingView {
                 p,
             ));
         }
+        let confirm = self.confirm_box(cx);
         div()
             .flex()
             .flex_col()
@@ -643,6 +847,7 @@ impl MessagingView {
                     .gap(s(10.))
                     .p(s(if hosted { 4. } else { 12. }))
                     .when(!hosted, |d| d.border_b_1().border_color(p.c(p.border)))
+                    .children(confirm)
                     .child(top)
                     .child(field(
                         "Payload",

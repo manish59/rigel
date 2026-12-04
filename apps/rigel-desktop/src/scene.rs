@@ -2,7 +2,8 @@
 //! (`welcome`, `welcome-new` (the New collection dialog), `welcome-created` (a
 //! new empty collection, written under the temp directory), `welcome-scratch`
 //! (Just start), `request`,
-//! `palette`). Not used in normal runs.
+//! `palette`, `connections-list` / `connections-signin` / `connections-form` (named messaging
+//! connections on a message item)). Not used in normal runs.
 
 use std::time::Duration;
 
@@ -48,6 +49,10 @@ pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowC
         }
         sleep(30).await;
     }
+    if let Some(step) = scene.strip_prefix("connections-") {
+        connections(&view, step, cx).await;
+        return;
+    }
     let _ = view.update_in(cx, |this, window, cx| {
         this.set_env(Some(0), cx);
         this.open_request("users/list-users.req.toml", window, cx);
@@ -65,6 +70,101 @@ pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowC
 }
 
 /// `autocomplete-<url|header|body|dynamic>`: the `{{` popup in that field.
+/// Named messaging connections on the demo's Redis item: the filtered list, the sign-in
+/// prompt, or the New connection form (filled, not saved; nothing touches the keychain).
+async fn connections(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowContext) {
+    use crate::panels::protocols::connections::Draft;
+    use crate::panels::protocols::tab::ProtoView;
+    let Ok(Some(root)) = view.update(cx, |this, _| this.ws.as_ref().map(|w| w.root.clone())) else {
+        return;
+    };
+    let files = [
+        (
+            "session-redis",
+            "kind = \"redis\"\nenvironments = [\"local\"]\nurl = \"redis://127.0.0.1:6379\"\n",
+        ),
+        (
+            "session-redis-auth",
+            "kind = \"redis\"\nenvironments = [\"local\"]\nurl = \"redis://app@cache.internal:6379\"\npassword_var = \"SESSION_REDIS_AUTH_PASSWORD\"\n",
+        ),
+        (
+            "session-redis-staging",
+            "kind = \"redis\"\nenvironments = [\"staging\"]\nurl = \"rediss://cache.staging.example:6380\"\npassword_var = \"SESSION_REDIS_STAGING_PASSWORD\"\n",
+        ),
+        (
+            "orders-rabbit",
+            "kind = \"amqp\"\nurl = \"amqp://app@127.0.0.1:5672\"\npassword_var = \"ORDERS_RABBIT_PASSWORD\"\n",
+        ),
+    ];
+    let dir = root.join("messaging");
+    let _ = std::fs::create_dir_all(&dir);
+    for (name, text) in files {
+        let _ = std::fs::write(dir.join(format!("{name}.toml")), text);
+    }
+    let Some(req) = find_file(&root, "session-cache.req.toml") else {
+        return;
+    };
+    let rel = req
+        .strip_prefix(&root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let _ = view.update_in(cx, |this, window, cx| {
+        this.set_env(Some(0), cx);
+        this.open_request(&rel, window, cx);
+    });
+    sleep(400).await;
+    let step = step.to_owned();
+    let _ = view.update_in(cx, |this, window, cx| {
+        let Some(pr) = this.active_proto() else {
+            return;
+        };
+        let v = pr.view.clone();
+        if let Some(ix) = v.subtabs(cx).iter().position(|t| t.id == "connection") {
+            this.set_proto_sub(ix, cx);
+        }
+        let ProtoView::Messaging(m) = &v else {
+            return;
+        };
+        let conn = m.read(cx).conn.clone();
+        conn.update(cx, |c, cx| {
+            c.reload(cx);
+            match step.as_str() {
+                "signin" => c.select(Some("session-redis-auth".into()), cx),
+                "form" => {
+                    c.open_form("redis", window, cx);
+                    c.fill_form(
+                        &Draft {
+                            kind: "redis".into(),
+                            name: "session-redis-auth".into(),
+                            addr: "redis://app@cache.internal:6379".into(),
+                            password: "not-a-real-password".into(),
+                            environments: vec!["local".into()],
+                            ..Default::default()
+                        },
+                        window,
+                        cx,
+                    );
+                }
+                _ => c.select(Some("session-redis".into()), cx),
+            }
+        });
+    });
+}
+
+fn find_file(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        } else if p.file_name().is_some_and(|n| n == name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 async fn autocomplete(view: &WeakEntity<AppView>, field: &str, cx: &mut AsyncWindowContext) {
     use rigel_model::{Body, KeyValue};
     let needle = match field {

@@ -140,6 +140,19 @@ pub struct AppCtx {
     pub db: Option<DbContext>,
 }
 
+impl AppCtx {
+    /// What the connection pickers need: collection, environment, production, trust.
+    pub fn conn_scope(&self) -> super::connections::Scope {
+        super::connections::Scope {
+            root: self.root.clone(),
+            env: self.db.as_ref().and_then(|d| d.env_name.clone()),
+            production: self.db.as_ref().is_some_and(|d| d.production),
+            trusted: self.trusted,
+            scopes: self.scopes.clone(),
+        }
+    }
+}
+
 /// The hosted view of a protocol tab. Its session (connections, running
 /// calls) belongs to the tab and ends when the tab closes.
 #[derive(Clone)]
@@ -213,13 +226,16 @@ impl ProtoView {
                 });
             }
             ProtoView::Kafka(v) => {
-                v.update(cx, |v, _| {
+                let scope = ctx.conn_scope();
+                v.update(cx, |v, cx| {
                     v.set_context(ctx.root.clone(), ctx.trusted);
                     v.set_scopes(ctx.scopes.clone());
+                    v.set_scope(scope, cx);
                 });
             }
             ProtoView::Messaging(v) => {
-                v.update(cx, |v, _| v.set_context(ctx.scopes.clone(), ctx.trusted));
+                let scope = ctx.conn_scope();
+                v.update(cx, |v, cx| v.set_scope(scope, cx));
             }
             ProtoView::Db(v) => {
                 if let Some(db) = ctx.db.clone() {
@@ -353,8 +369,11 @@ impl ProtoView {
     /// Re-read what the view lists from disk (database connections) when the tab is
     /// shown, its selector opens or its Connection sub-tab is picked.
     pub fn refresh_lists<V: 'static>(&self, cx: &mut Context<V>) {
-        if let ProtoView::Db(v) = self {
-            v.update(cx, |v, cx| v.reload(cx));
+        match self {
+            ProtoView::Db(v) => v.update(cx, |v, cx| v.reload(cx)),
+            ProtoView::Messaging(v) => v.update(cx, |v, cx| v.refresh_connections(cx)),
+            ProtoView::Kafka(v) => v.update(cx, |v, cx| v.refresh_connections(cx)),
+            _ => {}
         }
     }
 

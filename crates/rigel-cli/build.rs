@@ -25,5 +25,9 @@ fn main() {
             "cargo:rustc-link-arg-bins=/MANIFESTINPUT:{}",
             manifest.display()
         );
+        // An 8 MiB main-thread stack, as on Linux and macOS (Windows defaults to 1 MiB).
+        // `#[tokio::main]` runs the whole command dispatch on the main thread, and that
+        // future overflowed 1 MiB: `rigel --version` crashed on Windows.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
 }

@@ -24,7 +24,8 @@ pub struct KafkaArgs {
 /// Connection options shared by every subcommand.
 #[derive(clap::Args, Default)]
 pub struct ConnArgs {
-    /// Saved profile: a path, or a name under `<dir>/kafka/<name>.kafka.toml`.
+    /// Saved connection: a path, or a name: `<dir>/messaging/<name>.toml` (`kind = "kafka"`),
+    /// else the deprecated `<dir>/kafka/<name>.kafka.toml`.
     #[arg(long, global = true)]
     pub profile: Option<String>,
     /// Collection directory used to find named profiles.
@@ -203,7 +204,17 @@ pub struct ProduceArgs {
 
 fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
     let mut p = match &c.profile {
-        Some(name) => KafkaProfile::resolve(name, &c.dir)?,
+        Some(name) => {
+            let mut p = KafkaProfile::resolve(name, &c.dir)?;
+            // `*_var` secrets: the keychain (collection level), then RIGEL_SECRET_<NAME>.
+            let root = std::fs::canonicalize(&c.dir).unwrap_or_else(|_| c.dir.clone());
+            let scope = rigel_secrets::scope_for_root(&root);
+            let store = rigel_secrets::KeychainStore::new();
+            p.fill_named_secrets(&|n| {
+                rigel_secrets::lookup_named(&|_| None, Some(&store), &scope, None, n)
+            })?;
+            p
+        }
         None => KafkaProfile::default(),
     };
     if let Some(b) = &c.brokers {

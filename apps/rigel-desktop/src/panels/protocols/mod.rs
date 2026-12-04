@@ -10,6 +10,8 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod bind;
+pub mod conn_panel;
+pub mod connections;
 pub mod demo;
 pub mod form;
 pub mod grpc;
@@ -23,6 +25,8 @@ pub mod realtime;
 pub mod tab;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_connections;
 #[cfg(test)]
 mod tests_grpc;
 #[cfg(test)]
@@ -53,6 +57,28 @@ pub struct Protocols {
 }
 
 impl AppView {
+    /// What the connection pickers of the tool windows need (collection, environment,
+    /// production by the shared rule, trust).
+    fn conn_scope(&self) -> connections::Scope {
+        let env = self.active_env_color();
+        let production = env.as_ref().is_some_and(|(name, c)| {
+            rigel_model::env::is_production(
+                name,
+                *c == Some(crate::panels::env::color::EnvColor::Red),
+            )
+        });
+        connections::Scope {
+            root: self.ws.as_ref().map(|w| w.root.clone()),
+            env: env.map(|(n, _)| n),
+            production,
+            trusted: self
+                .ws
+                .as_ref()
+                .is_none_or(|w| w.trust.level() == rigel_engine::Trust::Full),
+            scopes: self.scopes(),
+        }
+    }
+
     /// Open (creating on first use) the protocol screen for `tool`, handing it
     /// the active environment and collection root.
     pub(crate) fn open_protocol(
@@ -109,9 +135,11 @@ impl AppView {
                     .kafka
                     .get_or_insert_with(|| cx.new(|cx| KafkaView::new(tz_offset_min(), window, cx)))
                     .clone();
-                view.update(cx, |v, _| {
+                let scope = self.conn_scope();
+                view.update(cx, |v, cx| {
                     v.set_context(root, trusted);
                     v.set_scopes(scopes);
+                    v.set_scope(scope, cx);
                 });
                 if self.ephemeral
                     && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
@@ -130,7 +158,11 @@ impl AppView {
                         cx.new(|cx| MessagingView::new(tz_offset_min(), window, cx))
                     })
                     .clone();
-                view.update(cx, |v, _| v.set_context(scopes, trusted));
+                let scope = self.conn_scope();
+                view.update(cx, |v, cx| {
+                    v.set_context(scopes, trusted);
+                    v.set_scope(scope, cx);
+                });
                 if self.ephemeral
                     && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
                     && !self.tools.protocols.demoed

@@ -162,6 +162,7 @@ impl Form {
                 bearer_token: None,
                 bearer_token_env: None,
                 timeout_ms: None,
+                ..RegistryConfig::default()
             });
         Ok(KafkaProfile {
             brokers: brokers.to_owned(),

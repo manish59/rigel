@@ -471,7 +471,7 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
         let items = wait_n(
             sv,
             source,
-            k.profile.clone(),
+            k.connection_name().to_owned(),
             c.from.clone(),
             match_json(&c.filter),
             c.limit.max(1),
@@ -481,7 +481,8 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
         .await?;
         return Ok(finish_messages("kafka", items, target));
     }
-    let sent = publish(sv, source, k.profile, k.value, k.key, &k.headers, inline).await?;
+    let conn = k.connection_name().to_owned();
+    let sent = publish(sv, source, conn, k.value, k.key, &k.headers, inline).await?;
     Ok(finish_messages("kafka", vec![sent], target))
 }
 
@@ -494,15 +495,16 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
         return Err("message item needs a source like `kafka:orders`".into());
     }
     let inline = message_inline(&m);
+    let conn = m.connection_name().to_owned();
     if let Some(p) = m.publish {
-        let sent = publish(sv, m.source, m.profile, p.value, p.key, &p.headers, inline).await?;
+        let sent = publish(sv, m.source, conn, p.value, p.key, &p.headers, inline).await?;
         return Ok(finish_messages("message", vec![sent], target));
     }
     let w = m.wait.unwrap_or_default();
     let items = wait_n(
         sv,
         m.source,
-        m.profile,
+        conn,
         w.from,
         match_json(&w.filter),
         1,

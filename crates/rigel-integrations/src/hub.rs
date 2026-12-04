@@ -14,6 +14,13 @@ use crate::config::{self, BROWSER_FILE, BrowserConfig, Context, OBSERVABILITY_DI
 use crate::observability::Obs;
 use crate::storage::S3;
 
+/// Print credential warnings about a connection file (once per connection: callers cache).
+fn warn_once(warnings: Vec<String>) {
+    for w in warnings {
+        eprintln!("{w}");
+    }
+}
+
 /// Everything a run needs to know to serve `pm.storage`, `pm.logs`, `pm.traces`, `pm.browser`.
 pub type Settings = Context;
 
@@ -73,7 +80,9 @@ impl Integrations {
         {
             return Ok(c.clone());
         }
-        let cfg = config::load_storage(&self.ctx.root, name)?;
+        let (cfg, warnings) =
+            config::load_storage_in(&self.ctx.root, name, self.ctx.environment.as_deref())?;
+        warn_once(warnings);
         let c = Arc::new(S3::new(&cfg, &self.ctx)?);
         self.storage
             .lock()
@@ -86,7 +95,9 @@ impl Integrations {
         if let Some(c) = self.obs.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
             return Ok(c.clone());
         }
-        let cfg = config::load_observability(&self.ctx.root, name)?;
+        let (cfg, warnings) =
+            config::load_observability_in(&self.ctx.root, name, self.ctx.environment.as_deref())?;
+        warn_once(warnings);
         let c = Arc::new(Obs::new(&cfg, &self.ctx)?);
         self.obs
             .lock()

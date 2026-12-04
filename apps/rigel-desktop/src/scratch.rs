@@ -389,6 +389,7 @@ mod tests {
     #[gpui::test]
     fn just_start_save_and_restore(cx: &mut gpui::TestAppContext) {
         use crate::e2e_tests::{open_view, wait_until};
+        let _turn = scratch_turn();
         let (view, cx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
 
         // Just start: scratch opens with one blank, focused request.
@@ -485,6 +486,7 @@ mod tests {
 
     #[test]
     fn scratch_lives_in_app_data_and_is_empty() {
+        let _turn = scratch_turn();
         let root = ensure_scratch().unwrap();
         assert!(is_scratch_root(&root));
         assert!(root.starts_with(std::fs::canonicalize(crate::paths::data_dir()).unwrap()));
@@ -500,6 +502,7 @@ mod tests {
     fn scratch_new_request_offers_every_kind(cx: &mut gpui::TestAppContext) {
         use crate::e2e_tests::{open_view, wait_until};
         use crate::panels::protocols::picker::Choice;
+        let _turn = scratch_turn();
         let (view, cx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
         cx.update(|window, app| view.update(app, |v, cx| v.just_start(window, cx)));
         wait_until(cx, "scratch to open", |c| {
@@ -518,5 +521,21 @@ mod tests {
                 "a database scratch tab was created"
             );
         });
+        // Leave no saved scratch tabs behind for the other scratch tests (they restore
+        // them): drop the tabs first so nothing is saved again when the view goes away.
+        let session = view.update(cx, |v, _| {
+            v.tabs.clear();
+            let root = v.ws.as_ref().unwrap().root.clone();
+            rigel_workspace::session_file(&v.cache_dir, &root)
+        });
+        cx.run_until_parked();
+        let _ = std::fs::remove_file(session);
+    }
+
+    /// The scratch collection is one folder per process: `cargo test` runs tests on threads
+    /// of one process, so scratch tests take turns (nextest runs each in its own process).
+    fn scratch_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        TURN.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

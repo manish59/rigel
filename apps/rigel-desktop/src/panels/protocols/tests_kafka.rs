@@ -102,11 +102,25 @@ fn kafka_primary_follows_the_sub_tab(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn literal_passwords_are_flagged_on_save() {
+fn literal_passwords_are_refused_on_save() {
     let mut r = saved_kafka();
-    assert!(super::bind::plaintext_secret_warning(&r).is_none());
+    assert!(super::bind::plaintext_secret_refusal(&r).is_none());
     r.kafka.as_mut().unwrap().sasl_password = "hunter22".into();
-    assert!(super::bind::plaintext_secret_warning(&r).is_some());
+    let why = super::bind::plaintext_secret_refusal(&r).unwrap();
+    assert!(
+        why.contains("sasl_password") && why.contains("{{variable}}"),
+        "{why}"
+    );
     r.kafka.as_mut().unwrap().sasl_password = "vault://secret/data/k#p".into();
-    assert!(super::bind::plaintext_secret_warning(&r).is_none());
+    assert!(super::bind::plaintext_secret_refusal(&r).is_none());
+    let mut m = rigel_model::Request::of_kind("m", rigel_model::RequestKind::Message);
+    m.message = Some(rigel_model::MessageSpec {
+        address: "amqp://app:hunter22@mq".into(),
+        ..Default::default()
+    });
+    assert!(
+        super::bind::plaintext_secret_refusal(&m)
+            .unwrap()
+            .contains("URL")
+    );
 }
