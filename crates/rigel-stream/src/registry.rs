@@ -29,12 +29,18 @@ pub struct RegistryConfig {
     /// Environment variable holding the password.
     #[serde(default)]
     pub password_env: Option<String>,
+    /// Name of the secret holding the password (see `KafkaProfile::fill_named_secrets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_var: Option<String>,
     /// Bearer token (takes precedence over basic auth).
     #[serde(default)]
     pub bearer_token: Option<String>,
     /// Environment variable holding the bearer token.
     #[serde(default)]
     pub bearer_token_env: Option<String>,
+    /// Name of the secret holding the bearer token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_var: Option<String>,
     /// Whole-request timeout in milliseconds (default 10000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
@@ -47,8 +53,10 @@ impl std::fmt::Debug for RegistryConfig {
             .field("username", &self.username)
             .field("password", &crate::config::redact(&self.password))
             .field("password_env", &self.password_env)
+            .field("password_var", &self.password_var)
             .field("bearer_token", &crate::config::redact(&self.bearer_token))
             .field("bearer_token_env", &self.bearer_token_env)
+            .field("bearer_token_var", &self.bearer_token_var)
             .field("timeout_ms", &self.timeout_ms)
             .finish()
     }
