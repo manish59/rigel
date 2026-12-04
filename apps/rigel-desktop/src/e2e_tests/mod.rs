@@ -40,6 +40,52 @@ pub fn init(cx: &mut TestAppContext) {
     });
 }
 
+/// [`wait_until`] for an open flow: on timeout the panic says what the view is showing
+/// (open state, welcome message, tabs), so a CI failure names the cause.
+pub fn wait_until_opened(
+    cx: &mut VisualTestContext,
+    view: &gpui::Entity<crate::app::AppView>,
+    what: &str,
+    mut ok: impl FnMut(&crate::app::AppView) -> bool,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        cx.executor().advance_clock(Duration::from_millis(50));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        if view.read_with(cx, |v, _| ok(v)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let status = view.read_with(cx, |v, _| {
+        use crate::open_ui::OpenState;
+        let opening = match &v.opening {
+            None => "idle".to_owned(),
+            Some(OpenState::Loading { root, shown, .. }) => {
+                format!("loading {} (shown {shown})", root.display())
+            }
+            Some(OpenState::Choose { root, found, .. }) => {
+                format!("chooser for {} ({} found)", root.display(), found.len())
+            }
+            Some(OpenState::NoCollection { root, .. }) => {
+                format!("no collection in {}", root.display())
+            }
+            Some(OpenState::Failed { root, message }) => {
+                format!("FAILED {}: {message}", root.display())
+            }
+        };
+        format!(
+            "open: {opening}; ws: {:?}; tabs: {}; welcome message: {:?}",
+            v.ws.as_ref().map(|w| w.root.clone()),
+            v.tabs.len(),
+            v.welcome.message
+        )
+    });
+    panic!("timed out waiting for {what}: {status}");
+}
+
 /// Poll with real sleeps (the engines run on the shared tokio runtime).
 pub fn wait_until(
     cx: &mut VisualTestContext,

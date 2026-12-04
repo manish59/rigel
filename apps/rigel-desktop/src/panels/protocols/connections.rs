@@ -30,7 +30,7 @@ pub struct Scope {
 
 /// Keychain scope of a collection: the canonical root, as the CLI computes it.
 pub fn secret_scope(root: &Path) -> String {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     rigel_secrets::scope_for_root(&root)
 }
 

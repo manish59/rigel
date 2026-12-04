@@ -99,8 +99,9 @@ pub struct Snapshot {
 
 /// Repo-relative directory of the collection at `root` (`.` when it is the repo root).
 pub fn collection_dir(repo: &Repo, root: &Path) -> String {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_owned());
-    let top = std::fs::canonicalize(repo.root()).unwrap_or_else(|_| repo.root().to_owned());
+    let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_owned());
+    let top =
+        rigel_model::portable::canonicalize(repo.root()).unwrap_or_else(|_| repo.root().to_owned());
     match root.strip_prefix(&top) {
         Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
         _ => ".".to_owned(),

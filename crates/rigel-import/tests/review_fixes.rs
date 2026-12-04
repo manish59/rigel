@@ -28,7 +28,12 @@ fn external_ref_outside_spec_dir_is_not_read() {
     for r in [
         "../outside/x.yaml#/env/0".to_string(),
         format!("{}#/env/0", outside.join("x.yaml").display()),
-        "/etc/hosts".to_string(),
+        // A system file that exists on this OS.
+        if cfg!(windows) {
+            r"C:\Windows\win.ini".to_string()
+        } else {
+            "/etc/hosts".to_string()
+        },
     ] {
         let p = specdir.join("openapi.yaml");
         std::fs::write(&p, spec(&r)).unwrap();

@@ -141,7 +141,7 @@ fn looks_like_spec(path: &Path) -> bool {
 pub fn load_config(spec: &Path) -> (LintConfig, PathBuf) {
     let dir = spec
         .parent()
-        .and_then(|d| std::fs::canonicalize(d).ok())
+        .and_then(|d| rigel_model::portable::canonicalize(d).ok())
         .unwrap_or_else(|| PathBuf::from("."));
     match lint::discover_config(&dir) {
         Some(p) => (LintConfig::load(&p).unwrap_or_default(), p),
@@ -227,7 +227,7 @@ pub mod contract {
     static STATE: Mutex<Vec<(PathBuf, State)>> = Mutex::new(Vec::new());
 
     fn key(root: &Path) -> PathBuf {
-        std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
+        rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf())
     }
 
     fn with<R>(root: &Path, f: impl FnOnce(Option<&mut State>) -> R) -> R {

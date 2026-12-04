@@ -57,13 +57,14 @@ pub fn registry() -> &'static Registry {
 /// so `RIGEL_DB_DEMO` can never drive a real collection.
 pub fn is_demo_root(root: &Path) -> bool {
     let demo = std::env::temp_dir().join(format!("rigel-demo-{}", std::process::id()));
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon =
+        |p: &Path| rigel_model::portable::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     root == demo || canon(root) == canon(&demo)
 }
 
 /// Keychain scope of a collection (the canonical root, so resolving and saving agree).
 pub(crate) fn secret_scope(root: &Path) -> String {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     rigel_secrets::scope_for_root(&root)
 }
 

@@ -56,7 +56,7 @@ pub(super) struct Picker {
 }
 
 fn canon(p: &Path) -> PathBuf {
-    std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+    rigel_model::portable::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// Display name of the collection at `root`.

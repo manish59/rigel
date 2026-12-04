@@ -177,7 +177,7 @@ impl AppView {
                     if let Some(w) = warning {
                         this.toast(w, cx);
                     }
-                    let root = std::fs::canonicalize(&root).unwrap_or(root);
+                    let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
                     if this
                         .welcome
                         .new_collection
@@ -590,10 +590,10 @@ mod tests {
         });
         assert_eq!(name, DEFAULT_NAME);
         cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
-        crate::e2e_tests::wait_until(cx, "the new collection to open", |c| {
-            view.read_with(c, |v, _| v.ws.is_some() && !v.tabs.is_empty())
+        crate::e2e_tests::wait_until_opened(cx, &view, "the new collection to open", |v| {
+            v.ws.is_some() && !v.tabs.is_empty()
         });
-        let root = std::fs::canonicalize(dir.path().join("my-api")).unwrap();
+        let root = rigel_model::portable::canonicalize(&dir.path().join("my-api")).unwrap();
         view.read_with(cx, |v, cx| {
             let ws = v.ws.as_ref().unwrap();
             assert_eq!(ws.root, root);

@@ -50,7 +50,7 @@ pub fn ensure_scratch() -> Result<PathBuf, String> {
         }
     }
     crate::trust::WorkspaceTrust::trust_created(&root);
-    let canon = std::fs::canonicalize(&root).unwrap_or(root);
+    let canon = rigel_model::portable::canonicalize(&root).unwrap_or(root);
     let _ = canonical_root().set(canon.clone());
     Ok(canon)
 }
@@ -258,7 +258,7 @@ impl AppView {
                     this.tabs.retain(|t| t.src.is_some());
                     this.active = 0;
                     let n = paths.len();
-                    let root = std::fs::canonicalize(&root).unwrap_or(root);
+                    let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
                     this.welcome.fresh_root = Some(root.clone());
                     this.welcome.open_after = paths;
                     this.toast(
@@ -293,7 +293,7 @@ impl AppView {
         }
         let root = scratch_root();
         let n = if root.exists() {
-            let root = std::fs::canonicalize(&root).unwrap_or(root);
+            let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
             let path = rigel_workspace::session_file(&self.cache_dir, &root);
             rigel_workspace::load_session(&path)
                 .tabs
@@ -388,14 +388,14 @@ mod tests {
     /// test process.
     #[gpui::test]
     fn just_start_save_and_restore(cx: &mut gpui::TestAppContext) {
-        use crate::e2e_tests::{open_view, wait_until};
+        use crate::e2e_tests::open_view;
         let _turn = scratch_turn();
         let (view, cx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
 
         // Just start: scratch opens with one blank, focused request.
         cx.update(|window, app| view.update(app, |v, cx| v.just_start(window, cx)));
-        wait_until(cx, "scratch to open", |c| {
-            view.read_with(c, |v, _| v.is_scratch() && !v.tabs.is_empty())
+        crate::e2e_tests::wait_until_opened(cx, &view, "scratch to open", |v| {
+            v.is_scratch() && !v.tabs.is_empty()
         });
         view.read_with(cx, |v, cx| {
             let ws = v.ws.as_ref().unwrap();
@@ -436,8 +436,8 @@ mod tests {
         cx.update(|_, app| view.update(app, |v, cx| v.close_workspace(cx)));
         assert_eq!(view.update(cx, |v, _| v.scratch_saved_count()), 1);
         cx.update(|window, app| view.update(app, |v, cx| v.just_start(window, cx)));
-        wait_until(cx, "scratch to reopen", |c| {
-            view.read_with(c, |v, _| v.is_scratch() && !v.tabs.is_empty())
+        crate::e2e_tests::wait_until_opened(cx, &view, "scratch to reopen", |v| {
+            v.is_scratch() && !v.tabs.is_empty()
         });
         cx.update(|window, app| view.update(app, |v, cx| v.activate(0, window, cx)));
         view.read_with(cx, |v, cx| {
@@ -458,13 +458,13 @@ mod tests {
                 v.create_new_collection(window, cx);
             })
         });
-        wait_until(cx, "the new collection to open", |c| {
+        crate::e2e_tests::wait_until(cx, "the new collection to open", |c| {
             view.read_with(c, |v, _| {
                 v.ws.as_ref().is_some_and(|w| !is_scratch_root(&w.root))
                     && v.tabs.iter().any(|t| t.src.is_some())
             })
         });
-        let new_root = std::fs::canonicalize(parent.path().join("my-api")).unwrap();
+        let new_root = rigel_model::portable::canonicalize(&parent.path().join("my-api")).unwrap();
         view.read_with(cx, |v, _| {
             assert_eq!(v.ws.as_ref().unwrap().root, new_root);
             assert_eq!(v.tabs.len(), 1);
@@ -489,7 +489,11 @@ mod tests {
         let _turn = scratch_turn();
         let root = ensure_scratch().unwrap();
         assert!(is_scratch_root(&root));
-        assert!(root.starts_with(std::fs::canonicalize(crate::paths::data_dir()).unwrap()));
+        assert!(
+            root.starts_with(
+                rigel_model::portable::canonicalize(&crate::paths::data_dir()).unwrap()
+            )
+        );
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert_eq!(c.meta.name, SCRATCH_NAME);
         assert!(c.meta.variables.is_empty() && c.environments.is_empty());
@@ -500,13 +504,13 @@ mod tests {
     /// without the command palette.
     #[gpui::test]
     fn scratch_new_request_offers_every_kind(cx: &mut gpui::TestAppContext) {
-        use crate::e2e_tests::{open_view, wait_until};
+        use crate::e2e_tests::open_view;
         use crate::panels::protocols::picker::Choice;
         let _turn = scratch_turn();
         let (view, cx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
         cx.update(|window, app| view.update(app, |v, cx| v.just_start(window, cx)));
-        wait_until(cx, "scratch to open", |c| {
-            view.read_with(c, |v, _| v.is_scratch() && !v.tabs.is_empty())
+        crate::e2e_tests::wait_until_opened(cx, &view, "scratch to open", |v| {
+            v.is_scratch() && !v.tabs.is_empty()
         });
         view.update(cx, |v, cx| v.show_type_picker(String::new(), cx));
         assert!(view.read_with(cx, |v, _| v.tools.protocols.picker.is_some()));

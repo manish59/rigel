@@ -126,7 +126,7 @@ pub fn service(
     overrides: &VarMap,
     run_id: &str,
 ) -> Option<Arc<rigel_integrations::Integrations>> {
-    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     if !rigel_integrations::Integrations::configured(&root) {
         return None;
     }

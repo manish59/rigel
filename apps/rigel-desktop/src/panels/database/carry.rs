@@ -116,7 +116,8 @@ pub fn carry_connections(
         .collect();
     names.sort();
     names.dedup();
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let canon =
+        |p: &Path| rigel_model::portable::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let (from_scope, to_scope) = (
         rigel_secrets::scope_for_root(&canon(from)),
         rigel_secrets::scope_for_root(&canon(to)),
@@ -266,7 +267,7 @@ mod tests {
     }
 
     fn scope(p: &Path) -> String {
-        rigel_secrets::scope_for_root(&std::fs::canonicalize(p).unwrap())
+        rigel_secrets::scope_for_root(&rigel_model::portable::canonicalize(p).unwrap())
     }
 
     #[test]
