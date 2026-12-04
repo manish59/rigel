@@ -43,7 +43,7 @@ Helpers:
 | `"%05d"\|format(n)` | printf-style formatting of anything that is not `now()` |
 
 All minijinja built-in filters (`upper`, `lower`, `int`, `join`, ...) are available.
-Dict literals (`{...}`) are only evaluated inside block text; in a plain `{{ }}` use
+Dict literals work in a plain `{{ }}` too (`{{ {"a": 1}|tojson }}`), as does
 `dict(key=value)`.
 
 ## Dynamic variables
