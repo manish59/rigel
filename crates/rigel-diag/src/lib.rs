@@ -32,7 +32,7 @@ pub fn default_dir() -> Option<PathBuf> {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            directories::ProjectDirs::from("dev", "rigel", "Rigel").map(|d| d.data_dir().to_owned())
+            directories::ProjectDirs::from("dev", "rigel", "Rigel").map(|d| d.data_local_dir().to_owned())
         })
         .map(|d| d.join("diagnostics"))
 }
