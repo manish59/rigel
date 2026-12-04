@@ -1,0 +1,29 @@
+# A shared staging system. Use a read-only database user here.
+name = "staging"
+color = "yellow"
+
+[[variables]]
+key = "base_url"
+value = "https://staging.example.test"
+
+[[variables]]
+key = "db_host"
+value = "staging-db.example.test"
+
+[[variables]]
+key = "db_port"
+value = "5432"
+
+[[variables]]
+key = "db_name"
+value = "app"
+
+[[variables]]
+key = "APP_DB_USER"
+value = ""
+secret = true
+
+[[variables]]
+key = "APP_DB_PASSWORD"
+value = ""
+secret = true

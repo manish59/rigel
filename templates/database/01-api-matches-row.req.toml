@@ -1,0 +1,35 @@
+name = "01 API result matches the database row"
+seq = 1
+method = "GET"
+url = "{{base_url}}/users/1"
+docs = '''
+Ask the API, then ask the database: `pm.db.one("app", sql, params)` reads one row through
+the connection in databases/app.toml, and the test compares the two.
+
+Values go in as parameters (`$1`), never pasted into the SQL.
+
+Needs Postgres: set db_host / db_port / db_name in your environment and sign in once
+(desktop: "Sign in to app"; CI: RIGEL_SECRET_APP_DB_USER / RIGEL_SECRET_APP_DB_PASSWORD).
+Without one, the database test fails with "connect your Postgres".
+
+What to change: the URL, the SQL and the fields you compare.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("API answers 200", () => pm.response.to.have.status(200));
+const user = pm.response.json();
+
+pm.test("the API's user is the row in the database", async () => {
+  let row;
+  try {
+    row = await pm.db.one("app", "SELECT id, email, name, active FROM users WHERE id = $1", [user.id]);
+  } catch (e) {
+    throw new Error(`connect your Postgres (databases/app.toml): ${e.message || e}`);
+  }
+  pm.expect(row, "no row with that id").to.exist;
+  pm.expect(row.email).to.equal(user.email);
+  pm.expect(row.name).to.equal(user.name);
+  pm.expect(Boolean(row.active)).to.equal(user.active);
+});
+'''

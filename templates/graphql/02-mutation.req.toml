@@ -1,0 +1,35 @@
+name = "02 Mutation reusing a value"
+seq = 2
+method = "POST"
+url = "{{base_url}}/graphql"
+docs = '''
+A mutation whose variables use `{{user_id}}`, saved by "01 Query".
+
+The `Prefer` header picks the mock's `addOrder` answer (the mock does not run GraphQL). Your
+server ignores it; delete it once you test your own API.
+
+What to change: the mutation, its input and the fields you check.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "example=200 addOrder"
+
+[body]
+type = "graphql"
+query = '''
+mutation AddOrder($userId: ID!, $total: Float!) {
+  addOrder(userId: $userId, total: $total) { id userId total }
+}
+'''
+variables = '{"userId": "{{user_id}}", "total": 12.5}'
+
+[scripts.tests]
+code = '''
+const body = pm.response.json();
+pm.test("no GraphQL errors", () => pm.expect(body.errors).to.be.undefined);
+pm.test("order created for that user", () => {
+  pm.expect(body.data.addOrder.id).to.be.a("string").and.not.empty;
+  pm.expect(body.data.addOrder.userId).to.equal(pm.collectionVariables.get("user_id"));
+});
+'''

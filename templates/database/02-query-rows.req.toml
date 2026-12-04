@@ -1,0 +1,43 @@
+name = "02 Query the database directly"
+seq = 2
+kind = "db"
+docs = '''
+A database item: the SQL runs on the `app` connection and the rows come back as the
+response, so tests read them with `pm.response.json().rows`.
+
+The connection is read-only by default; `params` bind `$1`, `$2`, ... (a `{{variable}}`
+inside the SQL is refused, because that is SQL injection).
+
+Needs Postgres (see "01" and README.md).
+
+What to change: the SQL, and the rules every row must follow.
+'''
+
+[db]
+connection = "app"
+sql = "SELECT id, email FROM users WHERE active = $1 ORDER BY id LIMIT 50"
+params = ["true"]
+
+[scripts.pre_request]
+code = '''
+// Say what is missing before the query runs, instead of a bare connection error.
+pm.test("Postgres is reachable", async () => {
+  try {
+    await pm.db.one("app", "SELECT 1 AS ok");
+  } catch (e) {
+    pm.execution.skipRequest();
+    throw new Error(`connect your Postgres (databases/app.toml): ${e.message || e}`);
+  }
+});
+'''
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("at least one active user", () => pm.expect(r.count).to.be.above(0));
+pm.test("every email is unique and valid", () => {
+  const emails = r.rows.map((row) => row.email);
+  pm.expect(new Set(emails).size).to.equal(emails.length);
+  emails.forEach((e) => pm.expect(e).to.match(/^[^@\s]+@[^@\s]+$/));
+});
+'''

@@ -1,0 +1,28 @@
+name = "04 Log in and keep the token"
+seq = 4
+method = "POST"
+url = "{{base_url}}/login"
+docs = '''
+Step 1 of token reuse: log in, then save the token in a variable. Every later request can
+send it as `{{session_token}}`.
+
+What to change: the login path and body, and where your app puts the token in its response.
+`password` is a secret variable in the `my-app` environment.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "username": "{{username}}", "password": "{{password}}" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("login succeeds", () => pm.response.to.have.status(200));
+const body = pm.response.json();
+pm.test("returns a token", () => pm.expect(body.token).to.be.a("string").and.not.empty);
+
+// Keep it for the rest of the run (not written to any file).
+pm.collectionVariables.set("session_token", body.token);
+pm.collectionVariables.set("user_id", String(body.user.id));
+'''

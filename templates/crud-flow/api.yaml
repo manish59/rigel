@@ -1,0 +1,71 @@
+# An Items API with the four CRUD operations. `rigel mock --from api.yaml --port 4010`
+# serves it. The mock is stateless: it answers with the examples below whatever was sent.
+openapi: 3.0.3
+info: {title: Items API, version: "1.0.0"}
+components:
+  schemas:
+    NewItem:
+      type: object
+      required: [name, price]
+      properties:
+        name: {type: string, minLength: 1}
+        price: {type: number, minimum: 0}
+    Item:
+      type: object
+      required: [id, name, price]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        price: {type: number}
+paths:
+  /items:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewItem"}
+      responses:
+        "201":
+          description: Created.
+          headers:
+            Location:
+              schema: {type: string}
+              example: /items/itm_1001
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Item"}
+              example: {id: itm_1001, name: Blue widget, price: 9.5}
+  /items/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      responses:
+        "200":
+          description: The item.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Item"}
+              example: {id: itm_1001, name: Blue widget, price: 9.5}
+        "404":
+          description: No such item.
+          content:
+            application/json:
+              example: {error: not found}
+    put:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewItem"}
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Item"}
+              example: {id: itm_1001, name: Blue widget XL, price: 12}
+    delete:
+      responses:
+        "204":
+          description: Deleted.

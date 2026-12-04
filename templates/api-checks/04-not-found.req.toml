@@ -1,0 +1,21 @@
+name = "04 Unknown user: a negative check"
+seq = 4
+method = "GET"
+url = "{{base_url}}/users/999999"
+docs = '''
+Negative case: an id that does not exist must give 404 with an error, never a 200 or a 500.
+
+The `Prefer: code=404` header asks Rigel's mock for the 404 the spec documents (the mock does
+not know which ids exist). Real apps ignore it; delete it once you test your own API.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "code=404"
+
+[scripts.tests]
+code = '''
+pm.test("status is 404", () => pm.response.to.have.status(404));
+pm.test("not a server error", () => pm.expect(pm.response.code).to.be.below(500));
+pm.test("says what went wrong", () => pm.expect(pm.response.json().error).to.be.a("string").and.not.empty);
+'''

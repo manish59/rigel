@@ -1,0 +1,25 @@
+name = "02 Create an order"
+seq = 2
+method = "POST"
+url = "{{base_url}}/orders"
+docs = '''
+The contract covers the request too: with `--contract`, a body that breaks the request
+schema (a missing `items`, a quantity of 0) fails `contract: POST /orders` before you even
+look at the response.
+
+What to change: the body. Try `"quantity": 0` and run with `--contract api.yaml` to see the
+violation and its JSON path.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "items": [ { "sku": "KB-1", "quantity": 2 } ] }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("created (201)", () => pm.response.to.have.status(201));
+pm.test("a new order starts pending", () => pm.expect(pm.response.json().status).to.equal("pending"));
+pm.collectionVariables.set("order_id", pm.response.json().id);
+'''

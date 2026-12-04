@@ -1,0 +1,4 @@
+email,plan,expected_status
+ada@example.test,pro,201
+grace@example.test,free,201
+not-an-email,free,422

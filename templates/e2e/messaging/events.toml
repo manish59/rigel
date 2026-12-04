@@ -1,0 +1,4 @@
+# Kafka, where the app publishes its domain events. Scripts pick it with
+# `profile: "events"`. For SASL, name the secret: `sasl_password_var = "KAFKA_PASSWORD"`.
+kind = "kafka"
+brokers = "{{kafka_brokers}}"

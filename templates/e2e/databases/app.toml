@@ -1,0 +1,15 @@
+# The app's Postgres. No credentials in the file: `user_var` and `password_var` name
+# secrets (desktop: "Sign in to app", kept in the OS keychain per environment; CI:
+# RIGEL_SECRET_APP_DB_USER / RIGEL_SECRET_APP_DB_PASSWORD).
+#
+# Writes are on because the teardown deletes the test user. They are still refused in an
+# environment named like production unless the run has --allow-prod-writes; `environments`
+# keeps this connection to local and staging.
+kind = "postgres"
+environments = ["local", "staging"]
+host = "{{db_host}}"
+port = "{{db_port}}"
+database = "{{db_name}}"
+user_var = "APP_DB_USER"
+password_var = "APP_DB_PASSWORD"
+allow_writes = true

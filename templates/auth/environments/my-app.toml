@@ -1,0 +1,36 @@
+# Your app. Secret variables have no value in this file: the desktop app asks for them
+# and keeps them in the OS keychain; in CI set RIGEL_SECRET_<NAME>
+# (for example RIGEL_SECRET_CLIENT_SECRET).
+name = "my-app"
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:8080"
+
+[[variables]]
+key = "username"
+value = "ada"
+
+[[variables]]
+key = "client_id"
+value = "my-test-client"
+
+[[variables]]
+key = "api_token"
+value = ""
+secret = true
+
+[[variables]]
+key = "api_key"
+value = ""
+secret = true
+
+[[variables]]
+key = "client_secret"
+value = ""
+secret = true
+
+[[variables]]
+key = "password"
+value = ""
+secret = true

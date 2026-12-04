@@ -1,0 +1,23 @@
+name = "01 Bearer token"
+seq = 1
+method = "GET"
+url = "{{base_url}}/me"
+docs = '''
+A long-lived token sent as `Authorization: Bearer <token>` (the Auth tab, type Bearer).
+
+What to change: set `api_token` in the `my-app` environment. It is a secret variable, so the
+desktop app keeps it in the OS keychain; in CI set RIGEL_SECRET_API_TOKEN.
+'''
+
+[auth]
+type = "bearer"
+token = "{{api_token}}"
+
+[scripts.tests]
+code = '''
+pm.test("the token was sent", () => {
+  pm.expect(pm.request.headers.get("Authorization")).to.match(/^Bearer \S+/);
+});
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("we are signed in", () => pm.expect(pm.response.json().id).to.be.a("number"));
+'''

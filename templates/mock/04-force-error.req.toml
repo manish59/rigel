@@ -1,0 +1,18 @@
+name = "04 Force a documented error"
+seq = 4
+method = "GET"
+url = "{{base_url}}/pets/999"
+docs = '''
+`Prefer: code=404` makes the mock answer with the documented 404, so error handling can be
+tested before the real API exists.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "code=404"
+
+[scripts.tests]
+code = '''
+pm.test("status is 404", () => pm.response.to.have.status(404));
+pm.test("the error body from the spec", () => pm.expect(pm.response.json().error).to.equal("not found"));
+'''

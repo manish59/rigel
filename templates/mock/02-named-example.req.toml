@@ -1,0 +1,17 @@
+name = "02 Pick a named example"
+seq = 2
+method = "GET"
+url = "{{base_url}}/pets?limit=10"
+docs = '''
+`Prefer: example=<status> <name>` picks another example of the same operation, here the
+empty list, so the client's "no results" path gets tested too.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "example=200 empty"
+
+[scripts.tests]
+code = '''
+pm.test("the 'empty' example", () => pm.expect(pm.response.json()).to.eql([]));
+'''

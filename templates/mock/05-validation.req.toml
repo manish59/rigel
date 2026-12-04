@@ -1,0 +1,26 @@
+name = "05 The mock rejects a bad request"
+seq = 5
+method = "POST"
+url = "{{base_url}}/pets"
+docs = '''
+With `--validate` the mock checks each request against the spec and answers
+`400 application/problem+json` saying what is wrong: `kind` must be dog, cat or bird. Your
+client finds contract mistakes before the real API exists.
+
+Needs the mock started with `--validate`.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "name": "Nemo", "kind": "fish" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("status is 400", () => pm.response.to.have.status(400));
+pm.test("problem+json says why", () => {
+  pm.expect(pm.response.headers.get("Content-Type")).to.include("application/problem+json");
+  pm.expect(pm.response.text()).to.include("kind");
+});
+'''

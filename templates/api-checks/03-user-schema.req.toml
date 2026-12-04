@@ -1,0 +1,29 @@
+name = "03 One user matches a JSON Schema"
+seq = 3
+method = "GET"
+url = "{{base_url}}/users/1"
+docs = '''
+One assertion checks the whole shape: required keys, types, formats and allowed values
+(JSON Schema draft-07).
+
+What to change: the schema, to describe your resource. To check a whole API against its
+OpenAPI spec at once, see the Contract / OpenAPI template (`rigel run --contract api.yaml`).
+'''
+
+[scripts.tests]
+code = '''
+const userSchema = {
+  type: "object",
+  required: ["id", "name", "email", "role", "active"],
+  properties: {
+    id: { type: "integer", minimum: 1 },
+    name: { type: "string", minLength: 1 },
+    email: { type: "string", pattern: "^[^@\\s]+@[^@\\s]+$" },
+    role: { enum: ["admin", "user"] },
+    active: { type: "boolean" },
+  },
+};
+
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("body matches the user schema", () => pm.response.to.have.jsonSchema(userSchema));
+'''

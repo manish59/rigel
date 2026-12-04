@@ -1,0 +1,45 @@
+# A tiny Users API. `rigel mock --from api.yaml --port 4010` serves it, so the collection
+# runs offline. Replace it with your own spec, or point base_url at your app.
+openapi: 3.0.3
+info: {title: Users API, version: "1.0.0"}
+paths:
+  /health:
+    get:
+      responses:
+        "200":
+          description: The service is up.
+          headers:
+            X-Request-Id:
+              schema: {type: string}
+              example: req-5f3a9c21
+          content:
+            application/json:
+              example: {status: ok, version: "1.4.2", checks: {database: up, cache: up}}
+  /users:
+    get:
+      responses:
+        "200":
+          description: Every user.
+          content:
+            application/json:
+              example:
+                total: 3
+                users:
+                  - {id: 1, name: Ada, email: ada@example.test, role: admin, active: true}
+                  - {id: 2, name: Grace, email: grace@example.test, role: user, active: true}
+                  - {id: 3, name: Linus, email: linus@example.test, role: user, active: false}
+  /users/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: One user.
+          content:
+            application/json:
+              example: {id: 1, name: Ada, email: ada@example.test, role: admin, active: true}
+        "404":
+          description: No such user.
+          content:
+            application/json:
+              example: {error: not found}

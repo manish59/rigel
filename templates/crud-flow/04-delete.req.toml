@@ -1,0 +1,16 @@
+name = "04 Delete it"
+seq = 4
+method = "DELETE"
+url = "{{base_url}}/items/{{item_id}}"
+docs = '''
+Delete the item. The collection's teardown script deletes it too when the flow stops early,
+so a failed run leaves no test data behind.
+
+What to change: the path, and the status your API answers (200 or 204).
+'''
+
+[scripts.tests]
+code = '''
+pm.test("deleted", () => pm.expect(pm.response.code).to.be.oneOf([200, 204]));
+pm.collectionVariables.set("item_deleted", "yes");
+'''

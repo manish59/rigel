@@ -1,0 +1,28 @@
+# A sign-up endpoint that accepts good input (201) and rejects bad input (422).
+# `rigel mock --from api.yaml --port 4010` serves it.
+openapi: 3.0.3
+info: {title: Sign-up API, version: "1.0.0"}
+paths:
+  /signups:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, plan]
+              properties:
+                email: {type: string}
+                plan: {type: string, enum: [free, pro, team]}
+      responses:
+        "201":
+          description: Signed up.
+          content:
+            application/json:
+              example: {id: usr_501, status: pending}
+        "422":
+          description: The input is not valid.
+          content:
+            application/json:
+              example: {error: invalid email, field: email}

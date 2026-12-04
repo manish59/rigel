@@ -14,6 +14,7 @@ mod cmd_load;
 mod cmd_mcp;
 mod cmd_messaging;
 mod cmd_mock;
+mod cmd_new;
 mod cmd_plugin;
 mod cmd_policy;
 mod cmd_queues;
@@ -96,13 +97,9 @@ enum Command {
     },
     /// Export a collection as Postman v2.1, HAR or a Postman environment.
     Export(cmd_export::ExportArgs),
-    /// Create a new example collection.
-    New {
-        /// Directory to create.
-        path: PathBuf,
-        #[arg(long)]
-        name: Option<String>,
-    },
+    /// Create a new collection: the quick example, empty, or a starter template for one
+    /// kind of testing (`--template api-checks`; `--list-templates`).
+    New(cmd_new::NewArgs),
     /// Clone a git repo (URL or `owner/repo`) and list the collections in it.
     Clone(vcs::CloneArgs),
     /// Pull upstream changes and show which requests changed.
@@ -1325,35 +1322,6 @@ async fn run_collection_once(
     })
 }
 
-fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
-    let name = name.unwrap_or_else(|| {
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "My API".into())
-    });
-    rigel_workspace::scaffold::create_collection(
-        path,
-        &name,
-        rigel_workspace::scaffold::Template::Example,
-    )?;
-    cmd_trust::trust_new(path);
-    if json {
-        json_out::emit(
-            "new",
-            true,
-            &serde_json::json!({ "path": path.display().to_string() }),
-            &[],
-        );
-    } else {
-        println!(
-            "Created collection in {}\nRun it with: rigel run {}",
-            path.display(),
-            path.display()
-        );
-    }
-    Ok(())
-}
-
 /// Read `input` (a file, a Bruno directory, or `-` for stdin) and import it.
 /// OpenAPI files are imported from disk so relative `$ref`s resolve.
 fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Imported> {
@@ -1442,7 +1410,7 @@ async fn main() -> ExitCode {
         Command::Load(a) => cmd_load::run(*a, json).await,
         Command::Runs(a) => cmd_runs::run(a, json),
         Command::Trust(a) => cmd_trust::run(a, json),
-        Command::New { path, name } => new_collection(&path, name, json).map(|()| true),
+        Command::New(a) => cmd_new::run(a, json),
         Command::Import { input, out, format } => {
             import(&input, &out, format.as_deref(), json).map(|()| true)
         }
@@ -1503,7 +1471,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Trust(_) => "trust",
         Command::Import { .. } => "import",
         Command::Export(_) => "export",
-        Command::New { .. } => "new",
+        Command::New(_) => "new",
         Command::Clone(_) => "clone",
         Command::Pull(_) => "pull",
         Command::Status(_) => "status",

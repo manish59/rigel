@@ -1,0 +1,19 @@
+name = "05 Confirm it is gone"
+seq = 5
+method = "GET"
+url = "{{base_url}}/items/{{item_id}}"
+docs = '''
+After the delete, reading the item must give 404.
+
+The `Prefer: code=404` header asks Rigel's mock for the documented 404 (the mock does not
+remember the delete). Your app ignores it; delete the header once you test your own API.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "code=404"
+
+[scripts.tests]
+code = '''
+pm.test("status is 404", () => pm.response.to.have.status(404));
+'''

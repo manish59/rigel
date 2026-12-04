@@ -1,0 +1,19 @@
+# A price ticker as Server-Sent Events. `rigel mock --from api.yaml --port 4010` serves
+# the stream below, so "01" runs offline.
+openapi: 3.0.3
+info: {title: Ticker, version: "1.0.0"}
+paths:
+  /prices/stream:
+    get:
+      responses:
+        "200":
+          description: Price updates as Server-Sent Events.
+          content:
+            text/event-stream:
+              example: |+
+                event: price
+                data: {"symbol": "RGL", "price": 101.5}
+
+                event: price
+                data: {"symbol": "RGL", "price": 101.75}
+

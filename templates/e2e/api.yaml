@@ -1,0 +1,41 @@
+# The HTTP side of the sign-up. `rigel mock --from api.yaml --port 4010` answers it, so
+# you can see the flow before wiring your app; the database row, the mail and the event
+# only exist with your app.
+openapi: 3.0.3
+info: {title: Sign-up API, version: "1.0.0"}
+paths:
+  /signup:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: {type: string}
+      responses:
+        "202":
+          description: Accepted; the app stores the user and mails a code.
+          content:
+            application/json:
+              example: {status: pending}
+  /verify:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, code]
+              properties:
+                email: {type: string}
+                code: {type: string}
+      responses:
+        "200":
+          description: Verified; the app publishes user.verified.
+          content:
+            application/json:
+              example: {status: verified}

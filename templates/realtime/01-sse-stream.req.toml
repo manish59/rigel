@@ -1,0 +1,28 @@
+name = "01 Server-Sent Events: a price stream"
+seq = 1
+kind = "sse"
+docs = '''
+Open an event stream, collect events for up to 3 seconds (or until 2 arrived), then test
+them: `pm.response.messages` is the list of events, each with its parsed `json`.
+
+Runs offline against Rigel's mock. What to change: the URL, how many events to wait for
+(`expect_messages`), and the checks.
+'''
+
+[websocket]
+url = "{{base_url}}/prices/stream"
+collect_secs = 3
+expect_messages = 2
+
+[scripts.tests]
+code = '''
+const events = pm.response.messages;
+pm.test("two price events", () => pm.expect(events.length).to.equal(2));
+pm.test("every event is a price for RGL", () => {
+  events.forEach((e) => {
+    pm.expect(e.json.symbol).to.equal("RGL");
+    pm.expect(e.json.price).to.be.a("number");
+  });
+});
+pm.test("prices go up", () => pm.expect(events[1].json.price).to.be.above(events[0].json.price));
+'''

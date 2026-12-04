@@ -1,0 +1,15 @@
+# Your app's realtime endpoints. Select this environment (desktop: the environment menu;
+# CLI: `-e my-app`).
+name = "my-app"
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:8080"
+
+[[variables]]
+key = "ws_url"
+value = "ws://localhost:8080/ws"
+
+[[variables]]
+key = "grpc_target"
+value = "localhost:50051"

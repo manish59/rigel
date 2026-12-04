@@ -1,0 +1,24 @@
+name = "02 API key in a header"
+seq = 2
+method = "GET"
+url = "{{base_url}}/reports"
+docs = '''
+An API key in a header (the Auth tab, type API key). Use `location = "query"` for keys sent
+as a query parameter.
+
+What to change: the header name (`X-API-Key`) and `api_key` in the `my-app` environment
+(a secret: keychain in the app, RIGEL_SECRET_API_KEY in CI).
+'''
+
+[auth]
+type = "api_key"
+key = "X-API-Key"
+value = "{{api_key}}"
+location = "header"
+
+[scripts.tests]
+code = '''
+pm.test("the key was sent", () => pm.expect(pm.request.headers.get("X-API-Key")).to.not.be.empty);
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("reports come back", () => pm.expect(pm.response.json().reports).to.be.an("array"));
+'''

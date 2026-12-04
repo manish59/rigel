@@ -1,0 +1,7 @@
+# Your app. Select this environment (desktop: the environment menu; CLI: `-e my-app`) and
+# set base_url to where it runs. Values here are shared through git: no secrets.
+name = "my-app"
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:8080"

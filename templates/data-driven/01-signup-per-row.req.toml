@@ -1,0 +1,62 @@
+name = "01 Sign up, once per data row"
+seq = 1
+method = "POST"
+url = "{{base_url}}/signups"
+docs = '''
+Data-driven: with a data file, this request runs once per row. Each row brings its input
+(`{{email}}`, `{{plan}}`) and what to expect (`expected_status`), so good and bad cases live
+side by side in one table.
+
+    rigel run . -d data/signups.csv
+    rigel run . -d data/signups.json
+    rigel run . --config runs/all-rows.run.toml
+
+Without a data file the pre-request script uses the first row, so a plain run still passes.
+
+The `Prefer` header asks Rigel's mock for the status the row expects (the mock does not
+validate emails). Your app ignores it; delete it once you test your own API.
+
+What to change: the columns of the data file, the body, and the checks per status.
+'''
+
+[[headers]]
+key = "Prefer"
+value = "code={{expected_status}}"
+
+[body]
+type = "json"
+text = '''
+{ "email": "{{email}}", "plan": "{{plan}}" }
+'''
+
+[scripts.pre_request]
+code = '''
+// No data file: fall back to one good row.
+if (pm.iterationData.get("email") === undefined) {
+  pm.variables.set("email", "ada@example.test");
+  pm.variables.set("plan", "pro");
+  pm.variables.set("expected_status", "201");
+}
+'''
+
+[scripts.tests]
+code = '''
+const row = pm.info.iteration + 1;
+const email = pm.variables.get("email");
+const expected = Number(pm.variables.get("expected_status"));
+
+pm.test(`row ${row} (${email || "empty email"}): status ${expected}`, () => {
+  pm.response.to.have.status(expected);
+});
+if (expected === 201) {
+  pm.test(`row ${row}: has an id and starts pending`, () => {
+    const body = pm.response.json();
+    pm.expect(body.id).to.be.a("string").and.not.empty;
+    pm.expect(body.status).to.equal("pending");
+  });
+} else {
+  pm.test(`row ${row}: says which field is wrong`, () => {
+    pm.expect(pm.response.json().error).to.be.a("string").and.not.empty;
+  });
+}
+'''

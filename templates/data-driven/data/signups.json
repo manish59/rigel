@@ -1,0 +1,5 @@
+[
+  { "email": "ada@example.test", "plan": "pro", "expected_status": 201 },
+  { "email": "linus@example.test", "plan": "team", "expected_status": 201 },
+  { "email": "", "plan": "pro", "expected_status": 422 }
+]

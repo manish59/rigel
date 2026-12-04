@@ -1,0 +1,41 @@
+name = "01 Query with variables"
+seq = 1
+method = "POST"
+url = "{{base_url}}/graphql"
+docs = '''
+A GraphQL query with variables (the Body tab, type GraphQL: query on the left, variables on
+the right). GraphQL answers 200 even for errors, so a good test also checks there is no
+`errors` array.
+
+What to change: the query, the variables and the fields you check. Point the desktop's
+schema at your server to get completion in the query editor.
+'''
+
+[body]
+type = "graphql"
+query = '''
+query GetUser($id: ID!) {
+  user(id: $id) {
+    id
+    name
+    email
+    orders { id total }
+  }
+}
+'''
+variables = '{"id": "2"}'
+
+[scripts.tests]
+code = '''
+const body = pm.response.json();
+pm.test("status is 200", () => pm.response.to.have.status(200));
+pm.test("no GraphQL errors", () => pm.expect(body).to.not.have.property("errors"));
+pm.test("the user we asked for", () => {
+  pm.expect(body.data.user.id).to.equal("2");
+  pm.expect(body.data.user.name).to.be.a("string").and.not.empty;
+});
+pm.test("orders come as a list", () => pm.expect(body.data.user.orders).to.be.an("array"));
+
+// Pass the id on to the mutation.
+pm.collectionVariables.set("user_id", body.data.user.id);
+'''

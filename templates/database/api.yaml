@@ -1,0 +1,15 @@
+# The API side of the check: `rigel mock --from api.yaml --port 4010` answers it, so the
+# HTTP part runs without your app. The database part always needs a real Postgres.
+openapi: 3.0.3
+info: {title: Users API, version: "1.0.0"}
+paths:
+  /users/{id}:
+    get:
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: integer}}
+      responses:
+        "200":
+          description: One user.
+          content:
+            application/json:
+              example: {id: 1, email: ada@example.test, name: Ada, active: true}

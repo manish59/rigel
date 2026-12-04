@@ -1,0 +1,14 @@
+# Amazon SQS, the app's job queue. Items pick it with `connection = "jobs"`.
+#
+# The access keys are named, never stored: the desktop app asks for them once and keeps
+# them in the OS keychain; in CI set RIGEL_SECRET_AWS_ACCESS_KEY_ID and
+# RIGEL_SECRET_AWS_SECRET_ACCESS_KEY.
+#
+# Reads use Receive semantics: a wait takes only the message it matched and releases every
+# other message it saw at once, so the app's own consumers still get them.
+kind = "sqs"
+region = "{{aws_region}}"
+access_key_id_var = "AWS_ACCESS_KEY_ID"
+secret_access_key_var = "AWS_SECRET_ACCESS_KEY"
+# LocalStack or another SQS-compatible endpoint:
+# endpoint = "http://localhost:4566"
