@@ -1,6 +1,6 @@
 # Run history: saved responses, run-to-run diff, baselines
 
-Status: phase 1 (engine storage, diff, baselines, CLI) done 2026-12-03; phase 2 (desktop Compare view, baseline UI, stored response in run detail) starts after the desktop polish lane (Runs window R1-R4) merges.
+Status: done 2026-12-03 (phase 1: engine storage, diff, baselines, CLI; phase 2: desktop Compare view, baseline UI, stored response in run detail).
 
 ## Goal
 

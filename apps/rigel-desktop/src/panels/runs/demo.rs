@@ -1,6 +1,7 @@
-//! Screenshot scenes: `RIGEL_RUNS_SCENE=list|detail|compare|editor` (demo runs
-//! only) seeds saved configurations in the demo collection, runs them with one
-//! failing change and leaves the window on that view.
+//! Screenshot scenes: `RIGEL_RUNS_SCENE=list|detail|trends|compare|baseline|response|baseline-compare`
+//! (demo runs only) seeds saved configurations in the demo collection, runs
+//! them (pinning the first passing Smoke run as the baseline), then one Smoke
+//! run against a different user, and leaves the window on that view.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,7 +30,7 @@ pub fn seed(root: &Path) -> Result<(), String> {
         "pm.test('status is the expected one', () => pm.response.to.have.status({want}));\npm.test('reports ok', () => pm.expect(pm.response.json().status).to.equal('ok'));"
     ));
     rigel_model::fs::save_request(&root.join("checks/health.req.toml"), &health).map_err(e)?;
-    let mut user = Request::new("Get user", "GET", "{{base_url}}/users/7");
+    let mut user = Request::new("Get user", "GET", "{{base_url}}/users/{{user_id}}");
     user.seq = 2;
     user.scripts.tests = js(&format!(
         "pm.test('status is the expected one', () => pm.response.to.have.status({want}));\npm.test('is user 7', () => pm.expect(pm.response.json().id).to.equal(7));"
@@ -47,7 +48,11 @@ pub fn seed(root: &Path) -> Result<(), String> {
     smoke.selection = vec!["checks".into()];
     smoke.environment = Some("local".into());
     smoke.reporters = vec!["junit".into(), "html".into()];
-    smoke.variables = [("expected".to_owned(), "200".to_owned())].into();
+    smoke.variables = [
+        ("expected".to_owned(), "200".to_owned()),
+        ("user_id".to_owned(), "7".to_owned()),
+    ]
+    .into();
     save_run_config(root, &smoke).map_err(e)?;
 
     let mut sweep = RunConfig::named("Full sweep");
@@ -57,12 +62,14 @@ pub fn seed(root: &Path) -> Result<(), String> {
     sweep.iterations = 2;
     sweep.delay_ms = 20;
     sweep.retries = Some(1);
+    sweep.variables = [("user_id".to_owned(), "7".to_owned())].into();
     save_run_config(root, &sweep).map_err(e)?;
 
     let mut nightly = RunConfig::named("Nightly regions");
     nightly.description = "Smoke checks per region".into();
     nightly.selection = vec!["checks".into()];
     nightly.environment = Some("staging".into());
+    nightly.variables = [("user_id".to_owned(), "7".to_owned())].into();
     nightly.matrix = [("region".to_owned(), vec!["eu".to_owned(), "us".to_owned()])].into();
     save_run_config(root, &nightly).map_err(e)?;
     Ok(())
@@ -90,13 +97,15 @@ impl RunsView {
             wait(cx, 600).await;
             this.update(cx, |t, cx| t.reload(cx)).ok();
             wait(cx, 600).await;
-            let runs: [(&str, &str); 4] = [
-                ("Full sweep", "200"),
-                ("Smoke", "200"),
-                ("Nightly regions", "200"),
-                ("Smoke", "404"),
+            // The last Smoke run asks for another user: an assertion fails and
+            // the response differs from the pinned baseline.
+            let runs: [(&str, &str, &str); 4] = [
+                ("Full sweep", "200", "7"),
+                ("Smoke", "200", "7"),
+                ("Nightly regions", "200", "7"),
+                ("Smoke", "200", "8"),
             ];
-            for (name, expected) in runs {
+            for (i, (name, expected, user_id)) in runs.into_iter().enumerate() {
                 this.update(cx, |t, cx| {
                     let Some((path, cfg)) = t
                         .configs
@@ -110,6 +119,7 @@ impl RunsView {
                     let mut o = BTreeMap::new();
                     if name != "Full sweep" {
                         o.insert("expected".to_owned(), expected.to_owned());
+                        o.insert("user_id".to_owned(), user_id.to_owned());
                     }
                     t.run_config(cfg, Some(file), o, None, None, cx);
                 })
@@ -119,6 +129,9 @@ impl RunsView {
                     wait(cx, 200).await;
                 }
                 wait(cx, 1100).await;
+                if i == 1 {
+                    this.update(cx, |t, cx| t.pin_baseline(cx)).ok();
+                }
             }
             this.update(cx, |t, cx| {
                 if let Some(i) = t.configs.iter().position(|(_, c)| c.name == "Smoke") {
@@ -138,6 +151,23 @@ impl RunsView {
                         if let Some(id) = t.all_runs.first().map(|m| m.id.clone()) {
                             t.detail_tab = super::DetailTab::Trends;
                             t.open_run(&id, cx);
+                        }
+                    }
+                    "baseline" | "response" => {
+                        if let Some(id) = t.all_runs.first().map(|m| m.id.clone()) {
+                            if scene == "response" {
+                                t.inspect_tab = super::InspectTab::Body;
+                            }
+                            t.open_run(&id, cx);
+                        }
+                    }
+                    "baseline-compare" => {
+                        let base =
+                            rigel_engine::run_store::baseline::baseline_for(&root, Some("Smoke"));
+                        if let (Some(base), Some(id)) =
+                            (base, t.all_runs.first().map(|m| m.id.clone()))
+                        {
+                            t.compare_runs(&base, &id, cx);
                         }
                     }
                     "compare" => {

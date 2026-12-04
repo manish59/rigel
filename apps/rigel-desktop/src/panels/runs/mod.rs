@@ -23,7 +23,11 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 use rigel_engine::Trust;
-use rigel_engine::run_store::{self, Comparison, Retention, RunMeta, Snapshot};
+use rigel_engine::run_store::diff::RunDiff;
+use rigel_engine::run_store::responses::StoredResponse;
+use rigel_engine::run_store::{
+    self, BaselineCheck, Comparison, Retention, RunMeta, Snapshot, baseline,
+};
 use rigel_engine::runner::RunSummary;
 use rigel_model::run_config::{RUNS_DIR, RunConfig};
 use rigel_model::{Collection, Folder, Item};
@@ -73,6 +77,17 @@ pub enum Pane {
     RunWith,
 }
 
+/// What the request inspector under the results shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectTab {
+    /// Assertions, console and steps.
+    Details,
+    /// The stored response body, in the response viewer.
+    Body,
+    /// The stored response headers.
+    Headers,
+}
+
 /// Tab of the run detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailTab {
@@ -100,6 +115,28 @@ pub struct Detail {
     pub timeline: Vec<(usize, Option<usize>)>,
     /// Longest request, the timeline scale.
     pub max_ms: u64,
+    /// Diff against the configuration's baseline, when one was pinned.
+    pub baseline_check: Option<BaselineCheck>,
+    /// This run is the pinned baseline of its configuration.
+    pub is_baseline: bool,
+    /// The record kept responses (`responses.ndjson.zst`).
+    pub has_responses: bool,
+    /// Stored responses, loaded on first use.
+    pub responses: Option<Arc<Vec<StoredResponse>>>,
+    /// Loading them is in progress.
+    pub responses_loading: bool,
+    /// Body viewer of the inspected request: `(result index, viewer)`.
+    pub body_viewer: Option<(usize, Entity<crate::panels::response::viewer::Viewer>)>,
+}
+
+impl Detail {
+    /// Stored response of result `ix`, once loaded.
+    pub fn stored_response(&self, ix: usize) -> Option<&StoredResponse> {
+        let key = model::response_key(&self.summary, ix)?;
+        self.responses.as_ref()?.iter().find(|r| {
+            r.path == key.path && r.iteration == key.iteration && r.occurrence == key.occurrence
+        })
+    }
 }
 
 /// Two runs compared.
@@ -110,6 +147,12 @@ pub struct CompareView {
     pub b: RunMeta,
     /// The differences.
     pub cmp: Comparison,
+    /// Response differences, or why they cannot be shown.
+    pub responses: Result<RunDiff, String>,
+    /// Request expanded in the response list (index into `responses.requests`).
+    pub open_req: Option<usize>,
+    /// Older run is the baseline.
+    pub against_baseline: bool,
 }
 
 /// A run in progress.
@@ -189,6 +232,7 @@ pub struct RunsView {
     pub(crate) detail: Option<Detail>,
     pub(crate) detail_loading: Option<String>,
     pub(crate) detail_tab: DetailTab,
+    pub(crate) inspect_tab: InspectTab,
     /// Trends over recent saved runs of the open run's configuration.
     pub(crate) trends: Option<Vec<rigel_engine::trends::RequestTrend>>,
     pub(crate) trends_loading: bool,
@@ -225,6 +269,7 @@ impl RunsView {
             detail: None,
             detail_loading: None,
             detail_tab: DetailTab::Results,
+            inspect_tab: InspectTab::Details,
             trends: None,
             trends_loading: false,
             toggled: HashSet::new(),
@@ -371,7 +416,12 @@ impl RunsView {
                 let meta = run_store::read_meta(&root, &id)?;
                 let summary = run_store::load_summary(&root, &id)?;
                 let snapshot = run_store::load_snapshot(&root, &id).unwrap_or_default();
-                Ok::<_, std::io::Error>((meta, summary, snapshot))
+                let extra = (
+                    run_store::read_baseline_check(&root, &id),
+                    baseline::is_baseline(&root, &id),
+                    run_store::responses::has_responses(&root, &id),
+                );
+                Ok::<_, std::io::Error>((meta, summary, snapshot, extra))
             }
         });
         cx.spawn(async move |this, cx| {
@@ -382,7 +432,12 @@ impl RunsView {
                 }
                 this.detail_loading = None;
                 match res {
-                    Ok(Ok((meta, summary, snapshot))) => {
+                    Ok(Ok((
+                        meta,
+                        summary,
+                        snapshot,
+                        (baseline_check, is_baseline, has_responses),
+                    ))) => {
                         this.toggled.clear();
                         let mut timeline = Vec::with_capacity(summary.results.len());
                         for (i, r) in summary.results.iter().enumerate() {
@@ -398,7 +453,16 @@ impl RunsView {
                             selected,
                             timeline,
                             max_ms: max_ms.max(1),
+                            baseline_check,
+                            is_baseline,
+                            has_responses,
+                            responses: None,
+                            responses_loading: false,
+                            body_viewer: None,
                         });
+                        if this.inspect_tab != InspectTab::Details {
+                            this.load_responses(cx);
+                        }
                         this.rebuild_rows();
                         this.pane = Pane::Detail;
                         this.compare = None;
@@ -445,6 +509,131 @@ impl RunsView {
         .detach();
     }
 
+    /// Load the open run's stored responses (once) for the inspector.
+    pub fn load_responses(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.root() else { return };
+        let Some(d) = self.detail.as_mut() else {
+            return;
+        };
+        if d.responses.is_some() || d.responses_loading || !d.has_responses {
+            return;
+        }
+        d.responses_loading = true;
+        let id = d.meta.id.clone();
+        let job = runtime().spawn_blocking({
+            let id = id.clone();
+            move || run_store::responses::load_responses(&root, &id)
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await;
+            this.update(cx, |this, cx| {
+                let Some(d) = this.detail.as_mut().filter(|d| d.meta.id == id) else {
+                    return;
+                };
+                d.responses_loading = false;
+                match res {
+                    Ok(Ok(v)) => d.responses = Some(Arc::new(v)),
+                    _ => {
+                        d.has_responses = false;
+                        this.note("Cannot read the stored responses.", cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Switch the request inspector between details, body and headers.
+    pub fn set_inspect_tab(&mut self, tab: InspectTab, cx: &mut Context<Self>) {
+        self.inspect_tab = tab;
+        if tab != InspectTab::Details {
+            self.load_responses(cx);
+        }
+        cx.notify();
+    }
+
+    /// Body viewer for the inspected request (built on first show).
+    pub fn body_viewer(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<crate::panels::response::viewer::Viewer>> {
+        let d = self.detail.as_mut()?;
+        let ix = d.selected?;
+        if let Some((i, v)) = &d.body_viewer
+            && *i == ix
+        {
+            return Some(v.clone());
+        }
+        let r = d.stored_response(ix)?;
+        let body = r.body.clone()?;
+        let looks_json = r.header("content-type").is_some_and(|c| c.contains("json"))
+            || body.trim_start().starts_with(['{', '[']);
+        let doc = crate::json::Doc::build(body.into_bytes(), looks_json);
+        let v = cx.new(|cx| crate::panels::response::viewer::Viewer::new(doc, cx));
+        d.body_viewer = Some((ix, v.clone()));
+        Some(v)
+    }
+
+    /// Pin the open run as the baseline of its configuration.
+    pub fn pin_baseline(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(d)) = (self.root(), &self.detail) else {
+            return;
+        };
+        match baseline::pin_baseline(&root, &d.meta.id) {
+            Ok(key) => {
+                if let Some(d) = self.detail.as_mut() {
+                    d.is_baseline = true;
+                    d.baseline_check = None;
+                }
+                self.note(format!("Pinned as the baseline of {key}."), cx);
+            }
+            Err(e) => self.note(format!("Cannot pin: {e}"), cx),
+        }
+    }
+
+    /// Remove the open run's pin.
+    pub fn unpin_baseline(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(d)) = (self.root(), &self.detail) else {
+            return;
+        };
+        let cfg = d.meta.config.clone();
+        match baseline::unpin_baseline(&root, cfg.as_deref()) {
+            Ok(_) => {
+                if let Some(d) = self.detail.as_mut() {
+                    d.is_baseline = false;
+                }
+                self.note("Baseline removed.", cx);
+            }
+            Err(e) => self.note(format!("Cannot unpin: {e}"), cx),
+        }
+    }
+
+    /// Compare the open run with its configuration's baseline.
+    pub fn compare_with_baseline(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = &self.detail else { return };
+        match d.baseline_check.as_ref().map(|c| c.baseline.clone()) {
+            Some(base) => {
+                let id = d.meta.id.clone();
+                self.compare_runs(&base, &id, cx);
+            }
+            None => self.note("No baseline to compare with.", cx),
+        }
+    }
+
+    /// Expand or collapse one request in the response diff.
+    pub fn toggle_compare_req(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(c) = self.compare.as_mut() {
+            c.open_req = if c.open_req == Some(ix) {
+                None
+            } else {
+                Some(ix)
+            };
+        }
+        cx.notify();
+    }
+
     /// Recompute the results tree after a toggle or filter change.
     pub fn rebuild_rows(&mut self) {
         self.rows = match &self.detail {
@@ -487,7 +676,22 @@ impl RunsView {
                 &run_store::load_summary(&root, &a)?,
                 &run_store::load_summary(&root, &b)?,
             );
-            Ok::<_, std::io::Error>(CompareView { a: ma, b: mb, cmp })
+            let responses = run_store::diff::diff_runs(&root, &a, &b).map_err(|e| e.to_string());
+            let against_baseline =
+                baseline::baseline_for(&root, mb.config.as_deref()).as_deref() == Some(a.as_str());
+            // Open the first changed request.
+            let open_req = responses
+                .as_ref()
+                .ok()
+                .and_then(|d| d.requests.iter().position(|r| r.differs()));
+            Ok::<_, std::io::Error>(CompareView {
+                a: ma,
+                b: mb,
+                cmp,
+                responses,
+                open_req,
+                against_baseline,
+            })
         });
         cx.spawn(async move |this, cx| {
             let res = job.await;
