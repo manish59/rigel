@@ -323,14 +323,24 @@ fn typed_password_becomes_a_reference() {
     let b = build_config(&f).unwrap();
     assert_eq!(b.name, "app");
     assert_eq!(b.config.password_var.as_deref(), Some("DB_APP_PASSWORD"));
+    // The user name is a credential too: keychain, not the file.
+    assert_eq!(b.config.user_var.as_deref(), Some("DB_APP_USER"));
+    assert!(b.config.user.is_none());
     assert_eq!(
         b.secrets,
-        vec![(
-            "DB_APP_PASSWORD".to_owned(),
-            "hunter2 with space".to_owned()
-        )]
+        vec![
+            ("DB_APP_USER".to_owned(), "tester".to_owned()),
+            (
+                "DB_APP_PASSWORD".to_owned(),
+                "hunter2 with space".to_owned()
+            )
+        ]
     );
     let toml = b.config.to_toml().unwrap();
+    assert!(
+        !toml.contains("tester") && !toml.contains("\nuser ="),
+        "{toml}"
+    );
     assert!(
         toml.contains("password_var = \"DB_APP_PASSWORD\""),
         "{toml}"
@@ -341,8 +351,10 @@ fn typed_password_becomes_a_reference() {
     assert!(!b.config.allow_writes, "new connections are read-only");
     // No password typed: no reference, nothing for the keychain.
     f.password.clear();
+    f.user.clear();
     let b = build_config(&f).unwrap();
     assert!(b.config.password_var.is_none() && b.secrets.is_empty());
+    assert!(b.config.user_var.is_none());
 }
 
 #[test]
@@ -352,7 +364,12 @@ fn existing_secret_variable_is_a_name_only() {
     f.password = "PG_PASSWORD".into();
     let b = build_config(&f).unwrap();
     assert_eq!(b.config.password_var.as_deref(), Some("PG_PASSWORD"));
-    assert!(b.secrets.is_empty());
+    // Only the typed user name goes to the keychain.
+    assert!(
+        b.secrets.iter().all(|(n, _)| n == "DB_APP_USER"),
+        "{:?}",
+        b.secrets.len()
+    );
     for bad in ["hunter2!", "p@ss word", "a=b", "s3cr3t/x"] {
         f.password = bad.into();
         let e = build_config(&f).unwrap_err();
@@ -623,7 +640,9 @@ fn per_env_config_writes_variables_values_and_secrets() {
         b.config.port,
         Some(PortValue::Text("{{pg_db_port_2}}".into()))
     );
-    assert_eq!(b.config.user.as_deref(), Some("{{pg_db_user}}"));
+    // User names are per-environment keychain entries, never environment files.
+    assert!(b.config.user.is_none());
+    assert_eq!(b.config.user_var.as_deref(), Some("DB_PG_USER"));
     assert!(b.config.database.is_none(), "empty everywhere: not used");
     assert_eq!(b.config.password_var.as_deref(), Some("DB_PG_PASSWORD"));
     let toml = b.config.to_toml().unwrap();
@@ -644,13 +663,14 @@ fn per_env_config_writes_variables_values_and_secrets() {
             .contains(&("pg_db_port_2".into(), "6432".into()))
     );
     assert!(
-        b.env_vars[1]
-            .1
-            .contains(&("pg_db_user".into(), String::new()))
+        b.env_vars
+            .iter()
+            .all(|(_, vars)| vars.iter().all(|(k, _)| k != "pg_db_user"))
     );
     assert_eq!(
         b.secrets,
         vec![
+            ("dev".into(), "DB_PG_USER".into(), "dev".into()),
             ("dev".into(), "DB_PG_PASSWORD".into(), "devpw".into()),
             ("prod".into(), "DB_PG_PASSWORD".into(), "prodpw".into()),
         ]

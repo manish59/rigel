@@ -82,8 +82,11 @@ expects; the test itself passes.)
 
 ## Database rows: `pm.db`
 
-Connections live in `databases/<name>.toml`; the password comes from a variable, never from the
-file, and connections are read-only unless they say `allow_writes = true`:
+Connections live in `databases/<name>.toml` and are shared through git, so they hold no
+credentials: the user name and password are named (`user_var`, `password_var`), and each
+person's values stay in their OS keychain. Connections are read-only unless they say
+`allow_writes = true`, and `environments` lists where a connection exists (leave it out for
+"everywhere"):
 
 ```toml
 # databases/pg.toml
@@ -91,9 +94,26 @@ kind = "postgres"
 host = "127.0.0.1"
 port = "{{pg_port}}"
 database = "rigel"
-user = "rigel"
-password_var = "PG_PASSWORD"
+user_var = "DB_PG_USER"
+password_var = "DB_PG_PASSWORD"
+environments = ["dev", "staging"]
 ```
+
+**Desktop flow.** In a database item's **Connection** sub-tab (or the Database window) click
+**+ New connection**: pick the kind, the **Environments** chips (the active one is preselected;
+**All** offers it everywhere; production environments carry a red PROD badge), type host, user
+and password, **Save**. Only names land in the file; the user name and password go to the
+keychain. Every database item of the collection can use the connection, and the request-bar
+dropdown lists the connections of the active environment ("N more in other environments" says
+what is hidden). A teammate who pulls the collection presses **Run** and gets **Sign in to pg
+(dev)**: their user name and password are stored in their own keychain for that environment.
+An item whose connection is not in the collection says so, with **Create it** and **Pick
+another**; one used outside its environments says where it exists. Nothing connects until the
+collection is trusted (**Trust this collection**, or `rigel trust <dir>` for the CLI). Saving
+scratch requests into a collection brings the connections they use along.
+
+**CI:** set `RIGEL_SECRET_DB_PG_USER` and `RIGEL_SECRET_DB_PG_PASSWORD`; `rigel run -e prod`
+refuses a connection not tagged `prod`, naming it and where it exists.
 
 A `db` item runs one statement with bound parameters; any test script can query too:
 

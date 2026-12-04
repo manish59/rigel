@@ -212,16 +212,45 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let reqs = self.scratch_requests(cx);
+        let mut reqs = self.scratch_requests(cx);
         if let Some(d) = self.welcome.new_collection.as_mut() {
             d.busy = true;
         }
         let r2 = root.clone();
-        let job = runtime().spawn_blocking(move || write_requests(&r2, &reqs));
+        let from = self.ws.as_ref().map(|w| w.root.clone());
+        let job = runtime().spawn_blocking(move || {
+            // Database connections (and their environment values and keychain entries)
+            // the requests use come along, so they work in the collection.
+            let carried = match &from {
+                Some(from) if r2.join(rigel_model::fs::COLLECTION_FILE).exists() => {
+                    crate::panels::database::carry::carry_connections(
+                        from,
+                        &r2,
+                        &mut reqs,
+                        crate::panels::env::secrets::default_store().as_ref(),
+                    )
+                }
+                _ => Default::default(),
+            };
+            write_requests(&r2, &reqs).map(|p| (p, carried))
+        });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
-                Ok(paths) => {
+                Ok((paths, carried)) => {
+                    crate::panels::database::connections_changed(cx);
+                    for (old, new) in &carried.renamed {
+                        this.toast(
+                            format!(
+                                "The collection already has a different connection named {old}: \
+                                 saved yours as {new}"
+                            ),
+                            cx,
+                        );
+                    }
+                    for w in &carried.warnings {
+                        this.toast(w.clone(), cx);
+                    }
                     this.welcome.new_collection = None;
                     // The requests now live in `root`: drop them from scratch
                     // (the session store is rewritten on open).
@@ -314,16 +343,22 @@ pub fn scratch_sidebar_hint(cx: &mut Context<AppView>) -> AnyElement {
                 .child("saves them to a collection"),
         )
         .child(
+            // Every kind (HTTP, GraphQL, database, Kafka, messaging, WebSocket, gRPC…), not
+            // only HTTP: the picker creates unsaved scratch tabs here.
             button(
                 "sb-scratch-new",
-                "New request",
+                "New request…",
                 Some("file-plus"),
                 BtnKind::Secondary,
                 BtnSize::Sm,
                 false,
                 p,
             )
-            .on_click(cx.listener(|this, _, window, cx| this.new_blank_tab(window, cx))),
+            .tooltip(crate::ui::tip(format!(
+                "HTTP, GraphQL, database, Kafka, messaging, WebSocket, gRPC ({}N)",
+                mod_key()
+            )))
+            .on_click(cx.listener(|this, _, _window, cx| this.show_type_picker(String::new(), cx))),
         )
         .into_any_element()
 }
@@ -457,5 +492,31 @@ mod tests {
         assert_eq!(c.meta.name, SCRATCH_NAME);
         assert!(c.meta.variables.is_empty() && c.environments.is_empty());
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
+    }
+
+    /// The scratch sidebar's "New request…" offers every kind: a database tab can be made
+    /// without the command palette.
+    #[gpui::test]
+    fn scratch_new_request_offers_every_kind(cx: &mut gpui::TestAppContext) {
+        use crate::e2e_tests::{open_view, wait_until};
+        use crate::panels::protocols::picker::Choice;
+        let (view, cx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+        cx.update(|window, app| view.update(app, |v, cx| v.just_start(window, cx)));
+        wait_until(cx, "scratch to open", |c| {
+            view.read_with(c, |v, _| v.is_scratch() && !v.tabs.is_empty())
+        });
+        view.update(cx, |v, cx| v.show_type_picker(String::new(), cx));
+        assert!(view.read_with(cx, |v, _| v.tools.protocols.picker.is_some()));
+        view.update_in(cx, |v, w, cx| v.pick_type(Choice::Database, w, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert!(v.tools.protocols.picker.is_none());
+            assert!(
+                v.scratch_requests(cx)
+                    .iter()
+                    .any(|r| r.kind == rigel_model::RequestKind::Db),
+                "a database scratch tab was created"
+            );
+        });
     }
 }

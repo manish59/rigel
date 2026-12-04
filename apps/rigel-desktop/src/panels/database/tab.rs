@@ -35,8 +35,8 @@ impl DatabaseView {
         r
     }
 
-    /// Point the tab at the collection and environment; connections reload
-    /// only when they changed.
+    /// Point the tab at the collection and environment. Sessions reset only when
+    /// those changed; the connection list is always re-read (in the background).
     pub fn tab_context(&mut self, ctx: DbContext, cx: &mut Context<Self>) {
         self.hosted = true;
         let first = self.ctx.is_none();
@@ -46,7 +46,40 @@ impl DatabaseView {
             self.set_context(ctx, cx);
         } else {
             self.ctx = Some(ctx);
+            self.reload(cx);
         }
+    }
+
+    /// The item names a connection that has no `databases/<name>.toml` (once the list
+    /// was read).
+    pub(crate) fn missing_connection(&self) -> Option<&str> {
+        let name = self.active.as_deref()?;
+        (self.loaded && !self.conns.iter().any(|(n, _)| n == name)).then_some(name)
+    }
+
+    /// The problem shown under the request bar.
+    pub(crate) fn tab_notice(&self) -> Option<String> {
+        if !self.trusted() {
+            return Some(super::conn::UNTRUSTED.into());
+        }
+        self.conn_problem()
+    }
+
+    /// "Create it": the New connection form with the missing name filled in.
+    pub(crate) fn create_missing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.missing_connection().map(str::to_owned);
+        self.open_form(window, cx);
+        if let (Some(name), Some(input)) = (
+            name,
+            self.form
+                .as_ref()
+                .and_then(|f| f.input(super::model::Field::Name))
+                .cloned(),
+        ) {
+            input.update(cx, |i, cx| i.set_value(name, window, cx));
+        }
+        self.goto = Some("connection");
+        cx.notify();
     }
 
     /// Replace the SQL of the item (tests).
@@ -63,10 +96,17 @@ impl DatabaseView {
             badge: "DB".into(),
             target: None,
             placeholder: "Select a connection",
-            target_text: self.active.clone().unwrap_or_default(),
+            target_text: match (self.missing_connection(), &self.active) {
+                (Some(name), _) => format!("{name} (missing)"),
+                (None, Some(a)) if self.conn_problem().is_some() => match self.env_name() {
+                    Some(e) => format!("{a} (not in {e})"),
+                    None => a.clone(),
+                },
+                (None, a) => a.clone().unwrap_or_default(),
+            },
             kinds: Vec::new(),
             kind_ix: 0,
-            choices: self.conns.iter().map(|(n, _)| n.clone()).collect(),
+            choices: self.visible().map(|(n, _)| n.clone()).collect(),
             action: if running { "Cancel" } else { "Run" }.into(),
             busy: running,
             icon: if running { "circle-stop" } else { "play" },
@@ -84,10 +124,12 @@ impl DatabaseView {
     pub(crate) fn tab_panel(
         &mut self,
         id: &str,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.hosted = true;
+        self.apply_pending_file(window, cx);
+        self.apply_pending_sign_in(window, cx);
         let p = pal(cx);
         match id {
             "query" => {
@@ -104,37 +146,21 @@ impl DatabaseView {
                         .into_any_element(),
                 )
             }
+            "connection" if matches!(self.mode, super::Mode::NewConn) => Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .min_h_0()
+                    .child(self.form_panel(p, cx))
+                    .child(self.form_status(p))
+                    .into_any_element(),
+            ),
             "connection" => {
-                // The New connection form, right here: a tab is often the only place the
-                // user is (scratch mode), so pointing at another window was a dead end.
-                if matches!(self.mode, super::Mode::NewConn) {
-                    let status = self.status.clone().map(|(m, l)| {
-                        let c = match l {
-                            Level::Error => p.c(p.err),
-                            Level::Ok => p.c(p.ok),
-                            _ => p.c(p.muted),
-                        };
-                        div()
-                            .id("dbtab-form-status")
-                            .px(s(16.))
-                            .py(s(6.))
-                            .text_size(s(font::S))
-                            .text_color(c)
-                            .child(m)
-                            .into_any_element()
-                    });
-                    return Some(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .size_full()
-                            .min_h_0()
-                            .child(self.form_panel(p, cx))
-                            .children(status)
-                            .into_any_element(),
-                    );
-                }
                 let top = self.top_bar(p, cx);
+                let trust = self.trust_callout(p, cx);
+                let sign_in = self.sign_in_panel(p, cx);
+                let missing = self.missing_callout(p, cx);
                 let mut list = div().flex().flex_col().gap(s(4.));
                 list = list.child(
                     div().flex().child(
@@ -154,7 +180,8 @@ impl DatabaseView {
                             "No connections yet. Add one to query a database from this tab.",
                         ));
                 }
-                for (ix, (name, cfg)) in self.conns.iter().enumerate() {
+                let visible: Vec<_> = self.visible().cloned().collect();
+                for (ix, (name, cfg)) in visible.iter().enumerate() {
                     let on = self.active.as_deref() == Some(name.as_str());
                     let n = name.clone();
                     list = list.child(
@@ -181,7 +208,23 @@ impl DatabaseView {
                             ),
                     );
                 }
-                Some(page("db-p-connection", vec![top, list.into_any_element()]))
+                let hidden = self.hidden_count();
+                if hidden > 0 {
+                    list = list.child(
+                        div()
+                            .id("dbtab-hidden")
+                            .pt(s(4.))
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child(super::model::hidden_hint(hidden, self.env_name())),
+                    );
+                }
+                let mut parts = vec![top];
+                parts.extend(trust);
+                parts.extend(sign_in);
+                parts.extend(missing);
+                parts.push(list.into_any_element());
+                Some(page("db-p-connection", parts))
             }
             "history" => Some(
                 div()
@@ -194,6 +237,88 @@ impl DatabaseView {
             ),
             _ => None,
         }
+    }
+
+    /// "Connection 'x' is not in this collection" with Create it / Pick another.
+    fn missing_callout(
+        &self,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let problem = self.conn_problem()?;
+        let in_collection = self.missing_connection().is_none();
+        let name = self.active.clone().unwrap_or_default();
+        let others = self.visible().next().is_some();
+        Some(
+            div()
+                .id("dbtab-missing")
+                .flex()
+                .flex_col()
+                .gap(s(8.))
+                .p(s(12.))
+                .rounded(s(crate::theme::radius::M))
+                .border_1()
+                .border_color(p.c(p.err).opacity(0.5))
+                .bg(p.c(p.err).opacity(0.06))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .text_color(p.c(p.err))
+                        .child(crate::ui::icon("circle-alert", 14.0, p.c(p.err)))
+                        .child(problem),
+                )
+                .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
+                    if in_collection {
+                        format!(
+                            "databases/{name}.toml lists the environments it exists in. Pick \
+                                 a connection of this environment, or switch environments."
+                        )
+                    } else {
+                        format!(
+                            "This item uses databases/{name}.toml, which this collection does \
+                                 not have. Create it here, or pick one of the collection's \
+                                 connections."
+                        )
+                    },
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(s(8.))
+                        .when(!in_collection, |d| {
+                            d.child(
+                                Self::btn(
+                                    "dbtab-create-missing",
+                                    "Create it",
+                                    "Open the New connection form with this name",
+                                    true,
+                                    p,
+                                )
+                                .on_click(cx.listener(|t, _, w, cx| t.create_missing(w, cx))),
+                            )
+                        })
+                        .when(others, |d| {
+                            d.child(
+                                Self::btn(
+                                    "dbtab-pick-other",
+                                    "Pick another",
+                                    "Choose another connection for this item",
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |t, _, _, cx| {
+                                        t.open_choices = true;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(crate) fn tab_resp_tabs(&self) -> Vec<&'static str> {
@@ -284,8 +409,8 @@ impl DatabaseView {
     }
 
     pub(crate) fn tab_choose(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((name, _)) = self.conns.get(ix) {
-            let name = name.clone();
+        let name = self.visible().nth(ix).map(|(n, _)| n.clone());
+        if let Some(name) = name {
             self.tab_choose_name(&name, window, cx);
         }
     }

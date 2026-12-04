@@ -340,6 +340,24 @@ impl ProtoView {
         }
     }
 
+    /// The view asks the tab to open its selector dropdown ("Pick another"; taken once).
+    pub fn take_open_choices<V: 'static>(&self, cx: &mut Context<V>) -> bool {
+        match self {
+            ProtoView::Db(v) if v.read(cx).open_choices => {
+                v.update(cx, |v, _| std::mem::take(&mut v.open_choices))
+            }
+            _ => false,
+        }
+    }
+
+    /// Re-read what the view lists from disk (database connections) when the tab is
+    /// shown, its selector opens or its Connection sub-tab is picked.
+    pub fn refresh_lists<V: 'static>(&self, cx: &mut Context<V>) {
+        if let ProtoView::Db(v) = self {
+            v.update(cx, |v, cx| v.reload(cx));
+        }
+    }
+
     /// A response view (by name) the view asks the tab to show, e.g. the
     /// received messages once listening starts (taken once).
     pub fn take_resp_goto<V: 'static>(&self, cx: &mut Context<V>) -> Option<&'static str> {
@@ -368,6 +386,7 @@ impl ProtoView {
         match self {
             ProtoView::Kafka(v) => v.read(cx).notice(),
             ProtoView::Messaging(v) => v.read(cx).notice(),
+            ProtoView::Db(v) => v.read(cx).tab_notice(),
             _ => None,
         }
     }

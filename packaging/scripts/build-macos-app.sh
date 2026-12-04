@@ -8,7 +8,8 @@ app="$out/Rigel.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/rigel-desktop"
-sed "s/@VERSION@/$version/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
+# Bundle versions are numeric only: 0.9.0-beta.1 -> 0.9.0 (the full version is in About).
+sed "s/@VERSION@/${version%%-*}/g" "$root/packaging/macos/Info.plist" > "$app/Contents/Info.plist"
 cp "$root/packaging/icons/rigel.icns" "$app/Contents/Resources/Rigel.icns"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then

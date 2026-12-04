@@ -50,7 +50,7 @@ Test a manifest locally:
 
 ```sh
 RIGEL_UPDATE_SIGNING_KEY=$(cat rigel-update.seed) \
-  cargo run -p rigel-update --bin rigel-release-sign -- manifest --version 0.1.0 \
+  cargo run -p rigel-update --bin rigel-release-sign -- manifest --version 0.9.0-beta.1 \
   --channel stable --dist dist --out dist/latest-stable.json
 cargo run -p rigel-update --bin rigel-release-sign -- sign dist/latest-stable.json
 cargo run -p rigel-update --bin rigel-release-sign -- verify dist/latest-stable.json --key <public key>
@@ -75,8 +75,8 @@ with `RIGEL_OPEN_TOOL=app-settings RIGEL_DEMO_UPDATE=uptodate|checking|available
 Local examples (after `cargo build --release`):
 
 ```sh
-packaging/scripts/build-tarball.sh rigel 0.1.0 aarch64-apple-darwin target/release/rigel dist
-app=$(packaging/scripts/build-macos-app.sh 0.1.0 target/release/rigel-desktop dist)
+packaging/scripts/build-tarball.sh rigel 0.9.0-beta.1 aarch64-apple-darwin target/release/rigel dist
+app=$(packaging/scripts/build-macos-app.sh 0.9.0-beta.1 target/release/rigel-desktop dist)
 packaging/scripts/build-dmg.sh "$app" dist/Rigel.dmg
 cargo deb -p rigel-cli --no-build            # Linux
 cargo generate-rpm -p crates/rigel-cli       # Linux

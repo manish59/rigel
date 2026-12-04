@@ -38,6 +38,7 @@ mod session_ui;
 mod sidebar;
 mod sidebar_index;
 mod smoke;
+mod startup_error;
 mod sys;
 mod tabbar;
 mod theme;
@@ -160,6 +161,8 @@ fn main() {
     }
     rigel_diag::log::init(&diag_dir);
     rigel_diag::crash::install(rigel_diag::crash_dir(&diag_dir), "rigel-desktop");
+    startup_error::install_hook(diag_dir.clone());
+    let log_dir = diag_dir.clone();
     panels::report::set_diag_dir(diag_dir);
     if let Some(o) = &smoke {
         smoke::arm(o);
@@ -274,9 +277,12 @@ fn main() {
                 }
                 cx.new(|cx| Root::new(view, window, cx))
             });
-            if let Err(e) = opened {
-                eprintln!("cannot open window: {e}");
-                std::process::exit(1);
+            match opened {
+                Ok(_) => startup_error::window_opened(),
+                Err(e) => {
+                    startup_error::show(&format!("{e:#}"), Some(&log_dir));
+                    std::process::exit(1);
+                }
             }
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {

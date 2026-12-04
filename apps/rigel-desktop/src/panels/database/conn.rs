@@ -33,7 +33,14 @@ pub struct DbContext {
     pub env_name: Option<String>,
     /// The active environment is production (same rule as the send guard and the CLI).
     pub production: bool,
+    /// The workspace is fully trusted (or there is no workspace). Nothing connects otherwise:
+    /// a connection file can name any host, SSH bastion or secret.
+    pub trusted: bool,
 }
+
+/// Shown when an untrusted collection tries to connect.
+pub const UNTRUSTED: &str = "This collection isn't trusted, so it can't connect to databases. \
+Trust it to continue (or run `rigel trust <dir>` for the CLI).";
 
 /// Production rule shared with `pm.db` and the runner: a red environment, or a
 /// name containing `prod` (but not `preprod` / `non-prod`).
@@ -166,6 +173,20 @@ pub fn write_env_values(
     Ok(())
 }
 
+/// Secret variables (user, password, URL) with no value for the active environment
+/// (blocking: reads the keychain). Empty when the connection can resolve its credentials.
+pub fn missing_credentials(ctx: &DbContext, config: &ConnectionConfig) -> Vec<String> {
+    let scope = secret_scope(&ctx.root);
+    let keychain = crate::panels::env::secrets::default_store();
+    let rc = ResolveContext {
+        vars: &ctx.scopes,
+        store: Some(keychain.as_ref()),
+        scope: &scope,
+        environment: ctx.env_name.as_deref(),
+    };
+    config.missing_secrets(&rc)
+}
+
 /// A copy of `ctx` that also knows `secrets` (typed in the form, not saved yet), in memory only.
 pub fn with_unsaved_secrets(ctx: &DbContext, secrets: &[(String, String)]) -> DbContext {
     let mut c = ctx.clone();
@@ -220,6 +241,10 @@ pub async fn open(
     production: bool,
     confirmed: Arc<AtomicBool>,
 ) -> DbResult<Database> {
+    // The last line behind every UI check: nothing opens from an untrusted collection.
+    if !ctx.trusted {
+        return Err(DbError::Config(UNTRUSTED.into()));
+    }
     let (ctx2, cfg2) = (ctx.clone(), config.clone());
     let spec = tokio::task::spawn_blocking(move || resolve(&ctx2, &cfg2, allow_writes))
         .await
