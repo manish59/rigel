@@ -58,34 +58,15 @@ fn child(parent: &str, name: &str) -> String {
 }
 
 /// A free file name `<slug>.req.toml` (or `<slug>-2...`) inside `dir`.
+/// Case-insensitive: `Users.req.toml` (say, committed from Linux) blocks
+/// `users.req.toml`, which would be the same file on Windows and macOS.
 fn free_file(dir: &Path, slug: &str) -> String {
-    let mut n = 1;
-    loop {
-        let name = if n == 1 {
-            format!("{slug}{REQUEST_EXT}")
-        } else {
-            format!("{slug}-{n}{REQUEST_EXT}")
-        };
-        if !dir.join(&name).exists() {
-            return name;
-        }
-        n += 1;
-    }
+    rigel_model::portable::free_name_in_dir(dir, slug, REQUEST_EXT)
 }
 
+/// A free folder name `<slug>` (or `<slug>-2...`) inside `dir`, ignoring case.
 fn free_dir(dir: &Path, slug: &str) -> String {
-    let mut n = 1;
-    loop {
-        let name = if n == 1 {
-            slug.to_owned()
-        } else {
-            format!("{slug}-{n}")
-        };
-        if !dir.join(&name).exists() {
-            return name;
-        }
-        n += 1;
-    }
+    rigel_model::portable::free_name_in_dir(dir, slug, "")
 }
 
 /// Create a request in `folder` (collection-relative, `""` for the root).
@@ -255,6 +236,19 @@ mod tests {
         assert!(validate_name("a/b", &[]).is_err());
         assert!(validate_name("a:b", &[]).is_err());
         assert!(validate_name("users", &["Users"]).is_err());
+    }
+
+    #[test]
+    fn new_names_avoid_case_clashes_and_device_names() {
+        let d = collection();
+        let root = d.path();
+        // A file committed from Linux with a capital letter.
+        std::fs::write(root.join("Users.req.toml"), "name = \"Users\"\n").unwrap();
+        std::fs::create_dir(root.join("Admin")).unwrap();
+        assert_eq!(new_request(root, "", "users", 1).unwrap(), "users-2.req.toml");
+        assert_eq!(new_folder(root, "", "admin", 1).unwrap(), "admin-2");
+        assert_eq!(new_request(root, "", "CON", 1).unwrap(), "con_.req.toml");
+        assert_eq!(new_folder(root, "", "aux", 1).unwrap(), "aux_");
     }
 
     #[test]
