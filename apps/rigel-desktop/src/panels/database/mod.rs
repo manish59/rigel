@@ -648,10 +648,13 @@ impl DatabaseView {
     /// Run the selection or the statement at the caret (or every statement).
     pub fn run(&mut self, all: bool, cx: &mut Context<Self>) {
         let stmts = self.statements(all, cx);
-        self.run_stmts(stmts, cx);
+        self.run_stmts(stmts, false, cx);
     }
 
-    fn run_stmts(&mut self, stmts: Vec<String>, cx: &mut Context<Self>) {
+    /// Guard and start `stmts`. `confirmed` is true only straight after the typed
+    /// production confirmation: it is stored per run, so a confirmation never carries
+    /// over to a later run (even one that supersedes the confirmed run mid-flight).
+    fn run_stmts(&mut self, stmts: Vec<String>, confirmed: bool, cx: &mut Context<Self>) {
         let Some(name) = self.active.clone() else {
             self.set_status("Select a connection first", Level::Info);
             cx.notify();
@@ -663,10 +666,9 @@ impl DatabaseView {
             return;
         }
         let kind = self.kind_of(&name);
-        let confirmed = self
-            .sessions
-            .get(&name)
-            .is_some_and(|s| s.confirmed.load(Ordering::SeqCst));
+        if let Some(s) = self.sessions.get(&name) {
+            s.confirmed.store(confirmed, Ordering::SeqCst);
+        }
         match model::guard(
             &stmts,
             &kind,
@@ -966,10 +968,7 @@ impl DatabaseView {
             cx.notify();
             return;
         }
-        if let Some(s) = self.sessions.get(&name) {
-            s.confirmed.store(true, Ordering::SeqCst);
-        }
-        self.run_stmts(stmts, cx);
+        self.run_stmts(stmts, true, cx);
     }
 
     // ---- new connection form ------------------------------------------------------------------

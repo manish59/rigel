@@ -129,3 +129,50 @@ async fn db_read_only_guard_fails_correctly(cx: &mut TestAppContext) {
         view.read_with(c, |v, _| v.e2e_rows().len() == 2 && !v.e2e_running())
     });
 }
+
+/// A production confirmation covers one run only: a second write started while the
+/// confirmed one is still in flight asks again instead of riding on the first confirmation.
+#[gpui::test]
+async fn db_production_confirmation_is_one_shot(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap().keep();
+    let mut ctx = context(&dir);
+    std::fs::write(
+        dir.join("databases/seed.toml"),
+        "kind = \"sqlite\"\ndatabase = \"{{db_file}}\"\nallow_writes = true\n",
+    )
+    .unwrap();
+    crate::exec::runtime().block_on(seed(&ctx));
+    ctx.production = true;
+    let (view, vcx) = open_view(cx, DatabaseView::new);
+    view.update(vcx, |v, cx| v.set_context(ctx, cx));
+    wait_until(vcx, "connections", |c| {
+        view.read_with(c, |v, _| !v.e2e_tree().is_empty())
+    });
+    view.update(vcx, |v, cx| v.e2e_connect("seed", cx));
+    wait_until(vcx, "schema", |c| {
+        view.read_with(c, |v, _| v.e2e_tree().iter().any(|l| l == "users"))
+    });
+
+    view.update(vcx, |v, cx| v.e2e_run("DELETE FROM users WHERE id = 1", cx));
+    assert!(
+        view.read_with(vcx, |v, _| v.e2e_confirming()),
+        "production write asks first"
+    );
+    view.update(vcx, |v, cx| {
+        v.e2e_confirm("seed", cx);
+        assert!(!v.e2e_confirming());
+        // Before the confirmed run reports back, start another write.
+        v.e2e_run("DELETE FROM users WHERE id = 2", cx);
+        assert!(v.e2e_confirming(), "the second write must ask again");
+    });
+    vcx.run_until_parked();
+    view.update(vcx, |v, cx| v.e2e_run("SELECT id FROM users", cx));
+    wait_until(vcx, "rows", |c| {
+        view.read_with(c, |v, _| !v.e2e_running() && v.e2e_status().is_some())
+    });
+    let rows = view.read_with(vcx, |v, _| v.e2e_rows());
+    assert!(
+        rows.iter().any(|r| r.iter().any(|c| c.contains('2'))),
+        "row 2 was not deleted without confirmation: {rows:?}"
+    );
+}
