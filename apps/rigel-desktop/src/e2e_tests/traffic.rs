@@ -393,6 +393,23 @@ async fn proxy_records_and_saves_a_request_passes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn proxy_auto_port_shows_the_bound_port_passes(cx: &mut TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| ProxyView::new(0, w, cx));
+    view.update_in(vcx, |v, w, cx| {
+        v.set_port(0, w, cx);
+        v.start(cx);
+    });
+    wait_until(vcx, "the proxy to start", |c| {
+        view.read_with(c, |v, _| v.running())
+    });
+    let bound = view.read_with(vcx, |v, _| v.addr().unwrap().port());
+    assert_ne!(bound, 0);
+    wait_until(vcx, "the PORT field to show the bound port", |c| {
+        view.read_with(c, |v, cx| v.port_text(cx) == bound.to_string())
+    });
+}
+
+#[gpui::test]
 async fn proxy_block_rule_fails_correctly(cx: &mut TestAppContext) {
     let app_under_test = Fixture::start();
     let (view, vcx) = started_proxy(cx);
@@ -432,7 +449,7 @@ async fn proxy_opens_from_the_app_and_saves_to_a_tab_passes(cx: &mut TestAppCont
     let addr = proxy.read_with(vcx, |v, _| v.addr().unwrap());
     via_proxy(addr, &format!("{}/status/200", app_under_test.url())).unwrap();
     wait_until(vcx, "the exchange", |c| {
-        proxy.read_with(c, |v, _| !v.entries().is_empty())
+        proxy.read_with(c, |v, _| v.entries().iter().any(|e| !e.pending))
     });
     let tabs_before = app.read_with(vcx, |v, _| v.tabs.len());
     proxy.update(vcx, |v, cx| {

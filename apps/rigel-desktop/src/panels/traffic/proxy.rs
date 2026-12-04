@@ -11,7 +11,9 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{ClipboardItem, Context, Entity, EventEmitter, IntoElement, Subscription, Window, div};
+use gpui::{
+    App, ClipboardItem, Context, Entity, EventEmitter, IntoElement, Subscription, Window, div,
+};
 use gpui_component::input::{InputEvent, InputState};
 use rigel_capture::proxy::{Entry, Kind};
 use rigel_capture::{HostAction, HostRule, Proxy};
@@ -55,8 +57,17 @@ pub struct ProxyView {
     rule_arg: Entity<InputState>,
     rule_body: Entity<InputState>,
     status: Option<String>,
+    /// Bound port to show in the PORT field at the next render (the field
+    /// needs a window to change).
+    pending_port: Option<u16>,
     tz_offset_min: i32,
     _subs: Vec<Subscription>,
+}
+
+/// The port the PORT field should switch to once the proxy is bound: the real
+/// one when the field asked for an automatic port (0) or says something else.
+pub fn port_to_show(field: &str, bound: u16) -> Option<u16> {
+    (field.trim().parse::<u16>().ok() != Some(bound)).then_some(bound)
 }
 
 /// Turn a recorded exchange into a request (hop-by-hop headers dropped).
@@ -145,6 +156,7 @@ impl ProxyView {
             rule_arg,
             rule_body,
             status: None,
+            pending_port: None,
             tz_offset_min,
             _subs: subs,
         }
@@ -185,6 +197,11 @@ impl ProxyView {
     /// True while the proxy is listening.
     pub fn running(&self) -> bool {
         self.proxy.is_some()
+    }
+
+    /// Text of the PORT field.
+    pub fn port_text(&self, cx: &App) -> String {
+        self.port.read(cx).value().to_string()
     }
 
     /// The proxy address while running.
@@ -241,6 +258,8 @@ impl ProxyView {
                     Ok(proxy) => {
                         let mut rx = proxy.state.subscribe();
                         this.status = Some(format!("Listening on {}", proxy.addr));
+                        this.pending_port =
+                            port_to_show(this.port.read(cx).value().as_ref(), proxy.addr.port());
                         this.proxy = Some(proxy);
                         this.refresh(cx);
                         // Ends when the proxy (and its sender) is dropped.
@@ -597,7 +616,15 @@ impl ProxyView {
                         }),
                     ))
                     .child(td(bytes(e.bytes_down), Some(70.), p.c(p.faint)))
-                    .child(td(format!("{} ms", e.duration_ms), Some(70.), p.c(p.faint))),
+                    .child(td(
+                        if e.pending {
+                            "…".to_owned()
+                        } else {
+                            format!("{} ms", e.duration_ms)
+                        },
+                        Some(70.),
+                        p.c(p.faint),
+                    )),
             );
         }
         let search = div()
@@ -873,6 +900,9 @@ impl ProxyView {
 
 impl Render for ProxyView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(port) = self.pending_port.take() {
+            self.set_port(port, window, cx);
+        }
         let p = pal(cx);
         let body = match self.tab {
             Tab::Traffic => self.traffic_tab(window, cx),
@@ -917,7 +947,16 @@ mod tests {
             duration_ms: 0,
             rule: None,
             error: None,
+            pending: false,
         }
+    }
+
+    #[test]
+    fn port_field_shows_the_bound_port() {
+        assert_eq!(port_to_show("0", 54321), Some(54321));
+        assert_eq!(port_to_show("", 54321), Some(54321));
+        assert_eq!(port_to_show(" 8888 ", 8888), None);
+        assert_eq!(port_to_show("8888", 9999), Some(9999));
     }
 
     #[test]
