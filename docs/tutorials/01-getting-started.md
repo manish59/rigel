@@ -7,16 +7,24 @@ Example: [`examples/tutorials/01-getting-started`](../../examples/tutorials/01-g
 
 ## Install
 
-macOS and Linux, prebuilt from the latest GitHub release:
+Prebuilt from the latest GitHub release. macOS and Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/get.sh | sh
+curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.ps1 | iex
 ```
 
 This installs the desktop app (`~/Applications/Rigel.app` on macOS, an app-menu entry on Linux)
 and the `rigel` CLI in `~/.local/bin`. Every download is checked against the release's
-`SHA256SUMS`. Want only the CLI? `... | sh -s -- --cli-only`. Windows: the `.msi` on the
-[releases page](https://github.com/manish59/rigel/releases). Building from source is in the
+`SHA256SUMS`. Want only the CLI? `... | sh -s -- --cli-only`. On Windows it goes to
+`%LOCALAPPDATA%\Programs\Rigel` with a Start menu entry; an `.msi` is also on the
+[releases page](https://github.com/manish59/rigel/releases) (see
+[install-windows.md](../install-windows.md)). Building from source is in the
 main [README](../../README.md#install).
 
 ## Start a local API to play with
