@@ -91,6 +91,12 @@ async fn passing_run_writes_reports_and_exits_zero() {
         stdout.contains("PASSED") && stdout.contains("p95"),
         "{stdout}"
     );
+    // Labelled once, by the collection; no all-zero first progress line.
+    let stderr = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(stderr.contains("load test: Shop against"), "{stderr}");
+    assert!(stdout.contains("load test: Shop"), "{stdout}");
+    assert!(!format!("{stdout}{stderr}").contains("load test: load test"));
+    assert!(!stderr.contains("reqs 0 "), "{stderr}");
     let rep =
         rigel_engine::load::LoadReport::from_json(&std::fs::read_to_string(&out).unwrap()).unwrap();
     assert!(rep.passed && rep.stats.requests > 10);

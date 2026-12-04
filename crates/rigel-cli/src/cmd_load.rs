@@ -183,9 +183,6 @@ fn apply_flags(p: &mut LoadProfile, a: &LoadArgs) -> Result<()> {
     if let Some(w) = a.workers {
         p.workers = w;
     }
-    if p.name.is_empty() {
-        p.name = "load test".into();
-    }
     Ok(())
 }
 
@@ -198,6 +195,11 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
         None => LoadProfile::default(),
     };
     apply_flags(&mut profile, &args)?;
+    // Unnamed (ad-hoc) runs are labelled by the collection; output already
+    // says "load test", so the name must not repeat it.
+    if profile.name.is_empty() {
+        profile.name = collection.meta.name.clone();
+    }
 
     let environment = match &profile.environment {
         None => None,
@@ -366,6 +368,10 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     }
     let rep = load::run(spec, |s| {
         if json {
+            return;
+        }
+        // The first tick comes before any request finished: all zeros.
+        if s.requests == 0 && s.iterations == 0 {
             return;
         }
         if tty {
