@@ -8,6 +8,7 @@ mod cmd_db;
 mod cmd_export;
 mod cmd_git;
 mod cmd_grpc;
+mod cmd_har;
 mod cmd_kafka;
 mod cmd_load;
 mod cmd_mcp;
@@ -261,6 +262,10 @@ struct RunArgs {
     /// Where to write the HTML report.
     #[arg(long, value_name = "PATH", default_value = "rigel-report.html")]
     report_html: PathBuf,
+    /// Write every request and response of the run to this HAR 1.2 file
+    /// (secrets masked, bodies cut to 1 MiB).
+    #[arg(long, value_name = "FILE")]
+    har: Option<PathBuf>,
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
@@ -1001,22 +1006,30 @@ async fn run_collection_once(
     } else {
         args.matrix.clone()
     };
-    let (mut summary, runtime) =
-        rigel_engine::run_store::run_matrix(&runner, &collection, &opts, &combos, |r| {
-            if let Some(w) = writer.as_mut() {
-                w.push(r);
-            }
-            if stream {
-                match &secret_resolver {
-                    Some(res) => printer.result(&cmd_secrets::mask_result(
-                        r,
-                        &cmd_secrets::redactor(res, &[]),
-                    )),
-                    None => printer.result(r),
+    let har = cmd_har::HarRecorder::new(args.har.as_deref());
+    let (mut summary, runtime) = har
+        .scope(rigel_engine::run_store::run_matrix(
+            &runner,
+            &collection,
+            &opts,
+            &combos,
+            |r| {
+                if let Some(w) = writer.as_mut() {
+                    w.push(r);
                 }
-            }
-        })
+                if stream {
+                    match &secret_resolver {
+                        Some(res) => printer.result(&cmd_secrets::mask_result(
+                            r,
+                            &cmd_secrets::redactor(res, &[]),
+                        )),
+                        None => printer.result(r),
+                    }
+                }
+            },
+        ))
         .await;
+    har.write(args.har.as_deref(), &runtime.secrets)?;
     if let Some(res) = &secret_resolver {
         // Resolved values must not reach the console summary, reports or history.
         cmd_secrets::mask_summary(&mut summary, &cmd_secrets::redactor(res, &runtime.secrets));

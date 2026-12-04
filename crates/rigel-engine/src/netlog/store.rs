@@ -116,6 +116,11 @@ impl Store {
         }
     }
 
+    /// Number new entries from after `id` (ids of records already on disk).
+    pub fn reserve_ids_after(&mut self, id: u64) {
+        self.next_id = self.next_id.max(id + 1);
+    }
+
     /// The caps in force.
     pub fn limits(&self) -> &Limits {
         &self.limits
@@ -323,8 +328,7 @@ impl Disk {
         }
     }
 
-    /// Every readable record, oldest first (unreadable files are skipped).
-    pub fn load(&self) -> Vec<Exchange> {
+    fn files(&self) -> Vec<(u64, PathBuf)> {
         let Ok(rd) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -340,6 +344,16 @@ impl Disk {
             .collect();
         files.sort_by_key(|(id, _)| *id);
         files
+    }
+
+    /// Highest record id on disk (0 when empty); reads names only.
+    pub fn max_id(&self) -> u64 {
+        self.files().last().map_or(0, |(id, _)| *id)
+    }
+
+    /// Every readable record, oldest first (unreadable files are skipped).
+    pub fn load(&self) -> Vec<Exchange> {
+        self.files()
             .into_iter()
             .filter_map(|(id, p)| {
                 let mut ex: Exchange = serde_json::from_slice(&std::fs::read(p).ok()?).ok()?;
