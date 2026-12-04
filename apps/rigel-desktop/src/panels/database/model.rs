@@ -1500,6 +1500,11 @@ pub fn build_env_config(
 }
 
 /// Why a connection cannot resolve in `env`: the first `{{variable}}` with no value.
+/// An item names a connection that has no `databases/<name>.toml` in its collection.
+pub fn missing_conn_message(name: &str) -> String {
+    format!("Connection '{name}' is not in this collection")
+}
+
 pub fn missing_var_message(var: &str, env: Option<&str>) -> String {
     match env {
         Some(e) => format!(

@@ -188,10 +188,25 @@ fn sqlite_file_path(p: &str) -> bool {
     !p.is_empty() && p != ":memory:" && !p.contains("{{")
 }
 
+/// Bumped every time a connection is saved (any tab or window): every Database view
+/// observes it and re-reads `databases/`, so lists never go stale.
+#[derive(Default)]
+pub struct ConnectionsChanged(pub u64);
+
+impl gpui::Global for ConnectionsChanged {}
+
+/// Tell every Database view and tab that `databases/` changed.
+pub fn connections_changed(cx: &mut gpui::App) {
+    let n = cx.try_global::<ConnectionsChanged>().map_or(0, |g| g.0);
+    cx.set_global(ConnectionsChanged(n + 1));
+}
+
 /// The Database window.
 pub struct DatabaseView {
     ctx: Option<DbContext>,
     conns: Vec<(String, ConnectionConfig)>,
+    /// `conns` was read from `databases/` at least once for the current collection.
+    loaded: bool,
     sessions: HashMap<String, Session>,
     states: HashMap<String, SchemaState>,
     expanded: HashSet<String>,
@@ -225,6 +240,8 @@ pub struct DatabaseView {
     demo: Option<(String, u8)>,
     /// Shown in an editor tab (the SQL belongs to the item, not the connection).
     hosted: bool,
+    /// "Pick another": the tab opens its connection dropdown (taken once).
+    pub(crate) open_choices: bool,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -246,9 +263,12 @@ impl DatabaseView {
                 }
             },
         );
+        // A connection saved anywhere (another tab, the Database window) shows up here too.
+        let sub3 = cx.observe_global::<ConnectionsChanged>(|this: &mut Self, cx| this.reload(cx));
         Self {
             ctx: None,
             conns: Vec::new(),
+            loaded: false,
             sessions: HashMap::new(),
             states: HashMap::new(),
             expanded: HashSet::new(),
@@ -276,7 +296,8 @@ impl DatabaseView {
             typed: String::new(),
             demo: std::env::var("RIGEL_DB_DEMO").ok().map(|s| (s, 0)),
             hosted: false,
-            _subs: vec![sub, sub2],
+            open_choices: false,
+            _subs: vec![sub, sub2, sub3],
         }
     }
 
@@ -293,6 +314,7 @@ impl DatabaseView {
             self.states.clear();
             self.active = None;
             self.grid = Grid::default();
+            self.loaded = false;
         }
         self.ctx = Some(ctx);
         self.reload(cx);
@@ -313,12 +335,26 @@ impl DatabaseView {
         let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
             return;
         };
-        let job = runtime().spawn_blocking(move || rigel_db::list_connections(&root));
+        let job = runtime().spawn_blocking(move || {
+            let list = rigel_db::list_connections(&root);
+            (root, list)
+        });
         cx.spawn(async move |this, cx| {
             let res = job.await;
             this.update(cx, |this, cx| {
+                // A reload for a collection the view no longer shows is dropped.
+                let res = match res {
+                    Ok((root, list)) if this.ctx.as_ref().is_some_and(|c| c.root == root) => {
+                        Ok(list)
+                    }
+                    Ok(_) => return,
+                    Err(e) => Err(e),
+                };
                 match res {
-                    Ok(Ok(list)) => this.conns = list,
+                    Ok(Ok(list)) => {
+                        this.conns = list;
+                        this.loaded = true;
+                    }
                     Ok(Err(e)) => {
                         this.conns.clear();
                         this.set_status(e.to_string(), Level::Error);
@@ -436,10 +472,7 @@ impl DatabaseView {
             .find(|(n, _)| n == name)
             .map(|(_, c)| c.clone())
         else {
-            self.set_status(
-                format!("{name} is no longer in databases/. Reopen the window to refresh"),
-                Level::Error,
-            );
+            self.set_status(model::missing_conn_message(name), Level::Error);
             cx.notify();
             return;
         };
@@ -657,6 +690,11 @@ impl DatabaseView {
             cx.notify();
             return;
         };
+        if self.missing_connection().is_some() {
+            self.set_status(model::missing_conn_message(&name), Level::Error);
+            cx.notify();
+            return;
+        }
         if stmts.is_empty() {
             self.set_status("Nothing to run", Level::Info);
             cx.notify();
@@ -1548,6 +1586,7 @@ impl DatabaseView {
                         this.set_status(msg, Level::Ok);
                         this.select_after_reload = Some(name);
                         this.reload(cx);
+                        connections_changed(cx);
                     }
                     Ok(Err(e)) => {
                         this.set_status(e.msg.clone(), Level::Error);
@@ -1568,6 +1607,13 @@ impl DatabaseView {
     /// After Save: select the new connection, give it a starter query, focus the editor
     /// and connect, so Run works right away (or the status says why it cannot).
     fn open_saved(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.hosted {
+            // The SQL belongs to the item: only the connection changes.
+            self.active = Some(name.to_owned());
+            self.grid = Grid::default();
+            self.connect(name, None, cx);
+            return;
+        }
         self.select(name, cx);
         self.fill_starter(name, None, cx);
         self.expanded.insert(model::conn_key(name));
@@ -2976,37 +3022,7 @@ impl Render for DatabaseView {
                 .into_any_element(),
         };
         let footer = (!matches!(self.mode, Mode::NewConn)).then(|| self.footer(p, cx));
-        let status_only = matches!(self.mode, Mode::NewConn).then(|| {
-            let (m, l) = self.status.clone().unwrap_or_else(|| {
-                (
-                    "Fill in the connection, then Test connection or Save".into(),
-                    Level::Info,
-                )
-            });
-            div()
-                .id("db-form-status")
-                .px(s(16.))
-                .min_h(s(30.))
-                .py(s(6.))
-                .flex()
-                .items_center()
-                .gap(s(6.))
-                .flex_none()
-                .border_t_1()
-                .border_color(p.c(p.border))
-                .bg(match l {
-                    Level::Error => p.c(p.err).opacity(0.08),
-                    _ => p.c(p.chrome),
-                })
-                .text_size(s(font::S))
-                .text_color(match l {
-                    Level::Error => p.c(p.err),
-                    Level::Ok => p.c(p.ok),
-                    Level::Info => p.c(p.muted),
-                })
-                .when(self.testing, |d| d.child(spinner(p.c(p.muted))))
-                .child(div().flex_1().min_w_0().child(m))
-        });
+        let status_only = matches!(self.mode, Mode::NewConn).then(|| self.form_status(p));
         div()
             .id("database-view")
             .relative()
@@ -3038,6 +3054,40 @@ impl Render for DatabaseView {
 }
 
 impl DatabaseView {
+    /// The status line under the New connection form.
+    fn form_status(&self, p: Palette) -> AnyElement {
+        let (m, l) = self.status.clone().unwrap_or_else(|| {
+            (
+                "Fill in the connection, then Test connection or Save".into(),
+                Level::Info,
+            )
+        });
+        div()
+            .id("db-form-status")
+            .px(s(16.))
+            .min_h(s(30.))
+            .py(s(6.))
+            .flex()
+            .items_center()
+            .gap(s(6.))
+            .flex_none()
+            .border_t_1()
+            .border_color(p.c(p.border))
+            .bg(match l {
+                Level::Error => p.c(p.err).opacity(0.08),
+                _ => p.c(p.chrome),
+            })
+            .text_size(s(font::S))
+            .text_color(match l {
+                Level::Error => p.c(p.err),
+                Level::Ok => p.c(p.ok),
+                Level::Info => p.c(p.muted),
+            })
+            .when(self.testing, |d| d.child(spinner(p.c(p.muted))))
+            .child(div().flex_1().min_w_0().child(m))
+            .into_any_element()
+    }
+
     /// Screenshot runs only: `RIGEL_DB_DEMO=<results|confirm|refused|form|history>` drives the
     /// window into that state once the connections are listed (optional `RIGEL_DB_DEMO_SQL`).
     fn demo_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3213,5 +3263,7 @@ mod e2e_hooks;
 mod tests_env;
 #[cfg(test)]
 mod tests_form;
+#[cfg(test)]
+mod tests_reuse;
 #[cfg(test)]
 mod tests_view;

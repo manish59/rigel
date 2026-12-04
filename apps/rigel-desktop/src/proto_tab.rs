@@ -178,6 +178,9 @@ impl AppView {
         {
             pr.sub = ix;
         }
+        if pr.view.take_open_choices(cx) {
+            pr.menu = Some(ProtoMenu::Choice);
+        }
         if let Some(name) = pr.view.take_resp_goto(cx)
             && let Some(ix) = pr.view.resp_tabs(cx).iter().position(|n| *n == name)
         {
@@ -451,6 +454,7 @@ impl AppView {
         }
         if let Some(v) = view {
             self.sync_proto_sub(&v, cx);
+            v.refresh_lists(cx);
         }
         cx.notify();
     }
@@ -475,6 +479,11 @@ impl AppView {
             .and_then(|l| l.proto.as_mut())
         {
             pr.menu = if pr.menu == Some(m) { None } else { Some(m) };
+            if pr.menu == Some(ProtoMenu::Choice) {
+                // Connections saved since the tab opened show up while the menu is open.
+                let view = pr.view.clone();
+                view.refresh_lists(cx);
+            }
         }
         cx.notify();
     }
