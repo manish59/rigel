@@ -162,6 +162,11 @@ impl AppView {
     /// Run a picker choice.
     pub fn pick_type(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
         let folder = self.tools.protocols.picker.take().unwrap_or_default();
+        // Scratch mode: every new item is an unsaved tab (see `scratch.rs`).
+        if self.is_scratch() && self.pick_scratch_type(choice, window, cx) {
+            cx.notify();
+            return;
+        }
         // With a collection open, protocol types become saved items.
         if let Some((kind, source)) = choice.saved_kind()
             && self.ws.is_some()

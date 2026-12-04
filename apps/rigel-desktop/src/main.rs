@@ -31,6 +31,7 @@ mod proto_tab;
 mod render;
 mod request_bar;
 mod scene;
+mod scratch;
 mod send_gate;
 mod session_ui;
 mod sidebar;

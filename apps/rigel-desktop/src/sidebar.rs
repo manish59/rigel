@@ -69,8 +69,12 @@ impl AppView {
             .iter()
             .filter(|r| matches!(r.kind, RowKind::Req { .. }))
             .count();
-        let empty_hint = (!filtering && count == 0 && self.ws.is_some())
-            .then(|| crate::new_collection::empty_sidebar_hint(cx));
+        let empty_hint = if self.is_scratch() {
+            Some(crate::scratch::scratch_sidebar_hint(cx))
+        } else {
+            (!filtering && count == 0 && self.ws.is_some())
+                .then(|| crate::new_collection::empty_sidebar_hint(cx))
+        };
         let list = uniform_list(
             "sidebar-rows",
             self.rows.len(),
@@ -447,6 +451,10 @@ impl AppView {
 
     /// Create a request in `folder`, open it, and start renaming it.
     pub fn new_request_in(&mut self, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_scratch() {
+            self.new_blank_tab(window, cx);
+            return;
+        }
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };
@@ -465,6 +473,16 @@ impl AppView {
 
     /// Create a folder in `parent` and start renaming it.
     pub fn new_folder_in(&mut self, parent: &str, cx: &mut Context<Self>) {
+        if self.is_scratch() {
+            self.toast(
+                format!(
+                    "Save your scratch requests to a collection first ({}S)",
+                    crate::ui::mod_key()
+                ),
+                cx,
+            );
+            return;
+        }
         let Some(root) = self.root().map(|r| r.to_owned()) else {
             return;
         };

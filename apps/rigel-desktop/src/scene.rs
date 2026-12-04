@@ -1,6 +1,7 @@
 //! `--scene=<name>`: drive the app into a known state for screenshots
 //! (`welcome`, `welcome-new` (the New collection dialog), `welcome-created` (a
-//! new empty collection, written under the temp directory), `request`,
+//! new empty collection, written under the temp directory), `welcome-scratch`
+//! (Just start), `request`,
 //! `palette`). Not used in normal runs.
 
 use std::time::Duration;
@@ -19,6 +20,11 @@ async fn sleep(ms: u64) {
 /// Run a scene.
 pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowContext) {
     if scene == "welcome" {
+        return;
+    }
+    if scene == "welcome-scratch" {
+        sleep(300).await;
+        let _ = view.update_in(cx, |this, window, cx| this.just_start(window, cx));
         return;
     }
     if let Some(step) = scene.strip_prefix("welcome-") {

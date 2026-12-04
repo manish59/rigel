@@ -14,7 +14,6 @@ use gpui::{
     deferred, div,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
-use rigel_model::Request;
 use rigel_workspace::scaffold::{self, Template};
 
 use crate::actions::Escape;
@@ -38,6 +37,8 @@ pub struct Dialog {
     pub error: Option<String>,
     /// Creating on a background thread.
     pub busy: bool,
+    /// Saving scratch requests: they move into the new collection.
+    pub scratch: bool,
     _sub: Subscription,
 }
 
@@ -113,6 +114,7 @@ impl AppView {
             git: false,
             error: None,
             busy: false,
+            scratch: false,
             _sub: sub,
         });
         cx.notify();
@@ -172,11 +174,20 @@ impl AppView {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
                 Ok((root, warning)) => {
-                    this.welcome.new_collection = None;
                     if let Some(w) = warning {
                         this.toast(w, cx);
                     }
                     let root = std::fs::canonicalize(&root).unwrap_or(root);
+                    if this
+                        .welcome
+                        .new_collection
+                        .as_ref()
+                        .is_some_and(|d| d.scratch)
+                    {
+                        this.move_scratch_into(root, window, cx);
+                        return;
+                    }
+                    this.welcome.new_collection = None;
                     this.welcome.fresh_root = Some(root.clone());
                     this.open_workspace(root, window, cx);
                 }
@@ -194,7 +205,8 @@ impl AppView {
     }
 
     /// Called after a collection opened: a collection just created here gets
-    /// one blank "Untitled" request tab with the URL field focused.
+    /// one blank "Untitled" request tab with the URL field focused, or the
+    /// requests just saved into it (`open_after`).
     pub(crate) fn after_open_new_collection(
         &mut self,
         root: &Path,
@@ -205,12 +217,16 @@ impl AppView {
             return;
         }
         self.welcome.fresh_root = None;
-        if !self.tabs.is_empty() {
+        let open_after = std::mem::take(&mut self.welcome.open_after);
+        if !open_after.is_empty() {
+            for path in &open_after {
+                self.open_request(path, window, cx);
+            }
             return;
         }
-        let ix = self.push_tab_pub(None, Request::new("Untitled", "GET", ""), false);
-        self.activate(ix, window, cx);
-        self.url_input.update(cx, |s, cx| s.focus(window, cx));
+        if self.tabs.is_empty() {
+            self.new_blank_tab(window, cx);
+        }
     }
 
     /// The dialog, as an overlay (`None` when closed).
@@ -223,7 +239,21 @@ impl AppView {
         } else {
             scaffold::collection_dir_name(&name_now)
         });
-        let (git, busy) = (d.git, d.busy);
+        let (git, busy, scratch) = (d.git, d.busy, d.scratch);
+        let (title, intro, create_label) = if scratch {
+            (
+                "Save scratch requests",
+                "Your scratch requests move into a new collection, or into one you already have.",
+                "Create and save",
+            )
+        } else {
+            (
+                "New collection",
+                "Start from scratch — an empty collection. No sample requests, environments or \
+                 example data.",
+                "Create collection",
+            )
+        };
         let parent = d.parent.display().to_string();
         let checkbox = div()
             .id("nc-git")
@@ -300,13 +330,15 @@ impl AppView {
                                             .text_size(s(font::L))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.c(p.text))
-                                            .child("New collection"),
+                                            .child(title),
                                     ),
                             )
-                            .child(div().text_size(s(font::M)).text_color(p.c(p.muted)).child(
-                                "Start from scratch — an empty collection. No sample \
-                                         requests, environments or example data.",
-                            ))
+                            .child(
+                                div()
+                                    .text_size(s(font::M))
+                                    .text_color(p.c(p.muted))
+                                    .child(intro),
+                            )
                             .child(label("Name", p))
                             .child(Input::new(&d.name))
                             .child(label("Location", p))
@@ -369,6 +401,25 @@ impl AppView {
                                     .justify_end()
                                     .gap(s(8.))
                                     .pt(s(6.))
+                                    .when(scratch, |row| {
+                                        row.child(
+                                            button(
+                                                "nc-existing",
+                                                "Existing collection…",
+                                                Some("folder-open"),
+                                                BtnKind::Ghost,
+                                                BtnSize::Md,
+                                                false,
+                                                p,
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    this.save_scratch_to_existing(window, cx)
+                                                }),
+                                            ),
+                                        )
+                                        .child(div().flex_1())
+                                    })
                                     .child(
                                         button(
                                             "nc-cancel",
@@ -388,7 +439,7 @@ impl AppView {
                                     .child(
                                         button(
                                             "nc-create",
-                                            "Create collection",
+                                            create_label,
                                             Some("folder-plus"),
                                             BtnKind::Primary,
                                             BtnSize::Md,
