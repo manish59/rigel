@@ -20,6 +20,7 @@ impl MessagingView {
         form::set_text(&self.extra, &m.extra, window, cx);
         self.tls = m.tls;
         self.insecure = m.insecure;
+        self.insecure_from_file = m.insecure;
         form::set_text(&self.target, target, window, cx);
         // Wait / Subscribe listens where the item publishes by default.
         form::set_text(&self.sub, target, window, cx);

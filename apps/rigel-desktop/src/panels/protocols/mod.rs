@@ -130,7 +130,7 @@ impl AppView {
                         cx.new(|cx| MessagingView::new(tz_offset_min(), window, cx))
                     })
                     .clone();
-                view.update(cx, |v, _| v.set_context(scopes));
+                view.update(cx, |v, _| v.set_context(scopes, trusted));
                 if self.ephemeral
                     && std::env::var_os("RIGEL_PROTOCOL_DEMO").is_some()
                     && !self.tools.protocols.demoed

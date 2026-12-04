@@ -1,7 +1,7 @@
 //! gRPC view-model: the connection form, the method list, request parsing and
 //! status rendering. Pure logic, unit tested.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rigel_grpc::{MethodInfo, Schema, StatusInfo, example_json};
@@ -79,6 +79,36 @@ pub struct Plan {
     pub protos: Vec<PathBuf>,
     /// Import directories.
     pub includes: Vec<PathBuf>,
+}
+
+impl Plan {
+    /// Resolve relative file paths against the collection `root` (as `rigel run` does).
+    /// Untrusted, every file must stay inside the collection, so a shared item cannot
+    /// read files from elsewhere on disk.
+    pub fn anchor(&mut self, root: Option<&Path>, trusted: bool) -> Result<(), String> {
+        let files = self
+            .protos
+            .iter_mut()
+            .chain(self.includes.iter_mut())
+            .chain(self.ca.iter_mut())
+            .chain(self.cert.iter_mut())
+            .chain(self.key.iter_mut());
+        for f in files {
+            if let Some(r) = root
+                && f.is_relative()
+            {
+                *f = r.join(&*f);
+            }
+            if !trusted && !root.is_some_and(|r| rigel_model::portable::is_within(f, r)) {
+                return Err(format!(
+                    "{} is outside the collection; the workspace is not trusted, so only \
+                     files inside it are read",
+                    f.display()
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn paths(text: &str) -> Vec<PathBuf> {
@@ -274,6 +304,44 @@ pub fn pairs_text(p: &[(String, String)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn untrusted_plans_read_files_only_inside_the_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("col");
+        std::fs::create_dir_all(root.join("protos")).unwrap();
+        std::fs::write(root.join("protos/a.proto"), "").unwrap();
+        std::fs::write(dir.path().join("secret.pem"), "").unwrap();
+        let plan = |protos: &str, ca: &str| {
+            Form {
+                addr: "x:1".into(),
+                source: SchemaSource::Proto,
+                protos: protos.into(),
+                ca: ca.into(),
+                ..Form::default()
+            }
+            .plan()
+            .unwrap()
+        };
+
+        // Relative paths resolve against the collection.
+        let mut p = plan("protos/a.proto", "");
+        p.anchor(Some(&root), false).unwrap();
+        assert_eq!(p.protos, [root.join("protos/a.proto")]);
+
+        for (protos, ca) in [
+            ("../secret.pem", ""),
+            (dir.path().join("secret.pem").to_str().unwrap(), ""),
+            ("protos/a.proto", "../secret.pem"),
+        ] {
+            let mut p = plan(protos, ca);
+            assert!(p.anchor(Some(&root), false).is_err(), "{protos} {ca}");
+            // Trusted, the same files are read.
+            assert!(plan(protos, ca).anchor(Some(&root), true).is_ok());
+        }
+        // No collection and untrusted: nothing to read from.
+        assert!(plan("protos/a.proto", "").anchor(None, false).is_err());
+    }
 
     const PROTO: &str = r#"syntax="proto3"; package t;
         message Req { string name = 1; int32 n = 2; }

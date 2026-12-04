@@ -202,7 +202,10 @@ impl GrpcView {
             cx.notify();
             return;
         }
-        let plan = match self.snapshot(cx).plan() {
+        let plan = match self.snapshot(cx).plan().and_then(|mut p| {
+            p.anchor(self.root.as_deref(), self.trusted)?;
+            Ok(p)
+        }) {
             Ok(p) => p,
             Err(e) => {
                 self.status = Some(e);

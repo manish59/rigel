@@ -219,7 +219,7 @@ impl ProtoView {
                 });
             }
             ProtoView::Messaging(v) => {
-                v.update(cx, |v, _| v.set_context(ctx.scopes.clone()));
+                v.update(cx, |v, _| v.set_context(ctx.scopes.clone(), ctx.trusted));
             }
             ProtoView::Db(v) => {
                 if let Some(db) = ctx.db.clone() {

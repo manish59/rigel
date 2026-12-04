@@ -323,11 +323,13 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** none.
 
 #### SEC-11 Realtime, gRPC and messaging `insecure` flags and gRPC proto paths ignore trust
-- **Severity:** Medium. **Status:** Partly fixed in `74bd54d`. Correction: `rigel run`
+- **Severity:** Medium. **Status:** Fixed in `74bd54d` and the follow-up. Correction: `rigel run`
   already refuses every non-HTTP item when untrusted (`crates/rigel-engine/src/single.rs`, "item
   refused: workspace not trusted"), so the CLI items were never reachable untrusted. Desktop
   realtime and gRPC views now refuse an `insecure` that came from an untrusted saved item until
-  the user picks it. **Open:** desktop messaging view `insecure`, gRPC `proto` path containment. Reported by the security (F10) and
+  the user picks it. Follow-up commit: the desktop messaging view does the same, and desktop
+  gRPC resolves `.proto`/include/CA/cert/key paths against the collection and, untrusted, reads
+  only files inside it. `rigel run` gRPC items are trusted-only, so their paths are not contained. Reported by the security (F10) and
   messaging (F9) audits.
 - **Evidence:** `apps/rigel-desktop/src/panels/protocols/tab.rs:205-222`: only the Kafka view
   gets `ctx.trusted`. `insecure` is loaded from the request file
