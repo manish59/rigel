@@ -305,10 +305,16 @@ pub async fn ws(mut a: WsArgs) -> Result<bool> {
     let client = WsClient::connect(&hs.url, opts).await?;
     let mut rx = client.subscribe();
     // Entries logged before we subscribed (the "connected" notice).
+    // Messages that arrived before we subscribed count toward `-n` too, or a fast
+    // server's first frame would be printed but never counted and `-n` would wait forever.
     let mut next_seq = 0;
+    let mut received = 0usize;
     for e in client.log().snapshot() {
         print_entry(&e, a.common.json);
         next_seq = e.seq + 1;
+        if e.dir == Direction::Received && matches!(e.kind, EntryKind::Text | EntryKind::Binary) {
+            received += 1;
+        }
     }
     for (fmt, items) in [
         (PayloadFormat::Text, &a.send),
@@ -321,9 +327,8 @@ pub async fn ws(mut a: WsArgs) -> Result<bool> {
         }
     }
     let end = deadline(&a.common);
-    let mut received = 0usize;
     let mut tick = tokio::time::interval(Duration::from_millis(50));
-    loop {
+    while !a.common.count.is_some_and(|n| received >= n) {
         tokio::select! {
             r = rx.recv() => match r {
                 Ok(e) => {
