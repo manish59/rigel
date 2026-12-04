@@ -810,7 +810,7 @@ fn shortcut_chips(keys: &str, p: crate::theme::Palette) -> Vec<gpui::Div> {
                 "alt" => "Alt".into(),
                 "ctrl" if cfg!(target_os = "macos") => "⌃".into(),
                 "ctrl" => "Ctrl".into(),
-                "Enter" => "↵".into(),
+                "Enter" if cfg!(target_os = "macos") => "↵".into(),
                 o => o.to_owned(),
             };
             kbd(&t, p)

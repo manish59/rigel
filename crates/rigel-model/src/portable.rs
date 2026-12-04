@@ -322,12 +322,22 @@ mod tests {
     #[test]
     fn reserved_names_any_case_any_extension() {
         for n in [
-            "CON", "con", "Con.txt", "nul.req.toml", "COM1", "lpt9.json", "aux", "PRN.x.y",
-            "CONIN$", "con .txt",
+            "CON",
+            "con",
+            "Con.txt",
+            "nul.req.toml",
+            "COM1",
+            "lpt9.json",
+            "aux",
+            "PRN.x.y",
+            "CONIN$",
+            "con .txt",
         ] {
             assert!(is_reserved_windows_name(n), "{n}");
         }
-        for n in ["console", "com0", "com10", "lpt", "nul-2", "icon", "acon", "COM"] {
+        for n in [
+            "console", "com0", "com10", "lpt", "nul-2", "icon", "acon", "COM",
+        ] {
             assert!(!is_reserved_windows_name(n), "{n}");
         }
     }
@@ -347,14 +357,20 @@ mod tests {
 
     #[test]
     fn portable_file_names() {
-        assert_eq!(portable_file_name("a<b>c:d\"e|f?g*h.txt", 100, "f"), "a_b_c_d_e_f_g_h.txt");
+        assert_eq!(
+            portable_file_name("a<b>c:d\"e|f?g*h.txt", 100, "f"),
+            "a_b_c_d_e_f_g_h.txt"
+        );
         assert_eq!(portable_file_name("dir/x\\y", 100, "f"), "dir_x_y");
         assert_eq!(portable_file_name("tab\there\u{1}", 100, "f"), "tab_here_");
         assert_eq!(portable_file_name("Report. ", 100, "f"), "Report");
         assert_eq!(portable_file_name("...", 100, "f"), "f");
         assert_eq!(portable_file_name("CON.txt", 100, "f"), "CON_.txt");
         assert_eq!(portable_file_name("nul", 100, "f"), "nul_");
-        assert_eq!(portable_file_name("Café Menü.JSON", 100, "f"), "Café Menü.JSON");
+        assert_eq!(
+            portable_file_name("Café Menü.JSON", 100, "f"),
+            "Café Menü.JSON"
+        );
         let long = format!("{}.png", "é".repeat(100));
         let got = portable_file_name(&long, 64, "f");
         assert!(got.len() <= 64, "{got}");
@@ -384,7 +400,10 @@ mod tests {
     fn free_name_in_dir_sees_existing_files() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("Users.req.toml"), "").unwrap();
-        assert_eq!(free_name_in_dir(d.path(), "users", ".req.toml"), "users-2.req.toml");
+        assert_eq!(
+            free_name_in_dir(d.path(), "users", ".req.toml"),
+            "users-2.req.toml"
+        );
         assert_eq!(
             free_name_in_dir(&d.path().join("missing"), "users", ".req.toml"),
             "users.req.toml"
@@ -423,7 +442,10 @@ mod tests {
     fn windows_containment_ignores_prefix_and_case() {
         assert!(windows_path_within(r"\\?\C:\Repo\files\a.txt", r"c:\repo"));
         assert!(windows_path_within(r"C:\repo", r"\\?\C:\Repo\"));
-        assert!(windows_path_within(r"\\?\UNC\srv\share\col\a", r"\\srv\share\col"));
+        assert!(windows_path_within(
+            r"\\?\UNC\srv\share\col\a",
+            r"\\srv\share\col"
+        ));
         assert!(!windows_path_within(r"C:\repo2\a", r"C:\repo"));
         assert!(!windows_path_within(r"D:\repo\a", r"C:\repo"));
         assert!(!windows_path_within(r"C:\repo\..\secret", r"C:\repo"));
@@ -433,7 +455,10 @@ mod tests {
 
     #[test]
     fn verbatim_prefix_is_dropped_only_when_safe() {
-        assert_eq!(simplify_verbatim(r"\\?\C:\Users\me").as_deref(), Some(r"C:\Users\me"));
+        assert_eq!(
+            simplify_verbatim(r"\\?\C:\Users\me").as_deref(),
+            Some(r"C:\Users\me")
+        );
         assert_eq!(
             simplify_verbatim(r"\\?\UNC\srv\share\x").as_deref(),
             Some(r"\\srv\share\x")

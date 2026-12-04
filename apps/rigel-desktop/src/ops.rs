@@ -245,7 +245,10 @@ mod tests {
         // A file committed from Linux with a capital letter.
         std::fs::write(root.join("Users.req.toml"), "name = \"Users\"\n").unwrap();
         std::fs::create_dir(root.join("Admin")).unwrap();
-        assert_eq!(new_request(root, "", "users", 1).unwrap(), "users-2.req.toml");
+        assert_eq!(
+            new_request(root, "", "users", 1).unwrap(),
+            "users-2.req.toml"
+        );
         assert_eq!(new_folder(root, "", "admin", 1).unwrap(), "admin-2");
         assert_eq!(new_request(root, "", "CON", 1).unwrap(), "con_.req.toml");
         assert_eq!(new_folder(root, "", "aux", 1).unwrap(), "aux_");

@@ -87,7 +87,12 @@ fn split_shortcut(text: &str) -> (&str, Option<&str>) {
         && text.ends_with(')')
     {
         let inner = &text[open + 2..text.len() - 1];
-        if inner.chars().count() <= 8 && !inner.contains(' ') {
+        // `Ctrl+Shift+G` (the Windows spelling of `⇧⌘G`) is a key too.
+        let spelled = inner.len() <= 24
+            && ["Ctrl+", "Alt+", "Shift+"]
+                .iter()
+                .any(|m| inner.starts_with(m));
+        if (inner.chars().count() <= 8 || spelled) && !inner.contains(' ') {
             return (&text[..open], Some(inner));
         }
     }
@@ -644,15 +649,37 @@ pub fn mod_key() -> &'static str {
     }
 }
 
-/// Convert mac shortcut glyphs in a label to this platform's spelling
-/// (`⇧⌘N` becomes `Ctrl+Shift+N` off macOS). Identity on macOS.
+/// Convert shortcut spellings in a label to this platform's: on Windows and
+/// Linux `⇧⌘N` and `Shift+Cmd+N` become `Ctrl+Shift+N`, `⌥` is `Alt`, `⌘↵`
+/// is `Ctrl+Enter`; on macOS textual `Cmd+S` becomes `⌘S`.
 pub fn plat(text: &str) -> String {
+    spell_shortcuts(text, cfg!(target_os = "macos"))
+}
+
+/// [`plat`] for a given platform (pure, so both spellings are tested on every OS).
+pub fn spell_shortcuts(text: &str, mac: bool) -> String {
     const MODS: [char; 4] = ['⌘', '⇧', '⌥', '⌃'];
-    if cfg!(target_os = "macos") || !text.contains(MODS) {
-        return text.to_owned();
+    if mac {
+        if !text.contains("Cmd+") {
+            return text.to_owned();
+        }
+        return text
+            .replace("Shift+Cmd+", "⇧⌘")
+            .replace("Option+Cmd+", "⌥⌘")
+            .replace("Cmd+", "⌘");
+    }
+    let text = if text.contains("Cmd+") || text.contains("Option+") {
+        text.replace("Shift+Cmd+", "Ctrl+Shift+")
+            .replace("Option+Cmd+", "Ctrl+Alt+")
+            .replace("Cmd+", "Ctrl+")
+            .replace("Option+", "Alt+")
+    } else {
+        text.to_owned()
+    };
+    if !text.contains(MODS) {
+        return text;
     }
     let mut out = String::with_capacity(text.len() + 8);
-    let (mut ctrl, mut alt, mut shift) = (false, false, false);
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         if !MODS.contains(&c) {
@@ -660,7 +687,7 @@ pub fn plat(text: &str) -> String {
             continue;
         }
         // A run of modifier glyphs becomes `Ctrl+Alt+Shift+`.
-        (ctrl, alt, shift) = (false, false, false);
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
         let mut cur = c;
         loop {
             match cur {
@@ -685,21 +712,72 @@ pub fn plat(text: &str) -> String {
         if shift {
             out.push_str("Shift+");
         }
+        if chars.peek() == Some(&'↵') {
+            chars.next();
+            out.push_str("Enter");
+        }
     }
-    let _ = (ctrl, alt, shift);
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use super::{spell_shortcuts, split_shortcut};
+
     #[test]
-    fn plat_is_identity_or_spells_modifiers() {
+    fn plat_matches_this_platform() {
         let got = super::plat("Find (⇧⌘G)");
         if cfg!(target_os = "macos") {
             assert_eq!(got, "Find (⇧⌘G)");
         } else {
             assert_eq!(got, "Find (Ctrl+Shift+G)");
         }
+    }
+
+    #[test]
+    fn windows_and_linux_spell_ctrl_alt_shift() {
+        let w = |t| spell_shortcuts(t, false);
+        assert_eq!(w("Find (⇧⌘G)"), "Find (Ctrl+Shift+G)");
+        assert_eq!(w("Toggle replace (⌥⌘F)"), "Toggle replace (Ctrl+Alt+F)");
+        assert_eq!(w("Beautify (⌥⇧F)"), "Beautify (Alt+Shift+F)");
+        assert_eq!(w("Send request (⌘↵)"), "Send request (Ctrl+Enter)");
+        assert_eq!(w("Press ⌘. to cancel."), "Press Ctrl+. to cancel.");
+        assert_eq!(w("Import…  (Shift+Cmd+I)"), "Import…  (Ctrl+Shift+I)");
+        assert_eq!(w("save it with Cmd+S"), "save it with Ctrl+S");
+        assert_eq!(w("(Cmd+Enter)"), "(Ctrl+Enter)");
+        assert_eq!(w("no shortcut here"), "no shortcut here");
+        for t in ["Zoom in (⌘+)", "New folder (⇧⌘N)", "Open (⌘O)", "x (Cmd+,)"] {
+            let got = w(t);
+            assert!(
+                !got.contains(['⌘', '⇧', '⌥', '⌃']) && !got.contains("Cmd"),
+                "{got}"
+            );
+        }
+    }
+
+    #[test]
+    fn macos_spells_glyphs() {
+        let m = |t| spell_shortcuts(t, true);
+        assert_eq!(m("Find (⇧⌘G)"), "Find (⇧⌘G)");
+        assert_eq!(m("save it with Cmd+S"), "save it with ⌘S");
+        assert_eq!(m("Import…  (Shift+Cmd+I)"), "Import…  (⇧⌘I)");
+    }
+
+    #[test]
+    fn long_windows_shortcuts_still_become_key_chips() {
+        assert_eq!(
+            split_shortcut("Find (Ctrl+Shift+G)"),
+            ("Find", Some("Ctrl+Shift+G"))
+        );
+        assert_eq!(
+            split_shortcut("Toggle (Ctrl+Alt+Shift+F)"),
+            ("Toggle", Some("Ctrl+Alt+Shift+F"))
+        );
+        assert_eq!(split_shortcut("Find (⇧⌘G)"), ("Find", Some("⇧⌘G")));
+        assert_eq!(
+            split_shortcut("A note (not a key)"),
+            ("A note (not a key)", None)
+        );
     }
 }
 
@@ -828,7 +906,7 @@ pub fn settings_row(
                     div()
                         .text_size(s(font::S))
                         .text_color(p.c(p.muted))
-                        .child(h.to_owned())
+                        .child(plat(h))
                 })),
         )
         .child(

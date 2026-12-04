@@ -176,7 +176,9 @@ impl AppView {
                 cx.emit(crate::model::DraftEvent::Edited);
                 cx.notify();
             });
-            note.push_str(" and saved a rule on the request (save it with Cmd+S)");
+            note.push_str(&crate::ui::plat(
+                " and saved a rule on the request (save it with Cmd+S)",
+            ));
         }
         self.toast(note, cx);
     }

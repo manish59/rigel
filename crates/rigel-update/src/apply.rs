@@ -391,7 +391,9 @@ mod tests {
         let old = d.path().join(".rigel.exe.old");
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "v1");
         assert!(!new_file.exists());
-        cleanup(&InstallKind::Standalone { exe: target.clone() });
+        cleanup(&InstallKind::Standalone {
+            exe: target.clone(),
+        });
         assert!(!old.exists());
         assert!(target.exists());
     }
