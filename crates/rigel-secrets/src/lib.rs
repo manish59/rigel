@@ -266,6 +266,37 @@ pub fn resolve_secrets(
     Ok(filled)
 }
 
+/// Look up the secret a connection file names (`password_var = "NAME"`): the run's
+/// variables (`vars`), then the store for `env`, then the store at collection level, then
+/// the process variable `RIGEL_SECRET_<NAME>`. Never a bare process variable: a shared file
+/// must not be able to name `GITHUB_TOKEN` as its password. Blank values count as missing.
+pub fn lookup_named(
+    vars: &dyn Fn(&str) -> Option<String>,
+    store: Option<&dyn SecretStore>,
+    scope: &str,
+    env: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    if let Some(v) = vars(name).filter(|v| !v.is_empty()) {
+        return Some(v);
+    }
+    if let Some(store) = store {
+        for e in [env, None] {
+            if let Ok(Some(v)) = store.get(&SecretKey::new(scope, e, name))
+                && !v.is_empty()
+            {
+                return Some(v);
+            }
+            if env.is_none() {
+                break;
+            }
+        }
+    }
+    std::env::var(format!("RIGEL_SECRET_{name}"))
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
 /// Move non-blank secret values out of `vars` into the store and blank them.
 ///
 /// Secrets are not kept in the workspace session (it only holds request
@@ -295,6 +326,35 @@ pub fn migrate_from_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_lookup_order_and_no_bare_process_variables() {
+        let store = MemoryStore::new();
+        let none = |_: &str| None;
+        assert_eq!(
+            lookup_named(&none, Some(&store), "s", Some("dev"), "PATH"),
+            None
+        );
+        store
+            .set(&SecretKey::new("s", None, "PW"), "collection-level")
+            .unwrap();
+        assert_eq!(
+            lookup_named(&none, Some(&store), "s", Some("dev"), "PW").as_deref(),
+            Some("collection-level")
+        );
+        store
+            .set(&SecretKey::new("s", Some("dev"), "PW"), "dev-value")
+            .unwrap();
+        assert_eq!(
+            lookup_named(&none, Some(&store), "s", Some("dev"), "PW").as_deref(),
+            Some("dev-value")
+        );
+        let vars = |n: &str| (n == "PW").then(|| "from-vars".to_owned());
+        assert_eq!(
+            lookup_named(&vars, Some(&store), "s", Some("dev"), "PW").as_deref(),
+            Some("from-vars")
+        );
+    }
 
     fn var(key: &str, value: &str, secret: bool) -> Variable {
         Variable {
