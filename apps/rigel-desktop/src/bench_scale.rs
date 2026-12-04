@@ -141,8 +141,10 @@ async fn filter_to(view: &WeakEntity<AppView>, cx: &mut Cx, q: &'static str) -> 
         cx.notify();
     })
     .ok()?;
+    // Poll (not per frame, which would add a frame of latency) until the
+    // result is applied; then the frame that draws it and the one after.
     while view.update(cx, |this, _| this.filter_pending()).ok()? {
-        frame(cx).await?;
+        sleep(Duration::from_millis(1)).await;
     }
     frame(cx).await?;
     let t2 = frame(cx).await?;
