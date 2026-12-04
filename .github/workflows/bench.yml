@@ -38,7 +38,7 @@ jobs:
             -v "$PWD":/work -w /work -e PARTS=cli -e NOBUILD=1 \
             -e QUICK=${{ inputs.quick && '1' || '' }} \
             ubuntu:24.04 bash -c 'apt-get update -qq && apt-get install -y -qq python3 git libdbus-1-3 >/dev/null && scripts/bench-scale.sh'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-scale-linux
@@ -57,7 +57,7 @@ jobs:
       - run: cargo build --release --locked -p rigel-desktop
       # Hosted runners are slower and share CPUs: allow 50 % instead of 20 %.
       - run: PARTS="cli desktop" NOBUILD=1 TOLERANCE=0.5 QUICK=${{ inputs.quick && '1' || '' }} scripts/bench-scale.sh
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-scale-macos
