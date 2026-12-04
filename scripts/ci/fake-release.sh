@@ -29,9 +29,8 @@ case "$target" in
     "$pk/build-tarball.sh" rigel-desktop "$version" "$target" "$tmp/rigel-desktop" "$out" >/dev/null
     ;;
 esac
-if command -v sha256sum >/dev/null 2>&1; then
-  (cd "$out" && sha256sum ./rigel* | sed 's# \./# #' > SHA256SUMS)
-else
-  (cd "$out" && shasum -a 256 ./rigel* | sed 's# \./# #' > SHA256SUMS)
-fi
+# Same "<hash>  <name>" lines as release.yml (Git Bash's sha256sum would add a `*`).
+if command -v sha256sum >/dev/null 2>&1; then sha() { sha256sum "$1" | cut -d' ' -f1; }
+else sha() { shasum -a 256 "$1" | cut -d' ' -f1; }; fi
+(cd "$out" && for f in rigel*; do printf '%s  %s\n' "$(sha "$f")" "$f"; done > SHA256SUMS)
 cat "$out/SHA256SUMS"

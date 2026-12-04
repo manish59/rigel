@@ -283,14 +283,13 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
 pub fn simplify_verbatim(path: &str) -> Option<String> {
     let (plain, body) = if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
         (format!(r"\\{rest}"), rest)
-    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+    } else {
+        let rest = path.strip_prefix(r"\\?\")?;
         let b = rest.as_bytes();
         if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
             return None;
         }
         (rest.to_owned(), &rest[3..])
-    } else {
-        return None;
     };
     if plain.len() >= 260 || body.contains('/') {
         return None;
