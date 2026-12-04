@@ -87,6 +87,10 @@ pub enum Tool {
     NetCheck,
     /// Version control: semantic change review, merge conflicts, pull requests (sheet).
     Vcs,
+    /// Preview: exactly what Send will transmit for the active tab (sheet).
+    Preview,
+    /// Network log: every exchange sent, with attempt history (sheet).
+    NetLog,
 }
 
 impl Tool {
@@ -115,6 +119,8 @@ impl Tool {
             Tool::Proxy => "Proxy & interceptor",
             Tool::NetCheck => "Network checks",
             Tool::Vcs => "Version control",
+            Tool::Preview => "Preview request",
+            Tool::NetLog => "Network log",
         }
     }
 
@@ -146,6 +152,8 @@ impl Tool {
             Tool::Proxy => (1180.0, Some(0.88)),
             Tool::NetCheck => (820.0, Some(0.86)),
             Tool::Vcs => (1240.0, Some(0.9)),
+            Tool::Preview => (1100.0, Some(0.86)),
+            Tool::NetLog => (1280.0, Some(0.9)),
         }
     }
 }
@@ -192,6 +200,13 @@ pub struct Tools {
     pub(crate) sub: Option<Subscription>,
     /// A load is in flight (ignore repeated key presses).
     loading: bool,
+    /// The open Preview window.
+    pub(crate) preview: Option<Entity<super::preview::PreviewView>>,
+    /// Network log window; kept for the session so filters survive closing.
+    pub(crate) netlog: Option<Entity<super::netlog::NetLogView>>,
+    pub(crate) netlog_sub: Option<Subscription>,
+    /// The response pane's attempts list is expanded.
+    pub(crate) attempts_open: bool,
 }
 
 impl Tools {
@@ -246,6 +261,10 @@ impl Tools {
             protocols: Protocols::default(),
             sub: None,
             loading: false,
+            preview: None,
+            netlog: None,
+            netlog_sub: None,
+            attempts_open: false,
         }
     }
 }
@@ -292,6 +311,7 @@ impl AppView {
         self.tools.examples = None;
         self.tools.coll_settings = None;
         self.tools.app_settings = None;
+        self.tools.preview = None;
         self.tools.sub = None;
         self.tools.safety.update(cx, |v, _| v.forget());
         if was {
@@ -357,6 +377,8 @@ impl AppView {
                 self.open_protocol(tool, window, cx)
             }
             Tool::Spec => self.open_spec(super::spec::Tab::Editor, window, cx),
+            Tool::Preview => self.open_preview(window, cx),
+            Tool::NetLog => self.open_netlog(None, None, None, window, cx),
         }
         cx.notify();
     }
@@ -864,6 +886,8 @@ impl AppView {
                 self.protocol_body(tool)?
             }
             Tool::Spec => self.tools.spec.clone()?.into_any_element(),
+            Tool::Preview => self.preview_body()?,
+            Tool::NetLog => self.tools.netlog.clone()?.into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
@@ -902,6 +926,8 @@ impl AppView {
                         Tool::Proxy => "waypoints",
                         Tool::NetCheck => "network",
                         Tool::Vcs => "git-branch",
+                        Tool::Preview => "eye",
+                        Tool::NetLog => "rows-2",
                         _ => "panel-top",
                     },
                     16.0,

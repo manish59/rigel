@@ -20,6 +20,8 @@ pub mod host;
 pub mod import;
 pub mod inbox;
 pub mod load;
+pub mod netlog;
+pub mod preview;
 pub mod protocols;
 pub mod report;
 pub mod request;

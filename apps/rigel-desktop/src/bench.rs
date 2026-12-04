@@ -200,6 +200,8 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
             guard: None,
             secret_resolver: None,
             capture: None,
+            seed: None,
+            netlog_key: None,
         })
         .ok()?;
     let job = runtime().spawn(async move {

@@ -22,7 +22,7 @@ use rigel_workspace::{
     WorkspaceIndex, session_file,
 };
 
-use crate::exec::{self, Env, Resp, RespState, runtime};
+use crate::exec::{self, Resp, RespState, runtime};
 use crate::json::Doc;
 use crate::model::{
     Draft, DraftEvent, Inflight, Settings, base_dir_for, confirmed_removed, move_item,
@@ -942,7 +942,7 @@ impl AppView {
 
     /// Materialize tab `ix`: parse (already parsed here), create the draft and
     /// response entities, restore the cached response.
-    fn ensure_live(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_live(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[ix].live.is_some() {
             return;
         }
@@ -1285,34 +1285,17 @@ impl AppView {
         {
             return;
         }
-        let capture = self.tools.inbox.read(cx).service();
-        let scopes = self.scopes();
-        // No collection: an empty private dir, never the process cwd.
-        let root = base_dir_for(self.root(), &self.cache_dir);
-        let client = self.client.clone();
-        let allow_outside_files = self.settings.allow_outside_files;
-        let tokens = self.tokens.clone();
-        let trust = self
-            .ws
-            .as_ref()
-            .map_or(rigel_engine::Trust::Full, |w| w.trust.level());
-        // The policy must load before anything is sent: a broken one blocks the send.
-        let safety = match self.send_safety(cx) {
-            Ok(s) => s,
+        // Shared with Preview (`panels/preview/env.rs`): same variables, seed and key.
+        let env = match self.send_env(ix, false, cx) {
+            Ok(e) => e,
             Err(e) => {
                 self.toast(format!("Policy error, request not sent: {e}"), cx);
                 return;
             }
         };
-        let (guard, secret_resolver) = (safety.guard(), safety.resolver.clone());
-        let policy_guard = safety.policy;
-        let environment = self
-            .ws
-            .as_ref()
-            .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)).cloned());
+        let policy_guard = env.policy;
         let tab = &mut self.tabs[ix];
         let id = tab.id;
-        let src = tab.src.clone();
         let Some(live) = tab.live.as_mut() else {
             return;
         };
@@ -1325,38 +1308,8 @@ impl AppView {
         view.update(cx, |v, cx| v.set_state(RespState::Loading, cx));
         let console = self.tools.console.clone();
         console.update(cx, |c, cx| c.log_request(&req.method, &req.url, cx));
-        let (handle, cancel) = exec::spawn(
-            move || {
-                if !root.exists() {
-                    let _ = std::fs::create_dir_all(&root);
-                }
-                let ctxinfo = exec::read_context(&root, src.as_deref());
-                let mut vars = scopes;
-                for v in ctxinfo.variables.iter().filter(|v| v.enabled) {
-                    vars.collection
-                        .entry(v.key.clone())
-                        .or_insert_with(|| v.value.clone());
-                }
-                Env {
-                    client,
-                    tokens,
-                    vars,
-                    base_dir: root,
-                    inherited_auth: ctxinfo.auth,
-                    allow_outside_files,
-                    collection: Some(ctxinfo.collection),
-                    path: src.unwrap_or_default(),
-                    run_scripts: true,
-                    trust,
-                    environment,
-                    guard,
-                    secret_resolver,
-                    capture,
-                }
-            },
-            req,
-            true,
-        );
+        let (handle, cancel) = exec::spawn(env.make, req, true);
+        crate::panels::preview::env::seeds::rotate(id);
         let gen_ = live.inflight.begin(cancel);
         cx.spawn(async move |this, cx| {
             let res = match handle.await {

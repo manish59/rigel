@@ -287,6 +287,8 @@ impl AppView {
                 guard,
                 secret_resolver,
                 capture,
+                seed: None,
+                netlog_key: None,
             };
             tokio::runtime::Handle::current()
                 .block_on(crate::exec::run_item_stage(env, request, stage))
@@ -786,6 +788,7 @@ impl AppView {
                             .child(target_el),
                     ),
             )
+            .child(crate::panels::preview::preview_button(cx))
             .child(
                 div()
                     .id("send")

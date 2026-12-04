@@ -47,6 +47,8 @@ pub struct ReportHost {
     pub crash: Option<(PathBuf, CrashReport)>,
     /// The banner was closed for this session (Report clicked).
     pub banner_hidden: bool,
+    /// A masked network-log exchange to attach to the next report.
+    pub pending_exchange: Option<String>,
     sub: Option<Subscription>,
 }
 
@@ -596,7 +598,8 @@ impl AppView {
         if crash {
             self.report.banner_hidden = true;
         }
-        let diag = self.report_diagnostics(crash_report);
+        let mut diag = self.report_diagnostics(crash_report);
+        diag.exchange = self.report.pending_exchange.take();
         let sheet = cx.new(|cx| ReportSheet::new(kind, diag, crash_path.clone(), window, cx));
         self.report.sub = Some(cx.subscribe_in(
             &sheet,

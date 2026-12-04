@@ -107,9 +107,13 @@ impl AppView {
             let resp = if hosted {
                 self.render_proto_response(cx)
             } else {
-                self.active_live()
+                match self
+                    .active_live()
                     .map(|l| l.resp.clone().into_any_element())
-                    .unwrap_or_else(|| div().into_any_element())
+                {
+                    Some(r) => self.with_attempts(r, cx),
+                    None => div().into_any_element(),
+                }
             };
             let bounds = self.center_bounds.clone();
             let splitter = div()
@@ -396,6 +400,8 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|t, _: &ToggleNetCheck, w, cx| t.toggle_tool(Tool::NetCheck, w, cx)),
             )
+            .on_action(cx.listener(|t, _: &PreviewRequest, w, cx| t.open_preview(w, cx)))
+            .on_action(cx.listener(|t, _: &ToggleNetLog, w, cx| t.toggle_tool(Tool::NetLog, w, cx)))
             .on_action(
                 cx.listener(|t, _: &ToggleDatabase, w, cx| t.toggle_tool(Tool::Database, w, cx)),
             )
@@ -624,6 +630,8 @@ impl AppView {
             "mock" => Tool::Mock,
             "proxy" => Tool::Proxy,
             "netcheck" => Tool::NetCheck,
+            "netlog" => Tool::NetLog,
+            "preview" => Tool::Preview,
             "vcs" | "vcs-changes" => Tool::Vcs,
             "vcs-merge" | "vcs-prs" => {
                 let tab = if name == "vcs-merge" {
