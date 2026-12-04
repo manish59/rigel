@@ -5,7 +5,8 @@
 //! apply); a tap on [`RunOptions::contract`] copies each exchange as it goes
 //! over the wire. Recorded examples never hold credentials:
 //!
-//! - `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` are dropped;
+//! - `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` are dropped,
+//!   and so are volatile headers (`Date`, request ids) that would replay stale values;
 //!   other credential-looking headers (`*token*`, `*secret*`, `*api-key*`,
 //!   `*session*`, `*auth*`) keep their name with the value `[REDACTED]`;
 //! - values of secret variables and of credential headers seen on the wire are
@@ -180,8 +181,14 @@ fn requests_by_path(c: &Collection) -> Vec<(String, &Request)> {
 
 /// Headers never written to a recording.
 fn dropped(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    // Volatile headers (`date`, request ids, ...) would replay stale values;
+    // they are the ones run diffs already skip.
+    if rigel_engine::run_store::diff::VOLATILE_HEADERS.contains(&lower.as_str()) {
+        return true;
+    }
     matches!(
-        name.to_ascii_lowercase().as_str(),
+        lower.as_str(),
         "authorization"
             | "proxy-authorization"
             | "cookie"
@@ -326,6 +333,8 @@ mod tests {
                 ("Content-Type", "application/json"),
                 ("X-Echo", "got s3cr3t-value"),
                 ("Content-Length", "9"),
+                ("Date", "Thu, 03 Dec 2026 10:00:00 GMT"),
+                ("X-Request-Id", "r-1"),
             ]
             .into_iter(),
             &masks,
