@@ -442,6 +442,16 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.new_scratch_kind(rigel_model::RequestKind::Db, None, w, cx),
     },
     Cmd {
+        title: "Report a problem…",
+        keys: "",
+        run: |a, w, cx| a.open_report(rigel_diag::issue::Kind::Bug, false, w, cx),
+    },
+    Cmd {
+        title: "Request a feature…",
+        keys: "",
+        run: |a, w, cx| a.open_report(rigel_diag::issue::Kind::Feature, false, w, cx),
+    },
+    Cmd {
         title: "Quit Rigel",
         keys: "secondary-Q",
         run: |a, _, cx| a.request_quit(cx),
@@ -707,7 +717,11 @@ impl AppView {
 fn cmd_icon(title: &str) -> &'static str {
     let t = title.to_lowercase();
     let has = |k: &str| t.contains(k);
-    if has("send") {
+    if has("report a problem") {
+        "bug"
+    } else if has("request a feature") {
+        "wand-sparkles"
+    } else if has("send") {
         "send"
     } else if has("import") {
         "import"

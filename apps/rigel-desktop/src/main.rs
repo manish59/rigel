@@ -110,6 +110,13 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("UI Smaller", UiZoomOut),
             ],
         },
+        Menu {
+            name: "Help".into(),
+            items: vec![
+                MenuItem::action("Report a Problem…", ReportProblem),
+                MenuItem::action("Request a Feature…", RequestFeature),
+            ],
+        },
     ]
 }
 
@@ -125,6 +132,20 @@ fn main() {
         .iter()
         .find(|a| !a.starts_with("--"))
         .map(PathBuf::from);
+
+    // Local log and crash reports. Demo, bench and scene runs use a throwaway
+    // directory so they never touch (or offer) the user's real crash reports.
+    let diag_dir = if demo_mode {
+        std::env::temp_dir().join(format!("rigel-demo-diag-{}", std::process::id()))
+    } else {
+        paths::data_dir().join("diagnostics")
+    };
+    if demo_mode && std::env::var("RIGEL_DEMO_REPORT").as_deref() == Ok("crash") {
+        panels::report::seed_demo_crash(&diag_dir);
+    }
+    rigel_diag::log::init(&diag_dir);
+    rigel_diag::crash::install(rigel_diag::crash_dir(&diag_dir), "rigel-desktop");
+    panels::report::set_diag_dir(diag_dir);
 
     let scene: Option<String> = args
         .iter()

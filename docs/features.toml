@@ -294,6 +294,7 @@ features = [
   { id = "ai.benchmark", area = "AI-native", name = "Measured token/cost benchmark: agent tasks via raw curl vs via Rigel MCP", status = "done", verify = ["unit", "mock"], task = "mcp", release = "2.0" },
   { id = "gui.vcs-panel", area = "Desktop GUI", name = "Git panel: clone, pull with request-level changes, commit, push, branch", status = "done", verify = ["unit"], task = "wave6-vcs-panel" },
   { id = "gui.installers", area = "Desktop GUI", name = "Signed installers (MSI, PKG, deb/rpm) + auto-update", status = "partial", task = "wave6-packaging" },
+  { id = "gui.report-problem", area = "Desktop GUI", name = "Report a problem / request a feature: scrubbed diagnostics preview, prefilled GitHub issue form, crash capture + next-launch banner, `rigel bug-report`", status = "done", verify = ["unit"], defects = 0, task = "lead" },
   { id = "dist.linux", area = "Desktop GUI", name = "Linux packages: .deb, .rpm, .tar.gz, AppImage, Flatpak; x86_64 + arm64", status = "partial", task = "wave6-packaging" },
   { id = "dist.macos", area = "Desktop GUI", name = "macOS: signed + notarized .dmg (universal), Homebrew cask", status = "partial", task = "wave6-packaging" },
   { id = "dist.windows", area = "Desktop GUI", name = "Windows: signed MSI + winget + portable zip", status = "partial", task = "wave6-packaging" },

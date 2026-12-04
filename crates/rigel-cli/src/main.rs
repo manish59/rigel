@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_bug_report;
 mod cmd_capture;
 mod cmd_check;
 mod cmd_codegen;
@@ -169,6 +170,8 @@ enum Command {
     Plugin(cmd_plugin::PluginArgs),
     /// Git: request-level diff, merge with per-field conflicts, pull request review.
     Git(cmd_git::GitArgs),
+    /// Print scrubbed diagnostics and a prefilled GitHub issue link (`--open` opens it).
+    BugReport(cmd_bug_report::BugReportArgs),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -1320,6 +1323,10 @@ fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    // Crash reports stay local until the user runs `rigel bug-report`.
+    if let Some(dir) = rigel_diag::default_dir() {
+        rigel_diag::crash::install(rigel_diag::crash_dir(&dir), "rigel");
+    }
     let (argv, json) = json_out::take_json_flag(std::env::args_os().collect());
     let cli = match Cli::try_parse_from(argv) {
         Ok(c) => c,
@@ -1376,6 +1383,7 @@ async fn main() -> ExitCode {
         Command::Db(a) => cmd_db::run(a, json).await,
         Command::Plugin(a) => cmd_plugin::run(a, json).await,
         Command::Git(a) => cmd_git::run(a, json).await,
+        Command::BugReport(a) => cmd_bug_report::run(a, json),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
@@ -1431,5 +1439,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Db(_) => "db",
         Command::Plugin(_) => "plugin",
         Command::Git(_) => "git",
+        Command::BugReport(_) => "bug-report",
     }
 }

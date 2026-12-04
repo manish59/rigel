@@ -40,6 +40,8 @@ pub enum AppSettingsEvent {
     EditorPx(f32),
     /// Allow files outside the collection.
     AllowOutside(bool),
+    /// Open the "Report a problem" sheet.
+    ReportProblem,
 }
 
 /// The values shown when the window opens.
@@ -902,7 +904,25 @@ impl Render for AppSettingsView {
                         if on { p.c(p.accent) } else { p.c(p.muted) },
                     ))
                     .child(sec.title())
-            }));
+            }))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("set-report-problem")
+                    .flex()
+                    .items_center()
+                    .gap(s(10.))
+                    .h(s(32.))
+                    .px(s(10.))
+                    .rounded(s(radius::M))
+                    .cursor_pointer()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(AppSettingsEvent::ReportProblem)))
+                    .child(icon("bug", 15.0, p.c(p.muted)))
+                    .child("Report a problem…"),
+            );
 
         let python = if cfg!(feature = "python") {
             "Python scripts are on in this build. Choose the language per script on the Scripts tab."

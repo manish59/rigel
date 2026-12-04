@@ -1,21 +1,26 @@
 name: Bug report
 description: Something does not work as expected
 labels: [bug]
+# Field ids are prefilled by the app ("Report a problem…") and `rigel bug-report`
+# through the issue form URL (`?description=…&steps=…&version=…&os=…&diagnostics=…`).
+# Keep them in sync with crates/rigel-diag/src/issue.rs.
 body:
   - type: markdown
     attributes:
       value: |
         Thanks for reporting! For **security issues**, do not use this form — see SECURITY.md.
         Please remove secrets and tokens from anything you paste.
+        Tip: in the desktop app use **Help → Report a Problem…**, or run `rigel bug-report`,
+        to fill in the version, OS and scrubbed diagnostics for you.
   - type: textarea
-    id: what
+    id: description
     attributes:
       label: What happened?
       description: What did you expect, and what happened instead?
     validations:
       required: true
   - type: textarea
-    id: repro
+    id: steps
     attributes:
       label: Steps to reproduce
       description: A minimal collection, request or command helps a lot.
@@ -23,7 +28,7 @@ body:
         1. rigel run ...
         2. ...
     validations:
-      required: true
+      required: false
   - type: dropdown
     id: component
     attributes:
@@ -46,7 +51,8 @@ body:
     validations:
       required: true
   - type: textarea
-    id: logs
+    id: diagnostics
     attributes:
-      label: Logs or output
+      label: Diagnostics, logs or output
+      description: The app fills this in (already scrubbed). Otherwise paste relevant output.
       render: text

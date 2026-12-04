@@ -1,0 +1,19 @@
+[package]
+name = "rigel-diag"
+publish = false
+description = "Problem reports: scrubbed diagnostics, a small rotating log, crash capture and prefilled GitHub issue links"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-secretscan = { path = "../rigel-secretscan" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+directories.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

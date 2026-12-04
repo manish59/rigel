@@ -1,6 +1,8 @@
 name: Feature request
 description: Suggest an idea or a missing capability
 labels: [enhancement]
+# Field ids (problem, proposal, diagnostics) are prefilled by the app ("Request a feature…")
+# and `rigel bug-report --feature`; keep them in sync with crates/rigel-diag/src/issue.rs.
 body:
   - type: textarea
     id: problem
@@ -19,3 +21,9 @@ body:
     attributes:
       label: Alternatives and other tools
       description: Workarounds, or how other API clients handle it.
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Version and environment
+      description: Optional. "Request a feature…" in the app can fill this in (scrubbed).
+      render: text

@@ -16,6 +16,10 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_report(cx) {
+            window.focus(&self.focus);
+            return;
+        }
         if self.tools.protocols.picker.take().is_some() {
             cx.notify();
             return;
@@ -252,6 +256,7 @@ impl Render for AppView {
         self.demo_open_tool(window, cx);
         self.demo_open_item(window, cx);
         self.demo_hooks(window, cx);
+        self.demo_report(window, cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
         }
@@ -420,6 +425,12 @@ impl Render for AppView {
             )
             .on_action(cx.listener(|this, _: &CopyAsCurl, _, cx| this.copy_active_as_curl(cx)))
             .on_action(cx.listener(|this, _: &ShowWelcome, _, cx| this.close_workspace(cx)))
+            .on_action(cx.listener(|this, _: &ReportProblem, w, cx| {
+                this.open_report(rigel_diag::issue::Kind::Bug, false, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RequestFeature, w, cx| {
+                this.open_report(rigel_diag::issue::Kind::Feature, false, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
             }))
@@ -486,6 +497,7 @@ impl Render for AppView {
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))
             .children(self.render_github_sheets(cx))
+            .children(self.render_report(cx))
             .children(self.render_tool_window(cx))
             .children(env_overlays)
             .children(self.toast.clone().map(|msg| {
