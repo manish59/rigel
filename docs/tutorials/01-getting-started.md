@@ -104,6 +104,22 @@ Start your own collection with `rigel new my-api`.
 
 ![The getting-started collection open in Rigel](img/01-collection.png)
 
+## Start from scratch
+
+To begin with nothing pre-filled, choose **New collection…** on the welcome screen (also
+**File > New Collection…** or **New collection** in the Cmd+K palette, even with another
+collection open). Give it a name (default "My API") and a location (default
+`~/Documents/Rigel`, created if missing). Rigel creates `<location>/<name as a slug>/` holding
+only `rigel.toml` and a `.gitignore` for local state (`.rigel/`): no sample requests, no
+environments, no example data. A folder that already exists and is not empty is refused, so
+nothing is overwritten. Tick **Initialize git repository** to run `git init` and add a
+`.gitattributes` that keeps `*.toml` files at LF line endings on every OS.
+
+You made the collection, so it opens trusted, with an empty sidebar ("No requests yet") and one
+blank **Untitled** request with the cursor in the URL field. Type a URL, press **Cmd+Enter** to
+send and **Cmd+S** to save it into the collection. From the terminal, `rigel new my-api` writes
+a collection with two example requests instead.
+
 ## Environments and variables
 
 `{{base}}` comes from `environments/local.toml`. Add `staging.toml` next to it with another
