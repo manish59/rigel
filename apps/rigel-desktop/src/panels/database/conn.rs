@@ -2,7 +2,7 @@
 //! streaming statements in batches. No gpui; always called on the shared tokio
 //! runtime, never on the UI thread.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -12,6 +12,9 @@ use rigel_db::{
     ResolveContext, WritePolicy, classify,
 };
 use rigel_script::VariableScopes;
+use rigel_secrets::SecretKey;
+
+use super::model;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// Rows per message to the UI.
@@ -52,26 +55,161 @@ pub fn registry() -> &'static Registry {
     })
 }
 
+/// True when `root` is the throwaway collection `--demo` writes for this process
+/// (`<temp>/rigel-demo-<pid>`, see `crate::demo`). Screenshot scenarios run only there,
+/// so `RIGEL_DB_DEMO` can never drive a real collection.
+pub fn is_demo_root(root: &Path) -> bool {
+    let demo = std::env::temp_dir().join(format!("rigel-demo-{}", std::process::id()));
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    root == demo || canon(root) == canon(&demo)
+}
+
+/// Keychain scope of a collection (the canonical root, so resolving and saving agree).
+pub(crate) fn secret_scope(root: &Path) -> String {
+    let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    rigel_secrets::scope_for_root(&root)
+}
+
+/// Store typed connection secrets in the keychain (blocking): `(environment, name, value)`,
+/// `None` for collection-level. On failure nothing stays half-written.
+pub fn store_secrets(
+    root: &Path,
+    secrets: &[(Option<String>, String, String)],
+) -> Result<(), String> {
+    let store = crate::panels::env::secrets::default_store();
+    let scope = secret_scope(root);
+    for (i, (env, name, value)) in secrets.iter().enumerate() {
+        if let Err(e) = store.set(&SecretKey::new(&scope, env.as_deref(), name), value) {
+            forget_secrets(root, &secrets[..i]);
+            return Err(format!("Cannot save the secret in the keychain: {e}"));
+        }
+    }
+    Ok(())
+}
+
+/// Remove keychain entries written by [`store_secrets`] (a save that failed later).
+pub fn forget_secrets(root: &Path, secrets: &[(Option<String>, String, String)]) {
+    let store = crate::panels::env::secrets::default_store();
+    let scope = secret_scope(root);
+    for (env, n, _) in secrets {
+        let _ = store.delete(&SecretKey::new(&scope, env.as_deref(), n));
+    }
+}
+
+/// The collection's environments (blocking): names, production flag and plain variables.
+pub fn load_envs(root: &Path) -> Vec<model::EnvInfo> {
+    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out: Vec<model::EnvInfo> = rd
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
+        .map(|e| {
+            let red = e
+                .color
+                .as_deref()
+                .and_then(crate::panels::env::color::EnvColor::parse)
+                == Some(crate::panels::env::color::EnvColor::Red);
+            model::EnvInfo {
+                production: is_production(&e.name, red),
+                vars: e
+                    .variables
+                    .iter()
+                    .filter(|v| !v.secret)
+                    .map(|v| (v.key.clone(), v.value.clone()))
+                    .collect(),
+                name: e.name,
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Write per-environment values into each environment's file (blocking), through the same
+/// save path as the environment editor. Other variables are kept as they are.
+pub fn write_env_values(
+    root: &Path,
+    env_vars: &[(String, Vec<(String, String)>)],
+) -> Result<(), String> {
+    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let envs: Vec<rigel_model::Environment> = std::fs::read_dir(&dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
+        .collect();
+    for (name, vars) in env_vars {
+        let Some(mut env) = envs.iter().find(|e| e.name == *name).cloned() else {
+            return Err(format!("No environment named {name}"));
+        };
+        for (k, v) in vars {
+            match env.variables.iter_mut().find(|x| x.key == *k) {
+                Some(x) => {
+                    x.value = v.clone();
+                    x.enabled = true;
+                }
+                None => env.variables.push(rigel_model::Variable {
+                    key: k.clone(),
+                    value: v.clone(),
+                    ..rigel_model::Variable::default()
+                }),
+            }
+        }
+        rigel_model::fs::save_environment(root, &env)
+            .map_err(|e| format!("Cannot save environment {name}: {e}"))?;
+    }
+    Ok(())
+}
+
+/// A copy of `ctx` that also knows `secrets` (typed in the form, not saved yet), in memory only.
+pub fn with_unsaved_secrets(ctx: &DbContext, secrets: &[(String, String)]) -> DbContext {
+    let mut c = ctx.clone();
+    for (n, v) in secrets {
+        c.scopes.local.insert(n.clone(), v.clone());
+    }
+    c
+}
+
 /// Resolve `{{vars}}` and secret references. Blocking when a secret comes from the keychain.
+/// A `{{variable}}` with no value in the active environment is reported by name.
 pub fn resolve(
     ctx: &DbContext,
     config: &ConnectionConfig,
     allow_writes: bool,
 ) -> DbResult<rigel_db::ConnectionSpec> {
-    let root = std::fs::canonicalize(&ctx.root).unwrap_or_else(|_| ctx.root.clone());
-    let scope = rigel_secrets::scope_for_root(&root);
-    let keychain = rigel_secrets::KeychainStore::new();
+    if let Some(v) = model::config_vars(config)
+        .into_iter()
+        .find(|v| ctx.scopes.resolve(v).is_none())
+    {
+        return Err(DbError::Config(model::missing_var_message(
+            &v,
+            ctx.env_name.as_deref(),
+        )));
+    }
+    let scope = secret_scope(&ctx.root);
+    let keychain = crate::panels::env::secrets::default_store();
     let rc = ResolveContext {
         vars: &ctx.scopes,
-        store: Some(&keychain),
+        store: Some(keychain.as_ref()),
         scope: &scope,
         environment: ctx.env_name.as_deref(),
     };
     let mut spec = config.resolve(&rc)?;
+    // An optional setting left empty in one environment means "not set".
+    for o in [&mut spec.host, &mut spec.database, &mut spec.user] {
+        if o.as_deref().is_some_and(|s| s.trim().is_empty()) {
+            *o = None;
+        }
+    }
+    spec.options.retain(|_, v| !v.trim().is_empty());
     spec.allow_writes = allow_writes;
     Ok(spec)
 }
-
 /// Open a guarded connection. `confirmed` is set by the UI after the typed
 /// confirmation and answers the production hook, so the library guard is a
 /// second line behind the UI's.
