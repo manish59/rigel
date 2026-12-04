@@ -1,5 +1,7 @@
 //! One directory walk shared by the loader and the index. Mirrors
-//! `rigel_model::fs::load_folder` exactly (ordering, skipped names).
+//! `rigel_model::fs::load_folder` (ordering, skipped names), except that
+//! top-level configuration directories holding no requests are left out
+//! (see [`CONFIG_DIRS`]): they would only show as empty folders.
 
 use std::fs::FileType;
 use std::path::{Path, PathBuf};
@@ -47,6 +49,29 @@ pub(crate) fn item_key(item: &Item) -> (u32, &str) {
         Item::Folder(f) => (f.seq, f.name.as_str()),
         Item::Request(r) => (r.request.seq, r.request.name.as_str()),
     }
+}
+
+/// Top-level directories that hold collection configuration (database and broker
+/// connections, fixtures, load and run plans, ...), not requests. Left out of the
+/// tree when they hold no request files.
+pub(crate) const CONFIG_DIRS: [&str; 10] = [
+    "databases",
+    "kafka",
+    "messaging",
+    "fixtures",
+    "runs",
+    "load",
+    "storage",
+    "observability",
+    "files",
+    "mocks",
+];
+
+fn has_requests<T>(d: &Dir<T>) -> bool {
+    d.items.iter().any(|n| match n {
+        Node::Req(_) => true,
+        Node::Dir(sub) => has_requests(sub),
+    })
 }
 
 type Entries = Vec<(PathBuf, Option<FileType>)>;
@@ -109,7 +134,11 @@ where
                 if is_root && (name == ENV_DIR || name == "target" || name == "node_modules") {
                     return Ok(None);
                 }
-                walk(root, path, false, leaf).map(|d| Some(Node::Dir(Box::new(d))))
+                let d = walk(root, path, false, leaf)?;
+                if is_root && CONFIG_DIRS.contains(&name.as_ref()) && !has_requests(&d) {
+                    return Ok(None);
+                }
+                Ok(Some(Node::Dir(Box::new(d))))
             } else if name.ends_with(REQUEST_EXT) {
                 let rel = rel(root, path);
                 let value = leaf(path, &rel)?;
