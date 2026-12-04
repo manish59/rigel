@@ -430,6 +430,10 @@ async fn a_database_tab_adds_its_own_connection(cx: &mut TestAppContext) {
         v.open_form(w, cx);
         assert!(matches!(v.mode, Mode::NewConn));
         assert!(v.tab_panel("connection", w, cx).is_some());
+        // A form validation message is not a failed query.
+        v.form_save(cx);
+        assert!(matches!(v.status, Some((_, Level::Error))));
+        assert_ne!(v.tab_status(cx).text, "Failed");
     });
     set_kind(&view, vcx, "sqlite");
     set_field(&view, vcx, Field::Name, "orders");

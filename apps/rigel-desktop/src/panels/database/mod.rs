@@ -1958,7 +1958,10 @@ impl DatabaseView {
         let g = &self.grid;
         if g.columns.is_empty() {
             let (t, sub) = match &self.status {
-                Some((m, Level::Error)) => ("Query failed", m.as_str()),
+                // A form message is not a query result.
+                Some((m, Level::Error)) if !matches!(self.mode, Mode::NewConn) => {
+                    ("Query failed", m.as_str())
+                }
                 _ if self.active.is_none() && self.hosted => (
                     "Pick a connection",
                     "Choose or add one in the Connection tab, then write SQL and press Run.",
@@ -2660,13 +2663,12 @@ impl DatabaseView {
                     ),
                 ),
         );
-        div()
-            .id("db-form")
+        // The content keeps its natural height and the outer box scrolls: in a short
+        // pane (a database tab's top half) rows must scroll, never squash.
+        let body = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+            .flex_none()
             .gap(s(14.))
             .p(s(16.))
             .child(
@@ -2685,7 +2687,15 @@ impl DatabaseView {
                                  until you allow writes.",
                     )),
             )
-            .child(col)
+            .child(col);
+        div()
+            .id("db-form")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body)
             .into_any_element()
     }
 

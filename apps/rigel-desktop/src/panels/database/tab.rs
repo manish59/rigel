@@ -123,9 +123,16 @@ impl DatabaseView {
                             .child(m)
                             .into_any_element()
                     });
-                    let mut parts = vec![self.form_panel(p, cx)];
-                    parts.extend(status);
-                    return Some(page("db-p-connection-new", parts));
+                    return Some(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .size_full()
+                            .min_h_0()
+                            .child(self.form_panel(p, cx))
+                            .children(status)
+                            .into_any_element(),
+                    );
                 }
                 let top = self.top_bar(p, cx);
                 let mut list = div().flex().flex_col().gap(s(4.));
@@ -216,7 +223,9 @@ impl DatabaseView {
         let g = &self.grid;
         let (text, tone) = match &self.status {
             _ if self.running.is_some() => ("Running".to_owned(), Tone::Warn),
-            Some((_, Level::Error)) => ("Failed".to_owned(), Tone::Err),
+            Some((_, Level::Error)) if !matches!(self.mode, super::Mode::NewConn) => {
+                ("Failed".to_owned(), Tone::Err)
+            }
             _ if !g.columns.is_empty() => ("Done".to_owned(), Tone::Ok),
             _ => ("Ready".to_owned(), Tone::Faint),
         };
