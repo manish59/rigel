@@ -96,20 +96,42 @@ set (`crates/rigel-server/tests/common/mod.rs`, `crates/rigel-stream/tests/docke
 
 ## Performance budgets
 
-Budgets are in `ARCHITECTURE.md`. Today they are measured, not enforced:
+Interactive budgets are in `ARCHITECTURE.md`; scale budgets (thousands of requests, large
+responses, 2 GB of RAM) are in `docs/perf/budgets.toml`, with the measurements and the machine
+in `docs/perf/budgets.md`.
 
 | What | How to run | Covers |
 |---|---|---|
+| **Scale budgets (enforced)** | `scripts/bench-scale.sh` | everything below at scale; exits 1 when a metric is more than 20 % over `docs/perf/budgets.toml` |
 | Workspace fast open | `cargo test -p rigel-workspace --release --test bench_fast_open -- --ignored --nocapture` | index load, session restore, re-validation of 10k files |
 | Editor on a 50 MB document | `cargo test --release -p rigel-app-core --test editor_bench -- --ignored --nocapture` | find, replace, highlight, fold |
 | Script runtime | `cargo test --release -p rigel-script --test perf -- --ignored --nocapture` | per-script time, `require` cost |
 | Desktop app | `cargo run -p rigel-desktop --release -- --bench` (prints one JSON line) | startup, RSS with 200 tabs, 50 MB load, frame times, idle CPU (`apps/rigel-desktop/src/bench.rs`) |
+| Desktop at scale | `rigel-desktop --bench-scale DIR` (one JSON line; used by the script) | open, sidebar filter, expand + scroll, 50 tab opens and 100 switches, responses from `RIGEL_BENCH_FILES_URL`, idle CPU, UI stalls (`apps/rigel-desktop/src/bench_scale.rs`) |
 | MCP token benchmark | `crates/rigel-mcp/tests/benchmark.rs`; results in `docs/ai.md` | tokens via raw curl vs `rigel mcp` |
 
-Gap: none of these runs in CI, and nothing fails when a budget is missed. Wave 8 lane W
-(`run.bench`) is meant to add `benches/`, scripts and CI enforcement. Until then, run the
-relevant benchmark before and after a performance-sensitive change and quote both numbers in
-the PR.
+### Scale benchmark (`scripts/bench-scale.sh`)
+
+Not part of `cargo test` (it needs release builds and takes 10 to 20 minutes). Run it before and
+after a change that touches loading, the runner, the response viewer or the sidebar, and quote
+both numbers in the PR.
+
+- `scripts/gen-scale-fixtures.sh` generates the fixtures under `target/scale-fixtures` (never in
+  git): collections of 10,000 and 50,000 requests (5 folder levels, bodies, auth, scripts), a
+  1,000-collection monorepo, an environment with 5,000 variables, responses of 1, 50 and 200 MB
+  (plus a single-line 50 MB JSON) and a 100,000-row data file.
+- CLI scenarios: load 10k / 50k, run 10k requests (with and without stored responses), 100k data
+  rows, all 1,000 collections, and `rigel clone` of the monorepo. Peak RSS comes from
+  `getrusage`; a killed process (OOM) fails the run.
+- Desktop scenarios (macOS): `--bench-scale` on 10k / 50k collections, cold (empty index cache)
+  and warm. A watchdog samples the main thread with `sample` when the UI is busy for over 250 ms
+  and copies the stacks to `target/bench-stalls/`. The display is kept awake (`caffeinate`):
+  gpui draws no frames on a sleeping display.
+- Options: `PARTS="cli desktop"`, `QUICK=1` (10k only), `SCENARIOS="d50k_warm"`, `NOBUILD=1`,
+  `TOLERANCE=0.2`, `SKIP="metric ..."`, `OUT=target/bench-scale.json`.
+- CI: `.github/workflows/bench.yml` (manual, `workflow_dispatch`). The CLI job runs the scenarios
+  inside a Docker container limited to `--memory=2g --cpus=2`, the 2 GB-laptop target; the
+  macOS job runs the desktop scenarios with a 50 % tolerance (shared runners).
 
 ## Timing-sensitive tests
 

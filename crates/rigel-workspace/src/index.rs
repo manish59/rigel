@@ -203,6 +203,21 @@ impl WorkspaceIndex {
         out
     }
 
+    /// Number of requests, without collecting them (the status bar and the
+    /// sidebar ask on every frame; [`requests`](Self::requests) allocates).
+    pub fn request_count(&self) -> usize {
+        fn go(f: &IndexFolder) -> usize {
+            f.items
+                .iter()
+                .map(|i| match i {
+                    IndexItem::Folder(sub) => go(sub),
+                    IndexItem::Request(_) => 1,
+                })
+                .sum()
+        }
+        go(&self.root)
+    }
+
     fn folders(&self) -> Vec<(&str, &str, u32)> {
         fn go<'a>(f: &'a IndexFolder, out: &mut Vec<(&'a str, &'a str, u32)>) {
             out.push((&f.path, &f.name, f.seq));

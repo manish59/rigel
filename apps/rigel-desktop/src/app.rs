@@ -2,7 +2,7 @@
 //! across `render.rs`, `sidebar.rs`, `tabbar.rs`, `request_bar.rs`,
 //! `chrome.rs`, `palette.rs` and `welcome.rs` (all `impl AppView`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
@@ -697,10 +697,16 @@ impl AppView {
 
     fn sync_tab_titles(&mut self) {
         let Some(ws) = &self.ws else { return };
-        let reqs = ws.index.requests();
+        // By path: a linear scan per tab is 50 tabs x 50k requests.
+        let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = ws
+            .index
+            .requests()
+            .into_iter()
+            .map(|r| (r.path.as_str(), r))
+            .collect();
         for t in &mut self.tabs {
             if let Some(src) = &t.src
-                && let Some(r) = reqs.iter().find(|r| &r.path == src)
+                && let Some(r) = reqs.get(src.as_str())
                 && !t.dirty
             {
                 t.title = r.name.clone();
@@ -1750,12 +1756,16 @@ impl AppView {
         if s.collections.first() != Some(&ws.root) {
             return;
         }
-        let reqs = ws.index.requests();
+        let reqs: HashMap<&str, &rigel_workspace::IndexRequest> = ws
+            .index
+            .requests()
+            .into_iter()
+            .map(|r| (r.path.as_str(), r))
+            .collect();
         for ts in s.tabs {
             let (title, method) = match &ts.request_path {
                 Some(p) => reqs
-                    .iter()
-                    .find(|r| &r.path == p)
+                    .get(p.as_str())
                     .map(|r| (r.name.clone(), crate::proto_tab::badge_case(&r.method)))
                     .unwrap_or_else(|| (p.clone(), "GET".into())),
                 None => ("Untitled".into(), "GET".into()),

@@ -86,6 +86,8 @@ impl TreeView {
         };
         if text.len() > MAX_TREE_BYTES {
             me.load = Load::TooBig(text.len());
+            // Keep no copy of a document the tree will never show.
+            me.text = Arc::from("");
             return me;
         }
         let job = runtime().spawn_blocking(move || serde_json::from_str::<Value>(&text));
@@ -96,7 +98,7 @@ impl TreeView {
                     Ok(Ok(v)) => {
                         let v = Arc::new(v);
                         this.full = Some(v.clone());
-                        this.model = Some(TreeModel::new((*v).clone()));
+                        this.model = Some(TreeModel::new(v.clone()));
                         this.load = Load::Ready;
                     }
                     Ok(Err(e)) => this.load = Load::Failed(e.to_string()),
@@ -119,7 +121,7 @@ impl TreeView {
             if self.filtered
                 && let Some(v) = &self.full
             {
-                self.model = Some(TreeModel::new((**v).clone()));
+                self.model = Some(TreeModel::new(v.clone()));
                 self.filtered = false;
             }
             cx.notify();

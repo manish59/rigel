@@ -330,10 +330,31 @@ impl ResponseView {
         }
         self.raw_building = true;
         let body = r.body.clone();
-        let job = runtime().spawn_blocking(move || Doc::build_slice(&body, false));
+        let pretty = r.doc.clone();
+        let job = runtime().spawn_blocking(move || {
+            // A body that is already the pretty text (pretty JSON, plain text)
+            // indexes to the same document: share it instead of a second copy.
+            if pretty.text.as_bytes() == &body[..] {
+                pretty
+            } else {
+                Doc::build_slice(&body, false)
+            }
+        });
+        let built_for = Arc::downgrade(&r);
+        drop(r);
         cx.spawn(async move |this, cx| {
             if let Ok(doc) = job.await {
                 this.update(cx, |this, cx| {
+                    // A response replaced or cleared meanwhile must not get the
+                    // old body back (it kept a whole extra document alive).
+                    let current = this.response().is_some_and(|cur| {
+                        built_for
+                            .upgrade()
+                            .is_some_and(|old| Arc::ptr_eq(&old, &cur))
+                    });
+                    if !current {
+                        return;
+                    }
                     this.raw = Some(cx.new(|cx| Viewer::new(doc, cx)));
                     this.raw_building = false;
                     cx.notify();
@@ -361,8 +382,10 @@ impl ResponseView {
                 None => empty_state("Preparing raw view…", "", p).into_any_element(),
             },
             RView::Tree if r.doc.is_json => {
-                let text: Arc<str> = Arc::from(r.doc.text.as_str());
                 if self.tree.is_none() {
+                    // Copied once, when the tree is created (this ran on every
+                    // frame: a 200 MB response copied 200 MB per frame).
+                    let text: Arc<str> = Arc::from(r.doc.text.as_str());
                     let tree = cx.new(|cx| tree::TreeView::new(text, window, cx));
                     self._tree_sub = Some(cx.subscribe_in(
                         &tree,

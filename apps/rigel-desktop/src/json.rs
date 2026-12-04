@@ -102,7 +102,11 @@ impl Doc {
         };
         let (mut text, is_json) = match pretty {
             // Only ASCII structure bytes are added or removed, so UTF-8 is preserved.
-            Some(p) => (String::from_utf8(p).unwrap_or_default(), true),
+            Some(mut p) => {
+                // Growth may have left up to 2x capacity; give the tail back.
+                p.shrink_to_fit();
+                (String::from_utf8(p).unwrap_or_default(), true)
+            }
             None => (
                 String::from_utf8(bytes.into_owned()).unwrap_or_default(),
                 false,
@@ -116,7 +120,10 @@ impl Doc {
             }
             text.truncate(cut);
         }
-        let mut starts = Vec::with_capacity(text.len() / 24 + 2);
+        // Exact capacity (one fast extra pass): a guess that is too small
+        // doubles the index, ~70 MB instead of ~40 MB for a 200 MB body.
+        let newlines = memchr::memchr_iter(b'\n', text.as_bytes()).count();
+        let mut starts = Vec::with_capacity(newlines + 2);
         starts.push(0u32);
         let mut max_line = 0usize;
         let mut prev = 0usize;
@@ -211,6 +218,10 @@ impl Doc {
         if needle.is_empty() {
             return Vec::new();
         }
+        if self.is_ascii {
+            // No lowercase copy of the document (a 200 MB body would add 200 MB).
+            return self.find_ascii(needle, cap);
+        }
         let hay = self.lower.get_or_init(|| fold_lower(&self.text));
         let needle = fold_lower(needle);
         let finder = memchr::memmem::Finder::new(needle.as_bytes());
@@ -226,6 +237,36 @@ impl Doc {
             out.push((line, col, needle.chars().count()));
             if out.len() >= cap {
                 break;
+            }
+        }
+        out
+    }
+
+    /// ASCII case-insensitive search over an ASCII document, in place: scan
+    /// for the needle's first byte in both cases, then compare the rest.
+    fn find_ascii(&self, needle: &str, cap: usize) -> Vec<(usize, usize, usize)> {
+        let mut out = Vec::new();
+        if !needle.is_ascii() {
+            return out; // an ASCII document holds no non-ASCII text
+        }
+        let n = needle.as_bytes();
+        let hay = self.text.as_bytes();
+        let (lo, up) = (n[0].to_ascii_lowercase(), n[0].to_ascii_uppercase());
+        let mut at = 0;
+        while at + n.len() <= hay.len() {
+            let Some(p) = memchr::memchr2(lo, up, &hay[at..=hay.len() - n.len()]) else {
+                break;
+            };
+            let off = at + p;
+            if hay[off..off + n.len()].eq_ignore_ascii_case(n) {
+                let line = self.line_of(off);
+                out.push((line, off - self.starts[line] as usize, n.len()));
+                if out.len() >= cap {
+                    break;
+                }
+                at = off + n.len();
+            } else {
+                at = off + 1;
             }
         }
         out
@@ -748,6 +789,21 @@ mod tests {
                 d.text.len()
             );
         }
+    }
+
+    #[test]
+    fn ascii_find_needs_no_lowercase_copy() {
+        let d = Doc::build(b"aAa\nxAAAy aa\nA".to_vec(), false);
+        assert!(d.is_ascii);
+        // Non-overlapping, case-insensitive, matching across lines like memmem.
+        assert_eq!(d.find_all("aa", 10), vec![(0, 0, 2), (1, 1, 2), (1, 6, 2)]);
+        assert_eq!(d.find_all("A", 2).len(), 2);
+        assert_eq!(d.find_all("\u{e9}", 10), vec![]);
+        assert_eq!(d.find_all("a\nx", 10), vec![(0, 2, 3)]);
+        assert!(
+            d.lower.get().is_none(),
+            "no folded copy for ASCII documents"
+        );
     }
 
     #[test]

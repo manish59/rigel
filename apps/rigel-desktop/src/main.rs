@@ -4,12 +4,14 @@
 //! rigel-desktop [COLLECTION_DIR]   open a collection (welcome screen if none)
 //! rigel-desktop --demo             open an offline demo collection
 //! rigel-desktop --bench            run the automated benchmark, print one JSON line
+//! rigel-desktop --bench-scale DIR  scale scenarios on a collection (scripts/bench-scale.sh)
 //! ```
 
 mod actions;
 mod app;
 mod assets;
 mod bench;
+mod bench_scale;
 mod chrome;
 mod demo;
 mod demo_server;
@@ -117,6 +119,7 @@ fn main() {
     let _ = T0.set(Instant::now());
     let args: Vec<String> = std::env::args().skip(1).collect();
     let bench = args.iter().any(|a| a == "--bench");
+    let bench_scale = args.iter().any(|a| a == "--bench-scale");
     let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
     let demo_mode = bench
         || args.iter().any(|a| a == "--demo" || a == "--demo-deep")
@@ -194,6 +197,14 @@ fn main() {
                     let weak = view.downgrade();
                     window
                         .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
+                        .detach();
+                }
+                if bench_scale {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| {
+                            bench_scale::run(weak, cx).await;
+                        })
                         .detach();
                 }
                 if bench {

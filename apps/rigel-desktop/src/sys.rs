@@ -37,6 +37,32 @@ pub fn rss_mb() -> f64 {
     pages * 4096.0 / (1024.0 * 1024.0)
 }
 
+/// Physical footprint in MB (what Activity Monitor shows as "Memory"); RSS
+/// where the platform has no such figure.
+#[cfg(target_os = "macos")]
+pub fn footprint_mb() -> f64 {
+    // SAFETY: proc_pid_rusage fills a zeroed POD struct of the requested flavor.
+    unsafe {
+        let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+        let rc = libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V2,
+            &mut info as *mut libc::rusage_info_v2 as *mut libc::rusage_info_t,
+        );
+        if rc == 0 {
+            info.ri_phys_footprint as f64 / (1024.0 * 1024.0)
+        } else {
+            rss_mb()
+        }
+    }
+}
+
+/// Physical footprint in MB; RSS where the platform has no such figure.
+#[cfg(not(target_os = "macos"))]
+pub fn footprint_mb() -> f64 {
+    rss_mb()
+}
+
 /// Total user+system CPU time consumed by the process so far.
 #[cfg(unix)]
 pub fn cpu_time() -> Duration {

@@ -263,6 +263,14 @@ pub fn move_item<T>(v: &mut Vec<T>, from: usize, to: usize) {
 /// substring, and only then a subsequence with at most one gap (so "env" does
 /// not match "Zoom in (editor and viewer)").
 pub fn fuzzy(query: &str, hay: &str) -> Option<u32> {
+    match fuzzy_ascii(query.as_bytes(), hay.as_bytes()) {
+        Some(score) => score,
+        None => fuzzy_any(query, hay),
+    }
+}
+
+/// [`fuzzy`] for any text (allocates).
+fn fuzzy_any(query: &str, hay: &str) -> Option<u32> {
     let q: String = query
         .to_lowercase()
         .split_whitespace()
@@ -312,6 +320,54 @@ pub fn fuzzy(query: &str, hay: &str) -> Option<u32> {
         at = i + 1;
     }
     (gaps <= 1).then_some(100 + gaps * 20 + first as u32)
+}
+
+/// [`fuzzy`] without allocating, for ASCII text and an already normalized
+/// query (no leading, trailing or repeated whitespace; only spaces). The
+/// sidebar filter calls `fuzzy` for every request on each keystroke. `None`
+/// means "not applicable here", not "no match".
+fn fuzzy_ascii(q: &[u8], h: &[u8]) -> Option<Option<u32>> {
+    let normalized = q.first().is_some_and(|b| *b != b' ')
+        && q.last().is_some_and(|b| *b != b' ')
+        && q.windows(2).all(|w| w != b"  ")
+        && q.iter()
+            .all(|b| b.is_ascii() && (*b == b' ' || !b.is_ascii_whitespace()));
+    if !normalized || !h.is_ascii() {
+        return None;
+    }
+    let at = |i: usize| h.len() >= i + q.len() && h[i..i + q.len()].eq_ignore_ascii_case(q);
+    if at(0) {
+        return Some(Some(0));
+    }
+    if let Some(i) = (1..h.len())
+        .find(|&i| !h[i - 1].is_ascii_alphanumeric() && h[i].is_ascii_alphanumeric() && at(i))
+    {
+        return Some(Some(10 + i as u32));
+    }
+    if let Some(i) = (1..h.len()).find(|&i| at(i)) {
+        return Some(Some(40 + i as u32));
+    }
+    let mut gaps = 0u32;
+    let mut from = 0usize;
+    let mut last: Option<usize> = None;
+    let mut first = 0usize;
+    for qc in q.iter().filter(|b| **b != b' ') {
+        let Some(off) = h[from.min(h.len())..]
+            .iter()
+            .position(|b| b.eq_ignore_ascii_case(qc))
+        else {
+            return Some(None);
+        };
+        let i = from + off;
+        match last {
+            Some(l) if i == l + 1 => {}
+            Some(_) => gaps += 1,
+            None => first = i,
+        }
+        last = Some(i);
+        from = i + 1;
+    }
+    Some((gaps <= 1).then_some(100 + gaps * 20 + first as u32))
 }
 
 /// Format a byte count for humans.
@@ -675,6 +731,28 @@ mod tests {
         assert!(fuzzy("env", "Zoom in (editor and viewer)").is_none());
         assert_eq!(fuzzy("req", "New request"), Some(14));
         assert_eq!(fuzzy("", "x"), Some(0));
+    }
+
+    #[test]
+    fn ascii_fuzzy_agrees_with_the_general_path() {
+        let hays = [
+            "New request",
+            "Get User #1 (admin)",
+            "customer invoice payment refund",
+            "{{base}}/api/v2/refund/4?page=1",
+            "POST",
+            "a-b_c d",
+            "",
+        ];
+        let queries = [
+            "n", "nr", "req", "user", "inv pay", "cust", "refund/4", "post", "zz", "a d", "ab",
+            "pg", "Get", "  get ", "a\tb", "api  v2",
+        ];
+        for h in hays {
+            for q in queries {
+                assert_eq!(fuzzy(q, h), fuzzy_any(q, h), "{q:?} in {h:?}");
+            }
+        }
     }
 
     #[test]
