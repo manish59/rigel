@@ -1,0 +1,12 @@
+name = "03 Read it back"
+seq = 3
+method = "GET"
+url = "{{base_url}}/items/{{item_id}}"
+docs = "GET /items/{id} with the id saved by 02. Returns an ETag."
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("same item", () => pm.expect(String(pm.response.json().id)).to.equal(pm.environment.get("item_id")));
+pm.test("ETag unchanged", () => pm.expect(pm.response.headers.get("ETag")).to.equal(pm.environment.get("item_etag")));
+'''

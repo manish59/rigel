@@ -1,0 +1,11 @@
+name = "15 404 unknown route"
+seq = 15
+method = "GET"
+url = "{{base_url}}/nope"
+docs = "Unknown paths answer 404 JSON that points at GET / (the endpoint list)."
+
+[scripts.tests]
+code = '''
+pm.test("404", () => pm.response.to.have.status(404));
+pm.test("hint", () => pm.expect(pm.response.json().message).to.include("GET /"));
+'''

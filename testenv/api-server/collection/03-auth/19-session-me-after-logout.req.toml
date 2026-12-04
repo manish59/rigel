@@ -1,0 +1,10 @@
+name = "19 Session: refused after logout"
+seq = 19
+method = "GET"
+url = "{{base_url}}/auth/session/me"
+docs = "Session flow, step 4: no valid session any more, so 401."
+
+[scripts.tests]
+code = '''
+pm.test("401 after logout", () => pm.response.to.have.status(401));
+'''

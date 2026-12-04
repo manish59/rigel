@@ -1,0 +1,32 @@
+name = "10 JWT signed by Rigel (JWT auth type)"
+seq = 10
+method = "GET"
+url = "{{base_url}}/auth/jwt/me"
+docs = '''
+No login: Rigel signs its own HS256 token with the server's secret. The server requires an
+exp claim, so the pre-request script puts now + 60 s into {{jwt_exp}}.
+
+Desktop: Auth tab -> JWT. Algorithm HS256, Secret {{jwt_secret}},
+Payload {"sub":"{{username}}","exp":{{jwt_exp}}}, Header prefix Bearer, Add to Header.
+'''
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{jwt_secret}}"
+payload = '{"sub":"{{username}}","exp":{{jwt_exp}}}'
+
+[scripts.pre_request]
+code = '''
+pm.variables.set("jwt_exp", String(Math.floor(Date.now() / 1000) + 60));
+'''
+
+[scripts.tests]
+code = '''
+const me = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("server verified Rigel's signature", () => {
+  pm.expect(me.auth).to.equal("jwt");
+  pm.expect(me.claims.sub).to.equal("alice");
+});
+'''

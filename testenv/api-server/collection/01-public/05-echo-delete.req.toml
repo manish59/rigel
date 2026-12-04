@@ -1,0 +1,12 @@
+name = "05 Echo DELETE"
+seq = 5
+method = "DELETE"
+url = "{{base_url}}/echo/things/7"
+docs = "DELETE with no body. Expect 200 and an empty echoed body."
+
+[scripts.tests]
+code = '''
+const e = pm.response.json();
+pm.test("DELETE echoed", () => pm.expect(e.method).to.equal("DELETE"));
+pm.test("no body", () => pm.expect(e.body_size).to.equal(0));
+'''

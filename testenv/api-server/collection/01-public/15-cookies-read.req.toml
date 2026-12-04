@@ -1,0 +1,14 @@
+name = "15 Cookies come back"
+seq = 15
+method = "GET"
+url = "{{base_url}}/cookies"
+docs = "Reads the Cookie header: the cookies from request 14 must be there (Rigel's cookie jar)."
+
+[scripts.tests]
+code = '''
+const c = pm.response.json().cookies;
+pm.test("jar sent both cookies", () => {
+  pm.expect(c.flavor).to.equal("oatmeal");
+  pm.expect(c.size).to.equal("large");
+});
+'''

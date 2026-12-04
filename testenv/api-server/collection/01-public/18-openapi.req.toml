@@ -1,0 +1,16 @@
+name = "18 OpenAPI description"
+seq = 18
+method = "GET"
+url = "{{base_url}}/openapi.yaml"
+docs = '''
+The server describes itself in OpenAPI 3. Import it into Rigel to get a generated collection:
+`rigel import openapi testenv/api-server/openapi.yaml` (or Import in the desktop app).
+'''
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("YAML", () => pm.expect(pm.response.headers.get("Content-Type")).to.include("yaml"));
+pm.test("OpenAPI 3 document", () => pm.expect(pm.response.text()).to.match(/^openapi: 3\./m));
+pm.test("servers point at this server", () => pm.expect(pm.response.text()).to.include(pm.environment.get("base_url")));
+'''

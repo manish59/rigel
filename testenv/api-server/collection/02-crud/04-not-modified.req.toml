@@ -1,0 +1,15 @@
+name = "04 Conditional GET (304)"
+seq = 4
+method = "GET"
+url = "{{base_url}}/items/{{item_id}}"
+docs = "If-None-Match with the current ETag: 304 Not Modified, no body."
+
+[[headers]]
+key = "If-None-Match"
+value = "{{item_etag}}"
+
+[scripts.tests]
+code = '''
+pm.test("304 Not Modified", () => pm.response.to.have.status(304));
+pm.test("no body", () => pm.expect(pm.response.text()).to.equal(""));
+'''

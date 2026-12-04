@@ -1,0 +1,17 @@
+name = "10 409 duplicate name"
+seq = 10
+method = "POST"
+url = "{{base_url}}/items"
+docs = "`keyboard` is a seed item; names are unique (case-insensitive)."
+
+[body]
+type = "json"
+text = '''
+{ "name": "Keyboard", "price": 1 }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("409 Conflict", () => pm.response.to.have.status(409));
+pm.test("points at the existing item", () => pm.expect(pm.response.json().existing_id).to.equal(1));
+'''

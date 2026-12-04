@@ -1,0 +1,14 @@
+name = "02 401 without a token"
+seq = 2
+method = "GET"
+url = "{{base_url}}/auth/bearer/me"
+docs = "Desktop: Auth tab -> None. Expect 401 and WWW-Authenticate: Bearer."
+
+[auth]
+type = "none"
+
+[scripts.tests]
+code = '''
+pm.test("401", () => pm.response.to.have.status(401));
+pm.test("WWW-Authenticate asks for a token", () => pm.expect(pm.response.headers.get("WWW-Authenticate")).to.include("Bearer"));
+'''

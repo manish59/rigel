@@ -1,0 +1,25 @@
+name = "07 401 HMAC with a bad signature"
+seq = 7
+method = "POST"
+url = "{{base_url}}/auth/hmac/me"
+docs = "Fresh timestamp, made-up signature: 401, and the body shows the string the server signed."
+
+[[headers]]
+key = "X-Timestamp"
+value = "{{$timestamp}}"
+
+[[headers]]
+key = "X-Signature"
+value = "00000000"
+
+[body]
+type = "json"
+text = '{"amount":42}'
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("401", () => pm.response.to.have.status(401));
+pm.test("invalid_signature", () => pm.expect(r.error).to.equal("invalid_signature"));
+pm.test("server shows what it signed", () => pm.expect(r.string_to_sign).to.equal('POST\n/auth/hmac/me\n{"amount":42}'));
+'''

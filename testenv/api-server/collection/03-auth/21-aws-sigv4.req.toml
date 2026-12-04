@@ -1,0 +1,41 @@
+name = "21 AWS Signature V4"
+seq = 21
+method = "POST"
+url = "{{base_url}}/auth/sigv4/me"
+docs = '''
+AWS SigV4 (any region and service; the server derives the key from the credential scope).
+
+Desktop: Auth tab -> AWS SigV4. Access key {{aws_access_key}}, Secret key {{aws_secret_key}},
+Region us-east-1, Service execute-api. On a mismatch the 401 body shows the server's
+canonical request.
+'''
+
+[[params]]
+key = "b"
+value = "2"
+
+[[params]]
+key = "a"
+value = "1"
+
+[auth]
+type = "aws_sigv4"
+access_key = "{{aws_access_key}}"
+secret_key = "{{aws_secret_key}}"
+region = "us-east-1"
+service = "execute-api"
+
+[body]
+type = "json"
+text = '{"hello":"aws"}'
+
+[scripts.tests]
+code = '''
+const me = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("signature verified", () => {
+  pm.expect(me.auth).to.equal("aws_sigv4");
+  pm.expect(me.region).to.equal("us-east-1");
+  pm.expect(me.service).to.equal("execute-api");
+});
+'''

@@ -1,0 +1,21 @@
+name = "17 Urlencoded form"
+seq = 17
+method = "POST"
+url = "{{base_url}}/form"
+docs = "POST /form needs application/x-www-form-urlencoded (415 otherwise, see 04-errors)."
+
+[body]
+type = "form_urlencoded"
+
+[[body.fields]]
+key = "email"
+value = "alice@example.test"
+
+[[body.fields]]
+key = "plan"
+value = "free"
+
+[scripts.tests]
+code = '''
+pm.test("form parsed", () => pm.expect(pm.response.json().form).to.eql({ email: "alice@example.test", plan: "free" }));
+'''

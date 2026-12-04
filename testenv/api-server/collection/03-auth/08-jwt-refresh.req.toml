@@ -1,0 +1,23 @@
+name = "08 JWT refresh"
+seq = 8
+method = "POST"
+url = "{{base_url}}/auth/jwt/refresh"
+docs = '''
+JWT flow, step 3: trade the refresh token for a new pair. Refresh tokens are single-use:
+sending the same one twice gives 401 (try it in the desktop app: send this twice).
+'''
+
+[body]
+type = "json"
+text = '''
+{ "refresh_token": "{{jwt_refresh_token}}" }
+'''
+
+[scripts.tests]
+code = '''
+const t = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("new access token", () => pm.expect(t.access_token).to.not.equal(pm.environment.get("jwt_access_token")));
+pm.environment.set("jwt_access_token", t.access_token);
+pm.environment.set("jwt_refresh_token", t.refresh_token);
+'''

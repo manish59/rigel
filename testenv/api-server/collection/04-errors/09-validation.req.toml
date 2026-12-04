@@ -1,0 +1,21 @@
+name = "09 422 validation errors"
+seq = 9
+method = "POST"
+url = "{{base_url}}/items"
+docs = "Missing name, negative price, an unknown field: 422 with one entry per field."
+
+[body]
+type = "json"
+text = '''
+{ "price": -1, "colour": "red" }
+'''
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("422", () => pm.response.to.have.status(422));
+pm.test("one error per field", () => {
+  const fields = r.errors.map((e) => e.field).sort();
+  pm.expect(fields).to.eql(["colour", "name", "price"]);
+});
+'''

@@ -1,0 +1,11 @@
+name = "18 Session: log out"
+seq = 18
+method = "POST"
+url = "{{base_url}}/auth/session/logout"
+docs = "Session flow, step 3: the server drops the session and expires the cookie (Max-Age=0)."
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("session existed", () => pm.expect(pm.response.json().logged_out).to.be.true);
+'''

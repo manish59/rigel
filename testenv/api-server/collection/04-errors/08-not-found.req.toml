@@ -1,0 +1,11 @@
+name = "08 404 unknown item"
+seq = 8
+method = "GET"
+url = "{{base_url}}/items/999999"
+docs = "An id that does not exist."
+
+[scripts.tests]
+code = '''
+pm.test("404", () => pm.response.to.have.status(404));
+pm.test("not_found", () => pm.expect(pm.response.json().error).to.equal("not_found"));
+'''

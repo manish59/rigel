@@ -1,0 +1,679 @@
+openapi: 3.0.3
+info:
+  title: Rigel test API
+  version: "1.0"
+  description: >-
+    Local test server for Rigel (testenv/api-server/server.py). Every credential here is a
+    throwaway value for this server only. Errors are JSON {error, message, status}; OAuth
+    token errors are {error, error_description} (RFC 6749).
+servers:
+  - url: http://127.0.0.1:18080
+tags:
+  - name: public
+  - name: items
+  - name: auth
+  - name: oauth
+paths:
+  /:
+    get:
+      tags: [public]
+      summary: List every endpoint
+      operationId: index
+      responses:
+        "200": { description: Endpoint list, content: { application/json: { schema: { type: object } } } }
+  /health:
+    get:
+      tags: [public]
+      summary: Liveness
+      operationId: health
+      responses:
+        "200":
+          description: Up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  uptime_s: { type: number }
+                  time: { type: string, format: date-time }
+  /openapi.yaml:
+    get:
+      tags: [public]
+      summary: This document
+      operationId: openapi
+      responses:
+        "200": { description: OpenAPI 3 YAML, content: { application/yaml: { schema: { type: string } } } }
+  /reset:
+    post:
+      tags: [public]
+      summary: Clear all state and re-seed the items
+      operationId: reset
+      responses:
+        "200": { description: Reset, content: { application/json: { schema: { type: object } } } }
+  /echo:
+    get:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoGet
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+    post:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoPost
+      requestBody: { $ref: "#/components/requestBodies/Any" }
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+    put:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoPut
+      requestBody: { $ref: "#/components/requestBodies/Any" }
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+    patch:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoPatch
+      requestBody: { $ref: "#/components/requestBodies/Any" }
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+    delete:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoDelete
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+    options:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoOptions
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+    head:
+      tags: [public]
+      summary: Echo the request (any method; also any sub-path under /echo/)
+      operationId: echoHead
+      responses:
+        "200": { $ref: "#/components/responses/Echo" }
+  /status/{code}:
+    get:
+      tags: [public]
+      summary: Respond with the given status (200-599)
+      operationId: status
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: integer, minimum: 200, maximum: 599 } }
+        - { name: location, in: query, description: Location header for 3xx (must start with /), schema: { type: string } }
+      responses:
+        default: { description: The requested status, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /delay/{ms}:
+    get:
+      tags: [public]
+      summary: Respond after a delay
+      operationId: delay
+      parameters:
+        - { name: ms, in: path, required: true, schema: { type: integer, minimum: 0, maximum: 10000 } }
+      responses:
+        "200": { description: Delayed, content: { application/json: { schema: { type: object, properties: { delayed_ms: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /headers:
+    get:
+      tags: [public]
+      summary: Request headers
+      operationId: headers
+      responses:
+        "200": { description: Headers, content: { application/json: { schema: { type: object, properties: { headers: { type: object, additionalProperties: { type: string } } } } } } }
+  /redirect/{n}:
+    get:
+      tags: [public]
+      summary: n redirects, then 200
+      operationId: redirect
+      parameters:
+        - { name: "n", in: path, required: true, schema: { type: integer, minimum: 0, maximum: 20 } }
+        - { name: status, in: query, schema: { type: integer, enum: [301, 302, 303, 307, 308], default: 302 } }
+      responses:
+        "200": { description: End of the chain, content: { application/json: { schema: { type: object } } } }
+        "302": { description: Next hop, headers: { Location: { schema: { type: string } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /cookies/set:
+    get:
+      tags: [public]
+      summary: Set a cookie per query parameter
+      operationId: setCookies
+      parameters:
+        - { name: params, in: query, style: form, explode: true, schema: { type: object, additionalProperties: { type: string } } }
+      responses:
+        "200": { description: Cookies set, headers: { Set-Cookie: { schema: { type: string } } }, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /cookies/delete:
+    get:
+      tags: [public]
+      summary: Expire the named cookies
+      operationId: deleteCookies
+      parameters:
+        - { name: params, in: query, style: form, explode: true, schema: { type: object, additionalProperties: { type: string } } }
+      responses:
+        "200": { description: Cookies expired, content: { application/json: { schema: { type: object } } } }
+  /cookies:
+    get:
+      tags: [public]
+      summary: Cookies the request carried
+      operationId: cookies
+      responses:
+        "200": { description: Cookies, content: { application/json: { schema: { type: object, properties: { cookies: { type: object, additionalProperties: { type: string } } } } } } }
+  /upload:
+    post:
+      tags: [public]
+      summary: Multipart upload; reports name, size and sha256 per file
+      operationId: upload
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: { type: string, format: binary }
+                note: { type: string }
+      responses:
+        "200": { description: Files received, content: { application/json: { schema: { type: object } } } }
+        "415": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /form:
+    post:
+      tags: [public]
+      summary: Urlencoded form
+      operationId: form
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, additionalProperties: { type: string } }
+      responses:
+        "200": { description: Parsed form, content: { application/json: { schema: { type: object } } } }
+        "415": { $ref: "#/components/responses/Error" }
+  /items:
+    get:
+      tags: [items]
+      summary: List items
+      operationId: listItems
+      parameters:
+        - { name: q, in: query, description: Name contains (case-insensitive), schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 20 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: A page of items
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Item" } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+    post:
+      tags: [items]
+      summary: Create an item
+      operationId: createItem
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ItemInput" } } }
+      responses:
+        "201":
+          description: Created
+          headers:
+            Location: { schema: { type: string } }
+            ETag: { schema: { type: string } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /items/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    get:
+      tags: [items]
+      summary: Get an item
+      operationId: getItem
+      parameters:
+        - { name: If-None-Match, in: header, schema: { type: string } }
+      responses:
+        "200": { description: The item, headers: { ETag: { schema: { type: string } } }, content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } } }
+        "304": { description: Not modified }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      tags: [items]
+      summary: Replace an item
+      operationId: replaceItem
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ItemInput" } } }
+      responses:
+        "200": { description: Replaced, headers: { ETag: { schema: { type: string } } }, content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "412": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    patch:
+      tags: [items]
+      summary: Update some fields of an item
+      operationId: updateItem
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/ItemPatch" } } }
+      responses:
+        "200": { description: Updated, headers: { ETag: { schema: { type: string } } }, content: { application/json: { schema: { $ref: "#/components/schemas/Item" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "412": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [items]
+      summary: Delete an item
+      operationId: deleteItem
+      parameters:
+        - { name: If-Match, in: header, schema: { type: string } }
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+        "412": { $ref: "#/components/responses/Error" }
+  /auth/basic/me:
+    get:
+      tags: [auth]
+      summary: HTTP Basic (alice / wonderland)
+      operationId: basicMe
+      security: [{ basic: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/digest/me:
+    get:
+      tags: [auth]
+      summary: HTTP Digest, MD5, qop=auth (alice / wonderland)
+      operationId: digestMe
+      security: [{ digest: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/bearer/me:
+    get:
+      tags: [auth]
+      summary: Static bearer token (test-token-123)
+      operationId: bearerMe
+      security: [{ bearer: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/apikey/me:
+    get:
+      tags: [auth]
+      summary: API key in the X-API-Key header or the api_key query parameter (key-abc)
+      operationId: apiKeyMe
+      security: [{ apiKeyHeader: [] }, { apiKeyQuery: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/jwt/login:
+    post:
+      tags: [auth]
+      summary: Log in; returns an HS256 access token (300 s) and a single-use refresh token
+      operationId: jwtLogin
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/Credentials" } }
+          application/x-www-form-urlencoded: { schema: { $ref: "#/components/schemas/Credentials" } }
+      responses:
+        "200": { $ref: "#/components/responses/TokenPair" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/jwt/refresh:
+    post:
+      tags: [auth]
+      summary: Trade a refresh token for a new pair (refresh tokens are single-use)
+      operationId: jwtRefresh
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [refresh_token], properties: { refresh_token: { type: string } } }
+      responses:
+        "200": { $ref: "#/components/responses/TokenPair" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/jwt/me:
+    get:
+      tags: [auth]
+      summary: HS256 JWT (secret rigel-test-secret, exp required)
+      operationId: jwtMe
+      security: [{ jwt: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/oauth/me:
+    get:
+      tags: [auth]
+      summary: OAuth 2.0 access token
+      operationId: oauthMe
+      security: [{ oauth: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/oauth/admin:
+    get:
+      tags: [auth]
+      summary: OAuth 2.0 access token with scope write
+      operationId: oauthAdmin
+      security: [{ oauth: [write] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Error" }
+  /auth/session/login:
+    post:
+      tags: [auth]
+      summary: Log in; sets an HttpOnly session cookie
+      operationId: sessionLogin
+      requestBody:
+        required: true
+        content:
+          application/json: { schema: { $ref: "#/components/schemas/Credentials" } }
+          application/x-www-form-urlencoded: { schema: { $ref: "#/components/schemas/Credentials" } }
+      responses:
+        "200": { description: Logged in, headers: { Set-Cookie: { schema: { type: string } } }, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/session/me:
+    get:
+      tags: [auth]
+      summary: Session cookie
+      operationId: sessionMe
+      security: [{ session: [] }]
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/session/logout:
+    post:
+      tags: [auth]
+      summary: End the session and expire the cookie
+      operationId: sessionLogout
+      responses:
+        "200": { description: Logged out, content: { application/json: { schema: { type: object } } } }
+  /auth/hmac/me:
+    post:
+      tags: [auth]
+      summary: HMAC request signing (any method)
+      description: >-
+        X-Signature = hex(HMAC-SHA256("rigel-hmac-key", METHOD + "\n" + PATH + "\n" + BODY)),
+        PATH without the query string; X-Timestamp = unix seconds within 300 s of server time.
+      operationId: hmacMe
+      parameters:
+        - { name: X-Timestamp, in: header, required: true, schema: { type: integer } }
+        - { name: X-Signature, in: header, required: true, schema: { type: string } }
+      requestBody: { $ref: "#/components/requestBodies/Any" }
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /auth/sigv4/me:
+    post:
+      tags: [auth]
+      summary: AWS Signature V4 (AKIDRIGELTEST / rigel-sigv4-secret; any region and service; any method)
+      operationId: sigv4Me
+      requestBody: { $ref: "#/components/requestBodies/Any" }
+      responses:
+        "200": { $ref: "#/components/responses/Me" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /oauth/token:
+    post:
+      tags: [oauth]
+      summary: OAuth 2.0 token endpoint
+      description: >-
+        Grants client_credentials, password, authorization_code (PKCE S256), refresh_token and
+        urn:ietf:params:oauth:grant-type:device_code. Client authentication by Basic header or
+        client_id/client_secret in the body. Confidential client rigel-client / rigel-secret;
+        public client rigel-public (no secret, PKCE required). Scopes read, write (default both).
+      operationId: oauthToken
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type: { type: string }
+                client_id: { type: string }
+                client_secret: { type: string }
+                scope: { type: string }
+                username: { type: string }
+                password: { type: string }
+                code: { type: string }
+                redirect_uri: { type: string }
+                code_verifier: { type: string }
+                refresh_token: { type: string }
+                device_code: { type: string }
+      responses:
+        "200":
+          description: Token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  access_token: { type: string }
+                  token_type: { type: string, example: Bearer }
+                  expires_in: { type: integer }
+                  scope: { type: string }
+                  refresh_token: { type: string }
+        "400": { $ref: "#/components/responses/OAuthError" }
+        "401": { $ref: "#/components/responses/OAuthError" }
+  /oauth/authorize:
+    get:
+      tags: [oauth]
+      summary: Authorization endpoint; auto-approves as alice and redirects to redirect_uri
+      operationId: oauthAuthorize
+      parameters:
+        - { name: response_type, in: query, required: true, schema: { type: string, enum: [code, token] } }
+        - { name: client_id, in: query, required: true, schema: { type: string } }
+        - { name: redirect_uri, in: query, required: true, description: An http(s) loopback URL, schema: { type: string } }
+        - { name: scope, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code_challenge, in: query, schema: { type: string } }
+        - { name: code_challenge_method, in: query, schema: { type: string, enum: [S256] } }
+        - { name: deny, in: query, description: Any value simulates the user refusing, schema: { type: string } }
+      responses:
+        "302": { description: Back to redirect_uri with code (or token in the fragment) and state, or error, headers: { Location: { schema: { type: string } } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /oauth/callback:
+    get:
+      tags: [oauth]
+      summary: Redirect target that shows the parameters it received
+      operationId: oauthCallback
+      responses:
+        "200": { description: Received parameters, content: { application/json: { schema: { type: object } } } }
+  /oauth/device_authorization:
+    post:
+      tags: [oauth]
+      summary: Device authorization (RFC 8628)
+      operationId: oauthDeviceAuthorization
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema: { type: object, properties: { client_id: { type: string }, client_secret: { type: string }, scope: { type: string } } }
+      responses:
+        "200": { description: Device and user codes, content: { application/json: { schema: { type: object } } } }
+        "400": { $ref: "#/components/responses/OAuthError" }
+        "401": { $ref: "#/components/responses/OAuthError" }
+  /oauth/device:
+    get:
+      tags: [oauth]
+      summary: Verification page; visiting it with user_code approves the device as alice
+      operationId: oauthDevice
+      parameters:
+        - { name: user_code, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Approved, content: { text/html: { schema: { type: string } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /.well-known/oauth-authorization-server:
+    get:
+      tags: [oauth]
+      summary: Authorization server metadata (RFC 8414)
+      operationId: oauthMetadata
+      responses:
+        "200": { description: Metadata, content: { application/json: { schema: { type: object } } } }
+components:
+  securitySchemes:
+    basic: { type: http, scheme: basic }
+    digest: { type: http, scheme: digest }
+    bearer: { type: http, scheme: bearer }
+    jwt: { type: http, scheme: bearer, bearerFormat: JWT }
+    apiKeyHeader: { type: apiKey, in: header, name: X-API-Key }
+    apiKeyQuery: { type: apiKey, in: query, name: api_key }
+    session: { type: apiKey, in: cookie, name: session }
+    oauth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: http://127.0.0.1:18080/oauth/token
+          scopes: { read: Read, write: Write }
+        password:
+          tokenUrl: http://127.0.0.1:18080/oauth/token
+          scopes: { read: Read, write: Write }
+        authorizationCode:
+          authorizationUrl: http://127.0.0.1:18080/oauth/authorize
+          tokenUrl: http://127.0.0.1:18080/oauth/token
+          refreshUrl: http://127.0.0.1:18080/oauth/token
+          scopes: { read: Read, write: Write }
+        implicit:
+          authorizationUrl: http://127.0.0.1:18080/oauth/authorize
+          scopes: { read: Read, write: Write }
+  schemas:
+    Item:
+      type: object
+      required: [id, name, price, tags, created_at, updated_at, version]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        price: { type: number, minimum: 0 }
+        tags: { type: array, items: { type: string } }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        version: { type: integer }
+    ItemInput:
+      type: object
+      required: [name, price]
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        price: { type: number, minimum: 0 }
+        tags: { type: array, items: { type: string } }
+    ItemPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        price: { type: number, minimum: 0 }
+        tags: { type: array, items: { type: string } }
+    Credentials:
+      type: object
+      required: [username, password]
+      properties:
+        username: { type: string, example: alice }
+        password: { type: string, example: wonderland }
+    Error:
+      type: object
+      required: [error, message, status]
+      properties:
+        error: { type: string }
+        message: { type: string }
+        status: { type: integer }
+  requestBodies:
+    Any:
+      content:
+        application/json: { schema: { type: object } }
+        application/x-www-form-urlencoded: { schema: { type: object } }
+        multipart/form-data: { schema: { type: object } }
+        text/plain: { schema: { type: string } }
+  responses:
+    Echo:
+      description: What the server received
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              method: { type: string }
+              path: { type: string }
+              query: { type: object }
+              headers: { type: object }
+              cookies: { type: object }
+              body: { type: string, nullable: true }
+              body_size: { type: integer }
+              body_sha256: { type: string }
+              json: { nullable: true }
+              form: { type: object, nullable: true }
+              multipart: { type: object, nullable: true }
+    Me:
+      description: Who you are
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [authenticated, auth, user]
+            properties:
+              authenticated: { type: boolean }
+              auth: { type: string }
+              user: { type: string }
+    TokenPair:
+      description: Access and refresh tokens
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              access_token: { type: string }
+              refresh_token: { type: string }
+              token_type: { type: string }
+              expires_in: { type: integer, example: 300 }
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    ValidationError:
+      description: Field errors
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Error"
+              - type: object
+                properties:
+                  errors:
+                    type: array
+                    items: { type: object, properties: { field: { type: string }, message: { type: string } } }
+    Unauthorized:
+      description: Missing or wrong credentials
+      headers:
+        WWW-Authenticate: { schema: { type: string } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    OAuthError:
+      description: RFC 6749 error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+              error_description: { type: string }

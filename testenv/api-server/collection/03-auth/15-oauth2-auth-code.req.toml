@@ -1,0 +1,36 @@
+name = "15 OAuth2 authorization code + PKCE (auth type)"
+seq = 15
+method = "GET"
+url = "{{base_url}}/auth/oauth/me"
+docs = '''
+Rigel's own authorization code flow with PKCE. With a refresh token (saved by 14) Rigel
+refreshes silently, which is what a CLI run does. With the Refresh token field empty and an
+interactive session (desktop app, or `rigel run` in a terminal), Rigel opens the browser at
+/oauth/authorize, the server auto-approves as alice and redirects to Rigel's loopback
+listener, and Rigel exchanges the code with its code_verifier.
+
+Desktop: Auth tab -> OAuth 2.0. Grant type Authorization code,
+Authorization URL {{base_url}}/oauth/authorize, Token URL {{base_url}}/oauth/token,
+Client ID {{oauth_public_client_id}}, Client secret empty, Scope "read write",
+Redirect URI empty (Rigel picks a loopback port), PKCE on, Refresh token empty to see the
+browser flow.
+'''
+
+[auth]
+type = "oauth2"
+grant = "authorization_code"
+auth_url = "{{base_url}}/oauth/authorize"
+token_url = "{{base_url}}/oauth/token"
+client_id = "{{oauth_public_client_id}}"
+scope = "read write"
+refresh_token = "{{oauth_refresh_token}}"
+
+[scripts.tests]
+code = '''
+const me = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("alice via the public client", () => {
+  pm.expect(me.user).to.equal("alice");
+  pm.expect(me.client_id).to.equal("rigel-public");
+});
+'''

@@ -1,0 +1,23 @@
+name = "04 Echo PATCH raw text"
+seq = 4
+method = "PATCH"
+url = "{{base_url}}/echo"
+docs = '''
+PATCH with a raw text/plain body.
+
+Desktop: Body = Raw, content type text/plain.
+'''
+
+[body]
+type = "raw"
+text = "line one\nline two"
+content_type = "text/plain"
+
+[scripts.tests]
+code = '''
+const e = pm.response.json();
+pm.test("PATCH echoed", () => pm.expect(e.method).to.equal("PATCH"));
+pm.test("raw body byte for byte", () => pm.expect(e.body).to.equal("line one\nline two"));
+const hdr = (n) => e.headers[Object.keys(e.headers).find((k) => k.toLowerCase() === n)];
+pm.test("content type sent", () => pm.expect(hdr("content-type")).to.equal("text/plain"));
+'''
