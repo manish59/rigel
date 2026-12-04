@@ -347,11 +347,20 @@ pub fn match_tier(name: &str, lower: &str, q: &str) -> Option<u8> {
 /// Rank `items` against `query` (case-insensitive, fuzzy): indices of the
 /// matches, best tier first, then shorter names, then the list's own order.
 pub fn rank(items: &[Item], query: &str) -> Vec<usize> {
+    rank_upto(items, query, u8::MAX)
+}
+
+/// [`rank`] keeping only matches of tier `max` or better (3: no fuzzy).
+fn rank_upto(items: &[Item], query: &str, max: u8) -> Vec<usize> {
     let q = query.to_lowercase();
     let mut hits: Vec<(u8, usize, usize)> = items
         .iter()
         .enumerate()
-        .filter_map(|(i, it)| match_tier(&it.name, &it.lower, &q).map(|t| (t, it.name.len(), i)))
+        .filter_map(|(i, it)| {
+            match_tier(&it.name, &it.lower, &q)
+                .filter(|t| *t <= max)
+                .map(|t| (t, it.name.len(), i))
+        })
         .collect();
     if !q.is_empty() {
         hits.sort_unstable();
@@ -391,10 +400,17 @@ pub fn candidates(vars: &[Item], ctx: &BraceCtx) -> Vec<Hit> {
             .map(Hit::Filter)
             .collect(),
         QueryKind::Name => {
-            let dynamic = rank(dynamic_items(), q).into_iter().map(Hit::Dynamic);
             if q.starts_with('$') {
-                return dynamic.collect();
+                return rank(dynamic_items(), q)
+                    .into_iter()
+                    .map(Hit::Dynamic)
+                    .collect();
             }
+            // Under the user's variables, only clear matches: a fuzzy `api`
+            // would list half the `$random…` names.
+            let dynamic = rank_upto(dynamic_items(), q, 3)
+                .into_iter()
+                .map(Hit::Dynamic);
             let mut out: Vec<Hit> = rank(vars, q).into_iter().map(Hit::Var).collect();
             out.extend(dynamic);
             out
@@ -613,6 +629,10 @@ mod tests {
         let d = hit_names(&vars, candidates(&vars, &c));
         assert_eq!(d[0], "$guid");
         assert!(d.iter().all(|n| n.starts_with('$')));
+
+        // Under variables, dynamic names need a substring match, not fuzzy.
+        let c = ctx_at("{{tok^").unwrap();
+        assert_eq!(hit_names(&vars, candidates(&vars, &c)), ["token"]);
 
         let c = ctx_at("{{ token|to^").unwrap();
         assert_eq!(hit_names(&vars, candidates(&vars, &c))[0], "tojson");

@@ -35,7 +35,7 @@ const MAX_ROWS: usize = 8;
 /// Row height (unscaled px).
 const ROW_H: f32 = 26.0;
 /// Popup width (unscaled px).
-const WIDTH: f32 = 460.0;
+const WIDTH: f32 = 540.0;
 /// Gap between the text line and the popup (unscaled px).
 const GAP: f32 = 4.0;
 /// Distance kept from the window edges (unscaled px).
@@ -256,6 +256,46 @@ impl VarComplete {
             v.push(format!("+{c}"));
         }
         v
+    }
+
+    /// Screenshot scenes: focus the first attached field whose text contains
+    /// `needle`, put the caret `caret` bytes into it and open the popup there.
+    pub fn demo_open(
+        &mut self,
+        needle: &str,
+        caret: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fields = self.fields.clone();
+        for t in fields {
+            match &t {
+                Target::Input(w) => {
+                    let Some(input) = w.upgrade() else { continue };
+                    let Some(at) = input.read(cx).value().find(needle) else {
+                        continue;
+                    };
+                    input.update(cx, |st, cx| {
+                        let pos = st.text().offset_to_position(at + caret);
+                        st.set_cursor_position(pos, window, cx);
+                    });
+                }
+                Target::Editor(w) => {
+                    let Some(ed) = w.upgrade() else { continue };
+                    let Some(at) = ed.read(cx).text().find(needle) else {
+                        continue;
+                    };
+                    ed.update(cx, |ed, cx| {
+                        let end = at + caret;
+                        ed.select_bytes(end..end, cx);
+                        ed.focus(window);
+                    });
+                }
+            }
+            self.focused = Some(t);
+            self.manual_open(window, cx);
+            return;
+        }
     }
 
     /// Close the popup.
@@ -645,6 +685,7 @@ impl VarComplete {
         };
         let base = div()
             .id(("var-complete-row", ix))
+            .w_full()
             .h(s(ROW_H))
             .px(s(8.))
             .flex()
@@ -742,13 +783,20 @@ impl VarComplete {
                 .child(
                     div()
                         .flex_none()
-                        .max_w(s(130.))
+                        .max_w(s(180.))
                         .truncate()
                         .text_size(s(font::XS))
                         .text_color(p.c(p.muted))
                         .child(description.clone()),
                 )
-                .child(right(format!("e.g. {}", item.preview), p.faint))
+                .child(right(
+                    if item.preview.is_empty() {
+                        String::new()
+                    } else {
+                        format!("e.g. {}", item.preview)
+                    },
+                    p.faint,
+                ))
                 .into_any_element(),
             ItemKind::Filter { description, .. } => base
                 .child(badge("FILTER", p.info))
