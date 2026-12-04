@@ -8,6 +8,7 @@
 pub mod diff_rules;
 pub mod fs;
 pub mod load;
+pub mod portable;
 pub mod run_config;
 
 pub use load::LoadProfile;

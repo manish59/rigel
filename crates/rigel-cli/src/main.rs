@@ -1310,6 +1310,8 @@ pm.test("server received our JSON", () => {
     save_request(&path.join("examples/post.req.toml"), &post)?;
 
     std::fs::write(path.join(".gitignore"), ".rigel/\n")?;
+    // LF on every checkout, even with Windows `core.autocrlf=true`.
+    rigel_model::fs::write_gitattributes(path)?;
     save_environment(
         path,
         &Environment {

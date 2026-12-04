@@ -1,4 +1,9 @@
 * text=auto eol=lf
+# Collection files (examples/, testenv/, fixtures) stay LF on Windows checkouts too.
+*.toml text eol=lf
+# cmd.exe needs CRLF batch files.
+*.bat text eol=crlf
+*.cmd text eol=crlf
 *.png binary
 *.ico binary
 *.icns binary

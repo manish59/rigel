@@ -89,7 +89,8 @@ pub fn load_diff_rules(root: &Path) -> Result<DiffRules, FsError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(DiffRules::default()),
         Err(source) => return Err(FsError::Io { path, source }),
     };
-    toml::from_str(&text).map_err(|source| FsError::Parse { path, source })
+    toml::from_str(&crate::portable::normalize_newlines(&text))
+        .map_err(|source| FsError::Parse { path, source })
 }
 
 /// Save `rules` to `runs/diff.toml`; returns the path.

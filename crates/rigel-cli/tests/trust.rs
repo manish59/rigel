@@ -149,6 +149,9 @@ async fn rigel_new_trusts_the_collection() {
     let col = dir.path().join("mine");
     let o = rigel(&store, &["new", col.to_str().unwrap()], false).await;
     assert!(o.status.success(), "{}", text(&o));
+    // Collection files stay LF on Windows checkouts too.
+    let attrs = std::fs::read_to_string(col.join(".gitattributes")).unwrap();
+    assert!(attrs.contains("*.toml text eol=lf"), "{attrs}");
     let o = rigel(&store, &["trust", "--list"], false).await;
     assert!(text(&o).contains("mine"), "{}", text(&o));
 }

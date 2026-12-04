@@ -325,7 +325,7 @@ fn io_err(path: &Path, source: std::io::Error) -> FsError {
 
 /// Load one load profile file.
 pub fn load_profile(path: &Path) -> Result<LoadProfile, FsError> {
-    let text = std::fs::read_to_string(path).map_err(|e| io_err(path, e))?;
+    let text = crate::fs::read_text(path)?;
     let mut p: LoadProfile = toml::from_str(&text).map_err(|source| FsError::Parse {
         path: path.to_owned(),
         source,
