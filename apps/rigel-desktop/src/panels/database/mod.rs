@@ -7,6 +7,7 @@
 //! confirmation for production writes. All I/O runs on the shared tokio
 //! runtime; this file only draws and applies messages.
 
+pub mod carry;
 pub mod conn;
 pub mod model;
 mod tab;
