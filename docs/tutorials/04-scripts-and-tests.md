@@ -193,3 +193,35 @@ Volatile headers (`Date`, request ids, `Set-Cookie` values) are skipped already.
 **Desktop.** **Runs: saved runs and history** (Cmd+Alt+U) lists the same stored runs.
 
 Next: [End-to-end with real services](05-end-to-end-services.md).
+
+## Debugging what was sent: Network log and attempts
+
+The **Network log** (View → Network Log, ⌘⇧L, or "Network log" in ⌘K) lists every exchange the
+app put on the wire, from Send, the collection runner, `pm.sendRequest` and load tests (the
+first 50 load-test requests plus every failure). It shows each request exactly as sent: the
+method, URL, every header and body, the response, the timing phases and the redirects.
+
+- Search the list, show only errors, filter by status class (2xx, 3xx, 4xx, 5xx) or by host.
+- The detail has Request, Response and Timing tabs. Bodies are pretty-printed, and images are
+  rendered.
+- Secrets are masked until you reveal them. **Copy as cURL** and **Export HAR** (one exchange or
+  the whole list, HAR 1.2) are always masked.
+- **Report a problem** opens the report dialog with the masked exchange attached.
+- The log lives in the app's data directory (never in the collection or in git). It keeps the
+  last 1,000 exchanges and 200 MB. Bodies over 1 MB are stored cut short;
+  **Save full body…** is offered while the full body is still in memory. Turn recording off or
+  clear the log from the window's toolbar.
+
+### Attempts of one request
+
+Every send of a request is kept as an attempt (up to 100 per request). The response area shows
+**Attempt 12 of 12**. Expand it to list each attempt's time, status, duration and size. A
+**request changed** marker shows when the request sent differs from the attempt before it. Click
+an attempt to open it in the Network log. There you can **Restore this request** (it loads into
+the editor as an unsaved change), **Compare with…** another attempt, copy it as cURL or report
+it.
+
+![The attempts of one request](../screenshots/preview-netlog/attempts.png)
+
+On the command line, `rigel run --har run.har` writes every exchange of a run as a masked
+HAR 1.2 file.
