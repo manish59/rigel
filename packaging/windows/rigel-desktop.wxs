@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- WiX v3 source for the Rigel desktop MSI. Built by cargo-wix:
-     cargo wix -p rigel-desktop --no-build --nocapture -o <out>.msi --include packaging/windows/rigel-desktop.wxs -->
+<!-- WiX v3 source for the Rigel desktop MSI. Built by cargo-wix with this file as an
+     include (see release.yml, "Package"). No double hyphens in XML comments. -->
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product Id="*" Name="Rigel" Manufacturer="Rigel contributors"
            UpgradeCode="7F738E78-CB1C-40DE-A868-803566C2FF60"

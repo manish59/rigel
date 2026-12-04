@@ -42,7 +42,10 @@ async fn open_on_github_builds_a_scrubbed_prefilled_link(cx: &mut TestAppContext
     rigel_diag::log::error("Cannot send: https://api.example.com/x?api_key=SEKRET99");
     view.update_in(vcx, |v, w, cx| v.open_report(Kind::Bug, false, w, cx));
     let sheet = view.read_with(vcx, |v, _| v.report.sheet.clone().unwrap());
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/nonexistent-home".into());
+    // The scrubber's home folder: HOME, or USERPROFILE on Windows (which has no HOME).
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| "/nonexistent-home".into());
     sheet.update_in(vcx, |s, w, cx| {
         s.fill(
             "Send hangs",

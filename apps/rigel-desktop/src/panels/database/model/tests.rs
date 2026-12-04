@@ -517,9 +517,17 @@ fn starters_and_friendly_errors() {
 
 #[test]
 fn sqlite_paths_are_taken_from_the_root() {
-    let root = std::path::Path::new("/coll");
-    assert_eq!(sqlite_path(root, "data/app.db"), "/coll/data/app.db");
-    assert_eq!(sqlite_path(root, "/abs/app.db"), "/abs/app.db");
+    // Absolute on every OS (a bare "/coll" has no drive letter on Windows).
+    let base = std::env::temp_dir();
+    let root = base.join("coll");
+    let root = root.as_path();
+    assert_eq!(
+        std::path::PathBuf::from(sqlite_path(root, "data/app.db")),
+        root.join("data").join("app.db")
+    );
+    let abs = base.join("abs").join("app.db");
+    let abs = abs.to_string_lossy();
+    assert_eq!(sqlite_path(root, &abs), abs);
     assert_eq!(sqlite_path(root, "{{db_file}}"), "{{db_file}}");
     assert_eq!(sqlite_path(root, ":memory:"), ":memory:");
 }

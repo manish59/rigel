@@ -280,11 +280,9 @@ fn curl_bash_executes_identically() {
         eprintln!("skipping: curl not installed");
         return;
     }
-    run_case(Target::CurlBash, &|_, snippet| {
-        let mut c = Command::new("sh");
-        c.arg("-c").arg(snippet);
-        c
-    });
+    // From a file, not `sh -c <snippet>`: Windows re-encodes command-line arguments
+    // (non-ASCII becomes `?`, backslashes are rewritten), which no pasted snippet suffers.
+    run_case(Target::CurlBash, &script_runner("sh", "snippet.sh", &[]));
 }
 
 fn script_runner(

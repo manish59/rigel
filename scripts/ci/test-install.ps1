@@ -38,15 +38,15 @@ try {
     }
 
     Write-Host "== a tampered download is refused"
-    $sums = Join-Path $Release "SHA256SUMS"
-    $good = Get-Content -Raw $sums
-    ($good -replace '(?m)^[0-9a-f]{8}', '00000000') | Set-Content -NoNewline $sums
+    $sumsFile = Join-Path $Release "SHA256SUMS"
+    $good = Get-Content -Raw -Path $sumsFile
+    ($good -replace '(?m)^[0-9a-f]{8}', '00000000') | Set-Content -NoNewline -Path $sumsFile
     Remove-Item -Force (Join-Path $dest "rigel.exe")
     $failed = $false
     try { & ([scriptblock]::Create($script)) -CliOnly } catch { $failed = $true; Write-Host "refused: $_" }
     if (-not $failed) { throw "install succeeded with a bad checksum" }
     if (Test-Path (Join-Path $dest "rigel.exe")) { throw "rigel.exe was installed despite the mismatch" }
-    Set-Content -NoNewline $sums $good
+    Set-Content -NoNewline -Path $sumsFile -Value $good
 
     Write-Host "== uninstall"
     & ([scriptblock]::Create($script)) -Uninstall

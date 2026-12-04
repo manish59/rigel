@@ -742,13 +742,18 @@ impl RunsView {
         self.run_config(cfg, Some(file), BTreeMap::new(), None, None, cx);
     }
 
+    /// `path` relative to the collection, with `/` separators on every OS (it is shown,
+    /// stored in run records and used in `rigel run --config <path>`).
     fn rel_of(&self, path: &std::path::Path) -> String {
         match &self.ctx {
-            Some(c) => path
-                .strip_prefix(&c.root)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned(),
+            Some(c) => match path.strip_prefix(&c.root) {
+                Ok(rel) => rel
+                    .components()
+                    .map(|p| p.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/"),
+                Err(_) => path.to_string_lossy().into_owned(),
+            },
             None => path.to_string_lossy().into_owned(),
         }
     }
