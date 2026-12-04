@@ -45,7 +45,10 @@ pub fn wait_until(
     what: &str,
     mut ok: impl FnMut(&mut VisualTestContext) -> bool,
 ) {
-    for _ in 0..400 {
+    // A 30 s deadline: shared CI runners (Windows especially) can take several seconds to
+    // open a collection on a background thread while other tests run.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         cx.executor().advance_clock(Duration::from_millis(50));
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());

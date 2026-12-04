@@ -364,7 +364,7 @@ mod tests {
                 p.strip_prefix(d.path())
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned()
+                    .replace('\\', "/")
             })
             .collect();
         assert_eq!(names, ["api.yaml", "sub/api.json"]);

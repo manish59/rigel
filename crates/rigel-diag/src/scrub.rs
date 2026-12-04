@@ -17,6 +17,9 @@ pub const MASK: &str = "[REDACTED]";
 const ENV_SKIP: &[&str] = &[
     "HOME",
     "USERPROFILE",
+    // Windows: `\Users\<name>` (the home path without its drive), handled by the home rule;
+    // masking it by name first left `C:$HOMEPATH` instead of `~`.
+    "HOMEPATH",
     "PWD",
     "OLDPWD",
     "USER",
@@ -214,6 +217,17 @@ mod tests {
                 ("FLAG".to_owned(), "true".to_owned()),
             ],
         )
+    }
+
+    #[test]
+    fn a_windows_home_becomes_tilde_not_homepath() {
+        let s = Scrubber::new(
+            Some(r"C:\Users\runneradmin"),
+            Some("runneradmin"),
+            [("HOMEPATH".to_owned(), r"\Users\runneradmin".to_owned())],
+        );
+        let out = s.scrub(r"saved in C:\Users\runneradmin/proj");
+        assert_eq!(out, "saved in ~/proj");
     }
 
     #[test]

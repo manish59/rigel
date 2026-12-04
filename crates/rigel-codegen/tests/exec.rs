@@ -276,6 +276,13 @@ fn run_case(target: Target, how: &dyn Fn(&std::path::Path, &str) -> Command) {
 
 #[test]
 fn curl_bash_executes_identically() {
+    // Windows: Git Bash hands curl.exe its arguments through the ANSI code page, so
+    // non-ASCII bodies arrive as `?` whatever the snippet says. The PowerShell and cmd
+    // targets cover Windows.
+    if cfg!(windows) {
+        eprintln!("skipping: bash snippets are not run on Windows");
+        return;
+    }
     if !have("curl", "--version") {
         eprintln!("skipping: curl not installed");
         return;
