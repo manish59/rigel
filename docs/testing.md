@@ -180,6 +180,11 @@ several; `exec` returns rows affected. Rules:
   refused unless the run has `--allow-prod-writes`.
 - Untrusted (restricted) collections run no scripts, so `pm.db` is refused there.
 - Statement text is shown in reports (secret values masked); parameters and rows are not.
+- In a `kind = "db"` item, pass values through `params` with the driver's placeholder
+  (`$1`, `?`, `@P1`), for example `params = ["{{order_id}}"]`. A `{{variable}}` inside an SQL
+  statement is refused, because pasting a value into SQL is SQL injection. In a NoSQL
+  statement (`SELECT {json}`), each `{{variable}}` is inserted as an escaped JSON string, so a
+  value cannot add fields or operators.
 
 ## `pm.messages`: assert on events
 

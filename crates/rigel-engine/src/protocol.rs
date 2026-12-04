@@ -75,7 +75,52 @@ pub(crate) struct Finished {
 pub(crate) fn resolve(req: &Request, vars: &VariableScopes) -> Result<Request, String> {
     let mut v = serde_json::to_value(req).map_err(|e| e.to_string())?;
     walk(&mut v, vars);
-    serde_json::from_value(v).map_err(|e| e.to_string())
+    let mut out: Request = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    // A database statement is code: never paste variable values into it as text.
+    if let (Some(raw), Some(db)) = (req.db.as_ref(), out.db.as_mut()) {
+        db.sql = db_statement(&raw.sql, vars)?;
+    }
+    Ok(out)
+}
+
+/// Resolve `{{variables}}` in a `[db]` statement without letting a value change its meaning.
+///
+/// SQL statements must bind values through `params` (`$1`, `?`, `@P1`): a `{{variable}}`
+/// in the SQL text is refused, because pasting a value there is SQL injection. Document
+/// statements (`SELECT {json}` for MongoDB, Redis and DynamoDB) get each value escaped as
+/// JSON string content, so a value can never close its string or add operators.
+pub(crate) fn db_statement(sql: &str, vars: &VariableScopes) -> Result<String, String> {
+    if !sql.contains("{{") && !sql.contains("{%") {
+        return Ok(sql.to_owned());
+    }
+    let body = sql
+        .trim_start()
+        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
+        .trim_start();
+    if !body.starts_with('{') || sql.contains("{%") {
+        return Err(
+            "db statement contains {{variables}}: pasting values into SQL allows SQL injection. \
+             Use a placeholder ($1, ? or @P1) and list the value in params, \
+             for example params = [\"{{id}}\"]"
+                .into(),
+        );
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut rest = sql;
+    while let Some(start) = rest.find("{{") {
+        let Some(len) = rest[start + 2..].find("}}") else {
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let token = &rest[start..start + 2 + len + 2];
+        let value = crate::vars::interpolate(token, vars);
+        let quoted = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        // The JSON string without its surrounding quotes: safe inside "...".
+        out.push_str(&quoted[1..quoted.len() - 1]);
+        rest = &rest[start + 2 + len + 2..];
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 fn walk(v: &mut Value, vars: &VariableScopes) {
@@ -483,4 +528,75 @@ pub fn choices_of(
         out.insert(v.key.clone(), v.choices.clone());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rigel_model::DbSpec;
+
+    fn vars(id: &str) -> VariableScopes {
+        let mut v = VariableScopes::default();
+        v.environment.insert("id".into(), id.into());
+        v
+    }
+
+    fn db_item(sql: &str, params: &[&str]) -> Request {
+        let mut r = Request::new("q", "GET", "");
+        r.kind = RequestKind::Db;
+        r.db = Some(DbSpec {
+            connection: "pg".into(),
+            sql: sql.into(),
+            params: params.iter().map(|p| (*p).to_owned()).collect(),
+        });
+        r
+    }
+
+    #[test]
+    fn sql_with_variables_is_refused_not_pasted() {
+        let hostile = "1; DROP TABLE users; --";
+        let r = db_item("SELECT * FROM users WHERE id = {{id}}", &[]);
+        let err = resolve(&r, &vars(hostile)).unwrap_err();
+        assert!(err.contains("params"), "{err}");
+        // Templates in SQL text are refused too.
+        let r = db_item("SELECT {% if true %}1{% endif %}", &[]);
+        assert!(resolve(&r, &vars("1")).is_err());
+    }
+
+    #[test]
+    fn params_are_resolved_and_sql_is_kept_verbatim() {
+        let r = db_item("SELECT * FROM users WHERE id = $1", &["{{id}}"]);
+        let out = resolve(&r, &vars("1' OR '1'='1")).unwrap();
+        let db = out.db.unwrap();
+        assert_eq!(db.sql, "SELECT * FROM users WHERE id = $1");
+        assert_eq!(db.params, vec!["1' OR '1'='1".to_owned()]);
+    }
+
+    #[test]
+    fn document_statements_escape_values_as_json_strings() {
+        let r = db_item(
+            r#"SELECT {"op": "find", "target": "users", "args": {"filter": {"sku": "{{id}}"}}}"#,
+            &[],
+        );
+        // A value that tries to close its string and add a `$where` operator.
+        let hostile = r#"x", "$where": "sleep(1000)"#;
+        let out = resolve(&r, &vars(hostile)).unwrap().db.unwrap().sql;
+        let doc: Value = serde_json::from_str(out.trim_start_matches("SELECT ")).unwrap();
+        assert_eq!(doc["args"]["filter"]["sku"], hostile);
+        assert!(doc["args"]["filter"].get("$where").is_none());
+        // Outside a string, an injected value cannot form valid JSON.
+        let r = db_item(r#"SELECT {"op": "find", "limit": {{id}}}"#, &[]);
+        let out = resolve(&r, &vars(r#"1, "$where": "x""#))
+            .unwrap()
+            .db
+            .unwrap()
+            .sql;
+        assert!(serde_json::from_str::<Value>(out.trim_start_matches("SELECT ")).is_err());
+    }
+
+    #[test]
+    fn statements_without_variables_are_unchanged() {
+        let sql = "SELECT * FROM t WHERE a = '{' AND b = $1";
+        assert_eq!(db_statement(sql, &vars("x")).unwrap(), sql);
+    }
 }
