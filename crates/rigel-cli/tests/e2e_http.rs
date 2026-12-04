@@ -256,7 +256,7 @@ fn multipart_file_outside_the_collection_is_refused_by_default() {
             "POST",
             "/echo",
             &format!(
-                "[body]\ntype = \"multipart\"\n[[body.parts]]\nkey = \"f\"\nfile = \"{}\"\n",
+                "[body]\ntype = \"multipart\"\n[[body.parts]]\nkey = \"f\"\nfile = '{}'\n",
                 secret.display()
             ),
             "pm.test('sent', () => pm.response.to.have.status(200));",

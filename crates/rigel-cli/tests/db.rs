@@ -17,7 +17,7 @@ fn setup(dir: &Path) -> String {
     let db = dir.join("app.db");
     std::fs::write(
         dir.join("databases/local.toml"),
-        format!("kind = \"sqlite\"\ndatabase = \"{}\"\n", db.display()),
+        format!("kind = \"sqlite\"\ndatabase = '{}'\n", db.display()),
     )
     .unwrap();
     dir.to_string_lossy().into_owned()

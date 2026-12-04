@@ -54,7 +54,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      - run: cargo test --workspace --locked --no-fail-fast
 
   windows:
     # Pure-Rust crates (no gpui, no librdkafka): must build and pass tests.
@@ -69,7 +69,7 @@ jobs:
       # aws-lc-sys / ring / zstd-sys compile C; MSVC builds need NASM for aws-lc.
       - uses: ilammy/setup-nasm@v1
       - run: cargo build --workspace --locked --exclude rigel-desktop --exclude rigel-stream
-      - run: cargo test --workspace --locked --exclude rigel-desktop --exclude rigel-stream
+      - run: cargo test --workspace --locked --no-fail-fast --exclude rigel-desktop --exclude rigel-stream
 
   windows-full:
     # Desktop app + Kafka client on Windows. Not required yet: rigel-stream

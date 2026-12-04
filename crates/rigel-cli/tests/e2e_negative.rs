@@ -742,7 +742,7 @@ fn db_collection(writes: bool) -> Coll {
     c.file(
         "databases/app.toml",
         format!(
-            "kind = \"sqlite\"\ndatabase = \"{}\"\n{}",
+            "kind = \"sqlite\"\ndatabase = '{}'\n{}",
             db.display(),
             if writes { "allow_writes = true\n" } else { "" }
         ),

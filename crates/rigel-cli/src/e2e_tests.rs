@@ -428,7 +428,7 @@ async fn db_writes_obey_read_only_and_production() {
     std::fs::write(
         root.join("databases/ro.toml"),
         format!(
-            "kind = \"sqlite\"\ndatabase = \"{}\"\n",
+            "kind = \"sqlite\"\ndatabase = '{}'\n",
             dir.path().join("app.db").display()
         ),
     )

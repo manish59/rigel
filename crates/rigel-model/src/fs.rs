@@ -37,7 +37,7 @@ pub enum FsError {
         path: PathBuf,
         source: std::io::Error,
     },
-    #[error("{path}: invalid TOML: {source}")]
+    #[error("{path}: invalid TOML: {source}{hint}", hint = escape_hint(source))]
     Parse {
         path: PathBuf,
         source: toml::de::Error,
@@ -49,6 +49,19 @@ pub enum FsError {
     },
     #[error("{0} is not a Rigel collection (missing {COLLECTION_FILE})")]
     NotACollection(PathBuf),
+}
+
+/// A hint for the most common hand-edit mistake: a Windows path such as
+/// `C:\Users\me` inside a double-quoted TOML string, where `\U` is an escape.
+fn escape_hint(e: &toml::de::Error) -> &'static str {
+    let m = e.message();
+    if m.contains("escape") || m.contains("unicode") {
+        "\nhint: backslashes in \"double quotes\" start escape codes. For Windows paths use \
+         single quotes ('C:\\Users\\me\\app.db'), forward slashes (\"C:/Users/me/app.db\") \
+         or double each backslash"
+    } else {
+        ""
+    }
 }
 
 fn read(path: &Path) -> Result<String, FsError> {
@@ -580,6 +593,29 @@ fn save_items(dir: &Path, items: &[Item], is_root: bool) -> Result<(), FsError> 
 mod tests {
     use super::*;
     use crate::{Auth, Body, Script, ScriptLang, Scripts, Variable};
+
+    #[test]
+    fn windows_paths_in_double_quotes_get_a_hint() {
+        for text in [
+            "database = \"C:\\Users\\me\\app.db\"\n",
+            "database = \"C:\\data\\app.db\"\n",
+        ] {
+            let source = toml::from_str::<toml::Value>(text).unwrap_err();
+            let e = FsError::Parse {
+                path: "db.toml".into(),
+                source,
+            };
+            assert!(e.to_string().contains("single quotes"), "{text}: {e}");
+        }
+        // Single quotes need no escaping, and other errors get no hint.
+        assert!(toml::from_str::<toml::Value>("database = 'C:\\Users\\me\\app.db'\n").is_ok());
+        let source = toml::from_str::<toml::Value>("a = = 1").unwrap_err();
+        let e = FsError::Parse {
+            path: "x.toml".into(),
+            source,
+        };
+        assert!(!e.to_string().contains("hint"));
+    }
 
     #[test]
     fn slugify_names() {
