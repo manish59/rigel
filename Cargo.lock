@@ -9023,6 +9023,7 @@ dependencies = [
  "rigel-policy",
  "rigel-script",
  "rigel-secrets",
+ "rigel-secretscan",
  "rigel-workspace",
  "rmcp",
  "schemars 1.2.3",

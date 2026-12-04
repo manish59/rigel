@@ -101,9 +101,25 @@ impl Scrubber {
             .replace_all(&s, |c: &Captures| scrub_url(&c[0]))
             .into_owned();
         s = rigel_secretscan::redact_text(&s);
-        s = scheme_re().replace_all(&s, "$1 [REDACTED]").into_owned();
+        // Credential-shaped words after `Bearer`/`Basic`/`token` (not any word:
+        // "Basic challenge" and "token endpoint" stay readable).
+        s = rigel_secretscan::mask_credentials(&s, MASK);
         s = header_re().replace_all(&s, "$1$2[REDACTED]").into_owned();
-        s = kv_re().replace_all(&s, "$1$2[REDACTED]").into_owned();
+        s = kv_re()
+            .replace_all(&s, |c: &Captures| {
+                // A bare `token:` is prose ("auth token: token endpoint returned
+                // HTTP 401"); `token=…` and a quoted `"token": …` are values.
+                let sep = &c[2];
+                let prose = c[1].eq_ignore_ascii_case("token")
+                    && !sep.contains('=')
+                    && !sep.starts_with(['"', '\'']);
+                if prose || c[0].contains("[REDACTED") {
+                    c[0].to_owned()
+                } else {
+                    format!("{}{}{MASK}", &c[1], &c[2])
+                }
+            })
+            .into_owned();
         for h in &self.homes {
             s = replace_home(&s, h);
         }
@@ -141,15 +157,6 @@ fn replace_home(s: &str, home: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-/// `Bearer abc…` / `Basic abc…` with any token length the secret scanner skips.
-fn scheme_re() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(r"(?i)\b(bearer|basic|digest|negotiate)\s+[A-Za-z0-9._~+/=\-]{6,}")
-            .expect("static pattern")
-    })
 }
 
 /// Credential-carrying headers: the whole value goes.
@@ -298,6 +305,30 @@ mod tests {
     fn environment_values_are_replaced_by_their_name() {
         let out = sc().scrub("connected with s3cr3t-value-123 (abc, true)");
         assert_eq!(out, "connected with $MY_TOKEN (abc, true)");
+    }
+
+    #[test]
+    fn words_after_scheme_names_are_not_secrets() {
+        for t in [
+            "test Basic challenge failed",
+            "test token accepted passed",
+            "auth token: token endpoint returned HTTP 401",
+            "Digest challenge answered",
+        ] {
+            assert_eq!(sc().scrub(t), t);
+        }
+    }
+
+    #[test]
+    fn credential_shapes_after_scheme_names_are_masked() {
+        let jwt = format!("eyJhbGciOiJIUzI1NiJ9.{}.c2ln", "eyJzdWIiOiIxIn0");
+        let out = sc().scrub(&format!(
+            "sent Basic dXNlcjpwYXNz and Bearer {jwt} and token=plainword"
+        ));
+        assert!(!out.contains("dXNlcjpwYXNz"), "{out}");
+        assert!(!out.contains("eyJzdWIi"), "{out}");
+        assert!(!out.contains("plainword"), "{out}");
+        assert!(!out.contains("]]"), "{out}");
     }
 
     #[test]

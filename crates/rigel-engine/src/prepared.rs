@@ -350,10 +350,12 @@ pub async fn preview_one(
         if !request.kind.is_http_like() {
             preview_item(request, effective_auth, &vars, &mut out);
         } else {
+            let token_scope = crate::auth::token_scope(&opts.base_dir);
             let auth_ctx = AuthContext {
                 http,
                 tokens: &tokens,
                 interactive: false,
+                scope: &token_scope,
             };
             match build_http(
                 request,
@@ -394,6 +396,42 @@ pub async fn preview_one(
         out
     };
     crate::single::with_seed(opts.seed, fut).await
+}
+
+/// "Get new access token": resolve the request's effective OAuth 2.0 auth
+/// exactly as [`crate::send_one`] with the same `opts` would (inherited auth,
+/// environment, globals, collection variables, secret references), run the
+/// grant now (`opts.interactive` allows a browser login) and store the token
+/// in `opts.tokens`, scoped to `opts.base_dir`, so the next send uses it and
+/// refreshes it with the refresh token when it expires. Pre-request scripts
+/// do not run.
+pub async fn fetch_oauth2_token(
+    http: &HttpClient,
+    collection: &Collection,
+    path: &str,
+    request: &Request,
+    opts: &SendOptions,
+) -> Result<auth::oauth2::NewToken, String> {
+    let tokens = opts.tokens.clone().unwrap_or_default();
+    let (ancestors, vars, params) =
+        crate::single::single_setup(http, collection, path, opts, ItemStage::Pre)
+            .await
+            .map_err(|e| e.to_string())?;
+    let effective = Collection::effective_auth(&ancestors, request);
+    let Auth::OAuth2(cfg) = auth::resolve(effective, &vars) else {
+        return Err("this request does not use OAuth 2.0".into());
+    };
+    let scope = auth::token_scope(&opts.base_dir);
+    let ctx = AuthContext {
+        http,
+        tokens: &tokens,
+        interactive: opts.interactive,
+        scope: &scope,
+    };
+    params.log.note_secrets(&params.secret_keys, &vars);
+    auth::oauth2::get_new_token(&cfg, &ctx)
+        .await
+        .map_err(|e| params.log.scrub(&e.to_string()))
 }
 
 fn mentions_clock(req: &Request) -> bool {

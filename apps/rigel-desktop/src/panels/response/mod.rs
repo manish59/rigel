@@ -703,10 +703,20 @@ impl ResponseView {
                     .hover(move |h| h.bg(p.c(p.accent_hi)))
                     .focus(move |h| h.border_1().border_color(p.c(p.text)))
                     .tab_index(0)
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(crate::actions::Send), cx)
-                    })
-                    .child("Retry"),
+                    .map(|d| {
+                        if info.category == error::Category::SignIn {
+                            // No token yet: sign in (the app runs the grant), not resend.
+                            d.on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::GetOAuthToken), cx)
+                            })
+                            .child("Get new token")
+                        } else {
+                            d.on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::actions::Send), cx)
+                            })
+                            .child("Retry")
+                        }
+                    }),
             )
             .child(
                 div()

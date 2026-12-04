@@ -61,6 +61,7 @@ async fn run(
             http: &http,
             tokens,
             interactive: false,
+            scope: "",
         },
     )
     .await
@@ -322,6 +323,7 @@ async fn challenge_refreshes_token() {
         http: &http,
         tokens: &tokens,
         interactive: false,
+        scope: "",
     };
     let c = cfg(&server);
     // The key ends with a hash of the secret material (client_secret, password, refresh_token).

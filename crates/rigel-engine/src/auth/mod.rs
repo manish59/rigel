@@ -32,7 +32,8 @@ pub mod pem;
 pub mod sigv4;
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rigel_model::Auth;
@@ -59,9 +60,29 @@ pub enum AuthError {
 #[derive(Debug, Default)]
 pub struct TokenCache {
     inner: Mutex<HashMap<String, (String, Option<Instant>)>>,
+    /// One lock per identity, so only one fetch or refresh runs at a time.
+    flights: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// The token-cache scope of a collection root: tokens fetched for one
+/// collection are never attached to requests of another.
+pub fn token_scope(root: &Path) -> String {
+    root.display().to_string()
 }
 
 impl TokenCache {
+    /// Wait for and hold the fetch lock of `key` (single-flight token fetches).
+    pub async fn lock_key(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let m = self
+            .flights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(key.to_owned())
+            .or_default()
+            .clone();
+        m.lock_owned().await
+    }
+
     pub fn get(&self, key: &str) -> Option<String> {
         let map = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         map.get(key)
@@ -95,15 +116,17 @@ impl TokenCache {
                     Some((b, "last")) => (b, TokenKind::Last),
                     _ => (key.as_str(), TokenKind::Access),
                 };
-                let mut parts = base.split('\n');
-                let (url, client, grant) = (parts.next(), parts.next(), parts.next());
+                let parts: Vec<&str> = base.split('\n').collect();
+                let (url, client, grant) = (parts.first(), parts.get(1), parts.get(2));
                 TokenInfo {
                     key: key.clone(),
                     base: base.to_owned(),
                     kind,
-                    token_url: url.unwrap_or(base).to_owned(),
-                    client_id: client.unwrap_or_default().to_owned(),
-                    grant: grant.unwrap_or_default().to_owned(),
+                    token_url: url.copied().unwrap_or(base).to_owned(),
+                    client_id: client.copied().unwrap_or_default().to_owned(),
+                    grant: grant.copied().unwrap_or_default().to_owned(),
+                    // `oauth2::cache_key` appends the scope as an 8th line.
+                    scope: parts.get(7).copied().unwrap_or_default().to_owned(),
                     masked: format!("**** ({} chars)", tok.chars().count()),
                     expires_in: exp.map(|e| e.saturating_duration_since(now)),
                     expired: exp.is_some_and(|e| e <= now),
@@ -154,6 +177,8 @@ pub struct TokenInfo {
     pub client_id: String,
     /// Grant type name.
     pub grant: String,
+    /// Collection the token belongs to (see [`token_scope`]); empty when unscoped.
+    pub scope: String,
     /// `**** (N chars)`.
     pub masked: String,
     /// Time left; `None` when it never expires on its own.
@@ -168,6 +193,8 @@ pub struct AuthContext<'a> {
     pub tokens: &'a TokenCache,
     /// Whether flows that need a human (browser login, device code) may run.
     pub interactive: bool,
+    /// Token-cache scope ([`token_scope`] of the collection root; empty for none).
+    pub scope: &'a str,
 }
 
 /// Interpolate `{{variables}}` in every string field of `auth`.

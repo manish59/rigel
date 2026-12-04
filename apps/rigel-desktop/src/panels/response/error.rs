@@ -18,6 +18,9 @@ pub enum Category {
     Invalid,
     /// A script or policy stopped it.
     Blocked,
+    /// Not sent: the request's OAuth 2.0 grant signs in through a browser
+    /// and there is no token yet ("Get new token" fixes it).
+    SignIn,
     /// Not sent: a `{{variable}}` is not set and nothing can set it. The raw
     /// text is the message (it names the variables).
     Unset,
@@ -48,6 +51,13 @@ pub fn classify(raw: &str) -> Info {
             "Variable not set",
             "",
             "Nothing was sent. Set it in the active environment, the collection or globals, or from a pre-request script.",
+        )
+    } else if l.contains(rigel_engine::auth::oauth2::NEEDS_LOGIN) {
+        (
+            Category::SignIn,
+            "Sign-in needed",
+            "This request uses an OAuth 2.0 grant that signs in through the browser, and there is no token for it yet.",
+            "Click Get new token to sign in, then send again. Later sends refresh the token on their own.",
         )
     } else if l == "cancelled" {
         (
@@ -188,6 +198,15 @@ mod tests {
         );
         assert_eq!(cat("request timed out after 5000 ms"), Category::Timeout);
         assert_eq!(cat("Cancelled"), Category::Cancelled);
+    }
+
+    #[test]
+    fn oauth_without_token_asks_for_sign_in() {
+        let i = classify(
+            "auth config: oauth2 authorization_code grant needs an interactive login; run with --interactive or set refresh_token",
+        );
+        assert_eq!(i.category, Category::SignIn);
+        assert!(i.hint.contains("Get new token"));
     }
 
     #[test]

@@ -1911,6 +1911,7 @@ pub async fn fetch_schema(client: &HttpClient, req: &Request) -> Result<Schema, 
         http: client,
         tokens: &tokens,
         interactive: false,
+        scope: "",
     };
     auth::apply(&auth::resolve(&r.auth, &vars), &mut prepared, &ctx)
         .await
