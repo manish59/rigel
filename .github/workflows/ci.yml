@@ -117,7 +117,7 @@ jobs:
       - name: Smoke test (Linux, Xvfb)
         if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/ci/desktop-smoke.sh target/debug/rigel-desktop smoke-out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: desktop-smoke-${{ matrix.os }}
@@ -176,7 +176,7 @@ jobs:
           $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
           if (($machinePath -split ";") -contains "$dir\") { throw "PATH entry left behind" }
           Write-Host "MSI install/uninstall OK"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: msi-install-smoke
