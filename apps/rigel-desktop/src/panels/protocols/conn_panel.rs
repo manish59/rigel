@@ -67,6 +67,9 @@ pub struct ConnPanel {
     store: Arc<dyn SecretStore>,
     /// The form is opened with this kind first (the tab's kind).
     pub default_kind: &'static str,
+    /// Show only the New connection form and notes (no picker): the collection's Integrations
+    /// tab, where the files are listed by the editor.
+    pub form_only: bool,
 }
 
 impl EventEmitter<ConnEvent> for ConnPanel {}
@@ -96,6 +99,7 @@ impl ConnPanel {
             form: None,
             store: crate::panels::env::secrets::default_store(),
             default_kind,
+            form_only: false,
         }
     }
 
@@ -813,13 +817,12 @@ impl ConnPanel {
 impl Render for ConnPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(s(8.))
-            .child(self.picker_row(p, cx));
-        if let Some(sum) = self.summary(p, cx) {
-            col = col.child(sum);
+        let mut col = div().flex().flex_col().gap(s(8.));
+        if !self.form_only {
+            col = col.child(self.picker_row(p, cx));
+            if let Some(sum) = self.summary(p, cx) {
+                col = col.child(sum);
+            }
         }
         if let Some((m, bad)) = &self.note {
             col = col.child(
