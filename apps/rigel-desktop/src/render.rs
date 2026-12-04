@@ -23,7 +23,7 @@ impl AppView {
             self.close_new_collection(cx);
             return;
         }
-        if self.close_report(cx) {
+        if self.close_report(cx) || self.close_about(cx) {
             window.focus(&self.focus);
             return;
         }
@@ -285,6 +285,7 @@ impl Render for AppView {
         self.demo_open_item(window, cx);
         self.demo_hooks(window, cx);
         self.demo_report(window, cx);
+        self.demo_about(cx);
         if let Some(root) = self.pending_open.take() {
             self.open_workspace(root, window, cx);
         }
@@ -467,6 +468,7 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &RequestFeature, w, cx| {
                 this.open_report(rigel_diag::issue::Kind::Feature, false, w, cx)
             }))
+            .on_action(cx.listener(|this, _: &ShowAbout, _, cx| this.open_about(cx)))
             .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
                 this.import_curl_clipboard(cx)
             }))
@@ -536,6 +538,7 @@ impl Render for AppView {
             .children(self.render_compare_drawer(cx))
             .children(self.render_github_sheets(cx))
             .children(self.render_report(cx))
+            .children(self.render_about(cx))
             .children(self.render_tool_window(cx))
             .children(env_overlays)
             .child(var_complete)

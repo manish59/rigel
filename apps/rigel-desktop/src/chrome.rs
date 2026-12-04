@@ -634,6 +634,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_ui(1, cx))),
                     ),
             )
+            .child(self.render_version_label(p, cx))
     }
 
     /// The non-modal "update available / ready" status-bar item; opens Settings > Updates.

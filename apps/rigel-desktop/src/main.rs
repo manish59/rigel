@@ -8,6 +8,7 @@
 //! rigel-desktop --smoke-test       open the demo, send one request, exit 0/non-zero (CI)
 //! ```
 
+mod about;
 mod actions;
 mod app;
 mod assets;
@@ -66,7 +67,11 @@ fn menus() -> Vec<Menu> {
     vec![
         Menu {
             name: "Rigel".into(),
-            items: vec![MenuItem::action("Quit Rigel", Quit)],
+            items: vec![
+                MenuItem::action("About Rigel", ShowAbout),
+                MenuItem::separator(),
+                MenuItem::action("Quit Rigel", Quit),
+            ],
         },
         Menu {
             name: "File".into(),
@@ -129,6 +134,8 @@ fn menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Report a Problem…", ReportProblem),
                 MenuItem::action("Request a Feature…", RequestFeature),
+                MenuItem::separator(),
+                MenuItem::action("About Rigel", ShowAbout),
             ],
         },
     ]
