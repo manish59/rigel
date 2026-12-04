@@ -24,7 +24,15 @@ struct Idp {
     token_posts: Arc<Mutex<Vec<String>>>,
 }
 
-fn read_request(s: &mut TcpStream) -> Option<(String, String, Vec<(String, String)>, String)> {
+/// One received request: method, target, `Authorization` value, body.
+struct Received {
+    method: String,
+    target: String,
+    auth: String,
+    body: String,
+}
+
+fn read_request(s: &mut TcpStream) -> Option<Received> {
     let mut r = BufReader::new(s.try_clone().ok()?);
     let mut line = String::new();
     r.read_line(&mut line).ok()?;
@@ -49,12 +57,17 @@ fn read_request(s: &mut TcpStream) -> Option<(String, String, Vec<(String, Strin
         .unwrap_or(0usize);
     let mut body = vec![0; len];
     r.read_exact(&mut body).ok()?;
-    Some((
+    let auth = headers
+        .iter()
+        .find(|(k, _)| k == "authorization")
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default();
+    Some(Received {
         method,
         target,
-        headers,
-        String::from_utf8_lossy(&body).into_owned(),
-    ))
+        auth,
+        body: String::from_utf8_lossy(&body).into_owned(),
+    })
 }
 
 fn respond(s: &mut TcpStream, status: &str, body: &str) {
@@ -74,14 +87,15 @@ impl Idp {
         std::thread::spawn(move || {
             for s in l.incoming() {
                 let Ok(mut s) = s else { continue };
-                let Some((method, target, headers, body)) = read_request(&mut s) else {
+                let Some(Received {
+                    method,
+                    target,
+                    auth,
+                    body,
+                }) = read_request(&mut s)
+                else {
                     continue;
                 };
-                let auth = headers
-                    .iter()
-                    .find(|(k, _)| k == "authorization")
-                    .map(|(_, v)| v.clone())
-                    .unwrap_or_default();
                 match (method.as_str(), target.as_str()) {
                     ("POST", "/token") => {
                         posts.lock().unwrap().push(body.clone());

@@ -450,7 +450,10 @@ pub fn mask_credentials(text: &str, mask: &str) -> String {
                 let prose = c[1].eq_ignore_ascii_case("token")
                     && !sep.contains('=')
                     && !sep.starts_with(['"', '\'']);
-                if prose || c[3].contains(mask) {
+                // `{{api_token}}` / `${TOKEN}` / `<token>` name a value, they are not one.
+                let reference =
+                    c[3].starts_with("{{") || c[3].starts_with("${") || c[3].starts_with('<');
+                if prose || reference || c[3].contains(mask) {
                     c[0].to_owned()
                 } else {
                     format!("{}{}{mask}", &c[1], &c[2])
@@ -598,6 +601,7 @@ mod mask_tests {
             "the token endpoint.",
             "authorization: denied for this user",
             "max_tokens: 5 and tokens=3",
+            r#"{"token":"{{api_token}}", "password": "${PW}"}"#,
         ] {
             assert_eq!(mask_credentials(t, M), t, "{t}");
         }
