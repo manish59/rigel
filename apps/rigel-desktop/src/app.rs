@@ -353,6 +353,8 @@ pub struct AppView {
     pub updater: Entity<crate::updater::Updater>,
     /// "Report a problem" sheet and the crash banner.
     pub report: crate::panels::report::ReportHost,
+    /// The open "About Rigel" dialog.
+    pub about: Option<crate::about::AboutState>,
     /// Sent-request history (in memory, this session).
     pub history: rigel_app_core::state::history::History,
     /// Background session writer (debounced, off the UI thread).
@@ -545,6 +547,7 @@ impl AppView {
             tools: crate::panels::host::Tools::new(window, cx),
             updater,
             report: crate::panels::report::ReportHost::load(),
+            about: None,
             history: crate::panels::host::new_history(),
             writer: SessionWriter::new(std::time::Duration::from_millis(250)),
             session_timer: false,

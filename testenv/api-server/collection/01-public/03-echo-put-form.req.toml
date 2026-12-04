@@ -1,0 +1,31 @@
+name = "03 Echo PUT urlencoded form"
+seq = 3
+method = "PUT"
+url = "{{base_url}}/echo/forms/42"
+docs = '''
+PUT with an application/x-www-form-urlencoded body. /echo accepts any sub-path.
+
+Desktop: Body = Form URL-encoded; Rigel percent-encodes the values.
+'''
+
+[body]
+type = "form_urlencoded"
+
+[[body.fields]]
+key = "greeting"
+value = "hello world"
+
+[[body.fields]]
+key = "symbols"
+value = "a&b=c"
+
+[scripts.tests]
+code = '''
+const e = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("PUT on a sub-path", () => {
+  pm.expect(e.method).to.equal("PUT");
+  pm.expect(e.path).to.equal("/echo/forms/42");
+});
+pm.test("form decoded, reserved characters survive", () => pm.expect(e.form).to.eql({ greeting: "hello world", symbols: "a&b=c" }));
+'''

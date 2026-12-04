@@ -1,0 +1,24 @@
+name = "07 JWT: use the access token"
+seq = 7
+method = "GET"
+url = "{{base_url}}/auth/jwt/me"
+docs = '''
+JWT flow, step 2. The server verifies the signature, alg (HS256 only) and exp.
+
+Desktop: Auth tab -> Bearer, Token {{jwt_access_token}} (run 06 first).
+'''
+
+[auth]
+type = "bearer"
+token = "{{jwt_access_token}}"
+
+[scripts.tests]
+code = '''
+const me = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("alice via jwt", () => {
+  pm.expect(me.auth).to.equal("jwt");
+  pm.expect(me.user).to.equal("alice");
+  pm.expect(me.expires_in).to.be.within(1, 300);
+});
+'''

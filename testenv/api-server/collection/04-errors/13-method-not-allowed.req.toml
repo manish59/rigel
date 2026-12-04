@@ -1,0 +1,11 @@
+name = "13 405 wrong method"
+seq = 13
+method = "DELETE"
+url = "{{base_url}}/health"
+docs = "DELETE on a GET-only route: 405 with an Allow header."
+
+[scripts.tests]
+code = '''
+pm.test("405", () => pm.response.to.have.status(405));
+pm.test("Allow header", () => pm.expect(pm.response.headers.get("Allow")).to.equal("GET"));
+'''

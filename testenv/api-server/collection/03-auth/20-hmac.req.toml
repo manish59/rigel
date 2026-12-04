@@ -1,0 +1,44 @@
+name = "20 HMAC request signing (script)"
+seq = 20
+method = "POST"
+url = "{{base_url}}/auth/hmac/me"
+docs = '''
+Custom signature: X-Signature = hex(HMAC-SHA256("rigel-hmac-key", METHOD + "\n" + PATH +
+"\n" + BODY)) and X-Timestamp = unix seconds (within 5 minutes). Rigel has no auth type for
+an ad-hoc scheme like this, so a pre-request script computes it with CryptoJS and the
+Headers tab sends {{hmac_signature}} / {{hmac_timestamp}}.
+
+Desktop: Auth = Inherit; look at the pre-request script and the two headers. On a wrong
+signature the 401 body shows the exact string the server signed.
+'''
+
+[[headers]]
+key = "X-Timestamp"
+value = "{{hmac_timestamp}}"
+
+[[headers]]
+key = "X-Signature"
+value = "{{hmac_signature}}"
+
+[body]
+type = "json"
+text = '{"amount":42,"currency":"EUR"}'
+
+[scripts.pre_request]
+code = '''
+const body = pm.variables.replaceIn(pm.request.body.raw || "");
+const path = pm.request.url.getPath();
+const toSign = pm.request.method + "\n" + path + "\n" + body;
+pm.variables.set("hmac_timestamp", String(Math.floor(Date.now() / 1000)));
+pm.variables.set("hmac_signature", CryptoJS.HmacSHA256(toSign, pm.environment.get("hmac_key")).toString(CryptoJS.enc.Hex));
+'''
+
+[scripts.tests]
+code = '''
+const me = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("signature accepted", () => {
+  pm.expect(me.auth).to.equal("hmac");
+  pm.expect(me.method).to.equal("POST");
+});
+'''

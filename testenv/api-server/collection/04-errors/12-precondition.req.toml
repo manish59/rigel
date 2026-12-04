@@ -1,0 +1,21 @@
+name = "12 412 stale If-Match"
+seq = 12
+method = "PATCH"
+url = "{{base_url}}/items/1"
+docs = "If-Match with an old ETag: someone else changed the item, so 412 Precondition Failed."
+
+[[headers]]
+key = "If-Match"
+value = '"1-999"'
+
+[body]
+type = "json"
+text = '''
+{ "price": 1 }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("412", () => pm.response.to.have.status(412));
+pm.test("current ETag returned", () => pm.expect(pm.response.headers.get("ETag")).to.equal('"1-1"'));
+'''

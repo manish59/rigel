@@ -1,0 +1,34 @@
+name = "06 JWT login (save the tokens)"
+seq = 6
+method = "POST"
+url = "{{base_url}}/auth/jwt/login"
+docs = '''
+JWT flow, step 1: log in with JSON, get an HS256 access token (5 min) and a refresh token.
+The tests save both into the environment. There is no "login and reuse" auth type: this is
+done with a tests script (pm.environment.set), then request 07 uses Bearer {{jwt_access_token}}.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "username": "{{username}}", "password": "{{password}}" }
+'''
+
+[scripts.tests]
+code = '''
+const t = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("token pair, 5 minute access token", () => {
+  pm.expect(t.access_token.split(".")).to.have.lengthOf(3);
+  pm.expect(t.refresh_token).to.be.a("string");
+  pm.expect(t.expires_in).to.equal(300);
+});
+pm.test("claims", () => {
+  const c = pm.jwt.claims(t.access_token);
+  pm.expect(c.sub).to.equal("alice");
+  pm.expect(c.typ).to.equal("access");
+  pm.expect(pm.jwt.decode(t.access_token).header.alg).to.equal("HS256");
+});
+pm.environment.set("jwt_access_token", t.access_token);
+pm.environment.set("jwt_refresh_token", t.refresh_token);
+'''

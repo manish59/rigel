@@ -1,0 +1,11 @@
+name = "08 Delete it"
+seq = 8
+method = "DELETE"
+url = "{{base_url}}/items/{{item_id}}"
+docs = "DELETE answers 204 with no body."
+
+[scripts.tests]
+code = '''
+pm.test("204 No Content", () => pm.response.to.have.status(204));
+pm.test("empty body", () => pm.expect(pm.response.text()).to.equal(""));
+'''

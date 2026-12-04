@@ -1,0 +1,26 @@
+name = "05 403 OAuth2 token without the write scope"
+seq = 5
+method = "GET"
+url = "{{base_url}}/auth/oauth/admin"
+docs = '''
+A valid token with scope "read" on an endpoint that needs "write": 403, not 401.
+
+Desktop: Auth tab -> OAuth 2.0, Client credentials, Scope read.
+'''
+
+[auth]
+type = "oauth2"
+grant = "client_credentials"
+token_url = "{{base_url}}/oauth/token"
+client_id = "{{oauth_client_id}}"
+client_secret = "{{oauth_client_secret}}"
+scope = "read"
+
+[scripts.tests]
+code = '''
+pm.test("403 Forbidden", () => pm.response.to.have.status(403));
+pm.test("insufficient_scope", () => {
+  pm.expect(pm.response.json().error).to.equal("insufficient_scope");
+  pm.expect(pm.response.headers.get("WWW-Authenticate")).to.include('error="insufficient_scope"');
+});
+'''

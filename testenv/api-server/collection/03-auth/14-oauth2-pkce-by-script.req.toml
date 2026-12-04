@@ -1,0 +1,81 @@
+name = "14 OAuth2 auth code + PKCE, step by step (script)"
+seq = 14
+method = "GET"
+url = "{{base_url}}/oauth/authorize"
+docs = '''
+The authorization code + PKCE flow done by hand, so the CLI can run it without a browser.
+The pre-request script makes a code_verifier and its S256 challenge; this request hits
+/oauth/authorize (the server auto-approves as alice) and follows the redirect to
+/oauth/callback, which shows the code. The tests then exchange the code (+ verifier) at
+/oauth/token and save the refresh token for request 15.
+
+To see Rigel do the whole flow itself, use request 15 (OAuth 2.0 auth type).
+'''
+
+[[params]]
+key = "response_type"
+value = "code"
+
+[[params]]
+key = "client_id"
+value = "{{oauth_public_client_id}}"
+
+[[params]]
+key = "redirect_uri"
+value = "{{base_url}}/oauth/callback"
+
+[[params]]
+key = "scope"
+value = "read%20write"
+
+[[params]]
+key = "state"
+value = "{{oauth_state}}"
+
+[[params]]
+key = "code_challenge"
+value = "{{pkce_challenge}}"
+
+[[params]]
+key = "code_challenge_method"
+value = "S256"
+
+[scripts.pre_request]
+code = '''
+const verifier = CryptoJS.lib.WordArray.random(32).toString(CryptoJS.enc.Hex);
+const challenge = CryptoJS.SHA256(verifier).toString(CryptoJS.enc.Base64)
+  .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+pm.environment.set("pkce_verifier", verifier);
+pm.variables.set("pkce_challenge", challenge);
+pm.environment.set("oauth_state", "st-" + Date.now());
+'''
+
+[scripts.tests]
+code = '''
+const params = pm.response.json().params || {};
+pm.test("redirected to the callback with a code", () => {
+  pm.response.to.have.status(200);
+  pm.expect(params.code).to.match(/^ac_/);
+});
+pm.test("state round-trips", () => pm.expect(params.state).to.equal(pm.environment.get("oauth_state")));
+pm.sendRequest({
+  method: "POST",
+  url: pm.environment.get("base_url") + "/oauth/token",
+  body: { mode: "urlencoded", urlencoded: [
+    { key: "grant_type", value: "authorization_code" },
+    { key: "code", value: params.code },
+    { key: "redirect_uri", value: pm.environment.get("base_url") + "/oauth/callback" },
+    { key: "client_id", value: pm.environment.get("oauth_public_client_id") },
+    { key: "code_verifier", value: pm.environment.get("pkce_verifier") },
+  ] },
+}, (err, res) => {
+  pm.test("code + verifier exchanged for tokens", () => {
+    pm.expect(err).to.equal(null);
+    pm.expect(res.code).to.equal(200);
+    const t = res.json();
+    pm.expect(t.access_token).to.match(/^at_/);
+    pm.expect(t.refresh_token).to.match(/^rt_/);
+    pm.environment.set("oauth_refresh_token", t.refresh_token);
+  });
+});
+'''

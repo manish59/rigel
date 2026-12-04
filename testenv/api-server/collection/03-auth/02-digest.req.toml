@@ -1,0 +1,26 @@
+name = "02 Digest (MD5, qop=auth)"
+seq = 2
+method = "GET"
+url = "{{base_url}}/auth/digest/me"
+docs = '''
+HTTP Digest, RFC 7616, MD5 with qop=auth. Rigel sends the request, gets the 401 challenge,
+and answers it automatically.
+
+Desktop: Auth tab -> Digest. Username {{username}}, Password {{password}}.
+The timeline shows two exchanges: 401 challenge, then 200.
+'''
+
+[auth]
+type = "digest"
+username = "{{username}}"
+password = "{{password}}"
+
+[scripts.tests]
+code = '''
+pm.test("200 OK after the challenge", () => pm.response.to.have.status(200));
+pm.test("digest with qop=auth", () => {
+  const me = pm.response.json();
+  pm.expect(me.auth).to.equal("digest");
+  pm.expect(me.qop).to.equal("auth");
+});
+'''

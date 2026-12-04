@@ -1,0 +1,10 @@
+name = "06 Echo OPTIONS"
+seq = 6
+method = "OPTIONS"
+url = "{{base_url}}/echo"
+docs = "OPTIONS works like any other method on /echo."
+
+[scripts.tests]
+code = '''
+pm.test("OPTIONS echoed", () => pm.expect(pm.response.json().method).to.equal("OPTIONS"));
+'''

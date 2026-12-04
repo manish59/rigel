@@ -1,0 +1,19 @@
+name = "04 API key in a header"
+seq = 4
+method = "GET"
+url = "{{base_url}}/auth/apikey/me"
+docs = '''
+Desktop: Auth tab -> API Key. Key X-API-Key, Value {{api_key}}, Add to Header.
+'''
+
+[auth]
+type = "api_key"
+key = "X-API-Key"
+value = "{{api_key}}"
+location = "header"
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("key came in the header", () => pm.expect(pm.response.json().via).to.equal("header"));
+'''

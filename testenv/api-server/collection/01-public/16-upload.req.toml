@@ -1,0 +1,33 @@
+name = "16 Multipart file upload"
+seq = 16
+method = "POST"
+url = "{{base_url}}/upload"
+docs = '''
+multipart/form-data with one text field and one file (data/hello.txt in this collection).
+The server reports each file's name, size and sha256.
+
+Desktop: Body = Multipart; the `file` row points at a file.
+'''
+
+[body]
+type = "multipart"
+
+[[body.parts]]
+key = "note"
+value = "uploaded by Rigel"
+
+[[body.parts]]
+key = "file"
+file = "data/hello.txt"
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("text field arrived", () => pm.expect(r.fields.note).to.equal("uploaded by Rigel"));
+pm.test("one file, right name and size", () => {
+  pm.expect(r.files).to.have.lengthOf(1);
+  pm.expect(r.files[0].filename).to.equal("hello.txt");
+  pm.expect(r.files[0].size).to.be.within(42, 43);  // 43 with CRLF on a Windows checkout
+});
+'''

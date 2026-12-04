@@ -1,0 +1,15 @@
+name = "12 Follow a redirect chain"
+seq = 12
+method = "GET"
+url = "{{base_url}}/redirect/3"
+docs = '''
+Three 302 hops (/redirect/3 -> 2 -> 1 -> 0), then 200. Rigel follows redirects by default.
+
+Desktop: Settings tab, "Follow redirects" on.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("ended with 200", () => pm.response.to.have.status(200));
+pm.test("reached the end of the chain", () => pm.expect(pm.response.json().path).to.equal("/redirect/0"));
+'''

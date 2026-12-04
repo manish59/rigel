@@ -1,0 +1,26 @@
+name = "16 Session: log in (cookie)"
+seq = 16
+method = "POST"
+url = "{{base_url}}/auth/session/login"
+docs = '''
+Session cookie flow, step 1. The server answers Set-Cookie: session=...; HttpOnly. Rigel's
+cookie jar keeps it and sends it on 17-18; no auth type is involved (Auth = Inherit/None).
+
+Desktop: send, then open the Cookies view: a `session` cookie for 127.0.0.1.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "username": "{{username}}", "password": "{{password}}" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("HttpOnly session cookie set", () => {
+  const c = pm.response.headers.get("Set-Cookie");
+  pm.expect(c).to.match(/^session=/);
+  pm.expect(c).to.include("HttpOnly");
+});
+'''

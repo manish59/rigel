@@ -1,0 +1,15 @@
+name = "17 Session: who am I"
+seq = 17
+method = "GET"
+url = "{{base_url}}/auth/session/me"
+docs = "Session flow, step 2: the cookie from 16 is sent automatically."
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("alice via session", () => {
+  const me = pm.response.json();
+  pm.expect(me.auth).to.equal("session");
+  pm.expect(me.user).to.equal("alice");
+});
+'''
