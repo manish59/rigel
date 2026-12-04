@@ -1,7 +1,9 @@
 //! `rigel run` must not hang CI: requests time out, and Ctrl-C stops the run.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use rigel_model::fs::{save_collection_meta, save_request};
