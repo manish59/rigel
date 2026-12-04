@@ -28,7 +28,7 @@ ADR in `docs/decisions/`.
 | P0-03 Mock `body_file` path traversal | SEC-01 | `731ce91` | Paths leaving the collection (incl. symlinks) refused. Host-header check remains (P2-10) |
 | P0-04 Code-first tests in restricted trust | SEC-03 | `0ab32c6` | Engine `run_test_files` refuses; covers desktop "Run tests" |
 | P0-05 Report and console secret masking | SEC-05 | `3612aa0` | CLI `run` and `send` always mask known secrets. Desktop stream residual is SEC-06 (P1-01) |
-| P0-06 (part) DB secret env fallback | SEC-08 | `7a860e4` | `RIGEL_SECRET_<NAME>` only, in `rigel-db` and `rigel-integrations`. `c95da7f`: `rigel db query/schema` refuse untrusted collections; ssh argv rejects option-like user/host and ends options with `--` (SEC-18). **Open:** desktop DB window, DB tabs and fixtures trust gate, being done in the peer desktop DB lane (connections/keychain rewrite), with the requirements sent to it. Breaking: bare `PG_PASSWORD` is no longer read |
+| P0-06 (part) DB secret env fallback | SEC-08 | `7a860e4` | `RIGEL_SECRET_<NAME>` only, in `rigel-db` and `rigel-integrations`. `c95da7f`: `rigel db query/schema` refuse untrusted collections; ssh argv rejects option-like user/host and ends options with `--` (SEC-18). Desktop DB window, DB tabs and fixtures trust gate landed in the peer database lane (`13bc6c0`, merged in `ee28a22`): `DbContext.trusted`, Full only, `conn::open` refuses untrusted. P0-06 is done. Breaking: bare `PG_PASSWORD` is no longer read |
 | P0-07 One-shot production confirmation | DB-02 | `b158552` | Confirmation is stored per run; gpui test `db_production_confirmation_is_one_shot` fails without the fix |
 | P0-08 (part) Fixtures honour `allow_writes` | DB-04 | `eba3d55` | **Open:** production rule from the active environment with typed confirmation |
 | P0-09 (part) AMQP live view does not consume | MSG-01 | `62000fb` | `AmqpConsume::peek`: manual-ack mode, never acked, broker requeues on channel close (messages are marked redelivered; quorum queues count it as a delivery). **Open:** SQS / Service Bus / Pub/Sub views and `pm.messages` SQS deletes; needs an owner decision (see below) |
@@ -42,9 +42,12 @@ Also landed in this session, not from audit findings: `3c9e550` (add a DB connec
 database tab) and `d98dfbf` (DB form scrolls in a tab; form errors are not query failures).
 
 **Next exact task:** P1-01 (one shared run-options builder in a library crate, so the desktop
-runs DB and messaging steps). Waiting on others: P0-06 desktop part and P0-08 (fixture
-production confirmation) after the peer desktop DB lane merges (it owns `panels/database/`,
-`proto_tab.rs`, `rigel-db/src/config.rs`); P0-09 after the owner decides on cloud queues.
+runs DB and messaging steps). P1-01 waits for the peer messaging/storage/observability
+connection lane to merge (it owns `rigel-messaging` config, Kafka profile location,
+`rigel-integrations` config and the desktop messaging/Kafka panels). P0-09 waits for the owner's
+decision on cloud queues. P0-08 is done: fixtures refuse untrusted workspaces, read-only
+connections, production-named connections and connections tagged with a production
+environment (stricter than a typed confirmation; P1-05 moves this to the shared rule).
 
 **Decision needed from the owner (P0-09, cloud queues):** SQS, Service Bus and Pub/Sub have no
 true peek: every receive hides the message from the app's real consumers for the visibility
