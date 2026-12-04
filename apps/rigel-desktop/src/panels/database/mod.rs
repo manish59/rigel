@@ -3298,6 +3298,48 @@ impl DatabaseView {
     }
 }
 
+/// Screenshot-only (`--demo`): a second throwaway collection with connections, for the
+/// "Copy from another collection…" picker.
+fn demo_other_collection(demo_root: &std::path::Path) -> std::path::PathBuf {
+    let dir = demo_root.with_file_name(format!(
+        "{}-shop",
+        demo_root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    let _ = std::fs::create_dir_all(dir.join("environments"));
+    let _ = std::fs::write(dir.join("rigel.toml"), "name = \"Shop API\"\nformat = 1\n");
+    let _ = std::fs::write(
+        dir.join("environments/local.toml"),
+        "name = \"local\"\n\n[[variables]]\nkey = \"orders_db_host\"\nvalue = \"127.0.0.1\"\n",
+    );
+    for (name, text) in [
+        (
+            "orders",
+            "kind = \"postgres\"\nhost = \"{{orders_db_host}}\"\nport = 5432\n\
+             database = \"shop\"\nuser_var = \"DB_ORDERS_USER\"\n\
+             password_var = \"DB_ORDERS_PASSWORD\"\nenvironments = [\"local\"]\n",
+        ),
+        (
+            "analytics",
+            "kind = \"mysql\"\nhost = \"analytics.internal\"\nport = 3306\n",
+        ),
+        (
+            "cache",
+            "kind = \"redis\"\nhost = \"localhost\"\nport = 6379\n",
+        ),
+    ] {
+        let _ = rigel_db::save_connection(
+            &dir,
+            name,
+            &ConnectionConfig::from_toml(text)
+                .unwrap_or_else(|_| ConnectionConfig::new("postgres")),
+        );
+    }
+    dir
+}
+
 /// A turning "loading" icon.
 fn spinner(color: gpui::Hsla) -> impl IntoElement {
     use gpui::AnimationExt as _;
@@ -3598,6 +3640,53 @@ impl DatabaseView {
             {
                 self.demo = Some((scenario, 2));
                 self.run(true, cx);
+            }
+            // Screenshot-only: Edit / Duplicate / Delete, the rename confirmation, the copy
+            // picker and `{{` autocomplete in the form (nothing is saved).
+            0 if !self.conns.is_empty()
+                && matches!(
+                    scenario.as_str(),
+                    "conn-menu" | "edit" | "delete-ask" | "rename-ask" | "copy" | "autocomplete"
+                ) =>
+            {
+                self.demo = Some((scenario.clone(), 1));
+                let name = self.conns[0].0.clone();
+                let root = self.ctx.as_ref().map(|c| c.root.clone());
+                cx.defer_in(window, move |this, window, cx| match scenario.as_str() {
+                    "conn-menu" => {
+                        this.open_conn_menu(gpui::point(px(150.), px(150.)), &name, cx);
+                    }
+                    "edit" | "rename-ask" => this.open_edit(&name, window, cx),
+                    "delete-ask" => this.ask_delete(&name, cx),
+                    "copy" => {
+                        if let Some(root) = root {
+                            let other = demo_other_collection(&root);
+                            copy::set_recent(cx, &[root, other]);
+                        }
+                        this.open_form(window, cx);
+                        this.open_copy_picker(cx);
+                    }
+                    _ => {
+                        this.open_form(window, cx);
+                        if let Some(i) = this.form.as_ref().and_then(|f| f.input(Field::Host)) {
+                            i.update(cx, |i, cx| {
+                                i.set_value("", window, cx);
+                                i.focus(window, cx);
+                            });
+                        }
+                    }
+                });
+            }
+            1 if scenario == "rename-ask"
+                && self.form.as_ref().is_some_and(|f| f.edit.is_some()) =>
+            {
+                self.demo = Some((scenario.clone(), 2));
+                cx.defer_in(window, |this, window, cx| {
+                    if let Some(i) = this.form.as_ref().and_then(|f| f.input(Field::Name)) {
+                        i.update(cx, |i, cx| i.set_value("orders-main", window, cx));
+                    }
+                    cx.defer_in(window, |this, _, cx| this.form_save(cx));
+                });
             }
             0 if !self.conns.is_empty() && !scenario.starts_with("form") => {
                 let name = self.conns[0].0.clone();
