@@ -32,14 +32,18 @@ ADR in `docs/decisions/`.
 | P0-07 One-shot production confirmation | DB-02 | `b158552` | Confirmation is stored per run; gpui test `db_production_confirmation_is_one_shot` fails without the fix |
 | P0-08 (part) Fixtures honour `allow_writes` | DB-04 | `eba3d55` | **Open:** production rule from the active environment with typed confirmation |
 | P0-09 (part) AMQP live view does not consume | MSG-01 | `62000fb` | `AmqpConsume::peek`: manual-ack mode, never acked, broker requeues on channel close (messages are marked redelivered; quorum queues count it as a delivery). **Open:** SQS / Service Bus / Pub/Sub views and `pm.messages` SQS deletes; needs an owner decision (see below) |
+| P0-12 SQL read-only classifier bypasses | DB-05, DB-06 | `77328b8` | SQL Server `DENY`/`DBCC`/`OPENQUERY`/`OPENROWSET`/`xp_`/`sp_`, Postgres `set_config` and side-effect functions (also quoted), MySQL `/*! */`. Verified by unit tests on the classifier; live-server confirmation not run. **Open:** a server-side read-only mode for SQL Server (none exists) |
+| P0-13 Redis scripting and admin ban | DB-07 | `085dd84` | Store driver and desktop Redis console share the never list (scripts, FLUSHALL/FLUSHDB, CONFIG, KEYS, SWAPDB...). **Open:** empty-filter guard for NoSQL writes |
+| P0-14 Default request timeout and Ctrl-C in `rigel run` | COR-01 | `3a5c2b5` | 5 min default (`--timeout-request 0` off); first Ctrl-C cancels via the engine flag (teardown and reports run, exit 1), second exits 130. Tests in `crates/rigel-cli/tests/run_hang.rs`. **Open:** desktop Stop through the same cancel path (P1) |
 | P0-10 Per-send network settings | SEC-09 | `173cbb2` | Collection `[network]` travels in `ExecParams`; the shared client keeps the app settings. Test `a_trusted_collections_network_does_not_stick_to_the_shared_client` fails without the fix. `set_base_dir` is still a shared mutation (low risk: path base only) |
 
 Also landed in this session, not from audit findings: `3c9e550` (add a DB connection from a
 database tab) and `d98dfbf` (DB form scrolls in a tab; form errors are not query failures).
 
-**Next exact task:** P0-12, SQL read-only hardening (verify the SQL Server / Postgres / MySQL
-bypasses with tests first), then P0-13 (Redis scripting ban) and P0-14 (default request timeout,
-Ctrl-C in `rigel run`); then the open parts of P0-06, P0-08 and P0-11.
+**Next exact task:** P0-11 (trust-gate `insecure` TLS on Kafka profiles, realtime and gRPC
+items), then the open parts of P0-06 (trust gate for the desktop DB window and `rigel db`, ssh
+argv) and P0-08 (fixture production confirmation); then P1-01 (one shared run-options builder
+in a library crate, so the desktop runs DB and messaging steps).
 
 **Decision needed from the owner (P0-09, cloud queues):** SQS, Service Bus and Pub/Sub have no
 true peek: every receive hides the message from the app's real consumers for the visibility

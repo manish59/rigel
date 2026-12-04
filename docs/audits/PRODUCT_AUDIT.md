@@ -522,7 +522,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** DB-03; SEC-08 (trust gate).
 
 #### DB-05 SQL Server read-only relies on a keyword denylist with gaps
-- **Severity:** High. **Status:** Open (classifier gap Verified; T-SQL behaviour not exercised).
+- **Severity:** High. **Status:** Fixed in `77328b8` (classifier); SQL Server still has no server-side read-only mode.
 - **Evidence:** `crates/rigel-db/src/mssql.rs:3-4` ("TDS has no session-level read-only switch").
   `classify.rs:55-106` (`WRITE_WORDS`) lacks `DENY`, `DBCC`, `DISABLE`, `ENABLE`, `UPDATETEXT`,
   `WRITETEXT`, `CHECKPOINT`, `RECONFIGURE`, `SEND`, `RECEIVE`, `END`. `SELECT 1 DENY SELECT ON
@@ -536,7 +536,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** none.
 
 #### DB-06 Postgres `set_config` and MySQL executable comments escape read-only
-- **Severity:** Medium. **Status:** Suspected (needs a live database). Reported by security F6
+- **Severity:** Medium. **Status:** Fixed in `77328b8` in the classifier (the bypass itself is still Suspected: not confirmed against a live database). Reported by security F6
   and database F15.
 - **Evidence:** `classify.rs` lexes `set_config` as `SET_CONFIG`, not in `WRITE_WORDS`. Postgres
   read-only is the startup parameter `default_transaction_read_only=on`
@@ -552,7 +552,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** live Postgres and MySQL to confirm.
 
 #### DB-07 Redis "never" list bypassed by scripting; no empty-filter guard
-- **Severity:** Medium. **Status:** Open (Verified). Reported by security F15 and database F11.
+- **Severity:** Medium. **Status:** Partly fixed in `085dd84` (scripts and admin commands banned in the driver and the desktop console); the empty-filter guard is open. Reported by security F15 and database F11.
 - **Evidence:** `crates/rigel-db-nosql/src/redis_store.rs:59-76` `NEVER` lacks `EVAL`, `EVALSHA`,
   `FCALL`, `FUNCTION`, `SCRIPT`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `CLIENT`, `SWAPDB`, `FAILOVER`,
   `CLUSTER`, `WAIT`. With `allow_writes`, `EVAL "redis.call('FLUSHALL')" 0` passes. Mongo
@@ -976,7 +976,7 @@ Evidence is quoted from the audit inputs.
 ### 4.4 Correctness
 
 #### COR-01 `rigel run` has no default request timeout and no Ctrl-C handling
-- **Severity:** High. **Status:** Open (Verified). Reported by workflow F6 and docs H4.
+- **Severity:** High. **Status:** Fixed in `3a5c2b5` for the CLI; desktop Stop is tracked in WF/P1. Reported by workflow F6 and docs H4.
 - **Evidence:** `tokio::signal::ctrl_c` only in `cmd_load.rs:342` and `cmd_capture.rs:191`.
   `http.rs:1062-1066`: `None => fut.await`. `--timeout-request` unset by default
   (`main.rs:221-223`); `RequestSettings::default().timeout_ms = None`
