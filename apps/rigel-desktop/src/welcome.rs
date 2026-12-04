@@ -399,7 +399,7 @@ impl AppView {
                                         div()
                                             .text_size(s(font::M))
                                             .text_color(p.c(p.muted))
-                                            .child("A fast, local-first API client. Navigate by the stars."),
+                                            .child("Fast, open-source end-to-end API testing."),
                                     ),
                             ),
                     )
@@ -410,30 +410,63 @@ impl AppView {
                             .flex_wrap()
                             .gap(s(10.))
                             .child(
-                                action("w-new", "New collection…", "Start from scratch — an empty collection")
-                                    .on_click(cx.listener(|this, _, window, cx| this.open_new_collection(window, cx))),
+                                action(
+                                    "w-new",
+                                    "New collection…",
+                                    "Start from scratch — an empty collection",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.open_new_collection(window, cx),
+                                )),
+                            )
+                            .child(action("w-scratch", scratch_title, scratch_sub).on_click(
+                                cx.listener(|this, _, window, cx| this.just_start(window, cx)),
+                            ))
+                            .child(
+                                action(
+                                    "w-open",
+                                    "Open folder…",
+                                    "Open a Rigel collection directory",
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.pick_folder(window, cx)),
+                                ),
                             )
                             .child(
-                                action("w-scratch", scratch_title, scratch_sub)
-                                    .on_click(cx.listener(|this, _, window, cx| this.just_start(window, cx))),
+                                action(
+                                    "w-postman",
+                                    "Import Postman…",
+                                    "Convert a Postman collection file",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| this.import_postman_file(window, cx),
+                                )),
                             )
                             .child(
-                                action("w-open", "Open folder…", "Open a Rigel collection directory")
-                                    .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+                                action(
+                                    "w-curl",
+                                    "Import cURL",
+                                    "From the clipboard, as a new collection",
+                                )
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.import_curl_clipboard(cx)),
+                                ),
                             )
                             .child(
-                                action("w-postman", "Import Postman…", "Convert a Postman collection file")
-                                    .on_click(cx.listener(|this, _, window, cx| this.import_postman_file(window, cx))),
-                            )
-                            .child(
-                                action("w-curl", "Import cURL", "From the clipboard, as a new collection")
-                                    .on_click(cx.listener(|this, _, _, cx| this.import_curl_clipboard(cx))),
-                            )
-                            .child(
-                                action("w-import", "Import OpenAPI, HAR…", "Paste or choose a spec, HAR or other format")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
-                                    })),
+                                action(
+                                    "w-import",
+                                    "Import OpenAPI, HAR…",
+                                    "Paste or choose a spec, HAR or other format",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.toggle_tool(
+                                            crate::panels::host::Tool::Import,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -472,12 +505,19 @@ impl AppView {
                                             false,
                                             p,
                                         )
-                                        .on_click(cx.listener(|this, _, window, cx| this.clone_from_input(window, cx))),
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.clone_from_input(window, cx)
+                                            }),
+                                        ),
                                     ),
                             ),
                     )
                     .children(self.welcome.message.clone().map(|m| {
-                        div().text_size(s(font::S)).text_color(p.c(p.accent)).child(m)
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.accent))
+                            .child(m)
                     }))
                     .when(has_recent, |d| {
                         d.child(
