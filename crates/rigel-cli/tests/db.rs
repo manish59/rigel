@@ -194,3 +194,53 @@ fn untrusted_collections_are_refused() {
         .unwrap();
     assert!(o.status.success());
 }
+
+/// A connection tagged with environments refuses the others, naming itself and where it
+/// exists, in `rigel db` and in `rigel run` (db items).
+#[test]
+fn connection_outside_its_environments_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = setup(dir.path());
+    std::fs::write(
+        dir.path().join("databases/local.toml"),
+        "kind = \"sqlite\"\ndatabase = \":memory:\"\nenvironments = [\"dev\", \"staging\"]\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+    for e in ["dev", "prod"] {
+        std::fs::write(
+            dir.path().join(format!("environments/{e}.toml")),
+            format!("name = \"{e}\"\n"),
+        )
+        .unwrap();
+    }
+    let o = rigel(&["db", "query", &c, "local", "-e", "dev", "--sql", "SELECT 1"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = rigel(&[
+        "db", "query", &c, "local", "-e", "prod", "--sql", "SELECT 1",
+    ]);
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains(
+            "connection `local` is not available in environment 'prod' (it exists in dev, staging)"
+        ),
+        "{err}"
+    );
+
+    std::fs::write(
+        dir.path().join("q.req.toml"),
+        "name = \"q\"\nkind = \"db\"\n[db]\nconnection = \"local\"\nsql = \"SELECT 1 AS one\"\n",
+    )
+    .unwrap();
+    let o = rigel(&["run", &c, "-e", "dev"]);
+    let all = format!("{}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{all}");
+    let o = rigel(&["run", &c, "-e", "prod"]);
+    let all = format!("{}{}", out(&o), String::from_utf8_lossy(&o.stderr));
+    assert!(!o.status.success(), "{all}");
+    assert!(
+        all.contains("connection `local` is not available in environment 'prod'"),
+        "{all}"
+    );
+}

@@ -215,6 +215,9 @@ async fn open(
         scope: &scope,
         environment: env_name.as_deref(),
     };
+    if let Some(why) = config.environment_problem(&c.connection, env_name.as_deref()) {
+        bail!("{why}");
+    }
     let spec = config.resolve(&ctx)?;
     let hook: Option<ConfirmHook> = confirm.then(|| {
         let h: ConfirmHook = Arc::new(prompt_confirm);

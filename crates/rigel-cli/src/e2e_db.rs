@@ -105,7 +105,12 @@ impl DbHub {
             scope: &scope,
             environment: self.env_name.as_deref(),
         };
-        let spec = config.resolve(&ctx).map_err(|e| e.to_string())?;
+        if let Some(why) = config.environment_problem(name, self.env_name.as_deref()) {
+            return Err(why);
+        }
+        let spec = config
+            .resolve(&ctx)
+            .map_err(|e| format!("database connection `{name}`: {e}"))?;
         // Production writes need `--allow-prod-writes`; the hook approves silently then.
         let allow = self.allow_prod_writes;
         let confirm: Option<ConfirmHook> = allow.then(|| {
