@@ -357,7 +357,7 @@ mod tests {
         rigel_db::save_connection(a.path(), "pg", &pg("h")).unwrap();
         store
             .set(
-                &SecretKey::new(&scope(a.path()), None, "DB_POSTGRES_USER"),
+                &SecretKey::new(scope(a.path()), None, "DB_POSTGRES_USER"),
                 "ada",
             )
             .unwrap();

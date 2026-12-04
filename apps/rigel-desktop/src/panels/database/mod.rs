@@ -1951,6 +1951,18 @@ impl DatabaseView {
                     ),
             )
             .child(body)
+            .children((self.hidden_count() > 0).then(|| {
+                div()
+                    .id("db-hidden")
+                    .flex_none()
+                    .px(s(12.))
+                    .py(s(8.))
+                    .border_t_1()
+                    .border_color(p.c(p.border))
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(model::hidden_hint(self.hidden_count(), self.env_name()))
+            }))
             .into_any_element()
     }
 
@@ -3279,6 +3291,55 @@ impl DatabaseView {
         }
         let form_kind = std::env::var("RIGEL_DB_DEMO_KIND").unwrap_or_else(|_| "postgres".into());
         match step {
+            // Screenshot-only: connections tagged with other environments (envs-list), or
+            // one whose credentials this computer has not stored yet (sign-in).
+            0 if (scenario == "envs-list" || scenario == "sign-in") && self.loaded => {
+                self.demo = Some((scenario.clone(), 1));
+                let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
+                    return;
+                };
+                let file = self
+                    .conns
+                    .first()
+                    .and_then(|c| c.1.database.clone())
+                    .unwrap_or_default();
+                let lite = |envs: &[&str], creds: bool| {
+                    let mut c = ConnectionConfig::new("sqlite");
+                    c.database = Some(file.clone());
+                    c.environments = envs.iter().map(|e| (*e).to_owned()).collect();
+                    if creds {
+                        c.user_var = Some("DB_ORDERS_USER".into());
+                        c.password_var = Some("DB_ORDERS_PASSWORD".into());
+                    }
+                    c
+                };
+                let env = self.env_name().unwrap_or("local").to_owned();
+                if scenario == "envs-list" {
+                    let _ =
+                        rigel_db::save_connection(&root, "orders", &lite(&[env.as_str()], false));
+                    let _ = rigel_db::save_connection(
+                        &root,
+                        "orders-staging",
+                        &lite(&["staging"], false),
+                    );
+                    let _ = rigel_db::save_connection(
+                        &root,
+                        "orders-prod",
+                        &lite(&["production"], false),
+                    );
+                } else {
+                    let _ = rigel_db::save_connection(&root, "orders", &lite(&[], true));
+                    self.select_after_reload = Some("orders".into());
+                }
+                self.reload(cx);
+            }
+            1 if scenario == "sign-in" && self.active.as_deref() == Some("orders") => {
+                self.demo = Some((scenario.clone(), 2));
+                self.editor.update(cx, |e, cx| {
+                    e.set_text("SELECT * FROM users ORDER BY id", cx)
+                });
+                self.run(true, cx);
+            }
             0 if scenario.starts_with("form-envs") && !self.conns.is_empty() => {
                 self.demo = Some((scenario.clone(), 1));
                 // Screenshot-only: give the throwaway demo collection a production environment.
