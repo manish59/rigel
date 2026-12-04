@@ -20,7 +20,9 @@ python = ["rigel-script/python"]
 # Pinned exact: this pair builds on stable Rust (see docs/desktop.md).
 # `runtime_shaders` compiles the Metal shaders at first run, so building does
 # not need Xcode's separate Metal toolchain download.
-gpui = { version = "=0.2.2", features = ["runtime_shaders"] }
+# No "windows-manifest": build.rs embeds packaging/windows/rigel-desktop.manifest (a superset:
+# DPI, common controls, long paths); two manifests fail to link (CVT1100).
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
 gpui-component = "=0.5.1"
 
 rigel-model.workspace = true
@@ -73,7 +75,7 @@ futures-util.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 rigel-testkit = { path = "../../crates/rigel-testkit" }
-gpui = { version = "=0.2.2", features = ["runtime_shaders", "test-support"] }
+gpui = { version = "=0.2.2", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders", "test-support"] }
 
 [package.metadata.deb]
 name = "rigel-desktop"

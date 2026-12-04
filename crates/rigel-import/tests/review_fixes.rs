@@ -1,5 +1,6 @@
 //! Regression tests for review findings in the importers.
 
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use rigel_import::Importer;
