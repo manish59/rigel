@@ -226,6 +226,8 @@ impl Tools {
             &database,
             |this: &mut AppView, view, ev: &super::database::DbEvent, cx| match ev {
                 super::database::DbEvent::TrustRequested => this.trust_from_db(view, cx),
+                // The window is not an item: nothing to follow.
+                super::database::DbEvent::Renamed { .. } => {}
             },
         );
         let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
@@ -514,6 +516,7 @@ impl AppView {
             production,
             trusted,
         };
+        super::database::set_recent_collections(cx, &self.settings.recent);
         self.tools
             .database
             .update(cx, |v, cx| v.set_context(ctx, cx));

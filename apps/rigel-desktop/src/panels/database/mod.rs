@@ -9,8 +9,14 @@
 
 pub mod carry;
 pub mod conn;
+mod copy;
+mod edit;
 pub mod model;
+pub mod ops;
 mod tab;
+
+pub use self::copy::set_recent as set_recent_collections;
+pub use self::edit::ConnEdited;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -110,6 +116,12 @@ struct FormInputs {
     environments: Vec<String>,
     /// One row per environment while `per_env` is on.
     env_rows: Vec<EnvRow>,
+    /// "Edit connection…": the saved connection this form changes (`None`: a new one).
+    edit: Option<edit::EditOf>,
+    /// Copied from another collection: settings the form does not show (no credentials).
+    base: Option<ConnectionConfig>,
+    /// Copied from another collection: its name (shown in the form).
+    copied_from: Option<String>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -128,6 +140,13 @@ struct SignIn {
 pub enum DbEvent {
     /// "Trust this collection" was clicked: run the app's trust flow.
     TrustRequested,
+    /// The connection this tab uses was renamed (its item file already follows).
+    Renamed {
+        /// Name before.
+        old: String,
+        /// Name after.
+        new: String,
+    },
 }
 
 impl gpui::EventEmitter<DbEvent> for DatabaseView {}
@@ -275,6 +294,16 @@ pub struct DatabaseView {
     sign_in: Option<SignIn>,
     /// Sign-in requested by a connect that has no window yet: `(conn, variables, then)`.
     pending_sign_in: Option<(String, Vec<String>, Option<Vec<String>>)>,
+    /// Right-click menu on a connection: `(position, connection)`.
+    conn_menu: Option<(gpui::Point<gpui::Pixels>, String)>,
+    /// An in-app confirmation (delete, rename).
+    dialog: Option<edit::Dialog>,
+    /// An edit that renames, waiting for its confirmation.
+    pending_save: Option<(DbContext, SavePlan)>,
+    /// Connect this connection once `databases/` is re-read (an edited, open session).
+    reconnect_after_reload: Option<String>,
+    /// "Copy from another collection…" picker.
+    copy: Option<copy::Picker>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -298,6 +327,8 @@ impl DatabaseView {
         );
         // A connection saved anywhere (another tab, the Database window) shows up here too.
         let sub3 = cx.observe_global::<ConnectionsChanged>(|this: &mut Self, cx| this.reload(cx));
+        // A connection edited, renamed or deleted anywhere: sessions on it close.
+        let sub4 = cx.observe_global::<ConnEdited>(|this: &mut Self, cx| this.on_conn_edited(cx));
         Self {
             ctx: None,
             conns: Vec::new(),
@@ -332,7 +363,12 @@ impl DatabaseView {
             open_choices: false,
             sign_in: None,
             pending_sign_in: None,
-            _subs: vec![sub, sub2, sub3],
+            conn_menu: None,
+            dialog: None,
+            pending_save: None,
+            reconnect_after_reload: None,
+            copy: None,
+            _subs: vec![sub, sub2, sub3, sub4],
         }
     }
 
@@ -408,6 +444,12 @@ impl DatabaseView {
                     && this.conns.iter().any(|(n, _)| *n == name)
                 {
                     this.open_saved(&name, cx);
+                }
+                if let Some(name) = this.reconnect_after_reload.take()
+                    && this.conns.iter().any(|(n, _)| *n == name)
+                    && this.trusted()
+                {
+                    this.connect(&name, None, cx);
                 }
                 cx.notify();
             })
@@ -1180,6 +1222,11 @@ impl DatabaseView {
                     .masked(masked)
                     .default_value(value)
             });
+            // `{{` autocomplete where a value may be a variable (never the password; the
+            // URL field is skipped by the popup while it is masked).
+            if !matches!(f, Field::Name | Field::File | Field::Password) {
+                crate::widgets::var_complete::attach_input(&input, window, cx);
+            }
             let sub = cx.subscribe(
                 &input,
                 move |this: &mut Self, _, ev: &gpui_component::input::InputEvent, cx| {
@@ -1215,8 +1262,12 @@ impl DatabaseView {
                 .map(|e| vec![e.to_owned()])
                 .unwrap_or_default(),
             env_rows: Vec::new(),
+            edit: None,
+            base: None,
+            copied_from: None,
             _subs: subs,
         });
+        self.copy = None;
         self.mode = Mode::NewConn;
         self.status = None;
         self.load_form_envs(cx);
@@ -1250,9 +1301,9 @@ impl DatabaseView {
         let Some(fi) = &self.form else {
             return;
         };
-        let (kind, existing) = (fi.kind.clone(), fi.existing_secret);
+        let existing = fi.existing_secret;
         for (f, input) in fi.inputs.clone() {
-            let hint = model::field_hint(&kind, f, existing);
+            let hint = edit::form_hint(fi, f, existing);
             let masked = matches!(f, Field::Password | Field::Url) && !existing;
             input.update(cx, |i, cx| {
                 i.set_placeholder(hint, window, cx);
@@ -1371,6 +1422,7 @@ impl DatabaseView {
             endpoint: v(Field::Endpoint),
             profile: v(Field::Profile),
             environments: f.environments.clone(),
+            saved_secrets: edit::saved_secrets(f),
         })
     }
 
@@ -1423,7 +1475,6 @@ impl DatabaseView {
             .iter()
             .map(|(f, i)| (*f, i.read(cx).value().to_string()))
             .collect();
-        let kind = fi.kind.clone();
         let envs = fi.envs.clone();
         let mut rows = Vec::new();
         for e in &envs {
@@ -1440,13 +1491,16 @@ impl DatabaseView {
                         .and_then(|var| e.vars.iter().find(|(k, _)| k == var))
                         .map_or_else(|| v.clone(), |(_, x)| x.clone())
                 };
-                let hint = model::field_hint(&kind, *f, false);
+                let hint = edit::form_hint(fi, *f, false);
                 let input = cx.new(|cx| {
                     InputState::new(window, cx)
                         .placeholder(hint)
                         .masked(secret)
                         .default_value(value)
                 });
+                if !matches!(f, Field::File | Field::Password) {
+                    crate::widgets::var_complete::attach_input(&input, window, cx);
+                }
                 inputs.insert(*f, input);
             }
             rows.push(EnvRow {
@@ -1498,9 +1552,15 @@ impl DatabaseView {
         let per_env = self.form.as_ref().is_some_and(|f| f.per_env);
         let plan = if per_env {
             let rows = self.read_env_rows(cx);
+            let editing = self
+                .form
+                .as_ref()
+                .and_then(|f| f.edit.as_ref())
+                .map(|e| e.name.clone());
             let taken: HashSet<String> = self
                 .conns
                 .iter()
+                .filter(|(n, _)| Some(n) != editing.as_ref())
                 .flat_map(|(_, c)| model::config_vars(c))
                 .collect();
             model::build_env_config(&form, &rows, &taken, &ctx.root).map(|b| SavePlan {
@@ -1548,7 +1608,8 @@ impl DatabaseView {
             })
         };
         match plan {
-            Ok(p) => {
+            Ok(mut p) => {
+                self.carry_saved(&mut p);
                 if let Some(fi) = &mut self.form {
                     fi.error = None;
                 }
@@ -1698,7 +1759,14 @@ impl DatabaseView {
         let Some((ctx, plan)) = self.form_plan(cx) else {
             return;
         };
-        if self.conns.iter().any(|(n, _)| *n == plan.name) {
+        let editing = self
+            .form
+            .as_ref()
+            .and_then(|f| f.edit.as_ref())
+            .map(|e| e.name.clone());
+        if editing.as_deref() != Some(plan.name.as_str())
+            && self.conns.iter().any(|(n, _)| *n == plan.name)
+        {
             let msg = format!("A connection named {} already exists", plan.name);
             self.set_status(format!("Name: {msg}"), Level::Error);
             if let Some(fi) = &mut self.form {
@@ -1708,6 +1776,11 @@ impl DatabaseView {
                 });
             }
             cx.notify();
+            return;
+        }
+        if editing.is_some() {
+            // Files only (allowed untrusted); an open session reconnects only when trusted.
+            self.edit_save(ctx, plan, cx);
             return;
         }
         let create = self.form.as_ref().is_some_and(|f| f.create_file);
@@ -1767,9 +1840,13 @@ impl DatabaseView {
             return;
         }
         if self.hosted {
-            // The SQL belongs to the item: only the connection changes.
+            // The SQL belongs to the item: only the connection changes. The tab shows its
+            // Query sub-tab (the starter SQL waits there) with the editor focused.
             self.active = Some(name.to_owned());
             self.grid = Grid::default();
+            self.fill_starter(name, None, cx);
+            self.goto = Some("query");
+            self.focus_editor = true;
             self.connect(name, None, cx);
             return;
         }
@@ -2021,6 +2098,15 @@ impl DatabaseView {
                     .text_color(p.c(p.faint))
                     .child(r.detail.clone()),
             );
+        if r.kind == RowKind::Connection {
+            let n = name.clone();
+            row = row.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |t, e: &gpui::MouseDownEvent, _, cx| {
+                    t.open_conn_menu(e.position, &n, cx)
+                }),
+            );
+        }
         if r.kind == RowKind::Table {
             let k2 = key.clone();
             row = row.child(
@@ -2899,13 +2985,54 @@ impl DatabaseView {
                         div()
                             .text_size(s(font::L))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("New connection"),
+                            .child(match &f.edit {
+                                Some(e) => format!("Edit connection {}", e.name),
+                                None => "New connection".to_owned(),
+                            }),
                     )
-                    .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
-                        "Saved as databases/<name>.toml in the collection. Read-only \
-                                 until you allow writes.",
-                    )),
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child(match &f.edit {
+                                Some(e) => format!(
+                                    "Changes databases/{}.toml. Credentials left empty keep their \
+                                 saved values; renaming updates every request that uses it.",
+                                    e.name
+                                ),
+                                None => "Saved as databases/<name>.toml in the collection. \
+                                     Read-only until you allow writes."
+                                    .to_owned(),
+                            }),
+                    ),
             )
+            .when(f.edit.is_none(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(10.))
+                        .child(
+                            Self::btn(
+                                "db-copy-from",
+                                "Copy from another collection…",
+                                "Start from a connection of a recent collection (credentials \
+                                 are never copied)",
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|t, _, _, cx| t.open_copy_picker(cx))),
+                        )
+                        .children(f.copied_from.as_ref().map(|c| {
+                            div()
+                                .id("db-copied-from")
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.muted))
+                                .child(format!("Copied from {c}"))
+                        })),
+                )
+                .children(self.copy_picker_el(p, cx))
+            })
             .child(col);
         div()
             .id("db-form")
@@ -3240,6 +3367,8 @@ impl Render for DatabaseView {
             .children(footer)
             .children(status_only)
             .children(self.confirm_overlay(p, cx))
+            .children(self.dialog_el(p, cx))
+            .children(self.conn_menu_el(p, cx))
     }
 }
 
@@ -3767,6 +3896,8 @@ impl DatabaseView {
 
 #[cfg(test)]
 mod e2e_hooks;
+#[cfg(test)]
+mod tests_edit;
 #[cfg(test)]
 mod tests_env;
 #[cfg(test)]
