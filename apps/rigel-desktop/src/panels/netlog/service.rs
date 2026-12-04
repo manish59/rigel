@@ -171,7 +171,13 @@ fn writer(dir: PathBuf, limits: Limits, log: std::sync::Weak<NetLog>, rx: Receiv
             Job::SaveSettings(s) => {
                 let _ = std::fs::create_dir_all(&dir);
                 if let Ok(b) = serde_json::to_vec(&s) {
-                    let _ = std::fs::write(settings_path(&dir), b);
+                    // Write then rename: a reader never sees a half-written file (and
+                    // falls back to "enabled").
+                    let path = settings_path(&dir);
+                    let tmp = path.with_extension("tmp");
+                    if std::fs::write(&tmp, b).is_ok() {
+                        let _ = std::fs::rename(&tmp, &path);
+                    }
                 }
             }
         }
