@@ -348,7 +348,8 @@ async fn subscribe_inner(
         Source::Amqp => {
             let r = form.amqp_request()?;
             let c = AmqpClient::connect(&r.config()).await.map_err(err)?;
-            let s = c.consume(&r.consume_spec()).await.map_err(err)?;
+            // Watching a queue must not consume it: deliveries are never acked.
+            let s = c.consume(&r.peek_spec()).await.map_err(err)?;
             let _ = ev.send(Ev::State(ConnState::Connected));
             receive_loop(ev, stop, || async {
                 s.recv(wait)

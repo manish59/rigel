@@ -155,6 +155,8 @@ struct Seen {
     published: Vec<(String, String, Vec<u8>)>,
     acked: Vec<u64>,
     prefetch: Vec<u16>,
+    /// The `no-ack` bit of the last basic.consume.
+    no_ack: Option<bool>,
 }
 
 async fn read_frame(s: &mut TcpStream) -> Option<(u8, u16, Vec<u8>)> {
@@ -243,6 +245,9 @@ async fn serve(mut s: TcpStream, seen: Arc<Mutex<Seen>>) {
                     (60, 20) => {
                         let mut i = 2;
                         let _queue = read_ss(a, &mut i);
+                        let _tag = read_ss(a, &mut i);
+                        // Bits: no-local (0), no-ack (1), exclusive (2), no-wait (3).
+                        seen.lock().unwrap().no_ack = a.get(i).map(|b| b & 0b10 != 0);
                         consumer_chan = chan;
                         s.write_all(&method(chan, 60, 21, &ss("ctag-1")))
                             .await
@@ -400,4 +405,45 @@ async fn declare_bind_consume_and_ack() {
     );
     assert_eq!(s.prefetch, vec![10]);
     assert_eq!(s.acked, vec![1]);
+}
+
+/// Peeking never acks, so the broker requeues every delivery when the channel closes.
+#[tokio::test]
+async fn peek_consume_never_acks() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let sub = c
+        .consume(&AmqpConsume {
+            queue: "q1".into(),
+            prefetch: 10,
+            // `peek` wins over an auto-ack request too.
+            no_ack: true,
+            peek: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let m = sub.recv(Duration::from_secs(5)).await.unwrap().unwrap();
+    assert_eq!(m.text(), Some("hello"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let s = seen.lock().unwrap();
+    assert!(s.acked.is_empty(), "peek acked {:?}", s.acked);
+    assert_eq!(s.no_ack, Some(false), "consumer must use manual-ack mode");
+}
+
+/// The fake broker reads the no-ack bit correctly (so the peek test is meaningful).
+#[tokio::test]
+async fn auto_ack_consume_sets_the_no_ack_bit() {
+    let (port, seen) = broker().await;
+    let c = AmqpClient::connect(&cfg(port)).await.unwrap();
+    let sub = c
+        .consume(&AmqpConsume {
+            queue: "q1".into(),
+            no_ack: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    sub.recv(Duration::from_secs(5)).await.unwrap().unwrap();
+    assert_eq!(seen.lock().unwrap().no_ack, Some(true));
 }
