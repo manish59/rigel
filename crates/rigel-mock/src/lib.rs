@@ -335,7 +335,7 @@ fn collect(items: &[Item], root: &Path, out: &mut Vec<Route>) {
                 let display_path = url_path(&req.url);
                 for e in &req.examples {
                     let body = match &e.body_file {
-                        Some(f) => std::fs::read(root.join(f)).unwrap_or_default(),
+                        Some(f) => read_body_file(root, f),
                         None => e.body.clone().into_bytes(),
                     };
                     out.push(Route {
@@ -350,6 +350,19 @@ fn collect(items: &[Item], root: &Path, out: &mut Vec<Route>) {
             }
         }
     }
+}
+
+/// Read an example's `body_file`, only from inside the collection `root`: a collection
+/// from someone else must not be able to serve `../../.ssh/id_rsa` or `/etc/passwd`.
+fn read_body_file(root: &Path, file: &str) -> Vec<u8> {
+    let path = root.join(file);
+    if !rigel_model::portable::is_within(&path, root) {
+        return format!(
+            "rigel mock: body_file `{file}` is outside the collection and was not read"
+        )
+        .into_bytes();
+    }
+    std::fs::read(&path).unwrap_or_default()
 }
 
 async fn handle(
@@ -769,5 +782,32 @@ mod tests {
         let last = t.calls().pop().unwrap();
         assert_eq!(last.fault.as_deref(), Some("drop"));
         assert_eq!(last.status, 0);
+    }
+
+    #[test]
+    fn body_files_are_read_only_from_inside_the_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("col");
+        std::fs::create_dir_all(root.join("bodies")).unwrap();
+        std::fs::write(root.join("bodies/ok.json"), "{\"ok\":true}").unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "TOP SECRET").unwrap();
+
+        assert_eq!(read_body_file(&root, "bodies/ok.json"), b"{\"ok\":true}");
+        for escape in [
+            "../secret.txt",
+            "bodies/../../secret.txt",
+            secret.to_str().unwrap(),
+        ] {
+            let body = String::from_utf8(read_body_file(&root, escape)).unwrap();
+            assert!(!body.contains("TOP SECRET"), "{escape} leaked the file");
+            assert!(body.contains("outside the collection"), "{body}");
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&secret, root.join("bodies/link.txt")).unwrap();
+            let body = String::from_utf8(read_body_file(&root, "bodies/link.txt")).unwrap();
+            assert!(!body.contains("TOP SECRET"), "a symlink must not escape");
+        }
     }
 }
