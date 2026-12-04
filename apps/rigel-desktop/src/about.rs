@@ -32,14 +32,16 @@ pub fn pre_label(version: &str) -> Option<String> {
     let first = pre.split('.').next().filter(|s| !s.is_empty())?;
     Some(match first.to_ascii_lowercase().as_str() {
         "rc" => "RC".to_owned(),
-        _ => {
-            let mut c = first.chars();
-            match c.next() {
-                Some(h) => h.to_uppercase().chain(c).collect(),
-                None => return None,
-            }
-        }
+        _ => capitalize(first),
     })
+}
+
+/// `beta` → `Beta`.
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|h| h.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// The first 10 characters of a commit hash (all of it when shorter).
@@ -73,16 +75,10 @@ impl AboutInfo {
     /// The running build, following `channel`.
     pub fn current(channel: rigel_update::Channel) -> Self {
         let v = Version::current();
-        let ch = channel.as_str();
-        let mut chars = ch.chars();
-        let channel = chars
-            .next()
-            .map(|h| h.to_uppercase().chain(chars).collect())
-            .unwrap_or_default();
         Self {
             version: v.to_string(),
             commit: short_commit(rigel_diag::COMMIT).to_owned(),
-            channel,
+            channel: capitalize(channel.as_str()),
             os: rigel_diag::os_name(),
             arch: std::env::consts::ARCH.to_owned(),
             release_url: release_notes_url(&v),
