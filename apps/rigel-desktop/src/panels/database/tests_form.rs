@@ -13,7 +13,7 @@ use super::model::Field;
 use super::{DatabaseView, Level, Mode};
 use crate::e2e_tests::{open_view, wait_until};
 
-fn context(dir: &Path) -> DbContext {
+pub(super) fn context(dir: &Path) -> DbContext {
     DbContext {
         root: dir.to_path_buf(),
         env_name: Some("local".into()),
@@ -22,7 +22,7 @@ fn context(dir: &Path) -> DbContext {
 }
 
 /// A SQLite file with a `users` table.
-fn seeded_file(dir: &Path) -> std::path::PathBuf {
+pub(super) fn seeded_file(dir: &Path) -> std::path::PathBuf {
     let file = dir.join("orders.sqlite");
     let cfg = ConnectionConfig::from_toml(&format!(
         "kind = \"sqlite\"\ndatabase = '{}'\n",
@@ -53,15 +53,20 @@ fn seeded_file(dir: &Path) -> std::path::PathBuf {
     file
 }
 
-fn open_form(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext) {
+pub(super) fn open_form(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext) {
     vcx.update(|w, cx| view.update(cx, |v, cx| v.open_form(w, cx)));
 }
 
-fn set_kind(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext, kind: &str) {
+pub(super) fn set_kind(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext, kind: &str) {
     vcx.update(|w, cx| view.update(cx, |v, cx| v.set_form_kind(kind, w, cx)));
 }
 
-fn set_field(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext, f: Field, text: &str) {
+pub(super) fn set_field(
+    view: &Entity<DatabaseView>,
+    vcx: &mut VisualTestContext,
+    f: Field,
+    text: &str,
+) {
     let text = text.to_owned();
     vcx.update(|w, cx| {
         let input = view.read(cx).form.as_ref().unwrap().inputs[&f].clone();
@@ -79,7 +84,7 @@ fn field(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext, f: Field) -> 
     })
 }
 
-fn status(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext) -> (String, bool) {
+pub(super) fn status(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext) -> (String, bool) {
     view.read_with(vcx, |v, _| v.e2e_status().unwrap_or_default())
 }
 
@@ -207,7 +212,7 @@ async fn typed_password_goes_to_the_keychain_never_the_file(cx: &mut TestAppCont
     assert!(m.contains("Cannot reach the server"), "{m}");
 }
 
-fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+pub(super) fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir).unwrap().flatten() {
         let p = e.path();

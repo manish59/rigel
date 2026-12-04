@@ -553,3 +553,120 @@ fn history_dedupes_and_caps() {
     assert_eq!(h.len(), HISTORY_CAP);
     assert_eq!(h[0].sql, "q299");
 }
+
+fn row(env: &str, vals: &[(Field, &str)]) -> EnvValues {
+    EnvValues {
+        env: env.into(),
+        values: vals.iter().map(|(f, v)| (*f, (*v).to_owned())).collect(),
+    }
+}
+
+#[test]
+fn env_variable_names_do_not_collide() {
+    let none = HashSet::new();
+    assert_eq!(
+        env_var_name("Orders DB", "postgres", Field::Host, &none),
+        "orders_db_db_host"
+    );
+    assert_eq!(
+        env_var_name("pg", "redis", Field::Database, &none),
+        "pg_db_db_index"
+    );
+    // "orders-db" and "orders_db" slug the same: the second gets a suffix.
+    let taken: HashSet<String> = ["orders_db_db_host".to_owned()].into();
+    assert_eq!(
+        env_var_name("orders_db", "postgres", Field::Host, &taken),
+        "orders_db_db_host_2"
+    );
+    assert_eq!(slug("--"), "db");
+    assert_eq!(whole_ref(" {{ db_host }} "), Some("db_host"));
+    assert_eq!(whole_ref("{{a}}:{{b}}"), None);
+    let mut c = ConnectionConfig::new("postgres");
+    c.host = Some("{{h}}".into());
+    c.port = Some(PortValue::Text("{{p}}".into()));
+    c.options.insert("x".into(), "{{$guid}}-{{h}}".into());
+    assert_eq!(config_vars(&c), vec!["h", "p"]);
+}
+
+#[test]
+fn per_env_config_writes_variables_values_and_secrets() {
+    let f = Form {
+        kind: "postgres".into(),
+        name: "pg".into(),
+        host: "{{api_db_host}}".into(), // an existing variable is reused
+        ..Form::default()
+    };
+    let rows = [
+        row(
+            "dev",
+            &[
+                (Field::Host, "localhost"),
+                (Field::Port, "5432"),
+                (Field::User, "dev"),
+                (Field::Password, "devpw"),
+            ],
+        ),
+        row(
+            "prod",
+            &[
+                (Field::Host, "db.prod"),
+                (Field::Port, "6432"),
+                (Field::User, ""),
+                (Field::Password, "prodpw"),
+            ],
+        ),
+    ];
+    let taken: HashSet<String> = ["pg_db_port".to_owned()].into();
+    let b = build_env_config(&f, &rows, &taken, std::path::Path::new("/c")).unwrap();
+    assert_eq!(b.config.host.as_deref(), Some("{{api_db_host}}"));
+    assert_eq!(
+        b.config.port,
+        Some(PortValue::Text("{{pg_db_port_2}}".into()))
+    );
+    assert_eq!(b.config.user.as_deref(), Some("{{pg_db_user}}"));
+    assert!(b.config.database.is_none(), "empty everywhere: not used");
+    assert_eq!(b.config.password_var.as_deref(), Some("DB_PG_PASSWORD"));
+    let toml = b.config.to_toml().unwrap();
+    assert!(
+        !toml.contains("devpw") && !toml.contains("prodpw"),
+        "{toml}"
+    );
+    assert!(!format!("{b:?}").contains("devpw"), "{b:?}");
+    assert_eq!(b.env_vars[0].0, "dev");
+    assert!(
+        b.env_vars[0]
+            .1
+            .contains(&("api_db_host".into(), "localhost".into()))
+    );
+    assert!(
+        b.env_vars[1]
+            .1
+            .contains(&("pg_db_port_2".into(), "6432".into()))
+    );
+    assert!(
+        b.env_vars[1]
+            .1
+            .contains(&("pg_db_user".into(), String::new()))
+    );
+    assert_eq!(
+        b.secrets,
+        vec![
+            ("dev".into(), "DB_PG_PASSWORD".into(), "devpw".into()),
+            ("prod".into(), "DB_PG_PASSWORD".into(), "prodpw".into()),
+        ]
+    );
+    // Each environment is validated and named in the message.
+    let bad = [row("dev", &[(Field::Host, "")])];
+    let e = build_env_config(&f, &bad, &taken, std::path::Path::new("/c")).unwrap_err();
+    assert_eq!(e.field, Some(Field::Host));
+    assert!(e.msg.starts_with("dev:"), "{}", e.msg);
+    let e = build_env_config(&f, &[], &taken, std::path::Path::new("/c")).unwrap_err();
+    assert!(e.msg.contains("Add an environment first"));
+}
+
+#[test]
+fn missing_variable_names_the_environment() {
+    let m = missing_var_message("pg_db_host", Some("staging"));
+    assert!(m.contains("{{pg_db_host}}") && m.contains("staging"), "{m}");
+    assert!(missing_var_message("x", None).contains("no environment is selected"));
+}
