@@ -265,50 +265,246 @@ fn tree_is_lazy() {
     );
 }
 
-#[test]
-fn form_builds_references_only() {
-    let mut f = Form {
+fn pg_form() -> Form {
+    Form {
         kind: "postgres".into(),
         name: "app".into(),
         host: "{{db_host}}".into(),
         port: "5432".into(),
         database: "shop".into(),
         user: "tester".into(),
-        password_var: "DB_PASSWORD".into(),
         ..Form::default()
-    };
-    let (name, cfg) = build_config(&f).unwrap();
-    assert_eq!(name, "app");
-    let toml = cfg.to_toml().unwrap();
-    assert!(toml.contains("password_var = \"DB_PASSWORD\""));
-    assert!(!cfg.allow_writes, "new connections are read-only");
+    }
+}
 
+#[test]
+fn form_fields_follow_the_kind() {
+    use Field::*;
+    for k in ["postgres", "mysql", "mssql"] {
+        assert_eq!(
+            fields_for(k, false),
+            vec![Name, Host, Port, Database, User, Password],
+            "{k}"
+        );
+        // SQL kinds have no URL mode.
+        assert_eq!(fields_for(k, true), fields_for(k, false), "{k}");
+    }
+    assert_eq!(fields_for("sqlite", false), vec![Name, File]);
+    assert_eq!(
+        fields_for("dynamodb", false),
+        vec![Name, Region, Endpoint, Profile]
+    );
+    for k in ["mongodb", "redis"] {
+        assert!(offers_url(k));
+        assert_eq!(fields_for(k, true), vec![Name, Url, Database], "{k}");
+        assert!(fields_for(k, false).contains(&Host), "{k}");
+    }
+    assert_eq!(field_label("redis", Database, false), "DB index");
+    assert_eq!(field_label("postgres", Password, false), "Password");
+    assert_eq!(field_label("postgres", Password, true), "Password variable");
+    assert_eq!(default_port("mysql"), Some(3306));
+    assert_eq!(default_port("sqlite"), None);
+    // Hints read as examples, so an empty form never looks filled in.
+    for (k, _, _) in KINDS {
+        for f in fields_for(k, false).into_iter().chain(fields_for(k, true)) {
+            let h = field_hint(k, f, false);
+            assert!(
+                h.starts_with("e.g.") || h.starts_with("optional") || h.starts_with("saved"),
+                "{k} {f:?}: {h}"
+            );
+        }
+    }
+}
+
+#[test]
+fn typed_password_becomes_a_reference() {
+    let mut f = pg_form();
+    f.password = "hunter2 with space".into();
+    let b = build_config(&f).unwrap();
+    assert_eq!(b.name, "app");
+    assert_eq!(b.config.password_var.as_deref(), Some("DB_APP_PASSWORD"));
+    assert_eq!(
+        b.secrets,
+        vec![(
+            "DB_APP_PASSWORD".to_owned(),
+            "hunter2 with space".to_owned()
+        )]
+    );
+    let toml = b.config.to_toml().unwrap();
+    assert!(
+        toml.contains("password_var = \"DB_APP_PASSWORD\""),
+        "{toml}"
+    );
+    assert!(!toml.contains("hunter2"), "{toml}");
+    assert!(!format!("{b:?}").contains("hunter2"));
+    assert!(!format!("{f:?}").contains("hunter2"));
+    assert!(!b.config.allow_writes, "new connections are read-only");
+    // No password typed: no reference, nothing for the keychain.
+    f.password.clear();
+    let b = build_config(&f).unwrap();
+    assert!(b.config.password_var.is_none() && b.secrets.is_empty());
+}
+
+#[test]
+fn existing_secret_variable_is_a_name_only() {
+    let mut f = pg_form();
+    f.existing_secret = true;
+    f.password = "PG_PASSWORD".into();
+    let b = build_config(&f).unwrap();
+    assert_eq!(b.config.password_var.as_deref(), Some("PG_PASSWORD"));
+    assert!(b.secrets.is_empty());
     for bad in ["hunter2!", "p@ss word", "a=b", "s3cr3t/x"] {
-        f.password_var = bad.into();
-        assert!(
-            build_config(&f).unwrap_err().contains("NAME of a secret"),
+        f.password = bad.into();
+        let e = build_config(&f).unwrap_err();
+        assert_eq!(e.field, Some(Field::Password));
+        assert!(e.msg.contains("NAME of a secret"), "{bad}");
+    }
+}
+
+#[test]
+fn form_validation_points_at_the_field() {
+    let mut f = pg_form();
+    f.port = "abc".into();
+    assert_eq!(build_config(&f).unwrap_err().field, Some(Field::Port));
+    f.port = "70000".into();
+    assert_eq!(build_config(&f).unwrap_err().field, Some(Field::Port));
+    f.port = "{{port}}".into();
+    assert!(build_config(&f).is_ok());
+    f.port.clear();
+    assert!(build_config(&f).unwrap().config.port.is_none());
+    f.host = "  ".into();
+    assert_eq!(build_config(&f).unwrap_err().field, Some(Field::Host));
+    f.host = "localhost".into();
+    for bad in ["", "../x", "a/b", ".hidden"] {
+        f.name = bad.into();
+        assert_eq!(
+            build_config(&f).unwrap_err().field,
+            Some(Field::Name),
             "{bad}"
         );
     }
-    f.password_var.clear();
-    assert!(build_config(&f).is_ok());
-    f.port = "abc".into();
-    assert!(build_config(&f).is_err());
-    f.port = "{{port}}".into();
-    assert!(build_config(&f).is_ok());
-    f.host.clear();
-    assert!(build_config(&f).is_err());
-    f.url_var = "DB_URL".into();
-    assert!(build_config(&f).is_ok());
-    f.name = "../x".into();
-    assert!(build_config(&f).is_err());
 
     let lite = Form {
         kind: "sqlite".into(),
         name: "l".into(),
+        host: "ignored".into(),
         ..Form::default()
     };
-    assert!(build_config(&lite).is_err());
+    assert_eq!(build_config(&lite).unwrap_err().field, Some(Field::File));
+    let lite = Form {
+        file: "/tmp/app.sqlite".into(),
+        ..lite
+    };
+    let b = build_config(&lite).unwrap();
+    assert_eq!(b.config.database.as_deref(), Some("/tmp/app.sqlite"));
+    assert!(b.config.host.is_none(), "fields of other kinds are ignored");
+
+    let mut redis = Form {
+        kind: "redis".into(),
+        name: "cache".into(),
+        host: "localhost".into(),
+        port: "6379".into(),
+        database: "x".into(),
+        ..Form::default()
+    };
+    assert_eq!(
+        build_config(&redis).unwrap_err().field,
+        Some(Field::Database)
+    );
+    redis.database = "2".into();
+    assert_eq!(
+        build_config(&redis).unwrap().config.database.as_deref(),
+        Some("2")
+    );
+    redis.use_url = true;
+    assert_eq!(build_config(&redis).unwrap_err().field, Some(Field::Url));
+    redis.url = "redis://:s3cret@cache:6379".into();
+    let b = build_config(&redis).unwrap();
+    assert_eq!(b.config.url_var.as_deref(), Some("DB_CACHE_URL"));
+    assert!(b.config.host.is_none());
+    assert!(!b.config.to_toml().unwrap().contains("s3cret"));
+
+    let mut dyn_ = Form {
+        kind: "dynamodb".into(),
+        name: "tables".into(),
+        ..Form::default()
+    };
+    assert_eq!(build_config(&dyn_).unwrap_err().field, Some(Field::Region));
+    dyn_.region = "us-east-1".into();
+    dyn_.endpoint = "localhost:8000".into();
+    assert_eq!(
+        build_config(&dyn_).unwrap_err().field,
+        Some(Field::Endpoint)
+    );
+    dyn_.endpoint = "http://localhost:8000".into();
+    dyn_.profile = "dev".into();
+    let c = build_config(&dyn_).unwrap().config;
+    assert_eq!(
+        c.options.get("region").map(String::as_str),
+        Some("us-east-1")
+    );
+    assert_eq!(
+        c.options.get("endpoint").map(String::as_str),
+        Some("http://localhost:8000")
+    );
+    assert_eq!(c.options.get("profile").map(String::as_str), Some("dev"));
+}
+
+#[test]
+fn secret_names_are_valid_and_bounded() {
+    assert_eq!(
+        secret_var_name("orders-db", "PASSWORD"),
+        "DB_ORDERS_DB_PASSWORD"
+    );
+    let long = secret_var_name(&"x".repeat(200), "PASSWORD");
+    assert!(long.len() <= 64 && valid_secret_name(&long), "{long}");
+    assert!(valid_secret_name(&secret_var_name("my db (prod)", "URL")));
+}
+
+#[test]
+fn starters_and_friendly_errors() {
+    assert!(starter_query("sqlite", None).contains("sqlite_master"));
+    assert!(starter_query("postgres", None).contains("information_schema"));
+    assert!(starter_query("redis", None).contains("\"scan\""));
+    assert!(starter_query("mongodb", None).is_empty());
+    let s = schema();
+    assert!(starter_query("mongodb", Some(&s)).contains("\"find\""));
+    for (raw, want) in [
+        (
+            "error connecting: Connection refused (os error 61)",
+            "Cannot reach",
+        ),
+        (
+            "password authentication failed for user \"x\"",
+            "user name or password",
+        ),
+        (
+            "error returned from database: (code: 14) unable to open database file",
+            "SQLite file",
+        ),
+        (
+            "failed to lookup address information: nodename nor servname provided",
+            "Unknown host",
+        ),
+    ] {
+        let kind = if raw.contains("code: 14") {
+            "sqlite"
+        } else {
+            "postgres"
+        };
+        let m = friendly_error(kind, raw);
+        assert!(m.contains(want) && m.contains(raw), "{m}");
+    }
+    assert_eq!(friendly_error("postgres", "weird"), "weird");
+}
+
+#[test]
+fn sqlite_paths_are_taken_from_the_root() {
+    let root = std::path::Path::new("/coll");
+    assert_eq!(sqlite_path(root, "data/app.db"), "/coll/data/app.db");
+    assert_eq!(sqlite_path(root, "/abs/app.db"), "/abs/app.db");
+    assert_eq!(sqlite_path(root, "{{db_file}}"), "{{db_file}}");
+    assert_eq!(sqlite_path(root, ":memory:"), ":memory:");
 }
 
 #[test]
