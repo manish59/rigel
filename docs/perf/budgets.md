@@ -38,6 +38,11 @@ Rigel must stay fast with thousands of collections, never hang, and work on a ma
 | `rigel clone` of the 1,000-collection repo | 20 s, 60 MB | 11.6 s, 58 MB | 30 s |
 | Processes killed (OOM) | 0 | 0 | 0 |
 
+The 2 GB check (CLI scenarios in `docker run --memory=2g --cpus=2`) did not run on this machine:
+the Docker daemon stopped responding during the Linux build. The worst CLI peak measured here is
+416 MB before and 207 MB after (100k data rows), far below 2 GB; `.github/workflows/bench.yml`
+runs the check on Linux.
+
 \* The after runs happened under a heavier load (average 190 against 125); per request the runner
 is unchanged.
 
