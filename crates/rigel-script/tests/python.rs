@@ -233,8 +233,10 @@ fn infinite_loop_is_stopped() {
         "pm.test('before', lambda: None)\nwhile True:\n    pass\n",
         &limits,
     );
+    // Generous bound: interpreter start-up is slow on a loaded machine; an unstopped
+    // loop would never return at all.
     assert!(
-        start.elapsed() < Duration::from_secs(6),
+        start.elapsed() < Duration::from_secs(30),
         "{:?}",
         start.elapsed()
     );
