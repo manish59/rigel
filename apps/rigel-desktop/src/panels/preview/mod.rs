@@ -614,3 +614,90 @@ pub fn preview_button(cx: &mut Context<AppView>) -> impl IntoElement {
     )))
     .on_click(cx.listener(|this, _, window, cx| this.open_preview(window, cx)))
 }
+
+/// Screenshot runs only (`RIGEL_OPEN_TOOL=preview|preview-error|attempts|netlog-detail`
+/// with `--demo`): put the active request in a state worth showing. `true`
+/// when the state is fully set up here.
+pub(crate) fn demo_setup(
+    app: &mut AppView,
+    name: &str,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> bool {
+    use rigel_model::{Body, KeyValue};
+    if !matches!(
+        name,
+        "preview" | "preview-error" | "attempts" | "netlog-detail" | "netlog-list"
+    ) {
+        return false;
+    }
+    if let Some(w) = app.ws.as_mut()
+        && w.active_env.is_none()
+        && !w.envs.is_empty()
+    {
+        w.active_env = Some(0);
+    }
+    let Some(live) = app.active_live() else {
+        return false;
+    };
+    let draft = live.draft.clone();
+    let body = if name == "preview-error" {
+        "{\n  \"id\": \"{{$guid}}\",\n  \"seats\": {{ random.int(1, }},\n  \"plan\": \"{{plan_tier}}\"\n}"
+    } else {
+        "{\n  \"id\": \"{{$guid}}\",\n  \"name\": \"Grace Hopper\",\n  \"region\": \"{{region}}\",\n  \"createdAt\": \"{{$isoTimestamp}}\"\n}"
+    };
+    draft.update(cx, |d, _| {
+        d.request.method = "POST".into();
+        d.request.body = Body::Json { text: body.into() };
+        d.request
+            .headers
+            .push(KeyValue::new("Authorization", "Bearer {{api_token}}"));
+        d.request
+            .headers
+            .push(KeyValue::new("X-Region", "{{region}}"));
+    });
+    match name {
+        "preview" | "preview-error" => app.open_preview(window, cx),
+        _ => {
+            app.send(window, cx);
+            let attempts = name == "attempts";
+            let list = name == "netlog-list";
+            cx.spawn_in(window, async move |this, cx| {
+                for i in 0..if attempts || list { 3 } else { 0 } {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(900))
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        if i == 1
+                            && let Some(l) = this.active_live()
+                        {
+                            l.draft.clone().update(cx, |d, _| {
+                                d.request.headers.push(KeyValue::new("X-Debug", "1"))
+                            });
+                        }
+                        this.send(window, cx);
+                    })
+                    .ok();
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1500))
+                    .await;
+                this.update_in(cx, |this, window, cx| {
+                    if attempts {
+                        this.tools.attempts_open = true;
+                        cx.notify();
+                    } else if list {
+                        this.open_netlog(None, None, None, window, cx);
+                    } else {
+                        let key = this.request_key(this.active);
+                        let label = this.tabs.get(this.active).map(|t| t.title.clone());
+                        this.open_netlog(key, label, None, window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+    true
+}

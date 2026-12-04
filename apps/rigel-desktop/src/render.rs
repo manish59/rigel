@@ -572,6 +572,9 @@ impl AppView {
         {
             self.set_panel(ix, window, cx);
         }
+        if crate::panels::preview::demo_setup(self, &name, window, cx) {
+            return;
+        }
         if std::env::var("RIGEL_SEND").is_ok() {
             self.send(window, cx);
         }

@@ -536,6 +536,8 @@ impl NetLogView {
                         Some(
                             div()
                                 .id(("netlog-row", id as usize))
+                                .w_full()
+                                .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap(s(10.))
@@ -550,8 +552,9 @@ impl NetLogView {
                                 .when(!on, |d| d.hover(move |h| h.bg(p.c(p.raised))))
                                 .child(
                                     div()
-                                        .w(s(84.))
+                                        .w(s(96.))
                                         .flex_none()
+                                        .whitespace_nowrap()
                                         .text_color(p.c(p.faint))
                                         .child(model::clock(ex.started_ms, tz)),
                                 )
@@ -568,6 +571,8 @@ impl NetLogView {
                                         .flex_1()
                                         .min_w_0()
                                         .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis()
                                         .text_color(p.c(p.text))
                                         .child(url),
                                 )
@@ -1067,6 +1072,7 @@ impl Render for NetLogView {
                             .flex_col()
                             .w(gpui::relative(0.48))
                             .min_h_0()
+                            .overflow_hidden()
                             .border_r_1()
                             .border_color(p.c(p.border))
                             .child(list),
@@ -1089,8 +1095,19 @@ impl Render for NetLogView {
                         self.rows.len(),
                         count.0,
                         human_size(count.1),
-                        netlog().dir().display()
+                        home_relative(netlog().dir())
                     )),
             )
+    }
+}
+
+/// `path` with the home directory shown as `~`.
+fn home_relative(path: &std::path::Path) -> String {
+    match directories::UserDirs::new().map(|d| d.home_dir().to_owned()) {
+        Some(home) => match path.strip_prefix(&home) {
+            Ok(rest) => format!("~/{}", rest.display()),
+            Err(_) => path.display().to_string(),
+        },
+        None => path.display().to_string(),
     }
 }
