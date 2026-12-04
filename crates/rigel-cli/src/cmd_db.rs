@@ -67,6 +67,9 @@ struct Common {
     /// Output format (ignored with --json).
     #[arg(long, value_enum, default_value_t = Format::Table)]
     format: Format,
+    /// Trust the collection for this command (or set RIGEL_TRUST=1; see `rigel trust`).
+    #[arg(long)]
+    trust: bool,
 }
 
 #[derive(clap::Args)]
@@ -158,6 +161,15 @@ async fn open(
     allow_writes: bool,
     confirm: bool,
 ) -> Result<(Database, ConnectionConfig)> {
+    // A connection file can name any host, ssh bastion and secret: like `rigel run`,
+    // nothing is opened from a collection the user has not trusted.
+    if crate::cmd_trust::decide(&c.collection, c.trust) != rigel_engine::Trust::Full {
+        anyhow::bail!(
+            "workspace not trusted: `rigel db` does not open its connections. Trust it with \
+             `rigel trust {}` (or pass --trust for this command only)",
+            c.collection.display()
+        );
+    }
     let collection = load_collection(&c.collection)?;
     let mut config = load_connection(&c.collection, &c.connection)?;
     config.allow_writes |= allow_writes;

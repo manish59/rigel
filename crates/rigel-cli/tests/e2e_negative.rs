@@ -755,6 +755,7 @@ fn db_collection(writes: bool) -> Coll {
         "--sql",
         "CREATE TABLE t (id INTEGER PRIMARY KEY, n TEXT)",
         "--allow-writes",
+        "--trust",
     ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let o = common::rigel(&[
@@ -765,6 +766,7 @@ fn db_collection(writes: bool) -> Coll {
         "--sql",
         "INSERT INTO t (n) VALUES ('alpha'), ('beta')",
         "--allow-writes",
+        "--trust",
     ]);
     assert!(o.status.success());
     c

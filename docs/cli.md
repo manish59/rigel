@@ -97,7 +97,8 @@ not report it as a pass. In CI, pass `--trust` or set `RIGEL_TRUST=1` (the GitHu
 `trust` input).
 
 Database, Kafka, message, WebSocket, SSE, Socket.IO, GraphQL-over-WebSocket and gRPC items are
-refused in a restricted run. A Kafka profile that sets `tls.insecure_skip_verify` (or a
+refused in a restricted run, and `rigel db query` / `rigel db schema` refuse an untrusted
+collection unless you pass `--trust` (or set `RIGEL_TRUST=1`). A Kafka profile that sets `tls.insecure_skip_verify` (or a
 TLS-weakening `[properties]` key) is used by `rigel kafka` only with `--insecure`. In the desktop,
 a saved WebSocket or gRPC item from an untrusted workspace that skips certificate checks does not
 connect until you pick that option yourself.

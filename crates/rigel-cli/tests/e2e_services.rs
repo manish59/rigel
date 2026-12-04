@@ -378,6 +378,7 @@ impl Sql {
             }
             let o = std::process::Command::new(env!("CARGO_BIN_EXE_rigel"))
                 .args(&args)
+                .env("RIGEL_TRUST", "1")
                 .env(k, v)
                 .output()
                 .unwrap();
@@ -467,6 +468,7 @@ impl Sql {
                 &format!("DROP TABLE {table}"),
                 "--allow-writes",
             ])
+            .env("RIGEL_TRUST", "1")
             .env(k, v)
             .output();
     }

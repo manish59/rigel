@@ -57,6 +57,7 @@ fn seed() {
 fn rigel(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rigel"))
         .args(args)
+        .env("RIGEL_TRUST", "1")
         .env("AWS_ACCESS_KEY_ID", "testenv")
         .env("AWS_SECRET_ACCESS_KEY", "testenv")
         .env("NO_PROXY", "127.0.0.1,localhost")

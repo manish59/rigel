@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - `rigel run` applies a 5 minute request timeout when none is set (`--timeout-request 0` turns
   it off). Ctrl-C stops after the current request (teardown and reports still run); a second
   Ctrl-C exits 130.
+- `rigel db query` and `rigel db schema` refuse an untrusted collection; pass `--trust` or set
+  `RIGEL_TRUST=1`. `[ssh]` user and host values that start with `-`, contain spaces or `@` are
+  refused.
 
 ### Security
 - Mock server reads example `body_file`s only from inside the collection.

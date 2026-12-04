@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 fn rigel(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rigel"))
         .args(args)
+        .env("RIGEL_TRUST", "1")
         .env("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")
         .env("AWS_SECRET_ACCESS_KEY", "secret")
         .env("AWS_REGION", "us-east-1")
