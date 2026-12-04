@@ -23,7 +23,9 @@ try {
     $script = Get-Content -Raw (Join-Path $root "scripts\install.ps1")
 
     Write-Host "== install (as irm | iex does)"
-    Invoke-Expression $script
+    # A child scope, like an interactive prompt: install.ps1's own param($Version) must not
+    # collide with this script's typed $Version parameter ("variable has been optimized").
+    & { Invoke-Expression $script }
     & (Join-Path $dest "rigel.exe") --version
     if ($LASTEXITCODE -ne 0) { throw "rigel --version failed" }
     if (-not (Test-Path (Join-Path $dest "rigel-desktop.exe"))) { throw "rigel-desktop.exe missing" }
