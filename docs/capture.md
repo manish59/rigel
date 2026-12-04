@@ -79,9 +79,10 @@ SMS/push: `provider (twilio|sns|fcm), to, from, body, raw, code(regex?)`.
 
 `waitFor` returns the oldest matching item that exists or arrives within the timeout; it
 wakes on arrival (no polling). On timeout it throws, which fails the test cleanly. The
-wait is capped by the script timeout (`--timeout-script`, default 5000 ms): raise it
-when you wait for slow mail. A running script cannot be cancelled mid-wait; it ends at
-its timeout.
+wait uses the `timeout` you pass (up to 5 minutes), even past the script timeout
+(`--timeout-script`, default 5000 ms): time spent blocked in an explicit wait does not
+count against the script. Without a `timeout` the wait is capped by the script's remaining
+time. A running script cannot be cancelled mid-wait; it ends at its timeout.
 
 ## SMTP settings for common frameworks
 
