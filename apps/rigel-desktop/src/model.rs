@@ -73,8 +73,22 @@ pub struct Settings {
     pub theme: ThemeMode,
     /// Allow file parts outside the collection folder (engine opt-in).
     pub allow_outside_files: bool,
+    /// Index of the active collection tab in `open_collections`.
+    pub active_collection: usize,
     /// Update preferences (channel, automatic check and download, last check).
     pub updates: rigel_update::UserSettings,
+    /// Collections open as title-bar tabs, in strip order (see `coll_tabs.rs`).
+    pub open_collections: Vec<OpenCollection>,
+}
+
+/// A collection tab in the title bar: its root and the name it showed last.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenCollection {
+    /// Collection root (canonical spelling, as opened).
+    pub path: PathBuf,
+    /// Collection name when it was last open (the tab label while inactive).
+    pub name: String,
 }
 
 impl Default for Settings {
@@ -88,7 +102,9 @@ impl Default for Settings {
             recent: Vec::new(),
             theme: ThemeMode::System,
             allow_outside_files: false,
+            active_collection: 0,
             updates: rigel_update::UserSettings::default(),
+            open_collections: Vec::new(),
         }
     }
 }
@@ -102,6 +118,7 @@ impl Settings {
         self.sidebar_w = fin(self.sidebar_w, 272.0).clamp(180.0, 560.0);
         self.split_ratio = fin(self.split_ratio, 0.45).clamp(0.2, 0.8);
         self.recent.truncate(10);
+        self.open_collections.truncate(64);
     }
 
     /// Zoom the editor font by `steps` (`0` resets).
@@ -164,6 +181,15 @@ pub fn config_dir() -> PathBuf {
 
 /// Where settings live.
 pub fn settings_path() -> PathBuf {
+    if cfg!(test) {
+        // `cargo test` runs tests on threads of one process: a settings file per
+        // thread keeps their recents and open collection tabs apart.
+        let id: String = format!("{:?}", std::thread::current().id())
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        return config_dir().join(format!("settings-{id}.toml"));
+    }
     config_dir().join("settings.toml")
 }
 

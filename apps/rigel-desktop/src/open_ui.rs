@@ -330,7 +330,18 @@ impl AppView {
                 .child(muted(p, message.clone()))
                 .child(path_line(p, full))
                 .child(
-                    buttons().child(cancel(p, cx)).child(choose_another(p, cx)),
+                    buttons()
+                        .child(cancel(p, cx))
+                        .child(choose_another(p, cx))
+                        // A collection tab that cannot open can be closed from here.
+                        .when(
+                            crate::coll_tabs::position(
+                                &self.settings.open_collections,
+                                st.root(),
+                            )
+                            .is_some(),
+                            |d| d.child(close_tab(p, st.root().to_owned(), cx)),
+                        ),
                 )
                 .child(esc_hint(p, "closes"))
                 .into_any_element(),
@@ -456,6 +467,21 @@ fn choose_another(p: Palette, cx: &mut Context<AppView>) -> gpui::Stateful<gpui:
     .on_click(cx.listener(|this, _, window, cx| {
         this.dismiss_opening(window, cx);
         this.pick_folder(window, cx);
+    }))
+}
+
+fn close_tab(p: Palette, root: PathBuf, cx: &mut Context<AppView>) -> impl IntoElement {
+    button(
+        "open-close-tab",
+        "Close tab",
+        Some("x"),
+        BtnKind::Primary,
+        BtnSize::Md,
+        false,
+        p,
+    )
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.close_collection_now(&root, window, cx);
     }))
 }
 

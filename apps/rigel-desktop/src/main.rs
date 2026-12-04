@@ -15,6 +15,7 @@ mod assets;
 mod bench;
 mod bench_scale;
 mod chrome;
+mod coll_tabs;
 mod demo;
 mod demo_server;
 #[cfg(test)]
