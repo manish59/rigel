@@ -103,7 +103,64 @@ const WRITE_WORDS: &[&str] = &[
     "BACKUP",
     "RESTORE",
     "USE",
+    // SQL Server statements that write or change state; T-SQL needs no `;` between
+    // statements, so `SELECT 1 DENY ...` is two statements.
+    "DENY",
+    "DBCC",
+    "DISABLE",
+    "ENABLE",
+    "UPDATETEXT",
+    "WRITETEXT",
+    "RECEIVE",
+    "SEND",
+    "BULK",
+    "RECONFIGURE",
+    "CHECKPOINT",
+    "SETUSER",
+    "REVERT",
+    "OPENQUERY",
+    "OPENROWSET",
+    "OPENDATASOURCE",
 ];
+
+/// Functions with side effects that a `SELECT` can call: changing session settings
+/// (Postgres `set_config` can switch the read-only session off), ending other sessions,
+/// writing through another connection, files, sequences or replication state. Matched
+/// as bare or quoted names, and `xp_` / `sp_` procedures (SQL Server) by prefix.
+const WRITE_FUNCTIONS: &[&str] = &[
+    "SET_CONFIG",
+    "PG_TERMINATE_BACKEND",
+    "PG_CANCEL_BACKEND",
+    "PG_RELOAD_CONF",
+    "PG_ROTATE_LOGFILE",
+    "PG_SWITCH_WAL",
+    "PG_PROMOTE",
+    "PG_CREATE_RESTORE_POINT",
+    "PG_FILE_WRITE",
+    "PG_FILE_RENAME",
+    "PG_FILE_UNLINK",
+    "PG_LOGICAL_EMIT_MESSAGE",
+    "PG_NOTIFY",
+    "PG_CREATE_LOGICAL_REPLICATION_SLOT",
+    "PG_CREATE_PHYSICAL_REPLICATION_SLOT",
+    "PG_DROP_REPLICATION_SLOT",
+    "DBLINK",
+    "DBLINK_EXEC",
+    "DBLINK_CONNECT",
+    "DBLINK_SEND_QUERY",
+    "LO_IMPORT",
+    "LO_EXPORT",
+    "LO_UNLINK",
+    "LO_CREATE",
+    "LO_PUT",
+    "LO_FROM_BYTEA",
+    "NEXTVAL",
+    "SETVAL",
+];
+
+fn is_write_function(name: &str) -> bool {
+    WRITE_FUNCTIONS.contains(&name) || name.starts_with("XP_") || name.starts_with("SP_")
+}
 const READ_STARTERS: &[&str] = &[
     "SELECT", "WITH", "SHOW", "EXPLAIN", "DESCRIBE", "DESC", "VALUES", "TABLE", "PRAGMA",
 ];
@@ -111,6 +168,9 @@ const READ_STARTERS: &[&str] = &[
 #[derive(Debug)]
 enum Tok {
     Word(String),
+    /// A quoted identifier (`"x"`, `` `x` ``, `[x]`), uppercased: checked against
+    /// [`WRITE_FUNCTIONS`] only, so quoting a function name cannot hide it.
+    Quoted(String),
     Semi,
     Other(char),
 }
@@ -132,6 +192,20 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
             i += 1;
         } else if (ch == '-' && next == Some('-')) || (ch == '#' && my) {
             while i < c.len() && c[i] != '\n' {
+                i += 1;
+            }
+        } else if ch == '/'
+            && next == Some('*')
+            && matches!(d, Dialect::MySql | Dialect::Generic)
+            && matches!(
+                (c.get(i + 2), c.get(i + 3)),
+                (Some('!'), _) | (Some('M'), Some('!'))
+            )
+        {
+            // MySQL/MariaDB executable comment `/*! ... */` / `/*M! ... */`: the server runs
+            // its contents, so lex them as code (the closing `*/` becomes punctuation).
+            i += if c[i + 2] == '!' { 3 } else { 4 };
+            while i < c.len() && c[i].is_ascii_digit() {
                 i += 1;
             }
         } else if ch == '/' && next == Some('*') {
@@ -161,6 +235,7 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
             let backslash = (my && ch != '`') || (pg && ch == '\'' && prev_is_e);
             let q = ch;
             i += 1;
+            let start = i;
             loop {
                 if i >= c.len() {
                     return None;
@@ -178,9 +253,15 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
                     i += 1;
                 }
             }
+            // Identifiers only: `'..'` is always a string, and so is `".."` in MySQL.
+            if q == '`' || (q == '"' && !my) {
+                let name: String = c[start..i - 1].iter().collect();
+                out.push(Tok::Quoted(name.to_uppercase()));
+            }
         } else if ch == '[' && ms {
             // [quoted identifier] (MSSQL/SQLite); `]]` escapes.
             i += 1;
+            let start = i;
             loop {
                 if i >= c.len() {
                     return None;
@@ -196,6 +277,8 @@ fn lex(sql: &str, d: Dialect) -> Option<Vec<Tok>> {
                     i += 1;
                 }
             }
+            let name: String = c[start..i - 1].iter().collect();
+            out.push(Tok::Quoted(name.to_uppercase()));
         } else if ch == '$' && pg {
             // $tag$ ... $tag$ dollar quoting
             let mut j = i + 1;
@@ -287,10 +370,14 @@ pub fn classify(sql: &str, dialect: Dialect) -> SqlClass {
         ));
     }
     for t in stmt {
-        if let Tok::Word(w) = t
-            && WRITE_WORDS.contains(&w.as_str())
-        {
-            return SqlClass::Write(format!("contains `{}`", w.to_lowercase()));
+        match t {
+            Tok::Word(w) if WRITE_WORDS.contains(&w.as_str()) => {
+                return SqlClass::Write(format!("contains `{}`", w.to_lowercase()));
+            }
+            Tok::Word(w) | Tok::Quoted(w) if is_write_function(w) => {
+                return SqlClass::Write(format!("calls `{}`", w.to_lowercase()));
+            }
+            _ => {}
         }
     }
     // `PRAGMA name = value` writes.
@@ -306,6 +393,56 @@ mod tests {
 
     fn ro(sql: &str, d: Dialect) -> bool {
         !classify(sql, d).is_write()
+    }
+
+    /// Write paths found by the 2026-12-04 audit (SEC/DB read-only bypasses).
+    #[test]
+    fn audit_bypasses_are_writes() {
+        let ms = [
+            "SELECT 1 DENY SELECT ON t TO public",
+            "SELECT 1 DBCC FREEPROCCACHE",
+            "SELECT 1 DISABLE TRIGGER ALL ON t",
+            "SELECT * FROM OPENQUERY(srv, 'DELETE FROM t')",
+            "SELECT * FROM OPENROWSET('SQLNCLI', 'x', 'DELETE FROM t')",
+            "SELECT 1 RECONFIGURE",
+            "SELECT [xp_cmdshell]",
+            "SELECT 1 FROM t WHERE dbo.sp_x(1) = 1",
+        ];
+        for sql in ms {
+            assert!(!ro(sql, Dialect::MsSql), "{sql}");
+            assert!(!ro(sql, Dialect::Generic), "{sql}");
+        }
+        let pg = [
+            "SELECT set_config('default_transaction_read_only', 'off', false)",
+            "SELECT pg_catalog.set_config('transaction_read_only', 'off', true)",
+            "SELECT \"set_config\"('default_transaction_read_only', 'off', false)",
+            "SELECT pg_terminate_backend(123)",
+            "SELECT dblink_exec('host=x', 'DELETE FROM t')",
+            "SELECT lo_export(1, '/tmp/x')",
+            "SELECT nextval('s')",
+        ];
+        for sql in pg {
+            assert!(!ro(sql, Dialect::Postgres), "{sql}");
+        }
+        for sql in [
+            "SELECT 1 /*! ; DELETE FROM t */",
+            "SELECT /*!50000 1, (DELETE FROM t) */ 2",
+            "SELECT 1 /*M! , SLEEP(0) */ INTO OUTFILE '/tmp/x'",
+        ] {
+            assert!(!ro(sql, Dialect::MySql), "{sql}");
+        }
+        // Ordinary comments and quoted column names stay readable.
+        assert!(ro(
+            "SELECT /* note: delete later */ \"name\" FROM t",
+            Dialect::Postgres
+        ));
+        assert!(ro("SELECT [name] FROM t", Dialect::MsSql));
+        assert!(ro("SELECT `name` FROM t /* plain */", Dialect::MySql));
+        assert!(ro(
+            "SELECT id FROM t WHERE tag = \"sp_report\"",
+            Dialect::MySql
+        ));
+        assert!(!ro("SELECT `xp_cmdshell`", Dialect::MySql));
     }
 
     #[test]
