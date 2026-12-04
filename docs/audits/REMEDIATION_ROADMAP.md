@@ -28,22 +28,23 @@ ADR in `docs/decisions/`.
 | P0-03 Mock `body_file` path traversal | SEC-01 | `731ce91` | Paths leaving the collection (incl. symlinks) refused. Host-header check remains (P2-10) |
 | P0-04 Code-first tests in restricted trust | SEC-03 | `0ab32c6` | Engine `run_test_files` refuses; covers desktop "Run tests" |
 | P0-05 Report and console secret masking | SEC-05 | `3612aa0` | CLI `run` and `send` always mask known secrets. Desktop stream residual is SEC-06 (P1-01) |
-| P0-06 (part) DB secret env fallback | SEC-08 | `7a860e4` | `RIGEL_SECRET_<NAME>` only, in `rigel-db` and `rigel-integrations`. **Open:** trust gate for the desktop DB window, DB tabs and `rigel db`; ssh argv hardening (SEC-18). Breaking: bare `PG_PASSWORD` is no longer read |
+| P0-06 (part) DB secret env fallback | SEC-08 | `7a860e4` | `RIGEL_SECRET_<NAME>` only, in `rigel-db` and `rigel-integrations`. `c95da7f`: `rigel db query/schema` refuse untrusted collections; ssh argv rejects option-like user/host and ends options with `--` (SEC-18). **Open:** desktop DB window, DB tabs and fixtures trust gate, being done in the peer desktop DB lane (connections/keychain rewrite), with the requirements sent to it. Breaking: bare `PG_PASSWORD` is no longer read |
 | P0-07 One-shot production confirmation | DB-02 | `b158552` | Confirmation is stored per run; gpui test `db_production_confirmation_is_one_shot` fails without the fix |
 | P0-08 (part) Fixtures honour `allow_writes` | DB-04 | `eba3d55` | **Open:** production rule from the active environment with typed confirmation |
 | P0-09 (part) AMQP live view does not consume | MSG-01 | `62000fb` | `AmqpConsume::peek`: manual-ack mode, never acked, broker requeues on channel close (messages are marked redelivered; quorum queues count it as a delivery). **Open:** SQS / Service Bus / Pub/Sub views and `pm.messages` SQS deletes; needs an owner decision (see below) |
 | P0-11 Trust-gate insecure TLS | SEC-10, SEC-11 | `74bd54d` | Kafka `tls.insecure_skip_verify` needs `--insecure`; desktop realtime/gRPC refuse file-set `insecure` when untrusted. CLI protocol items were already refused untrusted (audit corrected). Follow-up: desktop messaging `insecure`; desktop gRPC file paths resolve against the collection and stay inside it when untrusted |
 | P0-12 SQL read-only classifier bypasses | DB-05, DB-06 | `77328b8` | SQL Server `DENY`/`DBCC`/`OPENQUERY`/`OPENROWSET`/`xp_`/`sp_`, Postgres `set_config` and side-effect functions (also quoted), MySQL `/*! */`. Verified by unit tests on the classifier; live-server confirmation not run. **Open:** a server-side read-only mode for SQL Server (none exists) |
-| P0-13 Redis scripting and admin ban | DB-07 | `085dd84` | Store driver and desktop Redis console share the never list (scripts, FLUSHALL/FLUSHDB, CONFIG, KEYS, SWAPDB...). **Open:** empty-filter guard for NoSQL writes |
+| P0-13 Redis scripting and admin ban | DB-07 | `085dd84` | Store driver and desktop Redis console share the never list (scripts, FLUSHALL/FLUSHDB, CONFIG, KEYS, SWAPDB...). Follow-up: Mongo empty-filter update/delete needs `"all": true`. **Open:** mass Redis DEL/UNLINK |
 | P0-14 Default request timeout and Ctrl-C in `rigel run` | COR-01 | `3a5c2b5` | 5 min default (`--timeout-request 0` off); first Ctrl-C cancels via the engine flag (teardown and reports run, exit 1), second exits 130. Tests in `crates/rigel-cli/tests/run_hang.rs`. **Open:** desktop Stop through the same cancel path (P1) |
 | P0-10 Per-send network settings | SEC-09 | `173cbb2` | Collection `[network]` travels in `ExecParams`; the shared client keeps the app settings. Test `a_trusted_collections_network_does_not_stick_to_the_shared_client` fails without the fix. `set_base_dir` is still a shared mutation (low risk: path base only) |
 
 Also landed in this session, not from audit findings: `3c9e550` (add a DB connection from a
 database tab) and `d98dfbf` (DB form scrolls in a tab; form errors are not query failures).
 
-**Next exact task:** the open parts of P0-06 (trust gate for the desktop DB window and `rigel db`, ssh
-argv) and P0-08 (fixture production confirmation); then P1-01 (one shared run-options builder
-in a library crate, so the desktop runs DB and messaging steps).
+**Next exact task:** P1-01 (one shared run-options builder in a library crate, so the desktop
+runs DB and messaging steps). Waiting on others: P0-06 desktop part and P0-08 (fixture
+production confirmation) after the peer desktop DB lane merges (it owns `panels/database/`,
+`proto_tab.rs`, `rigel-db/src/config.rs`); P0-09 after the owner decides on cloud queues.
 
 **Decision needed from the owner (P0-09, cloud queues):** SQS, Service Bus and Pub/Sub have no
 true peek: every receive hides the message from the app's real consumers for the visibility

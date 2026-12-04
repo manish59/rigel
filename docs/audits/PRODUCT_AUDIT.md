@@ -559,7 +559,7 @@ Evidence is quoted from the audit inputs.
 - **Dependencies:** live Postgres and MySQL to confirm.
 
 #### DB-07 Redis "never" list bypassed by scripting; no empty-filter guard
-- **Severity:** Medium. **Status:** Partly fixed in `085dd84` (scripts and admin commands banned in the driver and the desktop console); the empty-filter guard is open. Reported by security F15 and database F11.
+- **Severity:** Medium. **Status:** Partly fixed in `085dd84` (scripts and admin commands banned in the driver and the desktop console); Mongo empty-filter update/delete needs `"all": true` (follow-up commit). **Open:** mass Redis DEL/UNLINK confirmation. Reported by security F15 and database F11.
 - **Evidence:** `crates/rigel-db-nosql/src/redis_store.rs:59-76` `NEVER` lacks `EVAL`, `EVALSHA`,
   `FCALL`, `FUNCTION`, `SCRIPT`, `SAVE`, `BGSAVE`, `BGREWRITEAOF`, `CLIENT`, `SWAPDB`, `FAILOVER`,
   `CLUSTER`, `WAIT`. With `allow_writes`, `EVAL "redis.call('FLUSHALL')" 0` passes. Mongo

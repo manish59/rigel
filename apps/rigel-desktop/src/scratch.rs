@@ -343,16 +343,22 @@ pub fn scratch_sidebar_hint(cx: &mut Context<AppView>) -> AnyElement {
                 .child("saves them to a collection"),
         )
         .child(
+            // Every kind (HTTP, GraphQL, database, Kafka, messaging, WebSocket, gRPC…), not
+            // only HTTP: the picker creates unsaved scratch tabs here.
             button(
                 "sb-scratch-new",
-                "New request",
+                "New request…",
                 Some("file-plus"),
                 BtnKind::Secondary,
                 BtnSize::Sm,
                 false,
                 p,
             )
-            .on_click(cx.listener(|this, _, window, cx| this.new_blank_tab(window, cx))),
+            .tooltip(crate::ui::tip(format!(
+                "HTTP, GraphQL, database, Kafka, messaging, WebSocket, gRPC ({}N)",
+                mod_key()
+            )))
+            .on_click(cx.listener(|this, _, _window, cx| this.show_type_picker(String::new(), cx))),
         )
         .into_any_element()
 }
@@ -486,5 +492,31 @@ mod tests {
         assert_eq!(c.meta.name, SCRATCH_NAME);
         assert!(c.meta.variables.is_empty() && c.environments.is_empty());
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
+    }
+
+    /// The scratch sidebar's "New request…" offers every kind: a database tab can be made
+    /// without the command palette.
+    #[gpui::test]
+    fn scratch_new_request_offers_every_kind(cx: &mut gpui::TestAppContext) {
+        use crate::e2e_tests::{open_view, wait_until};
+        use crate::panels::protocols::picker::Choice;
+        let (view, cx) = open_view(cx, |window, cx| AppView::new(window, cx, None, false));
+        cx.update(|window, app| view.update(app, |v, cx| v.just_start(window, cx)));
+        wait_until(cx, "scratch to open", |c| {
+            view.read_with(c, |v, _| v.is_scratch() && !v.tabs.is_empty())
+        });
+        view.update(cx, |v, cx| v.show_type_picker(String::new(), cx));
+        assert!(view.read_with(cx, |v, _| v.tools.protocols.picker.is_some()));
+        view.update_in(cx, |v, w, cx| v.pick_type(Choice::Database, w, cx));
+        cx.run_until_parked();
+        view.read_with(cx, |v, cx| {
+            assert!(v.tools.protocols.picker.is_none());
+            assert!(
+                v.scratch_requests(cx)
+                    .iter()
+                    .any(|r| r.kind == rigel_model::RequestKind::Db),
+                "a database scratch tab was created"
+            );
+        });
     }
 }

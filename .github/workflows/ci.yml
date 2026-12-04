@@ -149,7 +149,8 @@ jobs:
         run: |
           mkdir -p target/release dist
           cp target/local/rigel.exe target/local/rigel-desktop.exe target/release/
-          cargo wix -p rigel-desktop --no-build --nocapture \
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          cargo wix -p rigel-desktop --no-build --nocapture --install-version "${version%%-*}" \
             -o dist/rigel-desktop-ci.msi packaging/windows/rigel-desktop.wxs
       - name: Install, run, uninstall
         shell: pwsh
