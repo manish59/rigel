@@ -10,30 +10,90 @@ use gpui::{
 use gpui_component::input::Input;
 
 use crate::app::AppView;
-use crate::model::{Segment, var_segments};
 use crate::panels::request::PANELS;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::kbd;
+use rigel_app_core::state::variables::{SpanKind, VarContext};
+use std::ops::Range;
 
 /// Methods offered by the picker (custom ones are typed).
 pub const METHODS: [&str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
-/// Names of `{{variables}}` used in `text` that no scope defines.
-pub(crate) fn unresolved_in(sc: &rigel_script::VariableScopes, text: &str) -> Vec<String> {
-    {
-        let mut out: Vec<String> = Vec::new();
-        for seg in var_segments(text) {
-            if let Segment::Var(_, name) = seg
-                && !sc.collection.contains_key(&name)
-                && !sc.environment.contains_key(&name)
-                && !sc.globals.contains_key(&name)
-                && !out.contains(&name)
-            {
-                out.push(name);
+/// What the `{{ }}` spans of a text field would do when sent.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SpanIssues {
+    /// Plain names no scope defines (sent literally).
+    pub unresolved: Vec<String>,
+    /// Template expressions that fail, as `expr: reason`.
+    pub errors: Vec<String>,
+}
+
+impl SpanIssues {
+    /// The warning line under a request bar, if any.
+    pub fn message(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.unresolved.is_empty() {
+            parts.push(format!(
+                "Unresolved variable{}: {}",
+                if self.unresolved.len() > 1 { "s" } else { "" },
+                self.unresolved
+                    .iter()
+                    .map(|v| format!("{{{{{v}}}}}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for e in &self.errors {
+            parts.push(format!("Template error: {e}"));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+/// Classify the `{{ }}` spans of `text` the way the engine sends them: a
+/// variable or `$dynamic` that resolves and a template expression that runs
+/// are fine; an undefined plain name is unresolved; a failing expression is an
+/// error.
+pub(crate) fn span_issues(ctx: &VarContext, text: &str) -> SpanIssues {
+    let mut out = SpanIssues::default();
+    if !text.contains("{{") {
+        return out;
+    }
+    for c in ctx.classify_spans(text) {
+        match c.kind {
+            SpanKind::Variable | SpanKind::Expression => {}
+            SpanKind::Unresolved => {
+                if !out.unresolved.contains(&c.span.name) {
+                    out.unresolved.push(c.span.name);
+                }
+            }
+            SpanKind::Error => {
+                let e = match c.message {
+                    Some(m) => format!("{{{{ {} }}}}: {m}", c.span.name),
+                    None => format!("{{{{ {} }}}}", c.span.name),
+                };
+                if !out.errors.contains(&e) {
+                    out.errors.push(e);
+                }
             }
         }
-        out
     }
+    out
+}
+
+/// Byte ranges of the `{{ }}` spans in `text` and whether each one is fine
+/// (resolves or evaluates), for highlighting.
+pub(crate) fn span_highlights(ctx: &VarContext, text: &str) -> Vec<(Range<usize>, bool)> {
+    if !text.contains("{{") {
+        return Vec::new();
+    }
+    ctx.classify_spans(text)
+        .into_iter()
+        .map(|c| {
+            let ok = matches!(c.kind, SpanKind::Variable | SpanKind::Expression);
+            (c.span.start..c.span.end, ok)
+        })
+        .collect()
 }
 
 impl AppView {
@@ -69,8 +129,8 @@ impl AppView {
 
         let url_focus = self.url_input.read(cx).focus_handle(cx);
         let url_focused = url_focus.is_focused(window);
-        let sc = self.scopes();
-        let unresolved = unresolved_in(&sc, &url_text);
+        let ctx = VarContext::new(self.scopes());
+        let issues = span_issues(&ctx, &url_text);
 
         // ---- URL field: highlighted preview when not focused
         let url_el: AnyElement = if url_focused || url_text.is_empty() {
@@ -81,25 +141,20 @@ impl AppView {
                 .into_any_element()
         } else {
             let mut hl = Vec::new();
-            for seg in var_segments(&url_text) {
-                if let Segment::Var(r, name) = seg {
-                    let ok = sc.collection.contains_key(&name)
-                        || sc.environment.contains_key(&name)
-                        || sc.globals.contains_key(&name);
-                    hl.push((
-                        r,
-                        HighlightStyle {
-                            color: Some(p.c(if ok { p.accent } else { p.err })),
-                            font_weight: Some(FontWeight::SEMIBOLD),
-                            underline: (!ok).then(|| UnderlineStyle {
-                                thickness: px(1.),
-                                color: Some(p.c(p.err)),
-                                wavy: true,
-                            }),
-                            ..Default::default()
-                        },
-                    ));
-                }
+            for (r, ok) in span_highlights(&ctx, &url_text) {
+                hl.push((
+                    r,
+                    HighlightStyle {
+                        color: Some(p.c(if ok { p.accent } else { p.err })),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        underline: (!ok).then(|| UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(p.c(p.err)),
+                            wavy: true,
+                        }),
+                        ..Default::default()
+                    },
+                ));
             }
             let text = StyledText::new(SharedString::from(url_text.clone())).with_highlights(hl);
             let handle = url_focus.clone();
@@ -316,21 +371,13 @@ impl AppView {
                     }),
             );
 
-        let warn = (!unresolved.is_empty()).then(|| {
+        let warn = issues.message().map(|msg| {
             div()
                 .px(s(16.))
                 .pb(s(4.))
                 .text_size(s(font::S))
                 .text_color(p.c(p.err))
-                .child(format!(
-                    "Unresolved variable{}: {}",
-                    if unresolved.len() > 1 { "s" } else { "" },
-                    unresolved
-                        .iter()
-                        .map(|v| format!("{{{{{v}}}}}"))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ))
+                .child(msg)
         });
 
         let var_names = {
@@ -394,5 +441,42 @@ impl AppView {
             )
             .child(div().flex_1().min_h_0().child(panel))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> VarContext {
+        let mut sc = rigel_script::VariableScopes::default();
+        sc.environment.insert("base".into(), "http://h".into());
+        sc.environment
+            .insert("customer".into(), r#"{"id":1}"#.into());
+        VarContext::new(sc)
+    }
+
+    #[test]
+    fn valid_expressions_are_not_unresolved() {
+        // FINDINGS #6: these all send correctly.
+        let text =
+            "{{base}}/c/{{customer|tojson}}?p={{ page|default(1) }}&n={{ 1 + 2 }}&g={{$guid}}";
+        let issues = span_issues(&ctx(), text);
+        assert_eq!(issues, SpanIssues::default());
+        assert_eq!(issues.message(), None);
+        assert!(span_highlights(&ctx(), text).iter().all(|(_, ok)| *ok));
+    }
+
+    #[test]
+    fn undefined_names_and_broken_expressions_are_flagged() {
+        let text = "{{base}}/{{missing}}/{{missing}}/{{ 1 + }}";
+        let issues = span_issues(&ctx(), text);
+        assert_eq!(issues.unresolved, ["missing"]);
+        assert_eq!(issues.errors.len(), 1);
+        let msg = issues.message().unwrap();
+        assert!(msg.starts_with("Unresolved variable: {{missing}}"), "{msg}");
+        assert!(msg.contains("Template error: {{ 1 + }}"), "{msg}");
+        let oks: Vec<bool> = span_highlights(&ctx(), text).iter().map(|h| h.1).collect();
+        assert_eq!(oks, [true, false, false, false]);
     }
 }

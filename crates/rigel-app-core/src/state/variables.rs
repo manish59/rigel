@@ -425,4 +425,18 @@ mod template_span_tests {
         let un: Vec<_> = ctx.unresolved(text).into_iter().map(|s| s.name).collect();
         assert_eq!(un, ["missing", "nope(1)", "1 +"]);
     }
+
+    #[test]
+    fn filters_and_defaults_are_expressions() {
+        // FINDINGS #6: valid expressions the desktop used to flag.
+        let mut scopes = VariableScopes::default();
+        scopes
+            .environment
+            .insert("customer".into(), r#"{"id":1}"#.into());
+        let ctx = VarContext::new(scopes);
+        let text = "{{customer|tojson}} {{ page|default(1) }} {{ 1 + 2 }}";
+        let kinds: Vec<_> = ctx.classify_spans(text).iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [SpanKind::Expression; 3]);
+        assert!(ctx.unresolved(text).is_empty());
+    }
 }

@@ -74,13 +74,22 @@ pub fn definitions(l: Layers<'_>, name: &str) -> Vec<ScopeHit> {
 }
 
 /// Tooltip text for the `{{var}}`s in `text`: one line each with value and
-/// scope, or "unresolved". `None` when `text` has no variables.
+/// scope, "template expression", the expression's error, or "unresolved".
+/// `None` when `text` has no variables.
 pub fn hover_summary(l: Layers<'_>, text: &str) -> Option<String> {
+    use rigel_app_core::state::variables::SpanKind;
     let ctx = context(l);
     let mut lines: Vec<String> = Vec::new();
-    for r in ctx.resolve_spans(text) {
-        let line = match (&r.scope, &r.value) {
-            (Some(s), Some(v)) => format!("{} = {}  ({})", r.span.name, v, scope_label(*s)),
+    let kinds = ctx.classify_spans(text);
+    for (r, c) in ctx.resolve_spans(text).into_iter().zip(kinds) {
+        let line = match (&r.scope, &r.value, c.kind) {
+            (Some(s), Some(v), _) => format!("{} = {}  ({})", r.span.name, v, scope_label(*s)),
+            (_, _, SpanKind::Expression) => format!("{}  template expression", r.span.name),
+            (_, _, SpanKind::Error) => format!(
+                "{}  error: {}",
+                r.span.name,
+                c.message.as_deref().unwrap_or("does not evaluate")
+            ),
             _ => format!("{}  unresolved", r.span.name),
         };
         if !lines.contains(&line) {
