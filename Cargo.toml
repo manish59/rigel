@@ -99,6 +99,8 @@ codegen-units = 16
 # (ENOATTR was removed there). Vendored with a one-line fix; drop once gpui moves to xattr 1.x.
 [patch.crates-io]
 xattr = { path = "third_party/xattr" }
+# Cursor blink kept repainting unfocused inputs (third_party/gpui-component/RIGEL-PATCHES.md).
+gpui-component = { path = "third_party/gpui-component" }
 
 # Debug builds: line tables for our crates (backtraces keep file:line), no debug info for
 # dependencies. Full debug info made target/debug grow past 200 GB with parallel worktrees.
