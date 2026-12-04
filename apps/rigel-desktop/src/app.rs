@@ -266,6 +266,8 @@ pub struct AppView {
     pub filter: Entity<InputState>,
     /// Sidebar filter result (computed off the UI thread for large trees).
     pub filtering: FilterState,
+    /// Focus taken away while the window is in the background (restored on return).
+    pub parked_focus: Option<FocusHandle>,
     /// Open tabs.
     pub tabs: Vec<Tab>,
     /// Active tab index.
@@ -441,6 +443,11 @@ impl AppView {
             },
         ));
         subs.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        subs.push(
+            cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+                this.window_activation_changed(window, cx)
+            }),
+        );
         let focus = cx.focus_handle();
         window.focus(&focus);
 
@@ -450,6 +457,7 @@ impl AppView {
             expanded: HashSet::new(),
             filter,
             filtering: FilterState::default(),
+            parked_focus: None,
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
@@ -937,6 +945,22 @@ impl AppView {
     /// True while a filter result is still being computed.
     pub fn filter_pending(&self) -> bool {
         self.filtering.task.is_some()
+    }
+
+    /// In the background a focused text field would keep blinking its cursor,
+    /// and every blink redraws the window: park the focus until the window is
+    /// active again, so an idle background window does no work.
+    pub fn window_activation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            if let Some(h) = self.parked_focus.take()
+                && window.focused(cx).is_none()
+            {
+                window.focus(&h);
+            }
+        } else if let Some(h) = window.focused(cx) {
+            self.parked_focus = Some(h);
+            window.blur();
+        }
     }
 
     // ---- tabs ----------------------------------------------------------------

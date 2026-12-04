@@ -1,6 +1,7 @@
-//! The sidebar filter on a collection large enough to filter off the UI
-//! thread: results arrive asynchronously, only the newest query's result is
-//! shown, and growing a query narrows the previous result correctly.
+//! Sidebar and idle behaviour. The sidebar filter on a collection large
+//! enough to filter off the UI thread: results arrive asynchronously, only the
+//! newest query's result is shown, and growing a query narrows the previous
+//! result correctly.
 
 use gpui::TestAppContext;
 
@@ -83,4 +84,32 @@ fn large_sidebar_filter_shows_the_newest_query(cx: &mut TestAppContext) {
         v.filter.update(cx, |s, cx| s.set_value("", window, cx));
     });
     assert_eq!(view.read_with(cx, |v, _| v.rows.len()), 6060);
+}
+
+/// A background window parks the text focus (no cursor blink, so no redraw
+/// twice a second) and gets it back when it is active again.
+#[gpui::test]
+fn background_window_parks_the_text_focus(cx: &mut TestAppContext) {
+    use gpui::Focusable as _;
+    let c = Collection::new();
+    let (view, cx) = open_app(cx, &c.dir);
+    let filter = view.read_with(cx, |v, _| v.filter.clone());
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let handle = cx.update(|window, cx| {
+        let h = filter.read(cx).focus_handle(cx);
+        window.focus(&h);
+        h
+    });
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| handle.is_focused(window)));
+
+    cx.deactivate_window();
+    assert!(cx.update(|window, cx| window.focused(cx).is_none()));
+    assert!(view.read_with(cx, |v, _| v.parked_focus.is_some()));
+
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert!(cx.update(|window, _| handle.is_focused(window)));
+    assert!(view.read_with(cx, |v, _| v.parked_focus.is_none()));
 }
