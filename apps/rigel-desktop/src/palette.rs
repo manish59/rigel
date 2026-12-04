@@ -492,6 +492,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.open_report(rigel_diag::issue::Kind::Feature, false, w, cx),
     },
     Cmd {
+        title: "About Rigel",
+        keys: "",
+        run: |a, _, cx| a.open_about(cx),
+    },
+    Cmd {
         title: "Quit Rigel",
         keys: "secondary-Q",
         run: |a, _, cx| a.request_quit(cx),

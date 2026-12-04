@@ -304,6 +304,7 @@ impl AppView {
                         .child(sub),
                 )
         };
+        let version_line = crate::about::welcome_version(p, cx);
         let recent = self.settings.recent.clone();
         let recent_rows = recent.into_iter().enumerate().map(|(i, path)| {
             let name = path
@@ -401,7 +402,8 @@ impl AppView {
                                             .text_size(s(font::M))
                                             .text_color(p.c(p.muted))
                                             .child("Fast, open-source end-to-end API testing."),
-                                    ),
+                                    )
+                                    .child(version_line),
                             ),
                     )
                     .child(

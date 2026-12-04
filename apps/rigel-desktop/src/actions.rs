@@ -64,6 +64,7 @@ actions!(
         OpenAppSettings,
         ReportProblem,
         RequestFeature,
+        ShowAbout,
         // Viewer-local
         ViewerCopy,
         ViewerSelectAll,
