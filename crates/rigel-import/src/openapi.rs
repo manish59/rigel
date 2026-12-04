@@ -37,6 +37,9 @@ const METHODS: [&str; 8] = [
     "get", "put", "post", "delete", "options", "head", "patch", "trace",
 ];
 
+/// Warning given when a spec has no `servers` (irrelevant when mocking it).
+pub const NO_SERVERS_WARNING: &str = "no `servers` defined; baseUrl defaults to http://localhost";
+
 /// Importer for OpenAPI 3.0 / 3.1 and Swagger 2.0 documents (JSON or YAML).
 pub struct OpenApiImporter;
 
@@ -757,7 +760,7 @@ impl Conv {
                 (servers, url)
             }
             None => {
-                self.warn("no `servers` defined; baseUrl defaults to http://localhost");
+                self.warn(NO_SERVERS_WARNING);
                 (servers, "http://localhost".into())
             }
         }
