@@ -643,10 +643,56 @@ impl ConnPanel {
             .bg(p.c(p.panel))
             .child(
                 div()
-                    .text_size(s(font::L))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("New connection"),
-            )
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(s(font::L))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("New connection"),
+                    )
+                    .child(
+                        form::button(
+                            "conn-form-test",
+                            if f.testing {
+                                "Testing…"
+                            } else {
+                                "Test connection"
+                            },
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|t, _, _, cx| t.test_form(cx))),
+                    )
+                    .child(
+                        form::button("conn-form-save", "Save", true, p)
+                            .on_click(cx.listener(|t, _, _, cx| t.save_form(cx))),
+                    )
+                    .child(
+                        form::button("conn-form-cancel", "Cancel", false, p)
+                            .on_click(cx.listener(|t, _, _, cx| t.close_form(cx))),
+                    ),
+            );
+        if let Some(e) = &f.error {
+            col = col.child(
+                div()
+                    .id("conn-form-error")
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.err))
+                    .child(e.clone()),
+            );
+        }
+        if let Some((m, bad)) = &f.test {
+            col = col.child(
+                div()
+                    .text_size(s(font::S))
+                    .text_color(if *bad { p.c(p.err) } else { p.c(p.ok) })
+                    .child(m.clone()),
+            );
+        }
+        col = col
             .child(row("Kind", kinds.into_any_element()))
             .child(row("Name", input(&f.name)))
             .child(row(
@@ -706,7 +752,6 @@ impl ConnPanel {
                 )),
             );
         }
-        col = col.child(row("Environments", envs.into_any_element()));
         let is_storage = self.family == Family::Storage;
         let switch_row = |id: &'static str, on: bool, caption: &str| {
             div()
@@ -721,40 +766,36 @@ impl ConnPanel {
                         .child(caption.to_owned()),
                 )
         };
-        if is_storage {
-            col = col.child(
-                div().pl(s(140.)).child(
-                    switch_row(
-                        "conn-form-writes",
-                        f.allow_writes,
-                        "Allow writes (put, delete)",
-                    )
-                    .id("conn-form-writes-row")
+        let switch = if is_storage {
+            div().ml(s(12.)).child(
+                switch_row(
+                    "conn-form-writes",
+                    f.allow_writes,
+                    "Allow writes (put, delete)",
+                )
+                .id("conn-form-writes-row")
+                .on_click(cx.listener(|t, _, _, cx| {
+                    if let Some(f) = &mut t.form {
+                        f.allow_writes = !f.allow_writes;
+                    }
+                    cx.notify();
+                })),
+            )
+        } else {
+            div().ml(s(12.)).child(
+                switch_row("conn-form-tls", f.tls, "TLS")
+                    .id("conn-form-tls-row")
                     .on_click(cx.listener(|t, _, _, cx| {
                         if let Some(f) = &mut t.form {
-                            f.allow_writes = !f.allow_writes;
+                            f.tls = !f.tls;
                         }
                         cx.notify();
                     })),
-                ),
-            );
-        } else {
-            col = col.child(
-                div().pl(s(140.)).child(
-                    switch_row("conn-form-tls", f.tls, "TLS")
-                        .id("conn-form-tls-row")
-                        .on_click(cx.listener(|t, _, _, cx| {
-                            if let Some(f) = &mut t.form {
-                                f.tls = !f.tls;
-                            }
-                            cx.notify();
-                        })),
-                ),
-            );
-        }
+            )
+        };
+        col = col.child(row("Environments", envs.child(switch).into_any_element()));
         col = col.child(
             div()
-                .pl(s(140.))
                 .text_size(s(font::XS))
                 .text_color(p.c(p.faint))
                 .child(format!(
@@ -763,52 +804,6 @@ impl ConnPanel {
                      {{{{variables}}}}; teammates sign in with their own credentials.",
                     self.family.dir()
                 )),
-        );
-        if let Some(e) = &f.error {
-            col = col.child(
-                div()
-                    .id("conn-form-error")
-                    .pl(s(140.))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.err))
-                    .child(e.clone()),
-            );
-        }
-        if let Some((m, bad)) = &f.test {
-            col = col.child(
-                div()
-                    .pl(s(140.))
-                    .text_size(s(font::S))
-                    .text_color(if *bad { p.c(p.err) } else { p.c(p.ok) })
-                    .child(m.clone()),
-            );
-        }
-        col = col.child(
-            div()
-                .pl(s(140.))
-                .flex()
-                .gap(s(8.))
-                .child(
-                    form::button(
-                        "conn-form-test",
-                        if f.testing {
-                            "Testing…"
-                        } else {
-                            "Test connection"
-                        },
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|t, _, _, cx| t.test_form(cx))),
-                )
-                .child(
-                    form::button("conn-form-save", "Save", true, p)
-                        .on_click(cx.listener(|t, _, _, cx| t.save_form(cx))),
-                )
-                .child(
-                    form::button("conn-form-cancel", "Cancel", false, p)
-                        .on_click(cx.listener(|t, _, _, cx| t.close_form(cx))),
-                ),
         );
         Some(div().child(col))
     }

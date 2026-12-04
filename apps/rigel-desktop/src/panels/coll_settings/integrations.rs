@@ -531,7 +531,10 @@ mod tests {
         )
         .unwrap_err();
         // A literal secret is refused before anything else (SEC-19).
-        assert!(e.contains("literal secret") && e.contains("secret_var"), "{e}");
+        assert!(
+            e.contains("literal secret") && e.contains("secret_var"),
+            "{e}"
+        );
         assert!(!dir.path().join("storage").exists());
         let bad = Item {
             name: "../x".into(),

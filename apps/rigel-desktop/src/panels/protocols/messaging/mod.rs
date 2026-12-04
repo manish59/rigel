@@ -98,7 +98,7 @@ pub struct MessagingView {
     /// Result of the last one-shot publish, shown while not subscribed.
     outcome: Option<(String, Tone)>,
     /// Named connections of the collection (picker, sign-in, New connection form).
-    pub(in crate::panels::protocols) conn: Entity<ConnPanel>,
+    pub conn: Entity<ConnPanel>,
     _conn_sub: Subscription,
     /// Collection, environment, production and trust.
     scope: Scope,
