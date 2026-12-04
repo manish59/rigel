@@ -3,10 +3,13 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use rigel_engine::run_store::diff::{ChangeKind, Presence, RequestDiff};
+use rigel_engine::run_store::responses::RequestKey;
 use rigel_engine::run_store::{self, RunMeta};
 use rigel_engine::runner::{RequestResult, RunSummary};
 use rigel_model::run_config::RunConfig;
 use rigel_script::TestStatus;
+use rigel_vcs::FieldChange;
 
 /// `rigel run --config runs/x.run.toml`, for the clipboard.
 pub fn cli_command(config_rel_path: &str) -> String {
@@ -241,9 +244,160 @@ pub fn unique_name(existing: &[RunConfig], base: &str) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
+/// "No differences from the baseline" or "n requests differ from the baseline".
+pub fn baseline_note(differing: usize) -> String {
+    match differing {
+        0 => "No differences from the baseline.".to_owned(),
+        1 => "1 request differs from the baseline.".to_owned(),
+        n => format!("{n} requests differ from the baseline."),
+    }
+}
+
+/// Key of result `ix` in the stored responses: path, iteration, and how many
+/// times the same request already ran in that iteration.
+pub fn response_key(s: &RunSummary, ix: usize) -> Option<RequestKey> {
+    let r = s.results.get(ix)?;
+    let occurrence = s.results[..ix]
+        .iter()
+        .filter(|o| !o.skipped && o.path == r.path && o.iteration == r.iteration)
+        .count() as u32;
+    Some(RequestKey {
+        path: r.path.clone(),
+        iteration: r.iteration,
+        occurrence,
+    })
+}
+
+fn json_text(v: &Option<serde_json::Value>) -> Option<String> {
+    v.as_ref().map(|v| match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    })
+}
+
+/// One request's response differences as field rows for the shared diff widget.
+pub fn field_changes(d: &RequestDiff) -> Vec<FieldChange> {
+    let mut out = Vec::new();
+    match d.presence {
+        Presence::Added => out.push(FieldChange {
+            group: "request",
+            path: "only in the newer run".into(),
+            before: None,
+            after: Some(d.label.clone()),
+        }),
+        Presence::Removed => out.push(FieldChange {
+            group: "request",
+            path: "only in the older run".into(),
+            before: Some(d.label.clone()),
+            after: None,
+        }),
+        Presence::Both => {}
+    }
+    if let Some((a, b)) = d.status {
+        let s = |x: Option<u16>| Some(x.map_or("no response".to_owned(), |c| c.to_string()));
+        out.push(FieldChange {
+            group: "status",
+            path: "status".into(),
+            before: s(a),
+            after: s(b),
+        });
+    }
+    for h in &d.headers {
+        out.push(FieldChange {
+            group: "header",
+            path: h.name.clone(),
+            before: h.old.clone(),
+            after: h.new.clone(),
+        });
+    }
+    for c in &d.body {
+        let (before, after) = match c.kind {
+            ChangeKind::Added => (None, json_text(&c.new)),
+            ChangeKind::Removed => (json_text(&c.old), None),
+            ChangeKind::Changed => (json_text(&c.old), json_text(&c.new)),
+        };
+        out.push(FieldChange {
+            group: "body",
+            path: c.path.clone(),
+            before,
+            after,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn result_named(path: &str) -> RequestResult {
+        serde_json::from_value(serde_json::json!({
+            "iteration": 0, "path": path, "name": path, "method": "GET", "url": "http://x",
+            "status": 200, "status_text": "OK", "time_ms": 1, "size": 0
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn baseline_text_and_response_keys() {
+        assert_eq!(baseline_note(0), "No differences from the baseline.");
+        assert_eq!(baseline_note(3), "3 requests differ from the baseline.");
+        let mut a = result_named("a");
+        let b = result_named("b");
+        a.iteration = 0;
+        let s = RunSummary {
+            collection: "c".into(),
+            environment: None,
+            results: vec![a.clone(), b, a],
+            stats: Default::default(),
+            duration_ms: 0,
+            seed: 0,
+            run_id: String::new(),
+            hooks: vec![],
+            cancelled: false,
+            variables: Default::default(),
+        };
+        let k = response_key(&s, 2).unwrap();
+        assert_eq!((k.path.as_str(), k.occurrence), ("a", 1));
+        assert_eq!(response_key(&s, 1).unwrap().occurrence, 0);
+        assert!(response_key(&s, 9).is_none());
+    }
+
+    #[test]
+    fn diff_to_field_rows() {
+        use rigel_engine::run_store::diff::{FieldChange as BodyChange, HeaderChange};
+        let d = RequestDiff {
+            key: RequestKey {
+                path: "a".into(),
+                iteration: 0,
+                occurrence: 0,
+            },
+            label: "a".into(),
+            method: "GET".into(),
+            presence: Presence::Both,
+            status: Some((Some(200), Some(500))),
+            headers: vec![HeaderChange {
+                name: "x-a".into(),
+                old: Some("1".into()),
+                new: None,
+            }],
+            body: vec![BodyChange {
+                path: "$.n".into(),
+                kind: ChangeKind::Changed,
+                old: Some(serde_json::json!("x")),
+                new: Some(serde_json::json!({"k": 1})),
+            }],
+            more: false,
+            notes: vec![],
+            time_ms: (1, 2),
+        };
+        let f = field_changes(&d);
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[0].after.as_deref(), Some("500"));
+        assert_eq!(f[1].after, None);
+        assert_eq!(f[2].before.as_deref(), Some("x"));
+        assert!(f[2].after.as_deref().unwrap().contains("\"k\": 1"));
+    }
 
     fn meta(id: &str, ok: bool, ms: u64) -> RunMeta {
         RunMeta {

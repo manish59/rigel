@@ -93,9 +93,9 @@ features = [
   { id = "run.reporters", area = "Runner & automation", name = "Reporters: CLI, JSON, JUnit", status = "done", verify = ["live", "review"], task = "lead" },
   { id = "run.html-report", area = "Runner & automation", name = "HTML reporter", status = "done", verify = ["unit"], task = "wave7-cli" },
   { id = "run.export-env", area = "Runner & automation", name = "Export environment after run", status = "done", verify = ["review"], task = "lead" },
-  { id = "run.response-history", area = "Runner & automation", name = "Stored runs keep each response (status, headers, zstd body; 1 MiB/request, 50 MiB/run caps; secrets masked; off/failures/all). Desktop run detail viewer pending", status = "partial", verify = ["unit", "mock"], task = "run-history-diff" },
-  { id = "run.diff", area = "Runner & automation", name = "Run-to-run semantic response diff (JSON paths, arrays by id, volatile headers skipped, status/timing deltas, runs/diff.toml ignore rules); rigel runs diff. Desktop Compare view pending", status = "partial", verify = ["unit", "mock"], task = "run-history-diff" },
-  { id = "run.baseline", area = "Runner & automation", name = "Baseline per run configuration (rigel runs baseline, rigel run --against-baseline exits 1 on differences; pins survive retention). Desktop pin pending", status = "partial", verify = ["unit", "mock"], task = "run-history-diff" },
+  { id = "run.response-history", area = "Runner & automation", name = "Stored runs keep each response (status, headers, zstd body; 1 MiB/request, 50 MiB/run caps; secrets masked; off/failures/all); desktop run detail shows the stored body and headers in the response viewer", status = "done", verify = ["unit", "mock"], task = "run-history-diff" },
+  { id = "run.diff", area = "Runner & automation", name = "Run-to-run semantic response diff (JSON paths, arrays by id, volatile headers skipped, status/timing deltas, runs/diff.toml ignore rules); rigel runs diff and the desktop Compare view (requests with change counts, field before/after)", status = "done", verify = ["unit", "mock"], task = "run-history-diff" },
+  { id = "run.baseline", area = "Runner & automation", name = "Baseline per run configuration (rigel runs baseline, rigel run --against-baseline exits 1 on differences; pins survive retention); desktop Pin as baseline and \"n requests differ from the baseline\" on each run", status = "done", verify = ["unit", "mock"], task = "run-history-diff" },
   { id = "run.monitors", area = "Runner & automation", name = "Scheduled monitors", status = "todo" },
   { id = "run.perf", area = "Runner & automation", name = "Performance / load testing (VUs, stages, arrival rate, thresholds, CLI + desktop, JSON/HTML reports); multi-core: thread-per-core workers, merged metrics (docs/load-testing.md#performance)", status = "done", verify = ["unit", "mock"], tested = true },
   { id = "run.ci", area = "Runner & automation", name = "CI templates (GitHub Actions, GitLab, Jenkins)", status = "partial", verify = ["unit"], task = "wave6-action" },
@@ -696,4 +696,4 @@ note = "Commit 6d08103: desktop review part A (panics, quadratic prettify, folde
 
 [tasks.run-history-diff]
 model = "opus-5.5"
-note = "docs/tasks/run-history-diff.md: stored responses, run diff, baselines (phase 1: engine + CLI)"
+note = "docs/tasks/run-history-diff.md: stored responses, run diff, baselines (engine, CLI and desktop)"

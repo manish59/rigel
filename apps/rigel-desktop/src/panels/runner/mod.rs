@@ -240,6 +240,11 @@ impl RunnerView {
             let writer = std::cell::RefCell::new(
                 rigel_engine::run_store::RunWriter::begin(&base_dir, None, Vec::new()).ok(),
             );
+            // Keep each response too, so runs can be diffed and pinned as a baseline.
+            if let Some(w) = writer.borrow_mut().as_mut() {
+                base.responses =
+                    w.response_sink(rigel_engine::run_store::responses::load_settings(&base_dir));
+            }
             tokio::runtime::Handle::current().block_on(async move {
                 // A matrix runs the collection once per combination, one group each.
                 let runs: Vec<Option<rigel_engine::matrix::Combo>> = if combos.is_empty() {
@@ -297,7 +302,12 @@ impl RunnerView {
                                 secrets,
                                 ..Default::default()
                             };
-                            if let Ok(meta) = w.finish(&s, &info) {
+                            if let Ok((meta, check)) = w.finish_full(&s, &info) {
+                                if let Some(n) = check.and_then(Result::ok).map(|d| d.differing()) {
+                                    let _ = tx.send(Msg::Note(
+                                        crate::panels::runs::model::baseline_note(n),
+                                    ));
+                                }
                                 for n in options::finish_outputs(
                                     &s,
                                     &options.reporters,

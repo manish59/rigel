@@ -142,7 +142,11 @@ pub fn execute(
         .map(|v| v.value.clone())
         .collect();
     let writer = match RunWriter::begin(&job.root, Some(&job.config.name), secrets.clone()) {
-        Ok(w) => std::cell::RefCell::new(Some(w)),
+        Ok(mut w) => {
+            // Keep each response too, so runs can be diffed and pinned as a baseline.
+            opts.responses = w.response_sink(run_store::responses::load_settings(&job.root));
+            std::cell::RefCell::new(Some(w))
+        }
         Err(e) => {
             let _ = tx.send(Msg::Error(format!("Cannot create the run record: {e}")));
             return;
@@ -184,8 +188,8 @@ pub fn execute(
         overrides: job.overrides.clone(),
         secrets: runtime.secrets.into_iter().chain(secrets).collect(),
     };
-    match w.finish(&summary, &info) {
-        Ok(meta) => {
+    match w.finish_full(&summary, &info) {
+        Ok((meta, _)) => {
             crate::panels::runner::options::finish_outputs(
                 &summary,
                 &job.config.reporters,

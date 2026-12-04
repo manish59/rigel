@@ -10,7 +10,7 @@ use rigel_engine::run_store::{self, RunMeta};
 use rigel_script::TestStatus;
 
 use super::model::{self, Row};
-use super::{DetailTab, Pane, RunsView, Sel};
+use super::{DetailTab, InspectTab, Pane, RunsView, Sel};
 use crate::theme::{Palette, font, pal, radius, s};
 use crate::ui::{empty_state, icon_btn, label, pill, vscroll};
 
@@ -797,6 +797,8 @@ impl RunsView {
             (p.err, "Failed")
         };
         let slowest = d.summary.results.iter().max_by_key(|r| r.time_ms);
+        let (is_baseline, has_responses) = (d.is_baseline, d.has_responses);
+        let check = d.baseline_check.clone();
         let tab = self.detail_tab;
         let header = header_bar(p)
             .flex_wrap()
@@ -858,6 +860,14 @@ impl RunsView {
                         btn("run-compare-prev", "Compare with previous", Kind::Normal, p)
                             .on_click(cx.listener(|this, _, _, cx| this.compare_with_previous(cx))),
                     )
+                    .child(if is_baseline {
+                        btn("run-unpin", "Unpin baseline", Kind::Normal, p)
+                            .on_click(cx.listener(|this, _, _, cx| this.unpin_baseline(cx)))
+                    } else {
+                        btn("run-pin", "Pin as baseline", Kind::Normal, p)
+                            .when(!has_responses, |d| d.opacity(0.4))
+                            .on_click(cx.listener(|this, _, _, cx| this.pin_baseline(cx)))
+                    })
                     .child(
                         btn("run-report", "Open HTML report", Kind::Normal, p)
                             .on_click(cx.listener(|this, _, _, cx| this.open_report(cx))),
@@ -944,6 +954,40 @@ impl RunsView {
             .children(
                 slowest.map(|r| stat_card("Slowest", format!("{} ms", r.time_ms), p.text, p)),
             );
+        let baseline_line = if is_baseline {
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .px(s(14.))
+                    .pb(s(8.))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child(dot(p.c(p.info)))
+                    .child("This run is the baseline: later runs of this configuration are compared with it."),
+            )
+        } else {
+            check.map(|c| {
+                let color = if c.differing == 0 { p.ok } else { p.warn };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .px(s(14.))
+                    .pb(s(8.))
+                    .text_size(s(font::S))
+                    .child(dot(p.c(color)))
+                    .child(model::baseline_note(c.differing))
+                    .when(c.differing > 0, |d| {
+                        d.child(
+                            btn("run-show-baseline", "Show differences", Kind::Normal, p).on_click(
+                                cx.listener(|this, _, _, cx| this.compare_with_baseline(cx)),
+                            ),
+                        )
+                    })
+            })
+        };
         let tabs = div()
             .flex()
             .items_center()
@@ -1013,6 +1057,7 @@ impl RunsView {
             .child(header)
             .child(export_bar)
             .child(cards)
+            .children(baseline_line)
             .child(tabs)
             .child(content)
             .into_any_element()
@@ -1219,7 +1264,163 @@ impl RunsView {
         }
     }
 
+    fn inspect_chips(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let t = self.inspect_tab;
+        let mut row = div().flex().items_center().gap(s(6.));
+        for (id, text, which) in [
+            ("insp-details", "Assertions", InspectTab::Details),
+            ("insp-body", "Response body", InspectTab::Body),
+            ("insp-headers", "Response headers", InspectTab::Headers),
+        ] {
+            row = row.child(
+                chip(id, text, t == which, p)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_inspect_tab(which, cx))),
+            );
+        }
+        row
+    }
+
+    /// The stored response of the inspected request (body or headers).
+    fn stored_response_view(
+        &mut self,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let viewer = if self.inspect_tab == InspectTab::Body {
+            self.body_viewer(cx)
+        } else {
+            None
+        };
+        let chips = self.inspect_chips(p, cx);
+        let headers_tab = self.inspect_tab == InspectTab::Headers;
+        let Some(d) = &self.detail else {
+            return div().into_any_element();
+        };
+        let faint = |t: &str| {
+            div()
+                .px(s(14.))
+                .py(s(10.))
+                .text_size(s(font::S))
+                .text_color(p.c(p.faint))
+                .child(t.to_owned())
+        };
+        let content: AnyElement = if !d.has_responses {
+            faint("This run kept no responses (responses were off, or it was recorded before they were kept).")
+                .into_any_element()
+        } else if d.responses.is_none() {
+            faint("Loading the stored response...").into_any_element()
+        } else {
+            match d.selected.and_then(|ix| d.stored_response(ix)) {
+                None => faint("No stored response for this request.").into_any_element(),
+                Some(r) if !r.stored => {
+                    faint("This run keeps responses of failing requests only; this one passed.")
+                        .into_any_element()
+                }
+                Some(r) => {
+                    let mut flags = Vec::new();
+                    if r.truncated {
+                        flags.push("cut at the 1 MiB cap".to_owned());
+                    }
+                    if r.omitted {
+                        flags.push("not kept: run size cap reached".to_owned());
+                    }
+                    if r.binary {
+                        flags.push("binary".to_owned());
+                    }
+                    let status = format!(
+                        "{}  ·  {}  ·  {} bytes{}",
+                        r.status
+                            .map(|c| format!("{c} {}", r.status_text))
+                            .unwrap_or_else(|| "no response".into()),
+                        model::fmt_duration(r.time_ms),
+                        r.size,
+                        if flags.is_empty() {
+                            String::new()
+                        } else {
+                            format!("  ·  {}", flags.join(", "))
+                        }
+                    );
+                    let top = div()
+                        .px(s(14.))
+                        .pb(s(4.))
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .child(status);
+                    let inner: AnyElement = if headers_tab {
+                        let mut list = div().flex().flex_col().gap(s(2.)).px(s(14.)).pb(s(10.));
+                        for (k, v) in &r.headers {
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .gap(s(10.))
+                                    .font_family(font::MONO)
+                                    .text_size(s(font::S))
+                                    .child(
+                                        div()
+                                            .w(s(200.))
+                                            .flex_none()
+                                            .truncate()
+                                            .text_color(p.c(p.muted))
+                                            .child(k.clone()),
+                                    )
+                                    .child(div().flex_1().min_w_0().child(v.clone())),
+                            );
+                        }
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(vscroll("runs-resp-headers", window, cx, list))
+                            .into_any_element()
+                    } else {
+                        match viewer {
+                            Some(v) => div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .child(v)
+                                .into_any_element(),
+                            None => faint(if r.body.as_deref() == Some("") {
+                                "Empty body."
+                            } else {
+                                "No body text kept (binary, or over the run size cap)."
+                            })
+                            .into_any_element(),
+                        }
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(top)
+                        .child(inner)
+                        .into_any_element()
+                }
+            }
+        };
+        div()
+            .h(s(320.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .border_t_1()
+            .border_color(p.c(p.border))
+            .bg(p.c(p.panel))
+            .child(div().px(s(14.)).py(s(8.)).child(chips))
+            .child(content)
+            .into_any_element()
+    }
+
     fn inspector(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.detail.as_ref().and_then(|d| d.selected).is_none() {
+            return div().into_any_element();
+        }
+        if self.inspect_tab != InspectTab::Details {
+            return self.stored_response_view(p, window, cx);
+        }
+        let chips = self.inspect_chips(p, cx);
         let Some(d) = &self.detail else {
             return div().into_any_element();
         };
@@ -1227,6 +1428,7 @@ impl RunsView {
             return div().into_any_element();
         };
         let mut body = div().flex().flex_col().gap(s(6.)).px(s(14.)).py(s(10.));
+        body = body.child(chips);
         body = body.child(
             div()
                 .flex()
@@ -1753,7 +1955,12 @@ impl RunsView {
                 d
             };
         let mut body = div().flex().flex_col();
+        body = body.child(self.response_changes(p, cx));
+        let Some(c) = &self.compare else {
+            return div().into_any_element();
+        };
         body = body
+            .child(div().px(s(14.)).pt(s(6.)).child(label("Assertions", p)))
             .child(
                 div()
                     .flex()
@@ -1837,6 +2044,11 @@ impl RunsView {
             );
         }
         let (a_id, b_id) = (c.a.id.clone(), c.b.id.clone());
+        let title = if c.against_baseline {
+            "Compare with baseline"
+        } else {
+            "Compare runs"
+        };
         div()
             .flex()
             .flex_col()
@@ -1854,7 +2066,7 @@ impl RunsView {
                                 div()
                                     .text_size(s(font::L))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Compare runs"),
+                                    .child(title),
                             )
                             .child(
                                 div()
@@ -1880,6 +2092,108 @@ impl RunsView {
                     .child(vscroll("runs-compare", window, cx, body)),
             )
             .into_any_element()
+    }
+
+    /// What each request returned differently: a list with change counts; the
+    /// open request shows its changed fields before and after.
+    fn response_changes(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let mut col = div().flex().flex_col().px(s(14.)).pt(s(12.)).pb(s(6.));
+        let Some(c) = &self.compare else {
+            return col;
+        };
+        col = col.child(label("Responses", p));
+        let d = match &c.responses {
+            Ok(d) => d,
+            Err(e) => {
+                return col.child(
+                    div()
+                        .py(s(6.))
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.faint))
+                        .child(format!("No response diff: {e}")),
+                );
+            }
+        };
+        let differing = d.differing();
+        col = col.child(
+            div()
+                .py(s(6.))
+                .text_size(s(font::S))
+                .text_color(p.c(if differing == 0 { p.ok } else { p.text }))
+                .child(if differing == 0 {
+                    format!("All {} responses match.", d.requests.len())
+                } else {
+                    format!(
+                        "{differing} of {} requests differ{}. Ignore fields in runs/diff.toml.",
+                        d.requests.len(),
+                        if c.against_baseline {
+                            " from the baseline"
+                        } else {
+                            ""
+                        }
+                    )
+                }),
+        );
+        for (i, r) in d.requests.iter().enumerate().filter(|(_, r)| r.differs()) {
+            let open = c.open_req == Some(i);
+            col = col.child(
+                div()
+                    .id(ElementId::Name(format!("resp-diff-{i}").into()))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .py(s(5.))
+                    .cursor_pointer()
+                    .border_b_1()
+                    .border_color(p.c(p.hairline))
+                    .hover(move |st| st.bg(p.c(p.raised)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_compare_req(i, cx)))
+                    .child(div().w(s(12.)).text_color(p.c(p.faint)).child(if open {
+                        "▾"
+                    } else {
+                        "▸"
+                    }))
+                    .child(crate::panels::vcs::diff::item_badge(&r.method, p, 44.))
+                    .child(div().flex_1().min_w_0().truncate().child(r.label.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.warn))
+                            .child(if r.change_count() == 1 {
+                                "1 change".to_owned()
+                            } else {
+                                format!("{} changes", r.change_count())
+                            }),
+                    ),
+            );
+            if open {
+                let mut fields = div().flex().flex_col().pl(s(20.)).pb(s(8.));
+                for f in model::field_changes(r) {
+                    fields = fields.child(crate::panels::vcs::diff::field_row(&f, p));
+                }
+                if r.more {
+                    fields = fields.child(
+                        div()
+                            .py(s(4.))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("More body changes not listed."),
+                    );
+                }
+                for n in &r.notes {
+                    fields = fields.child(
+                        div()
+                            .py(s(4.))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child(n.clone()),
+                    );
+                }
+                col = col.child(fields);
+            }
+        }
+        col
     }
 
     // ---- editor ---------------------------------------------------------------

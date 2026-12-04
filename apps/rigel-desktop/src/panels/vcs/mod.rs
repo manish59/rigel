@@ -4,7 +4,7 @@
 //! State and actions live here; rendering is in `view` and `diff`, and the
 //! git / GitHub work in `model` (no gpui, unit-tested).
 
-mod diff;
+pub(crate) mod diff;
 pub mod model;
 mod view;
 

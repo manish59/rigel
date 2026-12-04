@@ -147,6 +147,119 @@ async fn run_saved_config_twice_compare_and_rerun(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn baseline_pin_diff_and_stored_response(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (listener, port) = crate::demo_server::bind().unwrap();
+    crate::exec::runtime().spawn(crate::demo_server::serve(listener));
+    collection(dir.path(), port);
+    // A request whose response follows a variable, so runs can differ.
+    let user = Request::new("User", "GET", "{{base_url}}/users/{{uid}}");
+    rigel_model::fs::save_request(&dir.path().join("checks/user.req.toml"), &user).unwrap();
+
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::theme::set_dark(cx, true);
+    });
+    let (view, vcx) = cx.add_window_view(RunsView::new);
+    view.update(vcx, |v, cx| {
+        v.set_context(
+            RunsContext {
+                root: dir.path().to_path_buf(),
+                allow_outside: false,
+                trust: rigel_engine::Trust::Full,
+                env_name: None,
+            },
+            cx,
+        )
+    });
+    wait(vcx, &view, |v| {
+        v.configs.len() == 1 && v.collection.is_some()
+    });
+    let cfg = view.read_with(vcx, |v, _| v.configs[0].1.clone());
+    let run = |vcx: &mut VisualTestContext, uid: &str, n: usize| {
+        let mut over = BTreeMap::new();
+        over.insert("uid".to_owned(), uid.to_owned());
+        let cfg = cfg.clone();
+        view.update(vcx, |v, cx| {
+            v.run_config(
+                cfg,
+                Some("runs/smoke.run.toml".into()),
+                over,
+                None,
+                None,
+                cx,
+            )
+        });
+        wait(vcx, &view, |v| {
+            v.live.is_none()
+                && v.all_runs.len() == n
+                && v.pane == Pane::Detail
+                && v.detail
+                    .as_ref()
+                    .is_some_and(|d| d.meta.id == v.all_runs[0].id)
+        });
+    };
+
+    // First run: keeps responses; pin it.
+    run(vcx, "1", 1);
+    view.update(vcx, |v, cx| {
+        assert!(v.detail.as_ref().unwrap().has_responses);
+        v.pin_baseline(cx);
+        assert!(v.detail.as_ref().unwrap().is_baseline);
+    });
+
+    // Same upstream: no differences. Then a different user: one request differs.
+    run(vcx, "1", 2);
+    view.read_with(vcx, |v, _| {
+        let c = v.detail.as_ref().unwrap().baseline_check.clone().unwrap();
+        assert_eq!(c.differing, 0);
+    });
+    run(vcx, "2", 3);
+    view.read_with(vcx, |v, _| {
+        let c = v.detail.as_ref().unwrap().baseline_check.clone().unwrap();
+        assert_eq!(c.differing, 1);
+    });
+
+    // The stored response of the inspected request, in the response viewer.
+    let user_ix = view.read_with(vcx, |v, _| {
+        let d = v.detail.as_ref().unwrap();
+        d.summary
+            .results
+            .iter()
+            .position(|r| r.path.ends_with("user.req.toml"))
+            .unwrap()
+    });
+    view.update(vcx, |v, cx| {
+        v.detail.as_mut().unwrap().selected = Some(user_ix);
+        v.set_inspect_tab(super::InspectTab::Body, cx);
+    });
+    wait(vcx, &view, |v| {
+        v.detail.as_ref().is_some_and(|d| d.responses.is_some())
+    });
+    view.update(vcx, |v, cx| {
+        let d = v.detail.as_ref().unwrap();
+        let r = d.stored_response(user_ix).unwrap();
+        assert_eq!(r.status, Some(200));
+        assert!(r.body.as_deref().unwrap().contains("\"id\""));
+        assert!(v.body_viewer(cx).is_some());
+    });
+
+    // Compare with the baseline: the user request, field by field.
+    view.update(vcx, |v, cx| v.compare_with_baseline(cx));
+    wait(vcx, &view, |v| v.pane == Pane::Compare);
+    view.read_with(vcx, |v, _| {
+        let c = v.compare.as_ref().unwrap();
+        assert!(c.against_baseline);
+        let d = c.responses.as_ref().unwrap();
+        assert_eq!(d.differing(), 1);
+        let open = &d.requests[c.open_req.unwrap()];
+        assert!(open.key.path.ends_with("user.req.toml"));
+        let fields = super::model::field_changes(open);
+        assert!(fields.iter().any(|f| f.path == "$.id"), "{fields:?}");
+    });
+}
+
+#[gpui::test]
 async fn editor_creates_duplicates_and_deletes_configs(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     collection(dir.path(), 1);
