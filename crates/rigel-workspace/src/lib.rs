@@ -4,6 +4,7 @@
 //! * [`WorkspaceIndex`]: compact binary sidebar index, validated in the
 //!   background by mtime/size.
 //! * [`SessionState`]: restore tabs, drafts and scroll positions.
+//! * [`scaffold`]: create a new (empty or example) collection.
 //! * [`ResponseCache`]: content-addressed, memory-mapped response bodies.
 //!
 //! Everything here writes under a caller-supplied (or [`default_cache_dir`])
@@ -13,6 +14,7 @@ mod error;
 mod index;
 mod loader;
 mod response_cache;
+pub mod scaffold;
 mod session;
 mod trust;
 mod util;

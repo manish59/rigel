@@ -50,12 +50,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use rigel_engine::{HttpClient, RunOptions, Runner};
-use rigel_model::fs::{
-    load_collection, load_environment, save_collection_meta, save_environment, save_request,
-};
-use rigel_model::{
-    Body, CollectionMeta, Environment, Request, Script, ScriptLang, Scripts, Variable,
-};
+use rigel_model::fs::{load_collection, load_environment, save_environment};
+use rigel_model::{Environment, Variable};
 use rigel_script::{Engines, Limits, VarMap};
 
 #[derive(Parser)]
@@ -1248,82 +1244,15 @@ async fn run_collection_once(
 }
 
 fn new_collection(path: &Path, name: Option<String>, json: bool) -> Result<()> {
-    if path.join(rigel_model::fs::COLLECTION_FILE).exists() {
-        bail!("{} already contains a collection", path.display());
-    }
     let name = name.unwrap_or_else(|| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "My API".into())
     });
-    save_collection_meta(
+    rigel_workspace::scaffold::create_collection(
         path,
-        &CollectionMeta {
-            network: Default::default(),
-            git: Default::default(),
-            name,
-            format: rigel_model::FORMAT_VERSION,
-            description: Some(
-                "Created by `rigel new`. One file per request — commit it to git.".into(),
-            ),
-            variables: vec![Variable {
-                description: Default::default(),
-                key: "base_url".into(),
-                value: "https://httpbin.org".into(),
-                secret: false,
-                enabled: true,
-                ..Default::default()
-            }],
-            auth: rigel_model::Auth::None,
-            scripts: Scripts::default(),
-        },
-    )?;
-    let js = |code: &str| {
-        Some(Script {
-            lang: ScriptLang::Js,
-            code: code.trim_start().into(),
-        })
-    };
-
-    let mut get = Request::new("Get with query", "GET", "{{base_url}}/get");
-    get.seq = 1;
-    get.params = vec![rigel_model::KeyValue::new("hello", "world")];
-    get.scripts.tests = js(r#"
-pm.test("status is 200", () => pm.response.to.have.status(200));
-pm.test("echoes the query", () => {
-  pm.expect(pm.response.json().args).to.deep.equal({ hello: "world" });
-});
-"#);
-    save_request(&path.join("examples/get.req.toml"), &get)?;
-
-    let mut post = Request::new("Post JSON", "POST", "{{base_url}}/post");
-    post.seq = 2;
-    post.body = Body::Json {
-        text: "{\n  \"id\": \"{{$guid}}\",\n  \"user\": \"{{user}}\"\n}\n".into(),
-    };
-    post.scripts.pre_request = js(r#"pm.environment.set("user", "ada");"#);
-    post.scripts.tests = js(r#"
-pm.test("server received our JSON", () => {
-  pm.expect(pm.response.json().json.user).to.equal("ada");
-});
-"#);
-    save_request(&path.join("examples/post.req.toml"), &post)?;
-
-    std::fs::write(path.join(".gitignore"), ".rigel/\n")?;
-    save_environment(
-        path,
-        &Environment {
-            color: Default::default(),
-            name: "local".into(),
-            variables: vec![Variable {
-                description: Default::default(),
-                key: "api_token".into(),
-                value: String::new(),
-                secret: true,
-                enabled: true,
-                ..Default::default()
-            }],
-        },
+        &name,
+        rigel_workspace::scaffold::Template::Example,
     )?;
     cmd_trust::trust_new(path);
     if json {
