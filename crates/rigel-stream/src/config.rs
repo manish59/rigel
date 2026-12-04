@@ -352,6 +352,14 @@ impl KafkaProfile {
                 c.set("ssl.key.password", p);
             }
             if t.insecure_skip_verify {
+                // Same rule as the TLS-weakening `[properties]`: a shared profile file
+                // must not switch certificate checks off on its own.
+                if !trust.allow_insecure_properties {
+                    bail!(
+                        "the profile sets tls.insecure_skip_verify, which turns off certificate \
+                         verification: pass --insecure to allow it"
+                    );
+                }
                 c.set("enable.ssl.certificate.verification", "false");
             }
         }
@@ -581,6 +589,26 @@ username = "k"
             };
             assert!(props(k, v).to_client_config_with(ok).is_ok());
         }
+    }
+
+    #[test]
+    fn insecure_skip_verify_needs_insecure() {
+        let p = KafkaProfile {
+            brokers: "x:1".into(),
+            tls: Some(TlsConfig {
+                enabled: true,
+                insecure_skip_verify: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(p.to_client_config().is_err());
+        let ok = ProfileTrust {
+            allow_insecure_properties: true,
+            ..Default::default()
+        };
+        let (c, _) = p.to_client_config_with(ok).unwrap();
+        assert_eq!(c.get("enable.ssl.certificate.verification"), Some("false"));
     }
 
     #[test]

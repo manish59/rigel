@@ -27,7 +27,7 @@ secret_key_var = "MINIO_SECRET"      # a secret, never written in the file
 ```
 
 `*_var` fields name a secret. Rigel looks it up in the run's variables, then the keychain,
-then the environment (`RIGEL_SECRET_<NAME>`, then `<NAME>`), exactly like database
+then the environment (`RIGEL_SECRET_<NAME>` only; a bare `<NAME>` is not read, so a collection file cannot name an unrelated process variable), exactly like database
 passwords. Other string fields may use `{{vars}}`.
 
 | kind | endpoint | region |

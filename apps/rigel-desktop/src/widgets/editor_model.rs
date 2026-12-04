@@ -263,6 +263,47 @@ impl EditorModel {
         (p.line, p.col)
     }
 
+    /// The primary caret's line: index, text (without the line break) and
+    /// the caret as a byte offset into that text. Copies one line only.
+    pub fn caret_line(&self) -> (usize, String, usize) {
+        let (line, col) = self.caret();
+        let text = self.doc.buffer().line_text(line).into_owned();
+        let byte = text.char_indices().nth(col).map_or(text.len(), |(b, _)| b);
+        (line, text, byte)
+    }
+
+    /// Replace the byte range `bytes` of `line` with `new` (one undo step) and
+    /// put the caret at byte `caret` of the edited line. Ranges that do not fit
+    /// the line or split a character are ignored. True when the text changed.
+    pub fn replace_in_line(
+        &mut self,
+        line: usize,
+        bytes: Range<usize>,
+        new: &str,
+        caret: usize,
+    ) -> bool {
+        let text = self.doc.buffer().line_text(line).into_owned();
+        if bytes.start > bytes.end
+            || bytes.end > text.len()
+            || !text.is_char_boundary(bytes.start)
+            || !text.is_char_boundary(bytes.end)
+        {
+            return false;
+        }
+        let start = self.doc.buffer().line_start(line);
+        let a = start + text[..bytes.start].chars().count();
+        let b = a + text[bytes.clone()].chars().count();
+        self.set_selection(a, b);
+        let changed = self.apply(Cmd::Insert(new.to_owned()), None);
+        let edited = format!("{}{new}{}", &text[..bytes.start], &text[bytes.end..]);
+        let caret = caret.min(edited.len());
+        if edited.is_char_boundary(caret) {
+            let at = start + edited[..caret].chars().count();
+            self.set_selection(at, at);
+        }
+        changed
+    }
+
     /// Char offset of `(line, col)` (column clamped).
     pub fn offset_at(&self, line: usize, col: usize) -> usize {
         let b = self.doc.buffer();

@@ -20,6 +20,7 @@ impl GrpcView {
         } else {
             Security::Plaintext
         };
+        self.insecure_from_file = g.insecure;
         match &g.proto {
             Some(p) => {
                 self.source = SchemaSource::Proto;

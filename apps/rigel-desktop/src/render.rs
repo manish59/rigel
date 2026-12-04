@@ -315,6 +315,7 @@ impl Render for AppView {
         let confirm = self.render_confirm(cx);
         let palette = self.render_palette(cx);
         let new_collection = self.render_new_collection(cx);
+        let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
         div()
@@ -515,6 +516,7 @@ impl Render for AppView {
             .children(self.render_report(cx))
             .children(self.render_tool_window(cx))
             .children(env_overlays)
+            .child(var_complete)
             .children(self.toast.clone().map(|msg| {
                 let p = crate::theme::pal(cx);
                 gpui::deferred(

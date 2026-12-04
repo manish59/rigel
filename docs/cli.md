@@ -5,7 +5,7 @@
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | The run finished but requests or tests failed |
+| 1 | The run finished but requests or tests failed, or `rigel run` skipped scripts because the workspace is not trusted (no tests ran) |
 | 2 | Usage error (bad flags or arguments) |
 | 3 | Network or file I/O failure |
 | 4 | Configuration error (invalid collection, environment or import input) |
@@ -76,13 +76,32 @@ version, force the channel or turn updates off (exit 4). `--json` payload: `curr
 `command`, `note`, `managed`, `installed`; `ok` is true with `exit_code` 10 when an update
 is available.
 
+## Timeouts and Ctrl-C in `rigel run`
+
+A request that sets no timeout of its own gets `--timeout-request` (default 300000 ms, five
+minutes), so a server that accepts a connection and never answers cannot hang a CI job.
+`--timeout-request 0` turns the default off (a `--limits` cap still applies).
+
+The first Ctrl-C stops the run after the current request; teardown and `after_all` hooks still
+run and the reports are written, and the run exits 1 ("the run was cancelled"). A second Ctrl-C
+exits at once with code 130.
+
 ## Workspace trust
 
 A collection you did not create is untrusted until you say otherwise. `rigel run` on an
 untrusted directory runs **restricted**: no scripts (so no tests), request-level proxy/TLS
 overrides and `verify_tls = false` are ignored, and file body parts are refused. One notice
 line says so. With `--json`, the document has `"trust": "restricted"` and `"incomplete": true`
-when scripts were skipped; the exit code is unchanged.
+when scripts were skipped. A run that skipped scripts exits 1: it checked nothing, so CI must
+not report it as a pass. In CI, pass `--trust` or set `RIGEL_TRUST=1` (the GitHub Action has a
+`trust` input).
+
+Database, Kafka, message, WebSocket, SSE, Socket.IO, GraphQL-over-WebSocket and gRPC items are
+refused in a restricted run, and `rigel db query` / `rigel db schema` refuse an untrusted
+collection unless you pass `--trust` (or set `RIGEL_TRUST=1`). A Kafka profile that sets `tls.insecure_skip_verify` (or a
+TLS-weakening `[properties]` key) is used by `rigel kafka` only with `--insecure`. In the desktop,
+a saved WebSocket or gRPC item from an untrusted workspace that skips certificate checks does not
+connect until you pick that option yourself.
 
 - `rigel trust <dir>`: trust a directory (and everything under it).
 - `rigel trust --list`: list trusted directories, with git remote and date.

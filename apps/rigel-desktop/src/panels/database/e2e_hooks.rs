@@ -3,7 +3,7 @@
 
 use gpui::Context;
 
-use super::{DatabaseView, Level};
+use super::{DatabaseView, Level, Mode};
 
 impl DatabaseView {
     /// Click a connection in the tree.
@@ -36,5 +36,14 @@ impl DatabaseView {
         self.status
             .as_ref()
             .map(|(m, l)| (m.clone(), *l == Level::Error))
+    }
+    /// Whether the typed production confirmation is showing.
+    pub(crate) fn e2e_confirming(&self) -> bool {
+        matches!(self.mode, Mode::Confirm { .. })
+    }
+    /// Type `phrase` into the confirmation and press Confirm.
+    pub(crate) fn e2e_confirm(&mut self, phrase: &str, cx: &mut Context<Self>) {
+        self.typed = phrase.to_owned();
+        self.confirm_run(cx);
     }
 }

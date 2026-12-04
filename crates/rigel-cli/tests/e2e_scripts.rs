@@ -291,6 +291,11 @@ fn restricted_trust_skips_scripts_and_marks_the_run_incomplete() {
     assert_eq!(v["data"]["incomplete"], true);
     assert_eq!(v["data"]["stats"]["tests_passed"], 0, "no script ran");
     assert_eq!(app.requests().len(), 1, "the request itself is still sent");
+    assert_eq!(
+        o.status.code(),
+        Some(1),
+        "a run that skipped its tests is not a pass"
+    );
 }
 
 #[test]

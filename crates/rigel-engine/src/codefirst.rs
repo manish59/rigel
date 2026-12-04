@@ -227,6 +227,37 @@ impl FileApi {
     }
 }
 
+/// Error on every test file of an untrusted collection.
+pub const UNTRUSTED_TESTS: &str = "workspace not trusted: test files are code and were not run. \
+     Trust the collection to run them";
+
+/// An empty result for the test file at `path`.
+fn blank_result(path: &str) -> RequestResult {
+    let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+    RequestResult {
+        iteration: 0,
+        path: path.to_owned(),
+        name,
+        folders: vec![],
+        method: "TEST".into(),
+        url: path.to_owned(),
+        status: None,
+        status_text: String::new(),
+        time_ms: 0,
+        time_us: 0,
+        size: 0,
+        tests: vec![],
+        console: vec![],
+        error: None,
+        skipped: false,
+        visualizer: None,
+        attempts: 1,
+        flaky: false,
+        quarantined: false,
+        steps: vec![],
+    }
+}
+
 impl Runner {
     /// Run code-first test files. Files run concurrently up to `opts.parallel`
     /// (each has its own variable state); results are in file order.
@@ -246,9 +277,6 @@ impl Runner {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned());
         self.http.set_base_dir(opts.base_dir.clone());
-        if let Some(n) = &opts.network {
-            self.http.set_network(n.clone());
-        }
         let collection = Arc::new(collection.clone());
         let template = SendOptions {
             environment: opts.environment.clone(),
@@ -273,6 +301,18 @@ impl Runner {
             contract: opts.contract.clone(),
             seed: None,
         };
+        // Test files are code: an untrusted collection's files are refused, never run.
+        if opts.trust != crate::Trust::Full {
+            return self.refuse_untrusted(
+                &collection,
+                files,
+                opts,
+                started,
+                seed,
+                run_id,
+                on_result,
+            );
+        }
         let handle = tokio::runtime::Handle::current();
         let jobs: Vec<BoxFut<'_, RequestResult>> = files
             .iter()
@@ -319,6 +359,48 @@ impl Runner {
         }
     }
 
+    /// The summary of a restricted run: every file fails with the reason, none runs.
+    #[allow(clippy::too_many_arguments)]
+    fn refuse_untrusted(
+        &self,
+        collection: &Collection,
+        files: &[TestFile],
+        opts: &RunOptions,
+        started: Instant,
+        seed: u64,
+        run_id: String,
+        mut on_result: impl FnMut(&RequestResult),
+    ) -> RunSummary {
+        let mut stats = RunStats {
+            iterations: 1,
+            ..Default::default()
+        };
+        let results: Vec<RequestResult> = files
+            .iter()
+            .map(|f| {
+                let mut r = blank_result(&f.path);
+                r.error = Some(UNTRUSTED_TESTS.into());
+                r
+            })
+            .collect();
+        for r in &results {
+            account(&mut stats, r);
+            on_result(r);
+        }
+        RunSummary {
+            collection: collection.meta.name.clone(),
+            environment: opts.environment.as_ref().map(|e| e.name.clone()),
+            results,
+            stats,
+            duration_ms: started.elapsed().as_millis() as u64,
+            seed,
+            run_id,
+            hooks: vec![],
+            cancelled: false,
+            variables: VariableScopes::default(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn run_file(
         &self,
@@ -331,34 +413,8 @@ impl Runner {
         run_id: String,
     ) -> RequestResult {
         let started = Instant::now();
-        let name = file
-            .path
-            .rsplit('/')
-            .next()
-            .unwrap_or(&file.path)
-            .to_owned();
-        let mut result = RequestResult {
-            iteration: 0,
-            path: file.path.clone(),
-            name: name.clone(),
-            folders: vec![],
-            method: "TEST".into(),
-            url: file.path.clone(),
-            status: None,
-            status_text: String::new(),
-            time_ms: 0,
-            time_us: 0,
-            size: 0,
-            tests: vec![],
-            console: vec![],
-            error: None,
-            skipped: false,
-            visualizer: None,
-            attempts: 1,
-            flaky: false,
-            quarantined: false,
-            steps: vec![],
-        };
+        let mut result = blank_result(&file.path);
+        let name = result.name.clone();
         let steps: Arc<crate::steps::StepSink> = Arc::default();
         let python = file.path.ends_with(".py");
         let lang = if python {

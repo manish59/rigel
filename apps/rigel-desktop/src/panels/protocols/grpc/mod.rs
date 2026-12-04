@@ -60,6 +60,10 @@ pub struct GrpcView {
     status: Option<String>,
     scopes: VariableScopes,
     root: Option<PathBuf>,
+    /// Workspace trust (true outside a workspace).
+    trusted: bool,
+    /// "TLS (skip verify)" came from a saved file and the user has not chosen it since.
+    insecure_from_file: bool,
     /// The item's Authorization (the HTTP auth panel); sent as metadata.
     auth: rigel_model::Auth,
 }
@@ -107,11 +111,14 @@ impl GrpcView {
             scopes: VariableScopes::default(),
             root: None,
             auth: rigel_model::Auth::default(),
+            trusted: true,
+            insecure_from_file: false,
         }
     }
 
     /// Environment variables and the collection root.
-    pub fn set_context(&mut self, scopes: VariableScopes, root: Option<PathBuf>) {
+    pub fn set_context(&mut self, scopes: VariableScopes, root: Option<PathBuf>, trusted: bool) {
+        self.trusted = trusted;
         self.scopes = scopes;
         self.root = root;
     }
@@ -129,6 +136,11 @@ impl GrpcView {
     /// True while a call runs.
     pub fn calling(&self) -> bool {
         self.calling
+    }
+
+    /// The line under the form (errors, progress).
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
     }
 
     /// Set the address box.
@@ -185,7 +197,15 @@ impl GrpcView {
         if self.loading {
             return;
         }
-        let plan = match self.snapshot(cx).plan() {
+        if self.security == Security::TlsInsecure && self.insecure_from_file && !self.trusted {
+            self.status = Some(crate::panels::protocols::realtime::SKIP_VERIFY_UNTRUSTED.into());
+            cx.notify();
+            return;
+        }
+        let plan = match self.snapshot(cx).plan().and_then(|mut p| {
+            p.anchor(self.root.as_deref(), self.trusted)?;
+            Ok(p)
+        }) {
             Ok(p) => p,
             Err(e) => {
                 self.status = Some(e);
@@ -372,6 +392,7 @@ impl GrpcView {
                 cx,
                 |this: &mut Self, ix, cx| {
                     this.security = [Security::Plaintext, Security::Tls, Security::TlsInsecure][ix];
+                    this.insecure_from_file = false;
                     cx.notify();
                 },
             ));

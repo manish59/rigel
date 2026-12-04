@@ -73,6 +73,23 @@ const NEVER: &[&str] = &[
     "SYNC",
     "PSYNC",
     "KEYS",
+    // Server-side scripts can run any command, FLUSHALL included, past this list.
+    "EVAL",
+    "EVALSHA",
+    "EVAL_RO",
+    "EVALSHA_RO",
+    "FCALL",
+    "FCALL_RO",
+    "FUNCTION",
+    "SCRIPT",
+    // Server and cluster administration.
+    "SWAPDB",
+    "CLIENT",
+    "CLUSTER",
+    "FAILOVER",
+    "SAVE",
+    "BGSAVE",
+    "BGREWRITEAOF",
 ];
 
 /// Connection settings for the Redis store driver.
@@ -456,6 +473,20 @@ mod tests {
         assert_eq!(r.affected, 1);
         assert!(s.query(&Query::new("flushall", None)).await.is_err());
         assert!(!log.lock().unwrap().iter().any(|c| c[0] == "FLUSHALL"));
+    }
+
+    /// Scripts and functions would run any command past the list, so they are refused
+    /// even with writes allowed.
+    #[test]
+    fn scripts_and_admin_commands_are_never_allowed() {
+        for cmd in [
+            "eval", "EVALSHA", "fcall", "FUNCTION", "script", "SWAPDB", "client",
+        ] {
+            assert!(authorize(cmd, false).is_err(), "{cmd}");
+            assert!(authorize(cmd, true).is_err(), "{cmd}");
+        }
+        assert!(authorize("SET", false).is_ok());
+        assert!(authorize("GET", true).is_ok());
     }
 
     #[test]

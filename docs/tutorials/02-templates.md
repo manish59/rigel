@@ -216,6 +216,36 @@ pm.request.url.toString();                      // the rendered URL
 pm.request.headers.get("X-Customer");           // a rendered header
 ```
 
+### Autocomplete: type `{{` to pick a variable
+
+In the desktop app, typing `{{` in a field that takes templates opens a list of every variable
+you can use there. It works in the URL bar, the value cells of Params, Headers and form bodies,
+the Authorization fields, the raw/JSON/XML body editor, GraphQL variables, the target and
+message fields of protocol tabs (WebSocket, gRPC, Kafka, messaging) and the value cells of the
+environment editor. Script editors use `pm.*` completion instead.
+
+- Each variable shows the scope whose value wins (`ENV`, `COLL`, `GLOBAL`, `LOCAL`, `DATA`),
+  "overrides collection" when a lower scope defines it too, and a one-line preview of the value.
+  Secrets show as `••••••`; long values are cut with `…`.
+- `$dynamic` variables come after your variables, each with a description and an example value.
+  Type `{{$` to list only them.
+- After `|` the list offers filters (`tojson`, `default`, `urlencode`, `upper`, `lower`, …);
+  filters that take arguments are inserted as `default()` with the caret inside the parentheses.
+- Keep typing to filter: matching is case-insensitive and fuzzy (`bsu` finds `base_url`);
+  prefix matches come first.
+- ↑/↓ move, Enter or Tab inserts the name and closes the `}}` (an existing `}}` is reused, never
+  doubled), Escape closes the list, and the list closes when the caret leaves the braces.
+  ⌃Space (Ctrl+Space on Windows and Linux) reopens it inside an open `{{ … }}`. A click works too.
+- When the name you typed does not exist, the last entry is **Create variable '<name>' in
+  environment '<active>'** (or the collection variables when no environment is selected). It
+  inserts the name and opens the environment editor with a new row for it, value focused.
+
+![Autocomplete in the URL bar: variables with their scope and masked secret](../screenshots/autocomplete/url.png)
+
+![Autocomplete in the JSON body editor](../screenshots/autocomplete/body.png)
+
+![`{{$` lists the dynamic variables with an example each](../screenshots/autocomplete/dynamic.png)
+
 ### Preview: see the request before you send it
 
 **Preview** (the button next to Send, ⌘⇧↵, or "Preview request" in ⌘K) shows exactly what Send

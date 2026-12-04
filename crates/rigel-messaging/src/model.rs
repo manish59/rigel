@@ -381,6 +381,15 @@ impl AmqpRequest {
             ..Default::default()
         }
     }
+
+    /// Like [`consume_spec`](Self::consume_spec), but only looks: nothing is acked, so the
+    /// queue keeps its messages (the broker requeues them when the channel closes).
+    pub fn peek_spec(&self) -> AmqpConsume {
+        AmqpConsume {
+            peek: true,
+            ..self.consume_spec()
+        }
+    }
 }
 
 /// How a saved NATS request authenticates.

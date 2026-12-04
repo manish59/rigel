@@ -12,6 +12,7 @@
 //! - [`draft`]: [`RequestDraft`], the editable request.
 //! - [`tabs`]: [`Workspace`] of tabs with live/snapshot budget and session snapshots.
 //! - [`variables`]: `{{var}}` spans, resolution, autocomplete.
+//! - [`var_complete`]: the `{{` autocomplete popup: caret context, ranking, insertion.
 //! - [`commands`], [`keymap`], [`palette`]: command registry, keybindings, fuzzy palette.
 //! - [`settings`]: zoom and settings (TOML, forward compatible).
 //! - [`history`]: bounded in-memory request history.
@@ -28,6 +29,7 @@ pub mod palette;
 pub mod params;
 pub mod settings;
 pub mod tabs;
+pub mod var_complete;
 pub mod variables;
 
 pub use body::{BodyMode, BodyStore, RawLanguage};

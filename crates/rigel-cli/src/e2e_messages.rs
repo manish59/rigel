@@ -733,7 +733,15 @@ fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dy
     use rigel_stream::kafka::KafkaClient;
     use rigel_stream::{ConsumeSpec, Flow, StartPosition, StreamClient};
     let profile = kafka_profile(t, root)?;
-    let client = KafkaClient::new(&profile)?;
+    let client = KafkaClient::with_trust(
+        &profile,
+        // The engine runs these steps only for trusted workspaces, where weakened TLS is
+        // honoured as it is for HTTP (`verify_tls = false`); token commands stay off.
+        rigel_stream::config::ProfileTrust {
+            allow_token_command: false,
+            allow_insecure_properties: true,
+        },
+    )?;
     let start = match from {
         "earliest" | "beginning" => StartPosition::Earliest,
         _ => StartPosition::Latest,

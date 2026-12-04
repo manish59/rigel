@@ -343,6 +343,8 @@ pub struct AppView {
     pub(crate) tab_menu_open: bool,
     /// The open `{{variable}}` popover.
     pub(crate) var_pop: Option<crate::varpop::VarPop>,
+    /// The `{{` autocomplete popup of this window.
+    pub var_complete: Entity<crate::widgets::var_complete::VarComplete>,
     /// Environment editor, color bar and production guard.
     pub env_panel: crate::panels::env::EnvHost,
     /// Tool windows (runner, history, console, import, export, codegen).
@@ -388,9 +390,20 @@ impl AppView {
         theme::set_ui_scale(settings.ui_scale);
         theme::set_editor_px(settings.editor_px);
 
+        // Before any field is created: fields attach to it as they are built.
+        let var_complete = crate::widgets::var_complete::VarComplete::install(cx);
+        let me = cx.entity().downgrade();
+        var_complete.update(cx, |v, _| {
+            v.set_source(move |cx| {
+                me.upgrade()
+                    .map(|app| app.read(cx).var_complete_source())
+                    .unwrap_or_default()
+            })
+        });
         let url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Enter URL, e.g. {{base_url}}/users")
         });
+        crate::widgets::var_complete::attach_input(&url_input, window, cx);
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter requests"));
         let method_input = cx.new(|cx| InputState::new(window, cx).placeholder("Custom method"));
         let clone_input =
@@ -420,6 +433,19 @@ impl AppView {
                         this.method_open = false;
                         cx.notify();
                     }
+                }
+            },
+        ));
+        subs.push(cx.subscribe_in(
+            &var_complete,
+            window,
+            |this: &mut Self,
+             _,
+             ev: &crate::widgets::var_complete::VarCompleteEvent,
+             window,
+             cx| match ev {
+                crate::widgets::var_complete::VarCompleteEvent::Create(name) => {
+                    this.create_variable(name, window, cx)
                 }
             },
         ));
@@ -508,6 +534,7 @@ impl AppView {
             reveal_tab: false,
             tab_menu_open: false,
             var_pop: None,
+            var_complete,
             env_panel: Default::default(),
             tools: crate::panels::host::Tools::new(window, cx),
             updater,
@@ -1166,6 +1193,7 @@ impl AppView {
                 .placeholder("Enter URL, e.g. {{base_url}}/users")
                 .default_value(text)
         });
+        crate::widgets::var_complete::attach_input(&input, window, cx);
         let sub = cx.subscribe_in(
             &input,
             window,

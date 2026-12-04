@@ -505,13 +505,10 @@ impl Runner {
         }
 
         self.http.set_base_dir(opts.base_dir.clone());
-        // Explicit options win; otherwise a trusted collection's `[network]` block applies.
-        let collection_net = (opts.trust == Trust::Full)
-            .then_some(collection.meta.network.as_ref())
-            .flatten();
-        if let Some(n) = opts.network.as_ref().or(collection_net) {
-            self.http.set_network(n.clone());
-        }
+        // Explicit options win; otherwise a trusted collection's `[network]` block applies,
+        // per send (never stored on the shared client).
+        let default_net =
+            crate::single::default_network(opts.network.as_ref(), collection, opts.trust);
         let mut vars = initial_scopes(
             collection,
             opts.environment.as_ref(),
@@ -593,6 +590,7 @@ impl Runner {
             secret_keys: keys.clone(),
             run: scope.clone(),
             contract: opts.contract.clone(),
+            default_network: default_net.clone(),
         };
         let cancelled = || {
             opts.cancel

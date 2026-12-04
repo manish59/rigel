@@ -46,6 +46,8 @@ use std::collections::HashSet;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -218,7 +220,8 @@ struct RunArgs {
     /// Delay between requests, in milliseconds.
     #[arg(long = "delay-request", value_name = "MS")]
     delay: Option<u64>,
-    /// Default request timeout, in milliseconds.
+    /// Request timeout, in milliseconds, for requests that set none (default 300000,
+    /// five minutes, so a stalled server cannot hang CI; 0 for no timeout).
     #[arg(long = "timeout-request", value_name = "MS")]
     timeout_request: Option<u64>,
     /// Script timeout, in milliseconds.
@@ -611,7 +614,47 @@ fn rel_to(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Request timeout for `rigel run` when neither the request nor `--timeout-request` sets one.
+const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 300_000;
+
+/// Set by the first Ctrl-C during `rigel run`.
+fn run_cancel() -> &'static Arc<AtomicBool> {
+    static CANCEL: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    CANCEL.get_or_init(Arc::default)
+}
+
+/// First Ctrl-C: stop after the current request, still run teardown and write the
+/// reports. Second Ctrl-C: exit at once with 130.
+fn watch_ctrl_c() {
+    // The handler is registered here, before anything else runs (`ctrl_c()` would only
+    // register on its first poll, leaving a window where Ctrl-C kills the process).
+    #[cfg(unix)]
+    let mut sig = match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()) {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    #[cfg(windows)]
+    let mut sig = match tokio::signal::windows::ctrl_c() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    tokio::spawn(async move {
+        if sig.recv().await.is_none() {
+            return;
+        }
+        run_cancel().store(true, Ordering::SeqCst);
+        eprintln!(
+            "\nstopping after the current request (teardown and reports still run); \
+             press Ctrl-C again to quit now"
+        );
+        if sig.recv().await.is_some() {
+            std::process::exit(130);
+        }
+    });
+}
+
 async fn run(mut args: RunArgs, json: bool) -> Result<bool> {
+    watch_ctrl_c();
     if let Some(path) = args.config.clone() {
         apply_run_config(&mut args, &path)?;
     }
@@ -742,6 +785,12 @@ async fn run_collection_once(
             collection_overrides.insert(v.key.clone(), val);
         }
     }
+    // Values of secret variables known before the run: masked in streamed output.
+    let known_secrets: Vec<String> = overrides
+        .values()
+        .chain(collection_overrides.values())
+        .cloned()
+        .collect();
     let mut env_vars = parse_kv(&args.env_vars)?;
     env_vars.extend(pairs.iter().cloned());
     secret_keys.extend(env_vars.keys().cloned());
@@ -940,6 +989,7 @@ async fn run_collection_once(
             .as_deref()
             .map(cmd_spec::load_contract)
             .transpose()?,
+        cancel: Some(run_cancel().clone()),
         ..RunOptions::default()
     };
 
@@ -961,9 +1011,14 @@ async fn run_collection_once(
         );
     }
 
-    let timeout = match (args.timeout_request, limits.max_timeout_ms) {
-        (Some(t), Some(m)) => Some(t.min(m)),
-        (t, m) => t.or(m),
+    let timeout = match (
+        args.timeout_request.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS),
+        limits.max_timeout_ms,
+    ) {
+        // 0 asks for no timeout, unless a limits file caps it.
+        (0, m) => m,
+        (t, Some(m)) => Some(t.min(m)),
+        (t, None) => Some(t),
     };
     let http = HttpClient::new(timeout.map(Duration::from_millis));
     if let Some(b) = limits.max_response_bytes {
@@ -1015,21 +1070,24 @@ async fn run_collection_once(
                     w.push(r);
                 }
                 if stream {
-                    match &secret_resolver {
-                        Some(res) => printer.result(&cmd_secrets::mask_result(
-                            r,
-                            &cmd_secrets::redactor(res, &[]),
-                        )),
-                        None => printer.result(r),
-                    }
+                    printer.result(&cmd_secrets::mask_result(
+                        r,
+                        &cmd_secrets::redactor(secret_resolver.as_deref(), &known_secrets),
+                    ));
                 }
             },
         ))
         .await;
     har.write(args.har.as_deref(), &runtime.secrets)?;
-    if let Some(res) = &secret_resolver {
-        // Resolved values must not reach the console summary, reports or history.
-        cmd_secrets::mask_summary(&mut summary, &cmd_secrets::redactor(res, &runtime.secrets));
+    // Secret values (keychain, RIGEL_SECRET_*, vault references, ones scripts set) must not
+    // reach the console summary, reports or history.
+    {
+        let mut extra = runtime.secrets.clone();
+        extra.extend(known_secrets.iter().cloned());
+        cmd_secrets::mask_summary(
+            &mut summary,
+            &cmd_secrets::redactor(secret_resolver.as_deref(), &extra),
+        );
     }
     if show_cli && multi {
         printer.header(
@@ -1234,7 +1292,17 @@ async fn run_collection_once(
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());
     }
-    let mut ok = summary.success() && baseline_ok;
+    // A run whose scripts were skipped checked nothing: never report it as a pass.
+    if incomplete {
+        eprintln!(
+            "error: no tests ran because the workspace is not trusted; \
+             pass --trust (or set RIGEL_TRUST=1) to run its scripts"
+        );
+    }
+    if summary.cancelled {
+        eprintln!("error: the run was cancelled before it finished");
+    }
+    let mut ok = summary.success() && baseline_ok && !incomplete && !summary.cancelled;
     if let Some(g) = &policy_guard {
         let denied = g.denials();
         if !denied.is_empty() {

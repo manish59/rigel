@@ -248,8 +248,12 @@ pub struct AmqpConsume {
     pub bindings: Vec<Binding>,
     /// Prefetch count (0 = unlimited).
     pub prefetch: u16,
-    /// Broker does not expect acks.
+    /// Broker does not expect acks (auto-ack: every delivery is removed from the queue).
     pub no_ack: bool,
+    /// Look without consuming: deliveries are never acked, so the broker puts them back
+    /// on the queue when the channel closes. Overrides `no_ack`. At most `prefetch`
+    /// messages (when set) are held at a time.
+    pub peek: bool,
     /// Exclusive consumer.
     pub exclusive: bool,
     /// Consumer tag (server generated when empty).
@@ -483,7 +487,8 @@ impl AmqpClient {
     }
 
     /// Start consuming: optional declare + bindings, then a bounded buffer fed by a task.
-    /// Messages are acked once buffered unless `no_ack`.
+    /// Messages are acked once buffered unless `no_ack` (broker auto-ack) or `peek`
+    /// (never acked; requeued by the broker when the channel closes).
     pub async fn consume(&self, spec: &AmqpConsume) -> Result<AmqpSubscription> {
         let mut queue = spec.queue.clone();
         if let Some(d) = &spec.declare {
@@ -504,7 +509,7 @@ impl AmqpClient {
                 queue.as_str().into(),
                 spec.consumer_tag.as_str().into(),
                 BasicConsumeOptions {
-                    no_ack: spec.no_ack,
+                    no_ack: spec.no_ack && !spec.peek,
                     exclusive: spec.exclusive,
                     ..Default::default()
                 },
@@ -512,7 +517,8 @@ impl AmqpClient {
             )
             .await
             .map_err(transport)?;
-        let no_ack = spec.no_ack;
+        // Peeked deliveries stay unacked; auto-acked ones need no ack.
+        let send_ack = !spec.no_ack && !spec.peek;
         let q = Arc::new(SharedQueue::new(self.buffer_size));
         let q2 = q.clone();
         let task = tokio::spawn(async move {
@@ -520,7 +526,7 @@ impl AmqpClient {
                 match item {
                     Ok(d) => {
                         q2.push(convert(&d));
-                        if !no_ack {
+                        if send_ack {
                             let _ = d.ack(BasicAckOptions::default()).await;
                         }
                     }

@@ -71,6 +71,10 @@ pub struct MessagingView {
     console: Entity<InputState>,
     tls: bool,
     insecure: bool,
+    /// `insecure` came from a saved file and the user has not chosen it since.
+    insecure_from_file: bool,
+    /// Workspace trust (true outside a workspace).
+    trusted: bool,
     qos: usize,
     format: usize,
     allow_writes: bool,
@@ -147,6 +151,8 @@ impl MessagingView {
             console,
             tls: false,
             insecure: false,
+            insecure_from_file: false,
+            trusted: true,
             qos: 0,
             format: 0,
             allow_writes: false,
@@ -206,8 +212,20 @@ impl MessagingView {
     }
 
     /// Variables of the active environment, applied to every field.
-    pub fn set_context(&mut self, scopes: VariableScopes) {
+    pub fn set_context(&mut self, scopes: VariableScopes, trusted: bool) {
         self.scopes = scopes;
+        self.trusted = trusted;
+    }
+
+    /// False (with the reason shown) when an untrusted saved item asks to skip
+    /// certificate checks and the user has not chosen that themselves.
+    fn tls_allowed(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.insecure && self.insecure_from_file && !self.trusted {
+            self.status = Some(crate::panels::protocols::realtime::SKIP_VERIFY_UNTRUSTED.into());
+            cx.notify();
+            return false;
+        }
+        true
     }
 
     /// Connection state.
@@ -320,7 +338,7 @@ impl MessagingView {
 
     /// Start a live subscription.
     pub fn start(&mut self, cx: &mut Context<Self>) {
-        if self.subscribing {
+        if self.subscribing || !self.tls_allowed(cx) {
             return;
         }
         let f = self.form(cx);
@@ -379,6 +397,9 @@ impl MessagingView {
 
     /// Publish from the form.
     pub fn publish(&mut self, cx: &mut Context<Self>) {
+        if !self.tls_allowed(cx) {
+            return;
+        }
         let f = self.form(cx);
         self.arm_secrets(&f, cx);
         if !self.check_vars(&f, cx) {
@@ -414,6 +435,9 @@ impl MessagingView {
 
     /// Run the console line (Redis). Blocked unless it only reads or writes are allowed.
     pub fn run_console(&mut self, cx: &mut Context<Self>) {
+        if !self.tls_allowed(cx) {
+            return;
+        }
         let line = form::text(&self.console, cx);
         let f = self.form(cx);
         self.arm_secrets(&f, cx);
@@ -552,6 +576,7 @@ impl MessagingView {
                     cx,
                     |t: &mut Self, cx| {
                         t.insecure = !t.insecure;
+                        t.insecure_from_file = false;
                         cx.notify();
                     },
                 ));

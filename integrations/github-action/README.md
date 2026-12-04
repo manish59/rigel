@@ -11,6 +11,7 @@ report to the job summary, and can keep a single pull request comment up to date
     version: "0.1.0"
     collection: ./api
     environment: staging
+    trust: "true"
     comment-on-pr: "true"
 ```
 
@@ -24,6 +25,7 @@ A full workflow is in [`examples/api-tests.yml`](examples/api-tests.yml). Give t
 | `version` | required | Release version to install, without `v`. |
 | `collection` | `.` | Collection directory. |
 | `environment` | | Environment name or file. |
+| `trust` | `false` | Run the collection's scripts and tests (`rigel run --trust`). A fresh checkout is untrusted: without this, scripts are skipped and the run fails with exit 1, because nothing was checked. Enable it only for collections whose scripts you are willing to run in the job. |
 | `args` | | Extra `rigel run` arguments, whitespace separated (no quoting). |
 | `fail-on-test-failure` | `true` | Fail the job when a request or test fails. Set `false` to report only. |
 | `comment-on-pr` | `false` | Create or update one PR comment (identified by a hidden marker). |

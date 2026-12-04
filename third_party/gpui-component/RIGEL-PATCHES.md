@@ -11,3 +11,12 @@ Vendored from crates.io (Apache-2.0) and wired in through `[patch.crates-io]` in
 2. `Cargo.toml`: depends on gpui without its default `windows-manifest` feature. Rigel's
    desktop binary embeds its own manifest (DPI, common controls, long paths); with gpui's as
    well the MSVC linker fails with `CVT1100: duplicate resource type:MANIFEST`.
+
+3. `src/input/state.rs`: two read-only accessors. `InputState::text_bounds(range)` returns the
+   window-space bounds of a byte range as last painted (it wraps the crate-private
+   `range_to_bounds` the IME already uses), and `InputState::is_masked()` says whether the
+   field hides its text. Rigel's `{{` variable autocomplete anchors its popup to the `{{`
+   with the first and skips password fields with the second. Upstream's own completion
+   menu was not used: it needs `lsp_types` (not re-exported), has no Tab accept, no flip
+   above the caret, no custom rows (scope badge, masked preview), and does not apply to
+   Rigel's own code editor.

@@ -459,6 +459,25 @@ pub(crate) struct ExecParams<'a> {
     pub run: RunScope,
     /// Contract checker run on every response.
     pub contract: Option<Arc<dyn crate::contract::ContractChecker>>,
+    /// Network settings for requests that set none of their own: the caller's
+    /// explicit settings, else a trusted collection's `[network]`. Passed per send,
+    /// never stored on the shared client, so one collection's proxy or TLS choice
+    /// cannot leak into another collection's sends.
+    pub default_network: Option<NetworkSettings>,
+}
+
+/// The network defaults of a send or run: explicit options win, then a trusted
+/// collection's `[network]` block. `None` leaves the client's own (app) settings.
+pub(crate) fn default_network(
+    explicit: Option<&NetworkSettings>,
+    collection: &Collection,
+    trust: Trust,
+) -> Option<NetworkSettings> {
+    explicit
+        .or((trust == Trust::Full)
+            .then_some(collection.meta.network.as_ref())
+            .flatten())
+        .cloned()
 }
 
 /// Run-level state handed to scripts: id, seed, fixtures, cancellation.
@@ -620,12 +639,6 @@ pub(crate) async fn single_setup<'a>(
     stage: ItemStage,
 ) -> anyhow::Result<(Vec<&'a Folder>, VariableScopes, ExecParams<'a>)> {
     http.set_base_dir(opts.base_dir.clone());
-    let collection_net = (opts.trust == Trust::Full)
-        .then_some(collection.meta.network.as_ref())
-        .flatten();
-    if let Some(n) = opts.network.as_ref().or(collection_net) {
-        http.set_network(n.clone());
-    }
     let ancestors = ancestors_of(collection, path);
     let mut vars = initial_scopes(
         collection,
@@ -677,6 +690,7 @@ pub(crate) async fn single_setup<'a>(
             ..RunScope::default()
         },
         contract: opts.contract.clone(),
+        default_network: default_network(opts.network.as_ref(), collection, opts.trust),
     };
     Ok((ancestors, vars, params))
 }
@@ -787,6 +801,18 @@ async fn execute_request_inner(
         &restricted_settings
     } else {
         &req.settings
+    };
+    // A request without its own network settings uses the run's defaults.
+    let with_default;
+    let settings: &RequestSettings = match (&settings.network, &p.default_network) {
+        (None, Some(n)) => {
+            with_default = RequestSettings {
+                network: Some(n.clone()),
+                ..settings.clone()
+            };
+            &with_default
+        }
+        _ => settings,
     };
 
     // ---- pre-request scripts: collection -> folders -> request

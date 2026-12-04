@@ -19,5 +19,6 @@ jobs:
           version: "0.1.0"
           collection: ./api
           environment: staging
+          trust: "true"
           comment-on-pr: "true"
           fail-on-test-failure: "true"

@@ -318,3 +318,63 @@ async fn send_resolves_references_masks_output_and_refuses_untrusted() {
     assert!(!out.status.success());
     assert!(!String::from_utf8_lossy(&out.stdout).contains(VALUE));
 }
+
+/// A plain `secret = true` variable (no vault reference), filled from `RIGEL_SECRET_<KEY>`,
+/// is masked in the console and every report too, not only resolved references.
+#[tokio::test(flavor = "multi_thread")]
+async fn plain_secret_variables_are_masked_in_console_and_reports() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/me"))
+        .and(header("authorization", format!("Bearer {VALUE}").as_str()))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    // An empty reference keeps the saved value blank: the value comes from the environment.
+    collection(dir.path(), &server.uri(), "");
+    let report = |n: &str| dir.path().join(n).display().to_string();
+    let out = rigel(
+        vec![
+            s("run"),
+            dir.path().display().to_string(),
+            s("--no-interactive"),
+            s("--trust"),
+            s("-r"),
+            s("cli"),
+            s("-r"),
+            s("json"),
+            s("-r"),
+            s("junit"),
+            s("-r"),
+            s("markdown"),
+            s("-r"),
+            s("html"),
+            s("--report-json"),
+            report("r.json"),
+            s("--report-junit"),
+            report("r.xml"),
+            s("--report-markdown"),
+            report("r.md"),
+            s("--report-html"),
+            report("r.html"),
+            s("-v"),
+        ],
+        vec![("RIGEL_SECRET_TOKEN", VALUE)],
+    )
+    .await;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        stdout.contains("token is"),
+        "console line kept:\n{stdout}\n{stderr}"
+    );
+    let mut outputs = vec![("stdout", stdout), ("stderr", stderr)];
+    for n in ["r.json", "r.xml", "r.md", "r.html"] {
+        outputs.push((n, std::fs::read_to_string(report(n)).unwrap()));
+    }
+    for (name, text) in outputs {
+        assert!(!text.contains(VALUE), "{name} leaked the secret:\n{text}");
+    }
+}

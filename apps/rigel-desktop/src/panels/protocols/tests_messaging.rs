@@ -108,7 +108,7 @@ fn saved_item_keeps_its_address_and_resolves_variables_at_connect(cx: &mut gpui:
     scopes
         .environment
         .insert("nats_token".into(), "tok-1234".into());
-    view.update(vcx, |v, _| v.set_context(scopes));
+    view.update(vcx, |v, _| v.set_context(scopes, true));
     let f = view.read_with(vcx, |v, cx| v.form(cx));
     assert_eq!(f.addr, "127.0.0.1:4222");
     assert_eq!(f.secret, "tok-1234");
@@ -165,7 +165,7 @@ fn unresolved_variables_block_publish_and_subscribe(cx: &mut gpui::TestAppContex
     // because nothing listens on port 1).
     let mut scopes = rigel_script::VariableScopes::default();
     scopes.environment.insert("mq_pw".into(), "rigel".into());
-    view.update(vcx, |v, _| v.set_context(scopes));
+    view.update(vcx, |v, _| v.set_context(scopes, true));
     view.update(vcx, |v, cx| v.publish(cx));
     vcx.run_until_parked();
     assert!(view.read_with(vcx, |v, _| v.notice()).is_none());
@@ -221,5 +221,39 @@ fn primary_follows_the_sub_tab_and_counts_only_messages(cx: &mut gpui::TestAppCo
     assert_eq!(
         st.text, "Published",
         "not \"Not connected\" after a publish"
+    );
+}
+
+/// An untrusted saved item that skips certificate checks neither publishes nor
+/// subscribes; in a trusted workspace the same item goes ahead.
+#[gpui::test]
+fn untrusted_saved_item_cannot_skip_tls_verification(cx: &mut gpui::TestAppContext) {
+    let (view, vcx) = open_view(cx, |w, cx| MessagingView::new(0, w, cx));
+    let mut req = amqp_item("pw");
+    if let Some(m) = req.message.as_mut() {
+        m.tls = true;
+        m.insecure = true;
+    }
+    view.update_in(vcx, |v, w, cx| {
+        v.set_context(Default::default(), false);
+        v.load_request(&req, w, cx);
+        v.publish(cx);
+    });
+    vcx.run_until_parked();
+    let notice = view.read_with(vcx, |v, _| v.notice());
+    assert_eq!(
+        notice.as_deref(),
+        Some(super::realtime::SKIP_VERIFY_UNTRUSTED)
+    );
+    view.update(vcx, |v, cx| v.start(cx));
+    assert!(!view.read_with(vcx, |v, _| v.state().active()));
+    view.update(vcx, |v, cx| {
+        v.set_context(Default::default(), true);
+        v.publish(cx);
+    });
+    vcx.run_until_parked();
+    assert_ne!(
+        view.read_with(vcx, |v, _| v.notice()).as_deref(),
+        Some(super::realtime::SKIP_VERIFY_UNTRUSTED)
     );
 }

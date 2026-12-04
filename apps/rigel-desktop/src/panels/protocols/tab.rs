@@ -204,12 +204,12 @@ impl ProtoView {
         match self {
             ProtoView::Realtime(v) => {
                 v.update(cx, |v, cx| {
-                    v.set_context(ctx.scopes.clone(), ctx.root.clone(), cx)
+                    v.set_context(ctx.scopes.clone(), ctx.root.clone(), ctx.trusted, cx)
                 });
             }
             ProtoView::Grpc(v) => {
                 v.update(cx, |v, _| {
-                    v.set_context(ctx.scopes.clone(), ctx.root.clone())
+                    v.set_context(ctx.scopes.clone(), ctx.root.clone(), ctx.trusted)
                 });
             }
             ProtoView::Kafka(v) => {
@@ -219,7 +219,7 @@ impl ProtoView {
                 });
             }
             ProtoView::Messaging(v) => {
-                v.update(cx, |v, _| v.set_context(ctx.scopes.clone()));
+                v.update(cx, |v, _| v.set_context(ctx.scopes.clone(), ctx.trusted));
             }
             ProtoView::Db(v) => {
                 if let Some(db) = ctx.db.clone() {

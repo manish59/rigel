@@ -317,7 +317,11 @@ async fn pre_request_scripts_run_only_when_asked() {
 async fn protocol_items_preview_their_payload() {
     let dir = tempfile::tempdir().unwrap();
     let mut req = Request::of_kind("Q", rigel_model::RequestKind::Db);
-    req.db.as_mut().unwrap().sql = "select * from users where name = '{{user}}'".into();
+    {
+        let db = req.db.as_mut().unwrap();
+        db.sql = "select * from users where name = $1".into();
+        db.params = vec!["{{user}}".into()];
+    }
     let coll = collection(dir.path(), &req, None);
     let http = HttpClient::default();
     let engines = Arc::new(Engines::default());
@@ -334,8 +338,25 @@ async fn protocol_items_preview_their_payload() {
     assert_eq!(p.method, "DB");
     assert_eq!(
         std::str::from_utf8(&p.body).unwrap(),
-        "select * from users where name = 'ann'"
+        "select * from users where name = $1\n\n-- parameters\n-- $1: ann\n"
     );
+
+    // A variable pasted into the SQL text is SQL injection: the preview says so.
+    let mut bad = Request::of_kind("Q", rigel_model::RequestKind::Db);
+    bad.db.as_mut().unwrap().sql = "select * from users where name = '{{user}}'".into();
+    let coll = collection(dir.path(), &bad, None);
+    let p = preview_one(
+        &http,
+        &engines,
+        &coll,
+        REQ,
+        &bad,
+        &opts(dir.path(), 1),
+        PreviewOptions::default(),
+    )
+    .await;
+    let err = p.error.expect("pasted variables are refused");
+    assert!(err.contains("params"), "{err}");
 }
 
 #[tokio::test]

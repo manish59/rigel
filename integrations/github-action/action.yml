@@ -18,6 +18,12 @@ inputs:
   args:
     description: Extra arguments passed to `rigel run`, one string, whitespace separated.
     default: ""
+  trust:
+    description: >-
+      Trust the collection for this run so its scripts and tests execute (`rigel run --trust`).
+      Without it a checkout is untrusted, scripts are skipped and the run fails (exit 1).
+      Only enable it for collections whose scripts you are willing to run in this job.
+    default: "false"
   fail-on-test-failure:
     description: Fail the job when a request or test fails.
     default: "true"
@@ -102,6 +108,7 @@ runs:
         COLLECTION: ${{ inputs.collection }}
         ENVIRONMENT: ${{ inputs.environment }}
         EXTRA_ARGS: ${{ inputs.args }}
+        TRUST: ${{ inputs.trust }}
       run: |
         set -uo pipefail
         report_dir="$RUNNER_TEMP/rigel-report"
@@ -110,6 +117,7 @@ runs:
           --report-junit "$report_dir/rigel-report.xml"
           --report-markdown "$report_dir/rigel-report.md")
         if [ -n "$ENVIRONMENT" ]; then args+=(-e "$ENVIRONMENT"); fi
+        if [ "$TRUST" = "true" ]; then args+=(--trust); fi
         if [ -n "$EXTRA_ARGS" ]; then
           # shellcheck disable=SC2206
           extra=($EXTRA_ARGS)

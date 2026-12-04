@@ -153,13 +153,23 @@ impl DatabaseView {
                 let top = self.top_bar(p, cx);
                 let missing = self.missing_callout(p, cx);
                 let mut list = div().flex().flex_col().gap(s(4.));
+                list = list.child(
+                    div().flex().child(
+                        Self::btn(
+                            "dbtab-new-conn",
+                            "+ New connection",
+                            "Add a database connection to this collection",
+                            self.conns.is_empty(),
+                            p,
+                        )
+                        .on_click(cx.listener(|t, _, w, cx| t.open_form(w, cx))),
+                    ),
+                );
                 if self.conns.is_empty() {
-                    list = list.child(
-                        div()
-                            .text_size(s(font::S))
-                            .text_color(p.c(p.faint))
-                            .child("No connections in this collection's databases/ yet."),
-                    );
+                    list =
+                        list.child(div().text_size(s(font::S)).text_color(p.c(p.faint)).child(
+                            "No connections yet. Add one to query a database from this tab.",
+                        ));
                 }
                 for (ix, (name, cfg)) in self.conns.iter().enumerate() {
                     let on = self.active.as_deref() == Some(name.as_str());
@@ -188,18 +198,6 @@ impl DatabaseView {
                             ),
                     );
                 }
-                list = list.child(
-                    div().pt(s(6.)).flex().child(
-                        Self::btn(
-                            "dbtab-new-conn",
-                            "New connection…",
-                            "Add a connection to this collection's databases/",
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|t, _, w, cx| t.open_form(w, cx))),
-                    ),
-                );
                 let mut parts = vec![top];
                 parts.extend(missing);
                 parts.push(list.into_any_element());
@@ -318,7 +316,9 @@ impl DatabaseView {
         let g = &self.grid;
         let (text, tone) = match &self.status {
             _ if self.running.is_some() => ("Running".to_owned(), Tone::Warn),
-            Some((_, Level::Error)) => ("Failed".to_owned(), Tone::Err),
+            Some((_, Level::Error)) if !matches!(self.mode, super::Mode::NewConn) => {
+                ("Failed".to_owned(), Tone::Err)
+            }
             _ if !g.columns.is_empty() => ("Done".to_owned(), Tone::Ok),
             _ => ("Ready".to_owned(), Tone::Faint),
         };

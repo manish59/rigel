@@ -681,10 +681,13 @@ impl DatabaseView {
     /// Run the selection or the statement at the caret (or every statement).
     pub fn run(&mut self, all: bool, cx: &mut Context<Self>) {
         let stmts = self.statements(all, cx);
-        self.run_stmts(stmts, cx);
+        self.run_stmts(stmts, false, cx);
     }
 
-    fn run_stmts(&mut self, stmts: Vec<String>, cx: &mut Context<Self>) {
+    /// Guard and start `stmts`. `confirmed` is true only straight after the typed
+    /// production confirmation: it is stored per run, so a confirmation never carries
+    /// over to a later run (even one that supersedes the confirmed run mid-flight).
+    fn run_stmts(&mut self, stmts: Vec<String>, confirmed: bool, cx: &mut Context<Self>) {
         let Some(name) = self.active.clone() else {
             self.set_status("Select a connection first", Level::Info);
             cx.notify();
@@ -701,10 +704,9 @@ impl DatabaseView {
             return;
         }
         let kind = self.kind_of(&name);
-        let confirmed = self
-            .sessions
-            .get(&name)
-            .is_some_and(|s| s.confirmed.load(Ordering::SeqCst));
+        if let Some(s) = self.sessions.get(&name) {
+            s.confirmed.store(confirmed, Ordering::SeqCst);
+        }
         match model::guard(
             &stmts,
             &kind,
@@ -1004,15 +1006,12 @@ impl DatabaseView {
             cx.notify();
             return;
         }
-        if let Some(s) = self.sessions.get(&name) {
-            s.confirmed.store(true, Ordering::SeqCst);
-        }
-        self.run_stmts(stmts, cx);
+        self.run_stmts(stmts, true, cx);
     }
 
     // ---- new connection form ------------------------------------------------------------------
 
-    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const ALL: [Field; 11] = [
             Field::Name,
             Field::Host,
@@ -1640,7 +1639,7 @@ impl DatabaseView {
 
     // ---- rendering --------------------------------------------------------------------------------
 
-    fn btn(
+    pub(super) fn btn(
         id: &'static str,
         text: &str,
         tip: &str,
@@ -2004,7 +2003,14 @@ impl DatabaseView {
         let g = &self.grid;
         if g.columns.is_empty() {
             let (t, sub) = match &self.status {
-                Some((m, Level::Error)) => ("Query failed", m.as_str()),
+                // A form message is not a query result.
+                Some((m, Level::Error)) if !matches!(self.mode, Mode::NewConn) => {
+                    ("Query failed", m.as_str())
+                }
+                _ if self.active.is_none() && self.hosted => (
+                    "Pick a connection",
+                    "Choose or add one in the Connection tab, then write SQL and press Run.",
+                ),
                 _ if self.active.is_none() => (
                     "Pick a connection",
                     "Choose one on the left, then write SQL and press Run.",
@@ -2390,7 +2396,7 @@ impl DatabaseView {
             .into_any_element()
     }
 
-    fn form_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn form_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(f) = &self.form else {
             return div().into_any_element();
         };
@@ -2702,13 +2708,12 @@ impl DatabaseView {
                     ),
                 ),
         );
-        div()
-            .id("db-form")
+        // The content keeps its natural height and the outer box scrolls: in a short
+        // pane (a database tab's top half) rows must scroll, never squash.
+        let body = div()
             .flex()
             .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
+            .flex_none()
             .gap(s(14.))
             .p(s(16.))
             .child(
@@ -2727,7 +2732,15 @@ impl DatabaseView {
                                  until you allow writes.",
                     )),
             )
-            .child(col)
+            .child(col);
+        div()
+            .id("db-form")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(body)
             .into_any_element()
     }
 

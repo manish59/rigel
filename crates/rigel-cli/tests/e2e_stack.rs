@@ -57,6 +57,7 @@ fn seed() {
 fn rigel(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rigel"))
         .args(args)
+        .env("RIGEL_TRUST", "1")
         .env("AWS_ACCESS_KEY_ID", "testenv")
         .env("AWS_SECRET_ACCESS_KEY", "testenv")
         .env("NO_PROXY", "127.0.0.1,localhost")
@@ -364,7 +365,7 @@ fn s3_missing_object_and_read_only_put_fail_correctly() {
     if !enabled() {
         return;
     }
-    let envs = [("S3_SECRET_KEY", "rigelminio-secret")];
+    let envs = [("RIGEL_SECRET_S3_SECRET_KEY", "rigelminio-secret")];
     let c = single(
         "storage/s3.toml",
         S3_READ_ONLY,
@@ -385,7 +386,12 @@ fn s3_missing_object_and_read_only_put_fail_correctly() {
         S3_READ_ONLY,
         "pm.test('check', async () => { await pm.storage.list('s3', 'rigel-test'); });",
     );
-    assert_fails(&c, &[], &[("S3_SECRET_KEY", "wrong-secret")], "");
+    assert_fails(
+        &c,
+        &[],
+        &[("RIGEL_SECRET_S3_SECRET_KEY", "wrong-secret")],
+        "",
+    );
 }
 
 #[test]

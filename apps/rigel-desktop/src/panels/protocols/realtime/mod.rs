@@ -65,7 +65,14 @@ pub struct RealtimeView {
     scopes: VariableScopes,
     root: Option<PathBuf>,
     status: Option<String>,
+    /// Workspace trust (true outside a workspace).
+    trusted: bool,
+    /// `insecure` came from a saved file and the user has not chosen it since.
+    insecure_from_file: bool,
 }
+
+/// Shown when an untrusted saved item asks to skip certificate checks.
+pub(crate) const SKIP_VERIFY_UNTRUSTED: &str = "This saved item turns off TLS certificate checks and the workspace is not trusted. Turn that option off, or pick it again yourself to connect anyway.";
 
 impl RealtimeView {
     /// Create an idle realtime view.
@@ -115,6 +122,8 @@ impl RealtimeView {
             scopes: VariableScopes::default(),
             root: None,
             status: None,
+            trusted: true,
+            insecure_from_file: false,
         }
     }
 
@@ -124,12 +133,19 @@ impl RealtimeView {
         &mut self,
         scopes: VariableScopes,
         root: Option<PathBuf>,
+        trusted: bool,
         cx: &mut Context<Self>,
     ) {
+        self.trusted = trusted;
         self.scopes = scopes;
         self.files = root.as_deref().map(model::list_saved).unwrap_or_default();
         self.root = root;
         cx.notify();
+    }
+
+    /// The line under the form (errors, hints).
+    pub fn status(&self) -> Option<&str> {
+        self.status.as_deref()
     }
 
     /// Connection state.
@@ -215,6 +231,11 @@ impl RealtimeView {
     /// Connect with the current form.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         if self.state.active() {
+            return;
+        }
+        if self.insecure && self.insecure_from_file && !self.trusted {
+            self.status = Some(SKIP_VERIFY_UNTRUSTED.into());
+            cx.notify();
             return;
         }
         let form = self.snapshot(cx);
@@ -409,6 +430,7 @@ impl RealtimeView {
         self.auth = f.auth;
         self.full_auth = f.full_auth;
         self.insecure = f.insecure;
+        self.insecure_from_file = f.insecure;
         self.reconnect = f.reconnect;
         form::set_text(&self.url, &f.url, window, cx);
         form::set_text(&self.headers, &f.headers, window, cx);
@@ -501,6 +523,7 @@ impl RealtimeView {
                     cx,
                     |this: &mut Self, cx| {
                         this.insecure = !this.insecure;
+                        this.insecure_from_file = false;
                         cx.notify();
                     },
                 ))

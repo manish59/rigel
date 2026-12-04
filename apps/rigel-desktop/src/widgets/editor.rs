@@ -207,6 +207,49 @@ impl CodeEditor {
         self.after_input(changed, cx);
     }
 
+    /// The caret's line, its text and the caret byte within it (see
+    /// [`EditorModel::caret_line`]).
+    pub fn caret_line(&self) -> (usize, String, usize) {
+        self.model.caret_line()
+    }
+
+    /// Replace bytes of one line, leave the caret at byte `caret` of that line
+    /// and emit [`Edited`] (see [`EditorModel::replace_in_line`]).
+    pub fn replace_in_line(
+        &mut self,
+        line: usize,
+        bytes: Range<usize>,
+        new: &str,
+        caret: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self.model.replace_in_line(line, bytes, new, caret);
+        self.after_input(changed, cx);
+    }
+
+    /// Window-space bounds of the character cell at `(line, col)` (chars) as
+    /// last laid out, or `None` when it is scrolled out of view.
+    pub fn cell_bounds(&self, line: usize, col: usize) -> Option<Bounds<Pixels>> {
+        let area = self.area.get();
+        if area.size.width <= px(0.) {
+            return None;
+        }
+        let x = self.gutter + col as f32 * self.cw - self.h_off;
+        let y = line as f32 * self.line_h + self.scroll.offset().y.as_f32();
+        if y < 0.0 || y + self.line_h > area.size.height.as_f32() || x < self.gutter - 1.0 {
+            return None;
+        }
+        Some(Bounds::new(
+            area.origin + gpui::point(px(x), px(y)),
+            gpui::size(px(self.cw), px(self.line_h)),
+        ))
+    }
+
+    /// True when the editor has keyboard focus.
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
     /// Beautify the whole text (one undo step). On failure the text is
     /// untouched and the error is shown in the editor.
     pub fn beautify(&mut self, cx: &mut Context<Self>) -> Result<(), FormatError> {

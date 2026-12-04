@@ -30,7 +30,7 @@ impl Tunnel {
     /// Start the tunnel and wait (up to 15 s) until the local port accepts connections.
     pub async fn open(ssh: &SshSpec, remote_host: &str, remote_port: u16) -> DbResult<Self> {
         let local_port = free_port().map_err(|e| DbError::Connect(format!("tunnel port: {e}")))?;
-        let args = ssh_args(ssh, local_port, remote_host, remote_port);
+        let args = ssh_args(ssh, local_port, remote_host, remote_port)?;
         let mut child = Command::new("ssh")
             .args(&args)
             .stdin(Stdio::null())
@@ -85,13 +85,34 @@ fn free_port() -> std::io::Result<u16> {
     Ok(l.local_addr()?.port())
 }
 
+/// Refuse a value that `ssh` could read as an option (`-oProxyCommand=...`) or that
+/// could split the forward spec: empty, a leading `-`, whitespace or control characters.
+fn check_part(what: &str, v: &str) -> DbResult<()> {
+    if v.is_empty() || v.starts_with('-') || v.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(DbError::Config(format!(
+            "ssh {what} `{}` is not valid (empty, starts with `-`, or has spaces)",
+            v.escape_default()
+        )));
+    }
+    Ok(())
+}
+
 /// Arguments for the `ssh` invocation (exposed for tests).
 pub fn ssh_args(
     ssh: &SshSpec,
     local_port: u16,
     remote_host: &str,
     remote_port: u16,
-) -> Vec<String> {
+) -> DbResult<Vec<String>> {
+    check_part("user", &ssh.user)?;
+    check_part("host", &ssh.host)?;
+    check_part("database host", remote_host)?;
+    if ssh.user.contains('@') || ssh.host.contains('@') {
+        return Err(DbError::Config(
+            "ssh user and host must not contain `@`".into(),
+        ));
+    }
     let mut a: Vec<String> = [
         "-N",
         "-T",
@@ -118,8 +139,10 @@ pub fn ssh_args(
         a.push("-o".into());
         a.push("IdentitiesOnly=yes".into());
     }
+    // `--`: nothing after this is an option, whatever the destination says.
+    a.push("--".into());
     a.push(format!("{}@{}", ssh.user, ssh.host));
-    a
+    Ok(a)
 }
 
 #[cfg(test)]
@@ -134,12 +157,38 @@ mod tests {
             user: "deploy".into(),
             key_file: Some("/keys/id".into()),
         };
-        let a = ssh_args(&spec, 40000, "db.internal", 5432);
+        let a = ssh_args(&spec, 40000, "db.internal", 5432).unwrap();
         assert!(a.contains(&"127.0.0.1:40000:db.internal:5432".to_string()));
         assert!(a.windows(2).any(|w| w == ["-p", "2222"]));
         assert!(a.windows(2).any(|w| w == ["-i", "/keys/id"]));
         assert_eq!(a.last().unwrap(), "deploy@bastion.example.com");
         assert!(a.contains(&"-N".to_string()));
+        assert_eq!(a[a.len() - 2], "--");
+    }
+
+    /// A shared connection file cannot inject ssh options through user or host.
+    #[test]
+    fn option_like_user_or_host_is_refused() {
+        let spec = |user: &str, host: &str| SshSpec {
+            host: host.into(),
+            port: 22,
+            user: user.into(),
+            key_file: None,
+        };
+        for (u, h, db) in [
+            ("-oProxyCommand=touch /tmp/x", "bastion", "db"),
+            ("deploy", "-oProxyCommand=x", "db"),
+            ("deploy", "bastion -oProxyCommand=x", "db"),
+            ("de\nploy", "bastion", "db"),
+            ("", "bastion", "db"),
+            ("a@b", "bastion", "db"),
+            ("deploy", "bastion", "db -R x"),
+        ] {
+            assert!(
+                ssh_args(&spec(u, h), 1, db, 5432).is_err(),
+                "{u:?} {h:?} {db:?}"
+            );
+        }
     }
 
     #[test]

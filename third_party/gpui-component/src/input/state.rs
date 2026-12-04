@@ -1840,6 +1840,18 @@ impl InputState {
         self.text.slice(range)
     }
 
+    /// Window-space bounds of the text between two byte offsets, as last
+    /// painted (one line tall). `None` before the first paint or when the
+    /// range is scrolled out of view. (Rigel patch: anchors popups to text.)
+    pub fn text_bounds(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
+        self.range_to_bounds(&range)
+    }
+
+    /// True when the input hides its text (a password field). (Rigel patch.)
+    pub fn is_masked(&self) -> bool {
+        self.masked
+    }
+
     pub(crate) fn range_to_bounds(&self, range: &Range<usize>) -> Option<Bounds<Pixels>> {
         let Some(last_layout) = self.last_layout.as_ref() else {
             return None;

@@ -6,6 +6,7 @@ use std::process::{Command, Output};
 fn rigel(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rigel"))
         .args(args)
+        .env("RIGEL_TRUST", "1")
         .env_remove("RIGEL_SECRET_DB_PASSWORD")
         .output()
         .unwrap()
@@ -164,4 +165,32 @@ fn multi_statement_file_runs_one_by_one_and_each_is_guarded() {
     ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(out(&o), "n\n3\ny\nx\n");
+}
+
+/// An untrusted collection's connections are not opened (a connection file can name any
+/// host, ssh bastion and secret).
+#[test]
+fn untrusted_collections_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = setup(dir.path());
+    let o = Command::new(env!("CARGO_BIN_EXE_rigel"))
+        .args(["db", "query", &c, "local", "--sql", "SELECT 1"])
+        .env_remove("RIGEL_TRUST")
+        .env("RIGEL_TRUST_FILE", dir.path().join("trusted.toml"))
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("not trusted") && err.contains("--trust"),
+        "{err}"
+    );
+    // `list` only reads names and stays available.
+    let o = Command::new(env!("CARGO_BIN_EXE_rigel"))
+        .args(["db", "list", &c])
+        .env_remove("RIGEL_TRUST")
+        .env("RIGEL_TRUST_FILE", dir.path().join("trusted.toml"))
+        .output()
+        .unwrap();
+    assert!(o.status.success());
 }

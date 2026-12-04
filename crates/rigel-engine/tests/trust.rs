@@ -248,3 +248,47 @@ async fn restricted_refuses_file_parts_and_binary_bodies() {
         .await;
     assert!(sum.results.iter().all(|r| r.error.is_none()));
 }
+
+/// One client shared by several collections (the desktop app): a trusted collection's
+/// `[network]` proxy applies to its own sends only, never to a later collection's.
+#[tokio::test]
+async fn a_trusted_collections_network_does_not_stick_to_the_shared_client() {
+    let api = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&api)
+        .await;
+    let (proxy_port, hits) = counting_proxy().await;
+    let http = rigel_engine::HttpClient::default();
+    let runner = Runner::new(http.clone(), Default::default());
+
+    // Collection A: trusted, routes through its proxy.
+    let a = tempfile::tempdir().unwrap();
+    let mut coll_a = collection(a.path(), vec![Request::new("a", "GET", api.uri())]);
+    coll_a.meta.network = Some(NetworkSettings {
+        proxy: ProxySettings {
+            mode: ProxyMode::Custom,
+            url: format!("http://127.0.0.1:{proxy_port}"),
+            ..ProxySettings::default()
+        },
+        ..NetworkSettings::default()
+    });
+    runner
+        .run(&coll_a, &opts(a.path(), Trust::Full), |_| {})
+        .await;
+    assert!(hits.load(Ordering::SeqCst) > 0, "A used its own proxy");
+    let after_a = hits.load(Ordering::SeqCst);
+
+    // Collection B on the same client: no network block of its own, so it goes direct.
+    let b = tempfile::tempdir().unwrap();
+    let coll_b = collection(b.path(), vec![Request::new("b", "GET", api.uri())]);
+    for trust in [Trust::Restricted, Trust::Full] {
+        let s = runner.run(&coll_b, &opts(b.path(), trust), |_| {}).await;
+        assert_eq!(s.results[0].status, Some(200), "{:?}", s.results[0].error);
+    }
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        after_a,
+        "B went through A's proxy"
+    );
+}

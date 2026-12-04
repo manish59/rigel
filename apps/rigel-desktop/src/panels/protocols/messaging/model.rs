@@ -499,6 +499,27 @@ const NEVER: &[&str] = &[
     "BRPOPLPUSH",
     "WAIT",
     "DEBUG",
+    // Refused by the database driver even with writes allowed; the console matches it.
+    "FLUSHALL",
+    "FLUSHDB",
+    "SWAPDB",
+    "CONFIG",
+    "REPLICAOF",
+    "SLAVEOF",
+    "MIGRATE",
+    "FAILOVER",
+    "ACL",
+    "MODULE",
+    "KEYS",
+    // Scripts run any command, past this list.
+    "EVAL",
+    "EVALSHA",
+    "EVAL_RO",
+    "EVALSHA_RO",
+    "FCALL",
+    "FCALL_RO",
+    "FUNCTION",
+    "SCRIPT",
 ];
 
 /// Whether `args` may run. Read-only by default; `allow_writes` lifts that but
@@ -669,6 +690,16 @@ mod tests {
         assert!(guard(&a("CONFIG SET x y"), false).is_err());
         assert!(guard(&a("SET k v"), true).is_ok());
         assert!(guard(&a("DEL k"), true).is_ok());
+        // Allow writes never unlocks wiping the server or running scripts.
+        for cmd in [
+            "FLUSHALL",
+            "flushdb",
+            "EVAL \"redis.call('FLUSHALL')\" 0",
+            "CONFIG SET dir /tmp",
+            "KEYS *",
+        ] {
+            assert!(guard(&a(cmd), true).is_err(), "{cmd}");
+        }
         for never in ["SUBSCRIBE c", "monitor", "SHUTDOWN", "BLPOP q 0"] {
             assert!(guard(&a(never), true).is_err(), "{never}");
         }
