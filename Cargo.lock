@@ -8697,7 +8697,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-app-core"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "memchr",
  "quick-xml",
@@ -8715,7 +8715,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-capture"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -8738,7 +8738,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-cli"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8784,7 +8784,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-codegen"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "bytes",
  "rigel-engine",
@@ -8795,7 +8795,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-db"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "futures-util",
  "indexmap 2.14.2",
@@ -8818,7 +8818,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-db-nosql"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8837,7 +8837,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-desktop"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "bytes",
@@ -8889,7 +8889,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-diag"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "directories",
  "regex",
@@ -8902,7 +8902,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-engine"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -8949,7 +8949,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-grpc"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "prost",
@@ -8971,7 +8971,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-import"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -8989,7 +8989,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-integrations"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -9011,7 +9011,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-mcp"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -9040,7 +9040,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-messaging"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "async-nats",
@@ -9060,7 +9060,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-mock"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -9080,7 +9080,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-model"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "indexmap 2.14.2",
  "serde",
@@ -9091,7 +9091,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-plugin"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -9116,7 +9116,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-policy"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "rigel-engine",
  "rigel-model",
@@ -9132,7 +9132,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-queues"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -9160,7 +9160,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-realtime"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -9185,7 +9185,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-runner"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -9205,7 +9205,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-script"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "getrandom 0.4.3",
  "hmac 0.13.0",
@@ -9223,7 +9223,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-secrets"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -9243,7 +9243,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-secretscan"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "regex",
@@ -9254,7 +9254,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-server"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "anyhow",
@@ -9296,7 +9296,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-spec"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "bytes",
  "regex",
@@ -9317,7 +9317,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-stream"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -9342,7 +9342,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-testkit"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -9365,7 +9365,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-update"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek 3.0.0",
@@ -9384,7 +9384,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-vcs"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "reqwest 0.13.5",
  "rigel-model",
@@ -9400,7 +9400,7 @@ dependencies = [
 
 [[package]]
 name = "rigel-workspace"
-version = "0.1.0"
+version = "0.9.0-beta.1"
 dependencies = [
  "blake3",
  "directories",

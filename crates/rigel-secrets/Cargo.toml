@@ -2,6 +2,8 @@
 name = "rigel-secrets"
 description = "OS keychain-backed secret storage and external secret providers (Vault, AWS, Azure, GCP) for Rigel"
 version.workspace = true
+repository.workspace = true
+authors.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

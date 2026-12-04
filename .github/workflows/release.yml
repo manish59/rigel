@@ -86,8 +86,12 @@ jobs:
           packaging/scripts/build-tarball.sh rigel-desktop "$VERSION" "$t" target/release/rigel-desktop dist
           cargo deb -p rigel-cli --no-build -o "dist/rigel_${VERSION}_${{ matrix.deb }}.deb"
           cargo deb -p rigel-desktop --no-build -o "dist/rigel-desktop_${VERSION}_${{ matrix.deb }}.deb"
-          cargo generate-rpm -p crates/rigel-cli -o "dist/rigel-${VERSION}.${{ matrix.arch }}.rpm"
-          cargo generate-rpm -p apps/rigel-desktop -o "dist/rigel-desktop-${VERSION}.${{ matrix.arch }}.rpm"
+          # RPM versions cannot contain '-': a pre-release sorts before the release as '~'.
+          rpm_version="${VERSION/-/\~}"
+          cargo generate-rpm -p crates/rigel-cli -s "version = \"$rpm_version\"" \
+            -o "dist/rigel-${VERSION}.${{ matrix.arch }}.rpm"
+          cargo generate-rpm -p apps/rigel-desktop -s "version = \"$rpm_version\"" \
+            -o "dist/rigel-desktop-${VERSION}.${{ matrix.arch }}.rpm"
           dpkg-deb --info "dist/rigel-desktop_${VERSION}_${{ matrix.deb }}.deb"
           rpm -qp --requires "dist/rigel-desktop-${VERSION}.${{ matrix.arch }}.rpm"
       - name: AppImage
@@ -229,7 +233,9 @@ jobs:
           t=x86_64-pc-windows-msvc
           packaging/scripts/build-tarball.sh rigel "$VERSION" "$t" target/release/rigel.exe dist
           packaging/scripts/build-tarball.sh rigel-desktop "$VERSION" "$t" target/release/rigel-desktop.exe dist
-          cargo wix -p rigel-desktop --no-build --nocapture \
+          # MSI versions are numeric only (0.9.0-beta.1 -> 0.9.0); MajorUpgrade allows the
+          # same version so a later beta replaces an earlier one.
+          cargo wix -p rigel-desktop --no-build --nocapture --install-version "${VERSION%%-*}" \
             -o "dist/rigel-desktop-$VERSION-$t.msi" packaging/windows/rigel-desktop.wxs
       - name: Sign MSI
         if: env.HAS_WIN_CERT == 'true'
