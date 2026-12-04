@@ -76,6 +76,16 @@ version, force the channel or turn updates off (exit 4). `--json` payload: `curr
 `command`, `note`, `managed`, `installed`; `ok` is true with `exit_code` 10 when an update
 is available.
 
+## Timeouts and Ctrl-C in `rigel run`
+
+A request that sets no timeout of its own gets `--timeout-request` (default 300000 ms, five
+minutes), so a server that accepts a connection and never answers cannot hang a CI job.
+`--timeout-request 0` turns the default off (a `--limits` cap still applies).
+
+The first Ctrl-C stops the run after the current request; teardown and `after_all` hooks still
+run and the reports are written, and the run exits 1 ("the run was cancelled"). A second Ctrl-C
+exits at once with code 130.
+
 ## Workspace trust
 
 A collection you did not create is untrusted until you say otherwise. `rigel run` on an
