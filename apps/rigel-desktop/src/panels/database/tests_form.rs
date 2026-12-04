@@ -366,3 +366,83 @@ async fn demo_scenarios_are_ignored_outside_demo_mode(cx: &mut TestAppContext) {
     let demo = std::env::temp_dir().join(format!("rigel-demo-{}", std::process::id()));
     assert!(conn::is_demo_root(&demo));
 }
+
+/// The "Just start" scratch collection lives in the app data dir, which on macOS is
+/// `~/Library/Application Support/…`: a path with a space. Adding a connection there must
+/// work like anywhere else.
+#[gpui::test]
+async fn connections_can_be_added_in_the_scratch_collection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir
+        .path()
+        .join("Application Support/dev.rigel.Rigel/scratch");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("rigel.toml"), "name = \"Scratch\"\nformat = 1\n").unwrap();
+    let (view, vcx) = open_view(cx, DatabaseView::new);
+    view.update(vcx, |v, cx| v.set_context(context(&root), cx));
+    open_form(&view, vcx);
+    set_kind(&view, vcx, "sqlite");
+    set_field(&view, vcx, Field::Name, "local");
+    set_field(&view, vcx, Field::File, "local.sqlite");
+    view.update(vcx, |v, cx| {
+        if let Some(f) = &mut v.form {
+            f.create_file = true;
+        }
+        v.form_save(cx);
+    });
+    wait_until(vcx, "connected", |c| {
+        view.read_with(c, |v, _| {
+            v.sessions.get("local").is_some_and(|s| s.db.is_some())
+                || matches!(v.status, Some((_, Level::Error)))
+        })
+    });
+    assert!(
+        view.read_with(vcx, |v, _| v
+            .sessions
+            .get("local")
+            .is_some_and(|s| s.db.is_some())),
+        "{:?}",
+        view.read_with(vcx, |v, _| v.e2e_status())
+    );
+    assert!(root.join("databases/local.toml").exists());
+
+    // A server kind saves too (no server is running, so only the file is checked).
+    open_form(&view, vcx);
+    set_kind(&view, vcx, "postgres");
+    set_field(&view, vcx, Field::Name, "pg");
+    view.update(vcx, |v, cx| v.form_save(cx));
+    wait_until(vcx, "saved", |c| {
+        view.read_with(c, |_, _| root.join("databases/pg.toml").exists())
+    });
+}
+
+/// A database tab (hosted, no Database window open) can add a connection itself: the
+/// Connection sub-tab shows the form, and Save selects the new connection for the tab.
+#[gpui::test]
+async fn a_database_tab_adds_its_own_connection(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = seeded_file(dir.path());
+    let (view, vcx) = open_view(cx, DatabaseView::new);
+    view.update(vcx, |v, cx| v.tab_context(context(dir.path()), cx));
+    view.update_in(vcx, |v, w, cx| {
+        assert!(v.hosted);
+        assert!(v.tab_panel("connection", w, cx).is_some());
+        v.open_form(w, cx);
+        assert!(matches!(v.mode, Mode::NewConn));
+        assert!(v.tab_panel("connection", w, cx).is_some());
+    });
+    set_kind(&view, vcx, "sqlite");
+    set_field(&view, vcx, Field::Name, "orders");
+    set_field(&view, vcx, Field::File, &file.to_string_lossy());
+    view.update(vcx, |v, cx| v.form_save(cx));
+    wait_until(vcx, "connected", |c| {
+        view.read_with(c, |v, _| {
+            v.active.as_deref() == Some("orders")
+                && v.sessions.get("orders").is_some_and(|s| s.db.is_some())
+        })
+    });
+    view.update(vcx, |v, cx| v.e2e_run("SELECT email FROM users", cx));
+    wait_until(vcx, "rows", |c| {
+        view.read_with(c, |v, _| !v.e2e_running() && v.e2e_rows().len() == 1)
+    });
+}

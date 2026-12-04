@@ -105,12 +105,47 @@ impl DatabaseView {
                 )
             }
             "connection" => {
+                // The New connection form, right here: a tab is often the only place the
+                // user is (scratch mode), so pointing at another window was a dead end.
+                if matches!(self.mode, super::Mode::NewConn) {
+                    let status = self.status.clone().map(|(m, l)| {
+                        let c = match l {
+                            Level::Error => p.c(p.err),
+                            Level::Ok => p.c(p.ok),
+                            _ => p.c(p.muted),
+                        };
+                        div()
+                            .id("dbtab-form-status")
+                            .px(s(16.))
+                            .py(s(6.))
+                            .text_size(s(font::S))
+                            .text_color(c)
+                            .child(m)
+                            .into_any_element()
+                    });
+                    let mut parts = vec![self.form_panel(p, cx)];
+                    parts.extend(status);
+                    return Some(page("db-p-connection-new", parts));
+                }
                 let top = self.top_bar(p, cx);
                 let mut list = div().flex().flex_col().gap(s(4.));
+                list = list.child(
+                    div().flex().child(
+                        Self::btn(
+                            "dbtab-new-conn",
+                            "+ New connection",
+                            "Add a database connection to this collection",
+                            self.conns.is_empty(),
+                            p,
+                        )
+                        .on_click(cx.listener(|t, _, w, cx| t.open_form(w, cx))),
+                    ),
+                );
                 if self.conns.is_empty() {
-                    list = list.child(div().text_size(s(font::S)).text_color(p.c(p.faint)).child(
-                        "No connections in databases/ yet. Add one in the Database window.",
-                    ));
+                    list =
+                        list.child(div().text_size(s(font::S)).text_color(p.c(p.faint)).child(
+                            "No connections yet. Add one to query a database from this tab.",
+                        ));
                 }
                 for (ix, (name, cfg)) in self.conns.iter().enumerate() {
                     let on = self.active.as_deref() == Some(name.as_str());

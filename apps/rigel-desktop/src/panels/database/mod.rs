@@ -974,7 +974,7 @@ impl DatabaseView {
 
     // ---- new connection form ------------------------------------------------------------------
 
-    fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const ALL: [Field; 11] = [
             Field::Name,
             Field::Host,
@@ -1594,7 +1594,7 @@ impl DatabaseView {
 
     // ---- rendering --------------------------------------------------------------------------------
 
-    fn btn(
+    pub(super) fn btn(
         id: &'static str,
         text: &str,
         tip: &str,
@@ -1959,6 +1959,10 @@ impl DatabaseView {
         if g.columns.is_empty() {
             let (t, sub) = match &self.status {
                 Some((m, Level::Error)) => ("Query failed", m.as_str()),
+                _ if self.active.is_none() && self.hosted => (
+                    "Pick a connection",
+                    "Choose or add one in the Connection tab, then write SQL and press Run.",
+                ),
                 _ if self.active.is_none() => (
                     "Pick a connection",
                     "Choose one on the left, then write SQL and press Run.",
@@ -2344,7 +2348,7 @@ impl DatabaseView {
             .into_any_element()
     }
 
-    fn form_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn form_panel(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let Some(f) = &self.form else {
             return div().into_any_element();
         };
