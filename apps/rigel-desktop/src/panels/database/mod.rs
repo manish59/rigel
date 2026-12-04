@@ -2398,7 +2398,12 @@ impl DatabaseView {
                 )
                 .child(body)
         };
-        let mut col = div().flex().flex_col().gap(s(10.)).max_w(px(640.));
+        let mut col =
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(10.))
+                .max_w(px(if f.per_env { 1100. } else { 640. }));
         col = col.child(row("Kind", kinds.into_any_element()));
         if model::offers_url(&kind) {
             let modes = div()
@@ -2727,10 +2732,12 @@ impl DatabaseView {
         };
         let cell = |field: Field, d: gpui::Div| {
             let w = cell_w(field);
+            // A wrapper, so a fixed width is not undone by the box's own flex basis.
+            let wrap = div().flex().min_w_0().child(d);
             if w > 0.0 {
-                d.w(s(w)).flex_none()
+                wrap.w(s(w)).flex_none()
             } else {
-                d.flex_1().min_w_0()
+                wrap.flex_1()
             }
         };
         let mut header = div().flex().items_center().gap(s(6.)).h(s(22.)).child(
@@ -3047,7 +3054,93 @@ impl DatabaseView {
         }
         let form_kind = std::env::var("RIGEL_DB_DEMO_KIND").unwrap_or_else(|_| "postgres".into());
         match step {
-            0 if self.ctx.is_some() && scenario.starts_with("form") && scenario != "form-saved" => {
+            0 if scenario.starts_with("form-envs") && !self.conns.is_empty() => {
+                self.demo = Some((scenario.clone(), 1));
+                // Screenshot-only: give the throwaway demo collection a production environment.
+                if let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) {
+                    let env = rigel_model::Environment {
+                        name: "production".into(),
+                        color: Some("red".into()),
+                        variables: Vec::new(),
+                    };
+                    let _ = rigel_model::fs::save_environment(&root, &env);
+                }
+                let file = self
+                    .conns
+                    .first()
+                    .and_then(|c| c.1.database.clone())
+                    .unwrap_or_default();
+                cx.defer_in(window, move |this, window, cx| {
+                    this.open_form(window, cx);
+                    this.set_form_kind(&form_kind, window, cx);
+                    if let Some(f) = &this.form {
+                        for (field, v) in [
+                            (Field::Name, "orders"),
+                            (Field::File, file.as_str()),
+                            (Field::Database, "shop"),
+                            (Field::User, "app"),
+                        ] {
+                            if let Some(i) = f.input(field) {
+                                let v = v.to_owned();
+                                i.update(cx, |i, cx| i.set_value(v, window, cx));
+                            }
+                        }
+                    }
+                });
+            }
+            1 if scenario.starts_with("form-envs")
+                && self.form.as_ref().is_some_and(|f| f.envs.len() >= 3) =>
+            {
+                self.demo = Some((scenario.clone(), 2));
+                cx.defer_in(window, move |this, window, cx| {
+                    this.toggle_per_env(window, cx);
+                    let set = |this: &Self,
+                               env: &str,
+                               f: Field,
+                               v: &str,
+                               w: &mut Window,
+                               cx: &mut Context<Self>| {
+                        if let Some(i) = this
+                            .form
+                            .as_ref()
+                            .and_then(|fi| fi.env_rows.iter().find(|r| r.env == env))
+                            .and_then(|r| r.inputs.get(&f))
+                        {
+                            let v = v.to_owned();
+                            i.update(cx, |i, cx| i.set_value(v, w, cx));
+                        }
+                    };
+                    set(
+                        this,
+                        "staging",
+                        Field::Host,
+                        "db.staging.internal",
+                        window,
+                        cx,
+                    );
+                    set(
+                        this,
+                        "production",
+                        Field::Host,
+                        "db.prod.internal",
+                        window,
+                        cx,
+                    );
+                    set(this, "production", Field::User, "app_ro", window, cx);
+                    set(this, "staging", Field::File, "staging.sqlite", window, cx);
+                    for env in ["local", "staging", "production"] {
+                        set(this, env, Field::Password, "demo-password", window, cx);
+                    }
+                    if scenario == "form-envs-test" {
+                        cx.defer_in(window, |this, _, cx| this.form_test(cx));
+                    }
+                });
+            }
+            0 if self.ctx.is_some()
+                && scenario.starts_with("form")
+                && scenario != "form-saved"
+                && !scenario.starts_with("form-envs") =>
+            {
                 self.demo = Some((scenario.clone(), 1));
                 // Outside render, the way a click opens it.
                 cx.defer_in(window, move |this, window, cx| {
