@@ -1,0 +1,11 @@
+name = "09 Any status code"
+seq = 9
+method = "GET"
+url = "{{base_url}}/status/418"
+docs = "GET /status/{code} answers with that code (200-599). Here: 418, which the test expects."
+
+[scripts.tests]
+code = '''
+pm.test("418 I'm a teapot", () => pm.response.to.have.status(418));
+pm.test("body names the code", () => pm.expect(pm.response.json().status).to.equal(418));
+'''

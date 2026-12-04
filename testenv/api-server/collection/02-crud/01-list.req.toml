@@ -1,0 +1,21 @@
+name = "01 List items"
+seq = 1
+method = "GET"
+url = "{{base_url}}/items"
+docs = "GET /items lists items (seeded: keyboard, mouse). Supports ?q=, ?limit= (1-100), ?offset=."
+
+[[params]]
+key = "limit"
+value = "10"
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("paging fields", () => {
+  pm.expect(r.limit).to.equal(10);
+  pm.expect(r.offset).to.equal(0);
+  pm.expect(r.total).to.be.at.least(2);
+});
+pm.test("seed items present", () => pm.expect(r.items.map((i) => i.name)).to.include.members(["keyboard", "mouse"]));
+'''

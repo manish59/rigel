@@ -1,0 +1,16 @@
+name = "07 Search finds it"
+seq = 7
+method = "GET"
+url = "{{base_url}}/items"
+docs = "?q= filters by name (case-insensitive substring)."
+
+[[params]]
+key = "q"
+value = "{{item_name}}"
+
+[scripts.tests]
+code = '''
+const r = pm.response.json();
+pm.test("exactly one match", () => pm.expect(r.total).to.equal(1));
+pm.test("it is our item", () => pm.expect(String(r.items[0].id)).to.equal(pm.environment.get("item_id")));
+'''

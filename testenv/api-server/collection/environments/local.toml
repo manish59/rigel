@@ -1,0 +1,67 @@
+name = "local"
+
+# Throwaway credentials of testenv/api-server/server.py. They work against that local server
+# only; do not reuse them anywhere. Secret values are masked in output. Rigel never writes a
+# secret value back to disk: if you save this environment in the desktop app, the secret
+# values are blanked in this file (restore them with `git checkout`).
+
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:18080"
+description = "Where server.py listens (its --port changes it)."
+
+[[variables]]
+key = "username"
+value = "alice"
+
+[[variables]]
+key = "password"
+value = "wonderland"
+secret = true
+description = "Basic, Digest, JWT login, OAuth2 password grant and session login."
+
+[[variables]]
+key = "bearer_token"
+value = "test-token-123"
+secret = true
+
+[[variables]]
+key = "api_key"
+value = "key-abc"
+secret = true
+description = "Header X-API-Key or query parameter api_key."
+
+[[variables]]
+key = "jwt_secret"
+value = "rigel-test-secret"
+secret = true
+description = "HS256 secret the server signs and verifies JWTs with."
+
+[[variables]]
+key = "oauth_client_id"
+value = "rigel-client"
+description = "Confidential client: client credentials, password, authorization code, refresh."
+
+[[variables]]
+key = "oauth_client_secret"
+value = "rigel-secret"
+secret = true
+
+[[variables]]
+key = "oauth_public_client_id"
+value = "rigel-public"
+description = "Public client (no secret): authorization code + PKCE, device code."
+
+[[variables]]
+key = "hmac_key"
+value = "rigel-hmac-key"
+secret = true
+
+[[variables]]
+key = "aws_access_key"
+value = "AKIDRIGELTEST"
+
+[[variables]]
+key = "aws_secret_key"
+value = "rigel-sigv4-secret"
+secret = true

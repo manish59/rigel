@@ -1,0 +1,12 @@
+name = "Rigel test API"
+format = 1
+description = "Every HTTP method and many kinds of authentication against testenv/api-server/server.py. Start the server first (python3 -I testenv/api-server/server.py); see testenv/api-server/README.md."
+
+# Runs once before the first request of a run, so every run starts from the same state.
+[scripts.setup]
+code = '''
+pm.sendRequest({ method: "POST", url: pm.environment.get("base_url") + "/reset" }, (err, res) => {
+  if (err) throw new Error("Is the test API running? python3 -I testenv/api-server/server.py (" + err + ")");
+  if (res.code !== 200) throw new Error("POST /reset answered " + res.code);
+});
+'''

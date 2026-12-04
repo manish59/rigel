@@ -1,0 +1,14 @@
+name = "08 Echo a custom method (PURGE)"
+seq = 8
+method = "PURGE"
+url = "{{base_url}}/echo"
+docs = '''
+Any method token is accepted by /echo, including non-standard ones such as PURGE.
+
+Desktop: type PURGE into the method box.
+'''
+
+[scripts.tests]
+code = '''
+pm.test("custom method reached the server", () => pm.expect(pm.response.json().method).to.equal("PURGE"));
+'''

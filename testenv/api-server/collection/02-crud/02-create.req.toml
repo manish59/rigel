@@ -1,0 +1,35 @@
+name = "02 Create an item, keep its id"
+seq = 2
+method = "POST"
+url = "{{base_url}}/items"
+docs = '''
+Step 1 of the chain. The pre-request script picks a unique name (names must be unique, 409
+otherwise); the tests save the new id and ETag for the next requests.
+
+Desktop: send it, then look at the environment: item_id and item_etag are set.
+'''
+
+[body]
+type = "json"
+text = '''
+{ "name": "{{item_name}}", "price": 12.5, "tags": ["test"] }
+'''
+
+[scripts.pre_request]
+code = '''
+pm.environment.set("item_name", "widget-" + Date.now().toString(36));
+'''
+
+[scripts.tests]
+code = '''
+const item = pm.response.json();
+pm.test("201 Created", () => pm.response.to.have.status(201));
+pm.test("Location header points at the item", () => pm.expect(pm.response.headers.get("Location")).to.equal("/items/" + item.id));
+pm.test("fields stored", () => {
+  pm.expect(item.name).to.equal(pm.environment.get("item_name"));
+  pm.expect(item.price).to.equal(12.5);
+  pm.expect(item.version).to.equal(1);
+});
+pm.environment.set("item_id", String(item.id));
+pm.environment.set("item_etag", pm.response.headers.get("ETag"));
+'''

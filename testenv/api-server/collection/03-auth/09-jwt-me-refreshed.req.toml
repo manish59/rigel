@@ -1,0 +1,15 @@
+name = "09 JWT: the refreshed token works"
+seq = 9
+method = "GET"
+url = "{{base_url}}/auth/jwt/me"
+docs = "JWT flow, step 4: the token from 08 is accepted."
+
+[auth]
+type = "bearer"
+token = "{{jwt_access_token}}"
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("still alice", () => pm.expect(pm.response.json().user).to.equal("alice"));
+'''

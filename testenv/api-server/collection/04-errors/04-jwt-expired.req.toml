@@ -1,0 +1,22 @@
+name = "04 401 expired JWT"
+seq = 4
+method = "GET"
+url = "{{base_url}}/auth/jwt/me"
+docs = "A correctly signed token whose exp is in the past (Rigel JWT auth type, exp = now - 60)."
+
+[auth]
+type = "jwt"
+algorithm = "HS256"
+secret = "{{jwt_secret}}"
+payload = '{"sub":"{{username}}","exp":{{jwt_exp}}}'
+
+[scripts.pre_request]
+code = '''
+pm.variables.set("jwt_exp", String(Math.floor(Date.now() / 1000) - 60));
+'''
+
+[scripts.tests]
+code = '''
+pm.test("401", () => pm.response.to.have.status(401));
+pm.test("expiry is the reason", () => pm.expect(pm.response.json().message).to.include("expired"));
+'''

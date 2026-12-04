@@ -1,0 +1,22 @@
+name = "06 Partial update (PATCH)"
+seq = 6
+method = "PATCH"
+url = "{{base_url}}/items/{{item_id}}"
+docs = "PATCH changes only the fields sent; the rest stay."
+
+[body]
+type = "json"
+text = '''
+{ "price": 25.75 }
+'''
+
+[scripts.tests]
+code = '''
+const item = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("price changed, tags kept", () => {
+  pm.expect(item.price).to.equal(25.75);
+  pm.expect(item.tags).to.eql(["test", "replaced"]);
+  pm.expect(item.version).to.equal(3);
+});
+'''

@@ -1,0 +1,24 @@
+name = "14 Server sets cookies"
+seq = 14
+method = "GET"
+url = "{{base_url}}/cookies/set"
+docs = '''
+The server answers with Set-Cookie for each query parameter. Rigel keeps them in its
+cookie jar and sends them on the next request (15).
+
+Desktop: the Cookies view lists flavor and size for 127.0.0.1.
+'''
+
+[[params]]
+key = "flavor"
+value = "oatmeal"
+
+[[params]]
+key = "size"
+value = "large"
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("Set-Cookie sent", () => pm.expect(pm.response.headers.get("Set-Cookie")).to.include("flavor=oatmeal"));
+'''

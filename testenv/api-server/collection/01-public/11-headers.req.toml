@@ -1,0 +1,22 @@
+name = "11 Request headers"
+seq = 11
+method = "GET"
+url = "{{base_url}}/headers"
+docs = "GET /headers returns the request headers; checks a custom header and Accept."
+
+[[headers]]
+key = "Accept"
+value = "application/json"
+
+[[headers]]
+key = "X-Client"
+value = "rigel"
+
+[scripts.tests]
+code = '''
+const h = pm.response.json().headers;
+// Header names are case-insensitive; Rigel sends them lowercased over HTTP/1.1.
+const hdr = (n) => h[Object.keys(h).find((k) => k.toLowerCase() === n)];
+pm.test("custom header seen", () => pm.expect(hdr("x-client")).to.equal("rigel"));
+pm.test("Accept seen", () => pm.expect(hdr("accept")).to.equal("application/json"));
+'''

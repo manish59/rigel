@@ -1,0 +1,25 @@
+name = "01 Basic"
+seq = 1
+method = "GET"
+url = "{{base_url}}/auth/basic/me"
+docs = '''
+HTTP Basic: alice / wonderland.
+
+Desktop: Auth tab -> Basic. Username {{username}}, Password {{password}}.
+Wrong password -> 401 with WWW-Authenticate: Basic realm="rigel-test".
+'''
+
+[auth]
+type = "basic"
+username = "{{username}}"
+password = "{{password}}"
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("logged in as alice via basic", () => {
+  const me = pm.response.json();
+  pm.expect(me.auth).to.equal("basic");
+  pm.expect(me.user).to.equal("alice");
+});
+'''

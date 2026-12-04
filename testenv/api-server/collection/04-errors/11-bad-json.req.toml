@@ -1,0 +1,16 @@
+name = "11 400 malformed JSON"
+seq = 11
+method = "POST"
+url = "{{base_url}}/items"
+docs = "A body that is not JSON, sent as application/json."
+
+[body]
+type = "raw"
+text = "{ name: oops"
+content_type = "application/json"
+
+[scripts.tests]
+code = '''
+pm.test("400", () => pm.response.to.have.status(400));
+pm.test("invalid_json", () => pm.expect(pm.response.json().error).to.equal("invalid_json"));
+'''

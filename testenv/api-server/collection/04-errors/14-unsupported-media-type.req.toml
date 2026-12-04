@@ -1,0 +1,16 @@
+name = "14 415 JSON sent to the form endpoint"
+seq = 14
+method = "POST"
+url = "{{base_url}}/form"
+docs = "POST /form only takes urlencoded forms."
+
+[body]
+type = "json"
+text = '''
+{ "email": "alice@example.test" }
+'''
+
+[scripts.tests]
+code = '''
+pm.test("415", () => pm.response.to.have.status(415));
+'''

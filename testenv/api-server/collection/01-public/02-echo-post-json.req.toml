@@ -1,0 +1,48 @@
+name = "02 Echo POST JSON with query and header"
+seq = 2
+method = "POST"
+url = "{{base_url}}/echo"
+docs = '''
+/echo answers any method and returns what it received: method, path, query, headers,
+cookies, raw body and the parsed JSON / form / multipart.
+
+Desktop: Params tab has two values for `tag`; Headers tab adds X-Trace-Id; Body = JSON.
+'''
+
+[[params]]
+key = "tag"
+value = "a"
+
+[[params]]
+key = "tag"
+value = "b"
+
+[[params]]
+key = "page"
+value = "2"
+
+[[headers]]
+key = "X-Trace-Id"
+value = "trace-{{$randomInt}}"
+
+[body]
+type = "json"
+text = '''
+{ "name": "Ada", "langs": ["en", "fr"], "active": true }
+'''
+
+[scripts.tests]
+code = '''
+const e = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("method and path echoed", () => {
+  pm.expect(e.method).to.equal("POST");
+  pm.expect(e.path).to.equal("/echo");
+});
+pm.test("repeated query key arrives as a list", () => pm.expect(e.query.tag).to.eql(["a", "b"]));
+pm.test("single query value", () => pm.expect(e.query.page).to.equal("2"));
+// Header names arrive lowercased (HTTP/1.1 header names are case-insensitive).
+const hdr = (n) => e.headers[Object.keys(e.headers).find((k) => k.toLowerCase() === n)];
+pm.test("custom header arrived", () => pm.expect(hdr("x-trace-id")).to.match(/^trace-\d+$/));
+pm.test("JSON body parsed by the server", () => pm.expect(e.json).to.eql({ name: "Ada", langs: ["en", "fr"], active: true }));
+'''

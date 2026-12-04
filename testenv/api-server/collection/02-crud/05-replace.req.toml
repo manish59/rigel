@@ -1,0 +1,31 @@
+name = "05 Replace (PUT with If-Match)"
+seq = 5
+method = "PUT"
+url = "{{base_url}}/items/{{item_id}}"
+docs = '''
+Full replace. If-Match carries the ETag, so a concurrent change would give 412 (see
+04-errors). Version goes to 2 and the ETag changes.
+'''
+
+[[headers]]
+key = "If-Match"
+value = "{{item_etag}}"
+
+[body]
+type = "json"
+text = '''
+{ "name": "{{item_name}}", "price": 20, "tags": ["test", "replaced"] }
+'''
+
+[scripts.tests]
+code = '''
+const item = pm.response.json();
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("replaced", () => {
+  pm.expect(item.price).to.equal(20);
+  pm.expect(item.tags).to.eql(["test", "replaced"]);
+  pm.expect(item.version).to.equal(2);
+});
+pm.test("new ETag", () => pm.expect(pm.response.headers.get("ETag")).to.not.equal(pm.environment.get("item_etag")));
+pm.environment.set("item_etag", pm.response.headers.get("ETag"));
+'''

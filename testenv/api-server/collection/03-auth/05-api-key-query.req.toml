@@ -1,0 +1,19 @@
+name = "05 API key in the query"
+seq = 5
+method = "GET"
+url = "{{base_url}}/auth/apikey/me"
+docs = '''
+Desktop: Auth tab -> API Key. Key api_key, Value {{api_key}}, Add to Query.
+'''
+
+[auth]
+type = "api_key"
+key = "api_key"
+value = "{{api_key}}"
+location = "query"
+
+[scripts.tests]
+code = '''
+pm.test("200 OK", () => pm.response.to.have.status(200));
+pm.test("key came in the query", () => pm.expect(pm.response.json().via).to.equal("query"));
+'''

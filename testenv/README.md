@@ -8,6 +8,8 @@ playground for your own collections.
 Everything is local: each port is bound to `127.0.0.1` on a high port so it never clashes with a
 service you already run. Credentials are throwaway values for this stack only. Do not reuse them.
 
+For HTTP methods and authentication (Basic, Digest, Bearer, API key, JWT, OAuth 2.0, session, HMAC, SigV4) without Docker, see [`api-server/`](api-server/README.md): a Python stdlib test API and a collection for it.
+
 ## Quick start
 
 ```sh

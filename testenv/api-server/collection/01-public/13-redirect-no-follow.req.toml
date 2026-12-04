@@ -1,0 +1,18 @@
+name = "13 Do not follow a redirect"
+seq = 13
+method = "GET"
+url = "{{base_url}}/redirect/2"
+docs = '''
+Same chain, with following turned off: the first 302 and its Location come back.
+
+Desktop: Settings tab, "Follow redirects" off.
+'''
+
+[settings]
+follow_redirects = false
+
+[scripts.tests]
+code = '''
+pm.test("302 returned as is", () => pm.response.to.have.status(302));
+pm.test("Location points at the next hop", () => pm.expect(pm.response.headers.get("Location")).to.equal("/redirect/1"));
+'''
