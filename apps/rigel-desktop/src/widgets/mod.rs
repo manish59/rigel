@@ -8,3 +8,4 @@ pub mod editor;
 pub mod editor_model;
 #[allow(dead_code)]
 pub mod file_pick;
+pub mod var_complete;

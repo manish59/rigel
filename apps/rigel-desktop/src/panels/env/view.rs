@@ -311,6 +311,7 @@ impl EnvEditor {
                 .masked(secret)
         });
         value.update(cx, |s, cx| s.set_value(v.value.clone(), window, cx));
+        crate::widgets::var_complete::attach_input(&value, window, cx);
         let mk = |inp: &Entity<InputState>, cx: &mut Context<Self>| {
             cx.subscribe(inp, |this: &mut Self, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Change) {
@@ -364,6 +365,42 @@ impl EnvEditor {
         self.rows.push(row);
         self.dirty = true;
         key.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Add a variable row named `name` (unless the table has it) and focus
+    /// its value: the autocomplete's "Create variable" flow.
+    pub fn add_named_row(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::Bulk {
+            self.toggle_bulk(window, cx);
+        } else if self.mode != Mode::Table {
+            self.collect(cx);
+            self.mode = Mode::Table;
+            self.load_rows(window, cx);
+        }
+        let existing = self
+            .rows
+            .iter()
+            .position(|r| r.key.read(cx).value().as_ref() == name);
+        let value = match existing {
+            Some(ix) => self.rows[ix].value.clone(),
+            None => {
+                let row = self.make_row(
+                    &Variable {
+                        key: name.to_owned(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    window,
+                    cx,
+                );
+                let value = row.value.clone();
+                self.rows.push(row);
+                self.dirty = true;
+                value
+            }
+        };
+        value.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 

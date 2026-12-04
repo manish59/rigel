@@ -134,6 +134,17 @@ impl AppView {
         let subs = view.observe_all(window, cx, move |this: &mut Self, _, cx| {
             this.proto_refresh(id, cx)
         });
+        // `{{` autocomplete in targets, message fields and payload editors
+        // (database tabs keep their own SQL completion).
+        if !matches!(view, ProtoView::Db(_)) {
+            let w = view.watch(cx);
+            for i in &w.inputs {
+                crate::widgets::var_complete::attach_input(i, window, cx);
+            }
+            for e in &w.editors {
+                crate::widgets::var_complete::attach_editor(e, window, cx);
+            }
+        }
         ProtoLive {
             view,
             saved,

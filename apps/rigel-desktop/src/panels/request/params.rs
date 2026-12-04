@@ -102,6 +102,7 @@ impl ParamsPanel {
         };
         let (key, s1) = mk("Key", &p.key, window, cx);
         let (value, s2) = mk("Value", &p.value, window, cx);
+        crate::widgets::var_complete::attach_input(&value, window, cx);
         Row {
             enabled: p.enabled,
             key,

@@ -188,6 +188,7 @@ impl HeadersPanel {
         };
         let (key, s1) = mk("Header", &d.key, window, cx);
         let (value, s2) = mk("Value", &d.value, window, cx);
+        crate::widgets::var_complete::attach_input(&value, window, cx);
         let (desc, s3) = mk("Description", &d.description, window, cx);
         Row {
             enabled: d.enabled,
@@ -275,6 +276,7 @@ impl HeadersPanel {
                     .placeholder("Header: value (prefix a line with // to disable it)")
             });
             input.update(cx, |st, cx| st.set_value(text, window, cx));
+            crate::widgets::var_complete::attach_input(&input, window, cx);
             self.bulk_sub = Some(cx.subscribe(
                 &input,
                 |this: &mut Self, input, ev: &InputEvent, cx| {
