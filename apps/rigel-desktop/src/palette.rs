@@ -42,6 +42,11 @@ pub const COMMANDS: &[Cmd] = &[
         },
     },
     Cmd {
+        title: "New collection…",
+        keys: "",
+        run: |a, w, cx| a.open_new_collection(w, cx),
+    },
+    Cmd {
         title: "Open folder…",
         keys: "secondary-O",
         run: |a, w, cx| a.pick_folder(w, cx),

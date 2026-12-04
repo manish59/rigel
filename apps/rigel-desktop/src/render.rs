@@ -16,6 +16,10 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.welcome.new_collection.is_some() {
+            self.close_new_collection(cx);
+            return;
+        }
         if self.close_report(cx) {
             window.focus(&self.focus);
             return;
@@ -306,6 +310,7 @@ impl Render for AppView {
         let menu = self.render_menu(cx);
         let confirm = self.render_confirm(cx);
         let palette = self.render_palette(cx);
+        let new_collection = self.render_new_collection(cx);
         let env_overlays = self.render_env_overlays(cx);
 
         div()
@@ -328,6 +333,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &Quit, _, cx| this.request_quit(cx)))
             .on_action(cx.listener(|this, _: &SaveAs, w, cx| this.start_save_as(w, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, w, cx| this.pick_folder(w, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewCollection, w, cx| this.open_new_collection(w, cx)),
+            )
             .on_action(cx.listener(|this, _: &NewRequest, _w, cx| {
                 let f = this.default_folder();
                 this.show_type_picker(f, cx)
@@ -493,6 +501,7 @@ impl Render for AppView {
             .children(menu)
             .children(confirm)
             .children(palette)
+            .children(new_collection)
             .children(self.render_git_drawer(cx))
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))

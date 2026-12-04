@@ -1,0 +1,605 @@
+//! "New collection": start from scratch with an empty collection.
+//!
+//! A small dialog asks for a name (default "My API"), a parent folder (default
+//! `~/Documents/Rigel`) and whether to initialize git. The collection is written
+//! by [`rigel_workspace::scaffold`] (the same code as `rigel new`, empty
+//! template), trusted (the user made it) and opened with one blank "Untitled"
+//! request tab focused on the URL field.
+
+use std::path::{Path, PathBuf};
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Context, Entity, FontWeight, IntoElement, PathPromptOptions, Subscription, Window,
+    deferred, div,
+};
+use gpui_component::input::{Input, InputEvent, InputState};
+use rigel_model::Request;
+use rigel_workspace::scaffold::{self, Template};
+
+use crate::actions::Escape;
+use crate::app::AppView;
+use crate::exec::runtime;
+use crate::theme::{font, pal, radius, s};
+use crate::ui::{BtnKind, BtnSize, button, icon, kbd, label};
+
+/// Name the dialog suggests.
+pub const DEFAULT_NAME: &str = "My API";
+
+/// Open "New collection" dialog.
+pub struct Dialog {
+    /// Collection name.
+    pub name: Entity<InputState>,
+    /// Folder the collection folder is created in.
+    pub parent: PathBuf,
+    /// Run `git init` and write `.gitattributes`.
+    pub git: bool,
+    /// Last error (shown under the fields).
+    pub error: Option<String>,
+    /// Creating on a background thread.
+    pub busy: bool,
+    _sub: Subscription,
+}
+
+/// Default parent folder: `~/Documents/Rigel` (or the OS equivalent). Test
+/// builds use a throwaway folder.
+pub fn default_parent() -> PathBuf {
+    if cfg!(test) {
+        return crate::paths::data_dir().join("new-collections");
+    }
+    directories::UserDirs::new()
+        .and_then(|u| {
+            u.document_dir()
+                .map(Path::to_owned)
+                .or_else(|| Some(u.home_dir().join("Documents")))
+        })
+        .map(|d| d.join("Rigel"))
+        .unwrap_or_else(|| crate::paths::data_dir().join("collections"))
+}
+
+/// Create an empty collection named `name` under `parent`, optionally as a git
+/// repository, and trust it. Returns the root and a warning when git could not
+/// be initialized (the collection itself is still usable).
+pub fn create(parent: &Path, name: &str, git: bool) -> Result<(PathBuf, Option<String>), String> {
+    let root =
+        scaffold::create_collection_in(parent, name, Template::Empty).map_err(|e| e.to_string())?;
+    let mut warning = None;
+    if git {
+        match rigel_vcs::init(&root) {
+            Ok(_) => {
+                if let Err(e) = scaffold::write_gitattributes(&root) {
+                    warning = Some(format!("Could not write .gitattributes: {e}"));
+                }
+            }
+            Err(e) => warning = Some(format!("Collection created, but git init failed: {e}")),
+        }
+    }
+    crate::trust::WorkspaceTrust::trust_created(&root);
+    Ok((root, warning))
+}
+
+impl AppView {
+    /// Show the "New collection" dialog (welcome screen, File menu, palette).
+    pub fn open_new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_palette(window, cx);
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Collection name")
+                .default_value(DEFAULT_NAME)
+        });
+        let sub = cx.subscribe_in(
+            &name,
+            window,
+            |this: &mut Self, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.create_new_collection(window, cx),
+                InputEvent::Change => {
+                    if let Some(d) = this.welcome.new_collection.as_mut() {
+                        d.error = None;
+                    }
+                    cx.notify();
+                }
+                _ => {}
+            },
+        );
+        name.update(cx, |s, cx| s.focus(window, cx));
+        // Select the default name so typing replaces it.
+        window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        window.on_next_frame(|window, cx| {
+            window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
+        });
+        self.welcome.new_collection = Some(Dialog {
+            name,
+            parent: default_parent(),
+            git: false,
+            error: None,
+            busy: false,
+            _sub: sub,
+        });
+        cx.notify();
+    }
+
+    /// Close the dialog without creating anything.
+    pub fn close_new_collection(&mut self, cx: &mut Context<Self>) {
+        self.welcome.new_collection = None;
+        cx.notify();
+    }
+
+    /// Native folder picker for the parent folder.
+    fn choose_new_collection_parent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.into_iter().next()
+            {
+                this.update(cx, |this, cx| {
+                    if let Some(d) = this.welcome.new_collection.as_mut() {
+                        d.parent = p;
+                        d.error = None;
+                    }
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Create the collection the dialog describes and open it.
+    pub fn create_new_collection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(d) = self.welcome.new_collection.as_mut() else {
+            return;
+        };
+        if d.busy {
+            return;
+        }
+        let name = d.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            d.error = Some("Give the collection a name.".into());
+            cx.notify();
+            return;
+        }
+        let (parent, git) = (d.parent.clone(), d.git);
+        d.busy = true;
+        d.error = None;
+        cx.notify();
+        let job = runtime().spawn_blocking(move || create(&parent, &name, git));
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| match res {
+                Ok((root, warning)) => {
+                    this.welcome.new_collection = None;
+                    if let Some(w) = warning {
+                        this.toast(w, cx);
+                    }
+                    let root = std::fs::canonicalize(&root).unwrap_or(root);
+                    this.welcome.fresh_root = Some(root.clone());
+                    this.open_workspace(root, window, cx);
+                }
+                Err(e) => {
+                    if let Some(d) = this.welcome.new_collection.as_mut() {
+                        d.busy = false;
+                        d.error = Some(e);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Called after a collection opened: a collection just created here gets
+    /// one blank "Untitled" request tab with the URL field focused.
+    pub(crate) fn after_open_new_collection(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.welcome.fresh_root.as_deref() != Some(root) {
+            return;
+        }
+        self.welcome.fresh_root = None;
+        if !self.tabs.is_empty() {
+            return;
+        }
+        let ix = self.push_tab_pub(None, Request::new("Untitled", "GET", ""), false);
+        self.activate(ix, window, cx);
+        self.url_input.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    /// The dialog, as an overlay (`None` when closed).
+    pub fn render_new_collection(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal(cx);
+        let d = self.welcome.new_collection.as_ref()?;
+        let name_now = d.name.read(cx).value().trim().to_owned();
+        let target = d.parent.join(if name_now.is_empty() {
+            String::new()
+        } else {
+            scaffold::collection_dir_name(&name_now)
+        });
+        let (git, busy) = (d.git, d.busy);
+        let parent = d.parent.display().to_string();
+        let checkbox = div()
+            .id("nc-git")
+            .flex()
+            .items_center()
+            .gap(s(8.))
+            .cursor_pointer()
+            .tab_index(0)
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(d) = this.welcome.new_collection.as_mut() {
+                    d.git = !d.git;
+                }
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(s(16.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(s(radius::S))
+                    .border_1()
+                    .border_color(p.c(if git { p.accent } else { p.border }))
+                    .bg(p.c(if git { p.accent } else { p.panel }))
+                    .when(git, |b| b.child(icon("check", 12.0, p.c(p.on_accent)))),
+            )
+            .child(
+                div()
+                    .text_size(s(font::M))
+                    .text_color(p.c(p.text))
+                    .child("Initialize git repository"),
+            )
+            .child(
+                div()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.faint))
+                    .child("(.gitattributes keeps *.toml at LF)"),
+            );
+        Some(
+            deferred(
+                div()
+                    .id("nc-overlay")
+                    .absolute()
+                    .size_full()
+                    .top_0()
+                    .left_0()
+                    .occlude()
+                    .bg(gpui::black().opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_new_collection(cx)))
+                    .child(
+                        div()
+                            .id("nc-dialog")
+                            .flex()
+                            .flex_col()
+                            .gap(s(10.))
+                            .w(s(460.))
+                            .p(s(18.))
+                            .rounded(s(radius::L))
+                            .bg(p.c(p.panel))
+                            .border_1()
+                            .border_color(p.c(p.border))
+                            .shadow_lg()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(s(8.))
+                                    .child(icon("folder-plus", 18.0, p.c(p.accent)))
+                                    .child(
+                                        div()
+                                            .text_size(s(font::L))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.c(p.text))
+                                            .child("New collection"),
+                                    ),
+                            )
+                            .child(div().text_size(s(font::M)).text_color(p.c(p.muted)).child(
+                                "Start from scratch — an empty collection. No sample \
+                                         requests, environments or example data.",
+                            ))
+                            .child(label("Name", p))
+                            .child(Input::new(&d.name))
+                            .child(label("Location", p))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(s(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .h(s(28.))
+                                            .px(s(8.))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(s(radius::M))
+                                            .bg(p.c(p.bg))
+                                            .border_1()
+                                            .border_color(p.c(p.border))
+                                            .text_size(s(font::S))
+                                            .text_color(p.c(p.text))
+                                            .child(div().truncate().child(parent)),
+                                    )
+                                    .child(
+                                        button(
+                                            "nc-choose",
+                                            "Choose…",
+                                            Some("folder-open"),
+                                            BtnKind::Secondary,
+                                            BtnSize::Md,
+                                            false,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.choose_new_collection_parent(window, cx)
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.faint))
+                                    .truncate()
+                                    .child(format!("Creates {}", target.display())),
+                            )
+                            .child(checkbox)
+                            .children(d.error.clone().map(|e| {
+                                div()
+                                    .id("nc-error")
+                                    .text_size(s(font::S))
+                                    .text_color(p.c(p.err))
+                                    .child(e)
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .gap(s(8.))
+                                    .pt(s(6.))
+                                    .child(
+                                        button(
+                                            "nc-cancel",
+                                            "Cancel",
+                                            None,
+                                            BtnKind::Secondary,
+                                            BtnSize::Md,
+                                            false,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.close_new_collection(cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        button(
+                                            "nc-create",
+                                            "Create collection",
+                                            Some("folder-plus"),
+                                            BtnKind::Primary,
+                                            BtnSize::Md,
+                                            busy,
+                                            p,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.create_new_collection(window, cx)
+                                            }),
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(s(6.))
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.faint))
+                                    .child(kbd("Enter", p))
+                                    .child("creates,")
+                                    .child(kbd("Esc", p))
+                                    .child("cancels"),
+                            ),
+                    ),
+            )
+            .with_priority(60)
+            .into_any_element(),
+        )
+    }
+}
+
+/// Sidebar body of a collection with no requests yet.
+pub fn empty_sidebar_hint(cx: &mut Context<AppView>) -> AnyElement {
+    let p = pal(cx);
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(s(8.))
+        .p(s(16.))
+        .text_size(s(font::S))
+        .text_color(p.c(p.muted))
+        .child("No requests yet")
+        .child(
+            button(
+                "sb-empty-new",
+                "New request",
+                Some("file-plus"),
+                BtnKind::Secondary,
+                BtnSize::Sm,
+                false,
+                p,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                let f = this.default_folder();
+                this.show_type_picker(f, cx)
+            })),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(4.))
+                .text_size(s(font::XS))
+                .text_color(p.c(p.faint))
+                .child("or press")
+                .child(kbd(&format!("{}N", crate::ui::mod_key()), p)),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn creates_an_empty_trusted_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, warning) = create(&dir.path().join("Rigel"), "My API", false).unwrap();
+        assert!(warning.is_none());
+        assert_eq!(root, dir.path().join("Rigel/my-api"));
+        assert!(!root.join(".git").exists());
+        assert!(!root.join(".gitattributes").exists());
+        let c = rigel_model::fs::load_collection(&root).unwrap();
+        assert!(c.root.items.is_empty() && c.environments.is_empty());
+        assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
+    }
+
+    #[test]
+    fn git_option_initializes_a_repository() {
+        if std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (root, warning) = create(dir.path(), "Shop", true).unwrap();
+        assert!(warning.is_none(), "{warning:?}");
+        assert!(root.join(".git").exists());
+        assert_eq!(
+            std::fs::read_to_string(root.join(".gitattributes")).unwrap(),
+            "*.toml text eol=lf\n"
+        );
+    }
+
+    #[test]
+    fn refuses_a_non_empty_folder_with_a_clear_message() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("my-api")).unwrap();
+        std::fs::write(dir.path().join("my-api/x"), "").unwrap();
+        let err = create(dir.path(), "My API", false).unwrap_err();
+        assert!(err.contains("already exists and is not empty"), "{err}");
+    }
+
+    fn welcome(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::Entity<AppView>, &mut gpui::VisualTestContext) {
+        crate::e2e_tests::open_view(cx, |window, cx| AppView::new(window, cx, None, true))
+    }
+
+    fn start_dialog(view: &gpui::Entity<AppView>, cx: &mut gpui::VisualTestContext, parent: &Path) {
+        let parent = parent.to_owned();
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.open_new_collection(window, cx);
+                v.welcome.new_collection.as_mut().unwrap().parent = parent;
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn welcome_action_opens_an_empty_collection_with_a_blank_tab(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = welcome(cx);
+        assert!(view.read_with(cx, |v, _| v.ws.is_none()));
+        start_dialog(&view, cx, dir.path());
+        let name = view.read_with(cx, |v, cx| {
+            let d = v.welcome.new_collection.as_ref().unwrap();
+            assert!(!d.git);
+            d.name.read(cx).value().to_string()
+        });
+        assert_eq!(name, DEFAULT_NAME);
+        cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
+        crate::e2e_tests::wait_until(cx, "the new collection to open", |c| {
+            view.read_with(c, |v, _| v.ws.is_some() && !v.tabs.is_empty())
+        });
+        let root = std::fs::canonicalize(dir.path().join("my-api")).unwrap();
+        view.read_with(cx, |v, cx| {
+            let ws = v.ws.as_ref().unwrap();
+            assert_eq!(ws.root, root);
+            assert_eq!(ws.index.collection_name, DEFAULT_NAME);
+            assert!(ws.index.requests().is_empty());
+            assert!(ws.envs.is_empty());
+            assert!(v.rows.is_empty());
+            assert!(v.welcome.new_collection.is_none());
+            assert_eq!(v.tabs.len(), 1);
+            let t = &v.tabs[0];
+            assert!(t.src.is_none());
+            assert_eq!(t.title, "Untitled");
+            let live = t.live.as_ref().unwrap();
+            assert_eq!(live.draft.read(cx).request.url, "");
+        });
+        let focused = cx.update(|window, app| {
+            let v = view.read(app);
+            gpui::Focusable::focus_handle(v.url_input.read(app), app).is_focused(window)
+        });
+        assert!(focused, "the URL field has focus");
+        // Nothing but the collection file and .gitignore on disk.
+        let mut names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, [".gitignore", "rigel.toml"]);
+    }
+
+    #[gpui::test]
+    fn a_non_empty_target_shows_an_error_in_the_dialog(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("my-api")).unwrap();
+        std::fs::write(dir.path().join("my-api/keep.txt"), "x").unwrap();
+        let (view, cx) = welcome(cx);
+        start_dialog(&view, cx, dir.path());
+        cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
+        crate::e2e_tests::wait_until(cx, "the error", |c| {
+            view.read_with(c, |v, _| {
+                v.welcome
+                    .new_collection
+                    .as_ref()
+                    .is_some_and(|d| d.error.is_some())
+            })
+        });
+        view.read_with(cx, |v, _| {
+            let d = v.welcome.new_collection.as_ref().unwrap();
+            assert!(d.error.as_deref().unwrap().contains("not empty"));
+            assert!(!d.busy);
+            assert!(v.ws.is_none());
+        });
+        assert!(!dir.path().join("my-api/rigel.toml").exists());
+    }
+
+    #[test]
+    fn default_parent_is_a_rigel_folder() {
+        assert!(default_parent().ends_with("new-collections"));
+    }
+}

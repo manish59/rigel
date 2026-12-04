@@ -218,6 +218,11 @@ pub struct WelcomeState {
     pub message: Option<String>,
     /// A long operation is running.
     pub busy: bool,
+    // ---- new collection (see `new_collection.rs`) ----
+    /// Open "New collection" dialog.
+    pub new_collection: Option<crate::new_collection::Dialog>,
+    /// Root of a collection just created here, until it has opened.
+    pub fresh_root: Option<PathBuf>,
 }
 
 /// The root view.
@@ -654,6 +659,7 @@ impl AppView {
                     }
                     this.rebuild_rows(cx);
                     this.restore_session(session, window, cx);
+                    this.after_open_new_collection(&root, window, cx);
                     this.revalidate(cx);
                     cx.notify();
                 }

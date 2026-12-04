@@ -22,6 +22,7 @@ mod json;
 #[cfg(test)]
 mod menu_tests;
 mod model;
+mod new_collection;
 mod ops;
 mod palette;
 mod panels;
@@ -64,6 +65,7 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("New Collection…", NewCollection),
                 MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::action("New Request", NewRequest),
                 MenuItem::action("New Folder", NewFolder),
@@ -132,7 +134,7 @@ fn main() {
     let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
     let demo_mode = bench
         || args.iter().any(|a| a == "--demo" || a == "--demo-deep")
-        || (scene_arg && !args.iter().any(|a| a == "--scene=welcome"));
+        || (scene_arg && !args.iter().any(|a| a.starts_with("--scene=welcome")));
     let path_arg: Option<PathBuf> = args
         .iter()
         .find(|a| !a.starts_with("--"))

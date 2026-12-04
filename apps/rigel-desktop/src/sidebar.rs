@@ -69,6 +69,8 @@ impl AppView {
             .iter()
             .filter(|r| matches!(r.kind, RowKind::Req { .. }))
             .count();
+        let empty_hint = (!filtering && count == 0 && self.ws.is_some())
+            .then(|| crate::new_collection::empty_sidebar_hint(cx));
         let list = uniform_list(
             "sidebar-rows",
             self.rows.len(),
@@ -199,6 +201,7 @@ impl AppView {
                         }),
                     )
                     .child(list)
+                    .children(empty_hint)
                     .when(filtering && shown == 0, |d| {
                         d.child(
                             div()

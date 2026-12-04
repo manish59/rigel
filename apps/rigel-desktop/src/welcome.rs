@@ -228,7 +228,9 @@ impl AppView {
     pub fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let action = |id: &'static str, title: &'static str, sub: &'static str| {
+            let primary = id == "w-new";
             let ic = match id {
+                "w-new" => "folder-plus",
                 "w-open" => "folder-open",
                 "w-postman" => "download",
                 "w-curl" => "terminal",
@@ -246,7 +248,8 @@ impl AppView {
                 .rounded(s(radius::L))
                 .bg(p.c(p.panel))
                 .border_1()
-                .border_color(p.c(p.border))
+                .border_color(p.c(if primary { p.accent } else { p.border }))
+                .when(primary, |d| d.w_full().h(s(72.)))
                 .cursor_pointer()
                 .hover(move |h| h.border_color(p.c(p.accent)).bg(p.c(p.raised)))
                 .focus(move |h| h.border_color(p.c(p.accent)))
@@ -361,6 +364,10 @@ impl AppView {
                             .flex()
                             .flex_wrap()
                             .gap(s(10.))
+                            .child(
+                                action("w-new", "New collection…", "Start from scratch — an empty collection")
+                                    .on_click(cx.listener(|this, _, window, cx| this.open_new_collection(window, cx))),
+                            )
                             .child(
                                 action("w-open", "Open folder…", "Open a Rigel collection directory")
                                     .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
