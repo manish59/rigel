@@ -180,6 +180,7 @@ impl AppView {
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .items_center()
                     .gap(s(7.))
                     .child(
@@ -200,14 +201,21 @@ impl AppView {
                             .child("Rigel"),
                     ),
             )
+            // A long collection name truncates; it never pushes the controls out.
             .children(ws_name.map(|n| {
                 div()
+                    .id("title-crumb")
                     .flex()
+                    .flex_shrink()
+                    .min_w_0()
                     .items_center()
                     .gap(s(6.))
+                    .tooltip(crate::ui::tip(n.clone()))
                     .child(icon("chevron-right", 13.0, p.c(p.faint)))
                     .child(
                         div()
+                            .min_w_0()
+                            .truncate()
                             .text_size(s(font::M))
                             .text_color(p.c(p.muted))
                             .child(n),
@@ -216,6 +224,7 @@ impl AppView {
             .child(
                 div()
                     .flex_1()
+                    .min_w(s(8.))
                     .h_full()
                     // Windows/Linux: drag by the empty bar, double-click to maximize.
                     .when(!cfg!(target_os = "macos"), |d| {
@@ -232,11 +241,13 @@ impl AppView {
                 d.child(
                     div()
                         .relative()
+                        .flex_none()
                         .child(
                             div()
                                 .id("env-switch")
                                 .flex()
                                 .items_center()
+                                .max_w(s(220.))
                                 .gap(s(6.))
                                 .h(s(26.))
                                 .pl(s(8.))
@@ -256,12 +267,19 @@ impl AppView {
                                     this.env_open = !this.env_open;
                                     cx.notify();
                                 }))
-                                .child(div().size(s(7.)).rounded_full().bg(if env_name.is_some() {
-                                    p.c(p.ok)
-                                } else {
-                                    p.c(p.faint)
-                                }))
-                                .child(env_name.unwrap_or_else(|| "No environment".into()))
+                                .child(div().flex_none().size(s(7.)).rounded_full().bg(
+                                    if env_name.is_some() {
+                                        p.c(p.ok)
+                                    } else {
+                                        p.c(p.faint)
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(env_name.unwrap_or_else(|| "No environment".into())),
+                                )
                                 .child(icon("chevrons-up-down", 12.0, p.c(p.faint))),
                         )
                         .children(self.env_open.then(|| self.env_popover(cx))),
@@ -564,6 +582,7 @@ impl AppView {
                 p,
             ))
             .child(div().flex_1())
+            .children(self.reval_indicator(p))
             .children(self.update_indicator(p, cx))
             .child(
                 div()

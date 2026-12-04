@@ -16,6 +16,9 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismiss_opening(window, cx) {
+            return;
+        }
         if self.welcome.new_collection.is_some() {
             self.close_new_collection(cx);
             return;
@@ -332,6 +335,7 @@ impl Render for AppView {
         let confirm = self.render_confirm(cx);
         let palette = self.render_palette(cx);
         let new_collection = self.render_new_collection(cx);
+        let opening = self.render_opening(cx);
         let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
@@ -526,6 +530,7 @@ impl Render for AppView {
             .children(confirm)
             .children(palette)
             .children(new_collection)
+            .children(opening)
             .children(self.render_git_drawer(cx))
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))

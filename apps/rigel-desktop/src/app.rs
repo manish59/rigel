@@ -360,6 +360,12 @@ pub struct AppView {
     session_timer: bool,
     open_gen: u64,
     reval_gen: u64,
+    /// The open flow: loading card, collection chooser, errors (`open_ui.rs`).
+    pub(crate) opening: Option<crate::open_ui::OpenState>,
+    /// The background re-scan in flight (its number), if any.
+    reval_running: Option<u64>,
+    /// A slow background re-scan is running ("Refreshing" in the status bar).
+    pub(crate) reval_shown: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -544,6 +550,9 @@ impl AppView {
             session_timer: false,
             open_gen: 0,
             reval_gen: 0,
+            opening: None,
+            reval_running: None,
+            reval_shown: false,
             _subs: subs,
         };
         // Last chance: write the session synchronously when the app quits.
@@ -655,6 +664,17 @@ impl AppView {
         self.open_workspace_now(root, window, cx);
     }
 
+    /// Make any running open stale (its result is then ignored).
+    pub(crate) fn bump_open_gen(&mut self) -> u64 {
+        self.open_gen += 1;
+        self.open_gen
+    }
+
+    /// The number of the newest open (see [`Self::bump_open_gen`]).
+    pub(crate) fn open_gen(&self) -> u64 {
+        self.open_gen
+    }
+
     fn open_workspace_now(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the collection we are leaving restorable.
         self.flush_session(cx);
@@ -667,14 +687,36 @@ impl AppView {
         self.open_gen += 1;
         let gen_ = self.open_gen;
         let ephemeral = self.ephemeral;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel2 = cancel.clone();
         let job = runtime().spawn_blocking(move || {
+            if !r2.is_dir() {
+                return Opened::Failed(if r2.exists() {
+                    "This is a file, not a folder.".into()
+                } else {
+                    "The folder does not exist (moved or deleted?).".into()
+                });
+            }
+            // A folder that holds collections (or none): a bounded search,
+            // never a walk of the whole tree.
+            if !rigel_workspace::is_collection(&r2) {
+                let found = rigel_workspace::find_collections(
+                    &r2,
+                    rigel_workspace::FindLimits::default(),
+                    &cancel2,
+                );
+                return Opened::NotACollection(found);
+            }
             // The sidebar shows from the cached index first; the legacy
             // migration (a walk of the whole tree) runs in the first
             // revalidation, which then picks up what it converted.
-            let idx = WorkspaceIndex::open(&r2, &cache_dir).map(|(i, fresh)| {
-                let tree = Arc::new(crate::sidebar_index::TreeIndex::build(&i));
-                ((Arc::new(i), tree), fresh)
-            });
+            let idx = match WorkspaceIndex::open(&r2, &cache_dir) {
+                Ok((i, _fresh)) => {
+                    let tree = Arc::new(crate::sidebar_index::TreeIndex::build(&i));
+                    (Arc::new(i), tree)
+                }
+                Err(e) => return Opened::Failed(e.to_string()),
+            };
             let mut session = rigel_workspace::load_session(&session_path);
             if session.tabs.is_empty() {
                 // Sessions written before they were keyed per collection.
@@ -695,60 +737,106 @@ impl AppView {
             } else {
                 crate::trust::WorkspaceTrust::open(&r2)
             };
-            (idx, session, envs, vars, branch, trust)
+            Opened::Ready(Box::new(Loaded {
+                idx,
+                session,
+                envs,
+                vars,
+                branch,
+                trust,
+            }))
         });
-        self.welcome.message = Some(format!("Opening {}…", root.display()));
-        cx.notify();
+        self.begin_opening(&root, gen_, cancel, window, cx);
         cx.spawn_in(window, async move |this, cx| {
-            let Ok((idx, session, envs, vars, branch, trust)) = job.await else {
-                return;
-            };
-            this.update_in(cx, |this, window, cx| match idx {
-                // A newer open superseded this one.
-                _ if this.open_gen != gen_ => {}
-                Err(e) => {
-                    this.welcome.message = Some(format!("Cannot open {}: {e}", root.display()));
-                    cx.notify();
+            let res = job.await;
+            this.update_in(cx, |this, window, cx| {
+                // A newer open (or Cancel) superseded this one.
+                if this.open_gen != gen_ {
+                    return;
                 }
-                Ok(((index, tree), _fresh)) => {
-                    this.welcome.message = None;
-                    if !this.ephemeral && !crate::scratch::is_scratch_root(&root) {
-                        this.settings.push_recent(&root);
-                        this.save_settings();
-                    }
-                    window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
-                    this.ws = Some(Workspace {
-                        root: root.clone(),
-                        index,
-                        tree,
-                        envs,
-                        active_env: None,
-                        branch,
-                        vars,
-                        trust,
-                    });
-                    this.close_all_protos(cx);
-                    this.tabs.clear();
-                    this.active = 0;
-                    this.reval_gen += 1;
-                    this.expanded.clear();
-                    if let Some(ws) = &this.ws {
-                        for r in &ws.index.root.items {
-                            if let rigel_workspace::IndexItem::Folder(f) = r {
-                                this.expanded.insert(f.path.clone());
-                            }
-                        }
-                    }
-                    this.rebuild_rows(cx);
-                    this.restore_session(session, window, cx);
-                    this.after_open_new_collection(&root, window, cx);
-                    this.revalidate_with(true, cx);
-                    cx.notify();
-                }
+                let res = res.unwrap_or_else(|e| Opened::Failed(format!("Opening stopped: {e}")));
+                this.finish_open(root, res, window, cx);
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Apply the result of [`Self::open_workspace_now`].
+    fn finish_open(
+        &mut self,
+        root: PathBuf,
+        res: Opened,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_ui::OpenState;
+        self.welcome.message = None;
+        let loaded = match res {
+            Opened::Ready(l) => l,
+            Opened::Failed(message) => {
+                self.open_failed(root, message, window, cx);
+                return;
+            }
+            Opened::NotACollection(found) => {
+                self.opening = Some(if found.found.is_empty() {
+                    OpenState::NoCollection {
+                        root,
+                        truncated: found.truncated,
+                    }
+                } else {
+                    OpenState::Choose {
+                        root,
+                        found: found.found,
+                        truncated: found.truncated,
+                    }
+                });
+                self.restore_window_title(window);
+                cx.notify();
+                return;
+            }
+        };
+        self.opening = None;
+        let Loaded {
+            idx: (index, tree),
+            session,
+            envs,
+            vars,
+            branch,
+            trust,
+        } = *loaded;
+        if !self.ephemeral && !crate::scratch::is_scratch_root(&root) {
+            self.settings.push_recent(&root);
+            self.save_settings();
+        }
+        window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
+        self.ws = Some(Workspace {
+            root: root.clone(),
+            index,
+            tree,
+            envs,
+            active_env: None,
+            branch,
+            vars,
+            trust,
+        });
+        self.close_all_protos(cx);
+        self.tabs.clear();
+        self.active = 0;
+        self.reval_gen += 1;
+        self.expanded.clear();
+        if let Some(ws) = &self.ws {
+            for r in &ws.index.root.items {
+                if let rigel_workspace::IndexItem::Folder(f) = r {
+                    self.expanded.insert(f.path.clone());
+                }
+            }
+        }
+        self.rebuild_rows(cx);
+        self.restore_session(session, window, cx);
+        self.after_open_new_collection(&root, window, cx);
+        self.revalidate_with(true, cx);
+        cx.notify();
     }
 
     /// Re-stat the collection in the background and apply what changed.
@@ -764,6 +852,21 @@ impl AppView {
         let cache_dir = self.cache_dir.clone();
         self.reval_gen += 1;
         let gen_ = self.reval_gen;
+        // "Refreshing" shows only when the re-scan is slow.
+        self.reval_running = Some(gen_);
+        cx.spawn(async move |this, cx| {
+            let _ = runtime()
+                .spawn(async { tokio::time::sleep(crate::open_ui::REVAL_SHOW_AFTER).await })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.reval_running == Some(gen_) && !this.reval_shown {
+                    this.reval_shown = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
         let job = runtime().spawn_blocking(move || {
             if migrate {
                 let _ = rigel_model::fs::migrate_legacy_realtime(&root);
@@ -788,11 +891,17 @@ impl AppView {
             (root, res)
         });
         cx.spawn(async move |this, cx| {
-            let Ok((root, res)) = job.await else { return };
+            let done = job.await;
             this.update(cx, |this, cx| {
                 if this.reval_gen != gen_ {
                     return; // superseded by a newer revalidate or a new open
                 }
+                this.reval_running = None;
+                if this.reval_shown {
+                    this.reval_shown = false;
+                    cx.notify();
+                }
+                let Ok((root, res)) = done else { return };
                 if let (Some(ws), Ok((new, delta, Some(tree)))) = (&mut this.ws, res)
                     && ws.root == root
                     && !delta.is_empty()
@@ -2052,6 +2161,26 @@ fn reveal_command(p: &Path) -> std::process::Command {
 }
 
 /// Environments from `<root>/environments/*.toml`, sorted by name.
+/// What the open job found.
+enum Opened {
+    /// A collection, loaded.
+    Ready(Box<Loaded>),
+    /// Not a collection: what a bounded search found inside it.
+    NotACollection(rigel_workspace::FindResult),
+    /// Cannot open (the message says why).
+    Failed(String),
+}
+
+/// A collection loaded off the UI thread.
+struct Loaded {
+    idx: (Arc<WorkspaceIndex>, Arc<crate::sidebar_index::TreeIndex>),
+    session: SessionState,
+    envs: Vec<Environment>,
+    vars: Vec<rigel_model::Variable>,
+    branch: Option<String>,
+    trust: crate::trust::WorkspaceTrust,
+}
+
 fn load_envs(root: &Path) -> Vec<Environment> {
     let mut out: Vec<Environment> = std::fs::read_dir(root.join(rigel_model::fs::ENV_DIR))
         .into_iter()

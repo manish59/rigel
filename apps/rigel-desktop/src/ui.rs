@@ -172,6 +172,7 @@ pub fn icon_btn(
     div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
         .min_w(s(h))

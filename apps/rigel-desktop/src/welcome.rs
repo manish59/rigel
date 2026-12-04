@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, div, px};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, div};
 use gpui_component::input::Input;
 use rigel_vcs::{CloneOpts, CollectionKind};
 
@@ -89,7 +89,7 @@ impl AppView {
         let dest = data_dir().join("workspaces").join(clone_dir(&url));
         self.welcome.busy = true;
         self.welcome.message = Some(format!("Cloning {url}…"));
-        cx.notify();
+        let gen_ = self.begin_busy(&dest, window, cx);
         let d2 = dest.clone();
         let job = runtime().spawn_blocking(move || -> Result<PathBuf, String> {
             if !d2.join(".git").exists() {
@@ -119,12 +119,14 @@ impl AppView {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update_in(cx, |this, window, cx| {
                 this.welcome.busy = false;
+                this.welcome.message = None;
+                if this.open_gen() != gen_ {
+                    cx.notify();
+                    return; // cancelled
+                }
                 match res {
                     Ok(root) => this.open_workspace(root, window, cx),
-                    Err(e) => {
-                        this.welcome.message = Some(e);
-                        cx.notify();
-                    }
+                    Err(e) => this.open_failed(dest, e, window, cx),
                 }
             })
             .ok();
@@ -147,16 +149,24 @@ impl AppView {
             let Some(path) = paths.into_iter().next() else {
                 return;
             };
+            let Ok(gen_) =
+                this.update_in(cx, |this, window, cx| this.begin_busy(&path, window, cx))
+            else {
+                return;
+            };
+            let p2 = path.clone();
             let job = runtime().spawn_blocking(move || {
-                let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                let text = std::fs::read_to_string(&p2).map_err(|e| e.to_string())?;
                 import_into_workspace(&text, Some("postman"))
             });
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
-            this.update_in(cx, |this, window, cx| match res {
-                Ok(root) => this.open_workspace(root, window, cx),
-                Err(e) => {
-                    this.welcome.message = Some(format!("Import failed: {e}"));
-                    cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                if this.open_gen() != gen_ {
+                    return; // cancelled
+                }
+                match res {
+                    Ok(root) => this.open_workspace(root, window, cx),
+                    Err(e) => this.open_failed(path, format!("Import failed: {e}"), window, cx),
                 }
             })
             .ok();
@@ -179,15 +189,27 @@ impl AppView {
             self.open_workspace(path, window, cx);
             return;
         }
+        let gen_ = self.begin_busy(&path, window, cx);
+        let p2 = path.clone();
         let job = runtime().spawn_blocking(move || {
-            let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let text = std::fs::read_to_string(&p2).map_err(|e| e.to_string())?;
             import_into_workspace(&text, None)
         });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
-            this.update_in(cx, |this, window, cx| match res {
-                Ok(root) => this.open_workspace(root, window, cx),
-                Err(e) => this.toast(format!("Cannot import the dropped file: {e}"), cx),
+            this.update_in(cx, |this, window, cx| {
+                if this.open_gen() != gen_ {
+                    return; // cancelled
+                }
+                match res {
+                    Ok(root) => this.open_workspace(root, window, cx),
+                    Err(e) => this.open_failed(
+                        path,
+                        format!("Cannot import the dropped file: {e}"),
+                        window,
+                        cx,
+                    ),
+                }
             })
             .ok();
         })
@@ -322,25 +344,36 @@ impl AppView {
                 )
         });
         let has_recent = !self.settings.recent.is_empty();
+        // Scrolls when the window is short; the column narrows (cards wrap to
+        // one per row, the tagline wraps) when it is narrow. Nothing shrinks.
         div()
+            .id("welcome-scroll")
             .flex()
+            .flex_col()
             .flex_1()
-            .items_center()
-            .justify_center()
+            .min_h_0()
+            .overflow_y_scroll()
             .bg(p.c(p.bg))
+            .child(div().flex_1().min_h(s(24.)))
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .gap(s(22.))
-                    .w(s(550.))
+                    .w_full()
+                    .max_w(s(582.))
+                    .mx_auto()
+                    .px(s(16.))
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .items_center()
                             .gap(s(14.))
                             .child(
                                 div()
+                                    .flex_none()
                                     .size(s(46.))
                                     .rounded(s(12.))
                                     .bg(p.c(p.accent))
@@ -353,6 +386,8 @@ impl AppView {
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
                                     .child(
                                         div()
                                             .text_size(s(26.))
@@ -371,6 +406,7 @@ impl AppView {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
                             .flex_wrap()
                             .gap(s(10.))
                             .child(
@@ -456,6 +492,8 @@ impl AppView {
                     .child(
                         div()
                             .flex()
+                            .flex_none()
+                            .flex_wrap()
                             .items_center()
                             .gap(s(6.))
                             .text_size(s(font::S))
@@ -467,7 +505,7 @@ impl AppView {
                             .child("to open a folder."),
                     ),
             )
-            .child(div().w(px(0.)))
+            .child(div().flex_1().min_h(s(24.)))
             .into_any_element()
     }
 }

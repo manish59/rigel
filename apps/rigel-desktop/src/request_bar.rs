@@ -393,6 +393,7 @@ impl AppView {
             div()
                 .id(def.id)
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(s(6.))
                 .h(s(30.))
@@ -432,9 +433,12 @@ impl AppView {
             .children(warn)
             .children(var_bar)
             .child(
+                // Scrolls sideways in a narrow window instead of clipping the last tabs.
                 div()
+                    .id("request-panel-tabs")
                     .flex()
                     .flex_none()
+                    .overflow_x_scroll()
                     .px(s(10.))
                     .border_b_1()
                     .border_color(p.c(p.hairline))
