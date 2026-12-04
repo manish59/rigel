@@ -443,6 +443,14 @@ pub(crate) fn host_call(
             "capture" => host.capture(arg, remaining.max(Duration::from_millis(1))),
             "vault" => host.vault(&text("name")).map(Value::from),
             "library" => host.library(&text("path")).map(Value::from),
+            "interpolate" => {
+                let vars: crate::VariableScopes =
+                    serde_json::from_value(arg.get("vars").cloned().unwrap_or_default())
+                        .map_err(|e| e.to_string())?;
+                host.interpolate(&text("text"), &vars)
+                    .map(Value::from)
+                    .ok_or_else(|| "interpolation is not available here".to_owned())
+            }
             "db" => host.db(arg, remaining.max(Duration::from_millis(1))),
             "messages" => host.messages(arg, remaining.max(Duration::from_millis(1))),
             "storage" | "logs" | "traces" | "browser" => {

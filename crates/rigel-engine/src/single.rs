@@ -1137,6 +1137,10 @@ impl RunnerHost {
 const SCRIPT_RESPONSE_CAP: u64 = 8 * 1024 * 1024;
 
 impl ScriptHost for RunnerHost {
+    fn interpolate(&self, text: &str, vars: &VariableScopes) -> Option<String> {
+        Some(crate::vars::interpolate(text, vars))
+    }
+
     fn send(&self, req: HostRequest, timeout: Duration) -> Result<ScriptResponse, String> {
         let prepared = PreparedRequest {
             method: req.method.to_uppercase(),
