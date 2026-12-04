@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rigel_stream::config::{KafkaProfile, ProfileTrust};
 use rigel_stream::kafka::{ClusterInfo, GroupLag, GroupSummary, KafkaClient, TopicInfo};
 use rigel_stream::pipeline::Pipeline;
-use rigel_stream::{Flow, ProduceSummary, StreamClient};
+use rigel_stream::{Flow, ProduceSummary};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 
@@ -76,8 +76,9 @@ pub fn produce(
     })
 }
 
-/// Start a live consume; records arrive as log lines. `stop` ends it at the
-/// next message (or when the duration passes).
+/// Start a live consume; records arrive as log lines. Setting `stop` ends it
+/// within a fraction of a second, records or not, and closes the consumer (or
+/// it ends when the duration passes).
 pub fn start_consume(
     c: Arc<KafkaClient>,
     plan: ConsumePlan,
@@ -87,6 +88,7 @@ pub fn start_consume(
     runtime().spawn(async move {
         let _ = ev.send(Ev::State(ConnState::Connected));
         let tx = ev.clone();
+        let cancel = stop.clone();
         let pipeline = Pipeline {
             registry: if plan.decode {
                 c.registry.clone()
@@ -106,13 +108,18 @@ pub fn start_consume(
                 }
             }),
         };
-        match c.consume(plan.spec, pipeline.into_handler()).await {
+        match c
+            .consume_until(plan.spec, pipeline.into_handler(), cancel.clone())
+            .await
+        {
             Ok(s) => {
                 let note = format!(
                     "{} message(s){}",
                     s.received,
                     if s.timed_out {
                         ", duration reached"
+                    } else if cancel.load(Ordering::Relaxed) {
+                        ", stopped"
                     } else {
                         ""
                     }

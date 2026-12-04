@@ -2,6 +2,7 @@
 //! Redis commands. All of it runs on the shared tokio runtime.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rigel_messaging::amqp::AmqpClient;
@@ -16,6 +17,7 @@ use rigel_queues::sns::{SnsClient, SnsPublish};
 use rigel_queues::sqs::{SqsClient, SqsSend};
 use rigel_queues::{BatchSource, Message, MessageSource};
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::AbortHandle;
 
@@ -250,13 +252,19 @@ pub async fn redis_command(form: Form, args: Vec<String>) -> Result<Value, Strin
 }
 
 /// Receive loop: `next` yields the next line, `Ok(None)` meaning "nothing yet".
-async fn receive_loop<F, Fut>(ev: &UnboundedSender<Ev>, mut next: F)
+/// Returns at once when `stop` is notified, even while `next` is waiting.
+async fn receive_loop<F, Fut>(ev: &UnboundedSender<Ev>, stop: &Notify, mut next: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<Option<Line>, String>>,
 {
     loop {
-        match next().await {
+        let got = tokio::select! {
+            biased;
+            () = stop.notified() => return,
+            r = next() => r,
+        };
+        match got {
             Ok(Some(l)) => {
                 if ev.send(Ev::Line(l)).is_err() {
                     return;
@@ -275,9 +283,14 @@ where
     }
 }
 
-async fn queue_loop(ev: &UnboundedSender<Ev>, mut src: Box<dyn MessageSource>) {
+async fn queue_loop(ev: &UnboundedSender<Ev>, stop: &Notify, mut src: Box<dyn MessageSource>) {
     loop {
-        match src.next_message().await {
+        let got = tokio::select! {
+            biased;
+            () = stop.notified() => return,
+            r = src.next_message() => r,
+        };
+        match got {
             Ok(Some(m)) => {
                 if ev.send(Ev::Line(message_line(&m))).is_err() {
                     return;
@@ -295,7 +308,11 @@ async fn queue_loop(ev: &UnboundedSender<Ev>, mut src: Box<dyn MessageSource>) {
     }
 }
 
-async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), String> {
+async fn subscribe_inner(
+    form: Form,
+    ev: &UnboundedSender<Ev>,
+    stop: &Notify,
+) -> Result<(), String> {
     let sub = form.sub.trim().to_owned();
     if sub.is_empty() {
         return Err(format!(
@@ -312,14 +329,14 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
             let (ch, pat) = form.redis_subscriptions();
             let s = c.subscribe(&ch, &pat, 1024).await.map_err(err)?;
             let _ = ev.send(Ev::State(ConnState::Connected));
-            queue_loop(ev, Box::new(s)).await;
+            queue_loop(ev, stop, Box::new(s)).await;
         }
         Source::Mqtt => {
             let r = form.mqtt_request()?;
             let c = MqttClient::connect(&r.config()).await.map_err(err)?;
             c.subscribe(&sub, r.qos).await.map_err(err)?;
             let _ = ev.send(Ev::State(ConnState::Connected));
-            receive_loop(ev, || async {
+            receive_loop(ev, stop, || async {
                 c.recv(wait)
                     .await
                     .map(|m| m.as_ref().map(received_line))
@@ -333,7 +350,7 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
             let c = AmqpClient::connect(&r.config()).await.map_err(err)?;
             let s = c.consume(&r.consume_spec()).await.map_err(err)?;
             let _ = ev.send(Ev::State(ConnState::Connected));
-            receive_loop(ev, || async {
+            receive_loop(ev, stop, || async {
                 s.recv(wait)
                     .await
                     .map(|m| m.as_ref().map(received_line))
@@ -350,7 +367,7 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
                 .map_err(err)?;
             let s = c.subscribe(&sub, None).await.map_err(err)?;
             let _ = ev.send(Ev::State(ConnState::Connected));
-            receive_loop(ev, || async {
+            receive_loop(ev, stop, || async {
                 s.recv(wait)
                     .await
                     .map(|m| m.as_ref().map(received_line))
@@ -371,6 +388,7 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
             let _ = ev.send(Ev::State(ConnState::Connected));
             queue_loop(
                 ev,
+                stop,
                 Box::new(BatchSource::new(consumer, Duration::from_secs(5))),
             )
             .await;
@@ -382,6 +400,7 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
             let _ = ev.send(Ev::State(ConnState::Connected));
             queue_loop(
                 ev,
+                stop,
                 Box::new(BatchSource::new(consumer, Duration::from_secs(5))),
             )
             .await;
@@ -393,6 +412,7 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
             let _ = ev.send(Ev::State(ConnState::Connected));
             queue_loop(
                 ev,
+                stop,
                 Box::new(BatchSource::new(consumer, Duration::from_secs(5))),
             )
             .await;
@@ -402,14 +422,82 @@ async fn subscribe_inner(form: Form, ev: &UnboundedSender<Ev>) -> Result<(), Str
     Ok(())
 }
 
-/// Start a live subscription; lines arrive on `ev`. Aborting cancels it. Messages
-/// are read without acknowledging or deleting them, so a queue keeps its data.
-pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> AbortHandle {
-    runtime()
+/// A running subscription.
+pub struct Subscription {
+    stop: Arc<Notify>,
+    task: AbortHandle,
+}
+
+/// How long a stop waits for a clean disconnect before dropping the connection.
+pub const STOP_GRACE: Duration = Duration::from_secs(1);
+
+impl Subscription {
+    /// End the subscription: the receive loop returns at once and the client
+    /// disconnects cleanly (unsubscribe, close); if that hangs, the task is aborted
+    /// after [`STOP_GRACE`], which drops the connection.
+    pub fn stop(self) {
+        self.stop.notify_one();
+        let task = self.task;
+        runtime().spawn(async move {
+            tokio::time::sleep(STOP_GRACE).await;
+            task.abort();
+        });
+    }
+}
+
+/// Start a live subscription; lines arrive on `ev`. Messages are read without
+/// acknowledging or deleting them, so a queue keeps its data.
+pub fn start_subscribe(form: Form, ev: UnboundedSender<Ev>) -> Subscription {
+    let stop = Arc::new(Notify::new());
+    let s2 = stop.clone();
+    let task = runtime()
         .spawn(async move {
-            if let Err(e) = subscribe_inner(form, &ev).await {
+            if let Err(e) = subscribe_inner(form, &ev, &s2).await {
                 let _ = ev.send(Ev::State(ConnState::Failed(e)));
             }
         })
-        .abort_handle()
+        .abort_handle();
+    Subscription { stop, task }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn receive_loop_returns_promptly_when_stopped_while_idle() {
+        runtime().block_on(async {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let stop = Arc::new(Notify::new());
+            let s2 = stop.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                s2.notify_one();
+            });
+            let started = Instant::now();
+            // An idle source: every wait runs its full 30 s.
+            receive_loop(&tx, &stop, || async {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(None)
+            })
+            .await;
+            assert!(started.elapsed() < Duration::from_secs(1));
+        });
+    }
+
+    #[test]
+    fn queue_loop_returns_promptly_when_stopped_while_idle() {
+        runtime().block_on(async {
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let stop = Notify::new();
+            // A stop sent before the loop starts is not lost.
+            stop.notify_one();
+            let started = Instant::now();
+            // An idle source: its sender stays open, nothing is ever sent.
+            let (_keep, idle) = tokio::sync::mpsc::channel::<Message>(1);
+            queue_loop(&tx, &stop, Box::new(idle)).await;
+            assert!(started.elapsed() < Duration::from_secs(1));
+        });
+    }
 }

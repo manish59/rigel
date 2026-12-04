@@ -31,6 +31,9 @@ use crate::{
 
 const META_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Longest a consume waits in one librdkafka call before checking for a stop request.
+pub const CANCEL_TICK: Duration = Duration::from_millis(200);
+
 /// librdkafka client context; supplies OAUTHBEARER tokens (including AWS MSK IAM).
 #[derive(Clone, Default)]
 pub struct KafkaCtx {
@@ -496,22 +499,8 @@ impl StreamClient for KafkaClient {
     }
 
     async fn consume(&self, spec: ConsumeSpec, handler: MessageHandler) -> Result<ConsumeSummary> {
-        let group = match (&spec.group, spec.commit) {
-            (Some(g), _) => g.clone(),
-            (None, true) => bail!("committing offsets requires a consumer group"),
-            (None, false) => Self::scratch_group(),
-        };
-        let consumer = self.consumer(&group)?;
-        // Dropping this future (an aborted task, a cancelled wait) must stop the poll loop,
-        // otherwise the blocking thread polls forever and the process cannot exit.
-        let cancel = Arc::new(AtomicBool::new(false));
-        let _guard = CancelOnDrop(cancel.clone());
-        tokio::task::spawn_blocking(move || {
-            prime_oauth(&consumer);
-            consume_blocking(&consumer, &spec, handler, &cancel)
-        })
-        .await
-        .context("consume task panicked")?
+        self.consume_until(spec, handler, Arc::new(AtomicBool::new(false)))
+            .await
     }
 
     async fn produce(&self, spec: ProduceSpec) -> Result<ProduceSummary> {
@@ -523,6 +512,35 @@ impl StreamClient for KafkaClient {
 }
 
 impl KafkaClient {
+    /// Like [`StreamClient::consume`], but also ends once `cancel` is set: within about
+    /// [`CANCEL_TICK`] even when no records arrive, and the consumer is closed before this
+    /// returns. A cancelled run returns the summary so far.
+    pub async fn consume_until(
+        &self,
+        spec: ConsumeSpec,
+        handler: MessageHandler,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<ConsumeSummary> {
+        let group = match (&spec.group, spec.commit) {
+            (Some(g), _) => g.clone(),
+            (None, true) => bail!("committing offsets requires a consumer group"),
+            (None, false) => Self::scratch_group(),
+        };
+        let consumer = self.consumer(&group)?;
+        // Dropping this future (an aborted task, a cancelled wait) must stop the poll loop,
+        // otherwise the blocking thread polls forever and the process cannot exit.
+        let _guard = CancelOnDrop(cancel.clone());
+        tokio::task::spawn_blocking(move || {
+            prime_oauth(&consumer);
+            let out = consume_blocking(&consumer, &spec, handler, &cancel);
+            // Close (leave the group, drop broker connections) before reporting the end.
+            drop(consumer);
+            out
+        })
+        .await
+        .context("consume task panicked")?
+    }
+
     /// Produces several specs through one producer connection; one summary per spec.
     pub async fn produce_specs(&self, specs: Vec<ProduceSpec>) -> Result<Vec<ProduceSummary>> {
         let mut cfg = self.cfg.clone();
@@ -679,6 +697,33 @@ impl Drop for CancelOnDrop {
     }
 }
 
+/// Fetches topic metadata in short slices so a stop request is honoured while the
+/// broker is slow or unreachable. `Ok(None)` means cancelled.
+fn metadata_until(
+    consumer: &BaseConsumer<KafkaCtx>,
+    topic: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<rdkafka::metadata::Metadata>> {
+    let end = Instant::now() + META_TIMEOUT;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let left = end.saturating_duration_since(Instant::now());
+        match consumer.fetch_metadata(Some(topic), left.min(CANCEL_TICK)) {
+            Ok(md) => return Ok(Some(md)),
+            // A short wait ends with one of these while the broker connection is
+            // still coming up; keep trying until the full META_TIMEOUT has passed.
+            Err(KafkaError::MetadataFetch(
+                RDKafkaErrorCode::OperationTimedOut | RDKafkaErrorCode::BrokerTransportFailure,
+            )) if left > CANCEL_TICK => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(anyhow!(e).context("fetching metadata")),
+        }
+    }
+}
+
 fn consume_blocking(
     consumer: &BaseConsumer<KafkaCtx>,
     spec: &ConsumeSpec,
@@ -686,9 +731,9 @@ fn consume_blocking(
     cancel: &AtomicBool,
 ) -> Result<ConsumeSummary> {
     let topic = spec.destination.as_str();
-    let md = consumer
-        .fetch_metadata(Some(topic), META_TIMEOUT)
-        .context("fetching metadata")?;
+    let Some(md) = metadata_until(consumer, topic, cancel)? else {
+        return Ok(ConsumeSummary::default());
+    };
     let t = md
         .topics()
         .iter()
@@ -771,9 +816,9 @@ fn consume_blocking(
                     summary.timed_out = true;
                     break;
                 }
-                (d - now).min(Duration::from_millis(200))
+                (d - now).min(CANCEL_TICK)
             }
-            None => Duration::from_millis(200),
+            None => CANCEL_TICK,
         };
         let Some(res) = consumer.poll(wait) else {
             continue;
@@ -892,6 +937,40 @@ mod tests {
         );
         assert!(admin.inner().context().token_served.load(Ordering::Acquire));
         drop_blocking(admin).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn consume_until_cancelled_up_front_returns_at_once() {
+        // A listener that accepts connections but never answers: without the cancel
+        // check before metadata, the consume would wait on the broker.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let profile = KafkaProfile {
+            brokers: silent.local_addr().unwrap().to_string(),
+            ..Default::default()
+        };
+        let client = KafkaClient::new(&profile).unwrap();
+        let spec = ConsumeSpec {
+            destination: "idle".into(),
+            start: StartPosition::Latest,
+            partitions: None,
+            group: None,
+            commit: false,
+            stop_at_end: false,
+            max_duration: Some(Duration::from_secs(600)),
+        };
+        let started = Instant::now();
+        let out = client
+            .consume_until(
+                spec,
+                Box::new(|_| Flow::Continue),
+                Arc::new(AtomicBool::new(true)),
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.received, 0);
+        assert!(!out.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        drop(silent);
     }
 
     #[test]

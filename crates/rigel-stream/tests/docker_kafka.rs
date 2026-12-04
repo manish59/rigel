@@ -405,3 +405,142 @@ async fn register(base: &str, subject: &str, body: Value) {
         resp.text().await.unwrap()
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn kafka_consume_stops_promptly_on_an_idle_topic() {
+    if std::env::var("RIGEL_DOCKER_TESTS").as_deref() != Ok("1") {
+        eprintln!(
+            "skipping kafka_consume_stops_promptly_on_an_idle_topic: set RIGEL_DOCKER_TESTS=1"
+        );
+        return;
+    }
+    let (kp, rp) = (free_port(), free_port());
+    let _c = start_redpanda(kp, rp);
+    let profile = KafkaProfile {
+        brokers: format!("127.0.0.1:{kp}"),
+        ..Default::default()
+    };
+    let client = KafkaClient::new(&profile).unwrap();
+    let mut ready = false;
+    for _ in 0..60 {
+        if client.cluster().await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert!(ready, "redpanda did not start");
+    client
+        .create_topic(&NewTopicSpec {
+            name: "idle".into(),
+            partitions: 1,
+            replication: 1,
+            configs: vec![],
+        })
+        .await
+        .unwrap();
+    let spec = ConsumeSpec {
+        destination: "idle".into(),
+        start: StartPosition::Latest,
+        partitions: None,
+        group: Some("rigel-idle-test".into()),
+        commit: false,
+        stop_at_end: false,
+        max_duration: Some(Duration::from_secs(600)),
+    };
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = cancel.clone();
+    let client = Arc::new(client);
+    let run = tokio::spawn({
+        let client = client.clone();
+        async move {
+            client
+                .consume_until(spec, Box::new(|_| Flow::Continue), flag)
+                .await
+        }
+    });
+    // Let it reach the poll loop on the empty topic.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!run.is_finished());
+    let t = std::time::Instant::now();
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let out = tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("consume still running 2 s after cancel")
+        .unwrap()
+        .unwrap();
+    assert_eq!(out.received, 0);
+    assert!(!out.timed_out);
+    assert!(
+        t.elapsed() < Duration::from_millis(1500),
+        "{:?}",
+        t.elapsed()
+    );
+}
+
+/// Same check against an already running broker (`scripts/test-services.sh up`):
+/// runs only when `RIGEL_TEST_KAFKA` names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn stack_kafka_consume_stops_promptly_on_an_idle_topic() {
+    let Ok(brokers) = std::env::var("RIGEL_TEST_KAFKA") else {
+        eprintln!("skipping: set RIGEL_TEST_KAFKA (scripts/test-services.sh exec)");
+        return;
+    };
+    let client = Arc::new(
+        KafkaClient::new(&KafkaProfile {
+            brokers,
+            ..Default::default()
+        })
+        .unwrap(),
+    );
+    // The stack auto-creates topics; an explicit create is best effort.
+    let topic = std::env::var("RIGEL_TEST_KAFKA_IDLE_TOPIC")
+        .unwrap_or_else(|_| format!("rigel-idle-{}", std::process::id()));
+    let _ = client
+        .create_topic(&NewTopicSpec {
+            name: topic.clone(),
+            partitions: 1,
+            replication: 1,
+            configs: vec![],
+        })
+        .await;
+    let spec = ConsumeSpec {
+        destination: topic.clone(),
+        start: StartPosition::Latest,
+        partitions: None,
+        group: None,
+        commit: false,
+        stop_at_end: false,
+        max_duration: Some(Duration::from_secs(600)),
+    };
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let run = tokio::spawn({
+        let (client, flag) = (client.clone(), cancel.clone());
+        async move {
+            client
+                .consume_until(spec, Box::new(|_| Flow::Continue), flag)
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    if run.is_finished() {
+        panic!(
+            "consume ended before the stop: {:?}",
+            run.await.unwrap().err()
+        );
+    }
+    let t = std::time::Instant::now();
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let out = tokio::time::timeout(Duration::from_secs(2), run)
+        .await
+        .expect("consume still running 2 s after cancel")
+        .unwrap()
+        .unwrap();
+    let took = t.elapsed();
+    eprintln!("stopped (consumer closed) {took:?} after cancel");
+    assert_eq!(out.received, 0);
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+    if std::env::var("RIGEL_TEST_KAFKA_IDLE_TOPIC").is_err() {
+        let _ = client.delete_topic(&topic).await;
+    }
+}
