@@ -13,7 +13,7 @@ rigel-import.workspace = true
 rigel-db.workspace = true
 wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "std", "parallel-compilation"] }
 wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
-sha2 = "0.10"
+sha2 = "0.11"
 hex = "0.4"
 base64.workspace = true
 getrandom.workspace = true
