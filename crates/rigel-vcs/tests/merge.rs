@@ -158,8 +158,11 @@ fn text_files_fall_back_to_whole_file_conflicts() {
         .unwrap();
     assert!(r.merge_ready);
     repo.merge_continue().unwrap();
+    // Line endings follow the platform's git settings (CRLF with autocrlf on Windows).
     assert_eq!(
-        std::fs::read_to_string(d.join("README.md")).unwrap(),
+        std::fs::read_to_string(d.join("README.md"))
+            .unwrap()
+            .replace("\r\n", "\n"),
         "theirs\n"
     );
 }

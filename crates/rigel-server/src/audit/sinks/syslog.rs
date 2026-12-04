@@ -114,6 +114,17 @@ fn send_blocking(config: &Value, payload: Vec<u8>) -> Result<(), String> {
         .map_err(|e| format!("tls write failed: {:?}", e.kind()))?;
     s.conn.send_close_notify();
     let _ = s.flush();
+    // Close gracefully: stop writing, then read until the receiver hangs up (or a short
+    // timeout). Dropping a socket with unread bytes (TLS 1.3 session tickets) makes Windows
+    // send a reset, and the receiver then discards the frames it has not read yet.
+    let _ = s.sock.shutdown(std::net::Shutdown::Write);
+    s.sock.set_read_timeout(Some(Duration::from_secs(2))).ok();
+    let mut sink = [0u8; 4096];
+    while let Ok(n) = std::io::Read::read(&mut s.sock, &mut sink) {
+        if n == 0 {
+            break;
+        }
+    }
     Ok(())
 }
 
