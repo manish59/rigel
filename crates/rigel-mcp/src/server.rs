@@ -82,7 +82,7 @@ impl McpConfig {
                 .join("agent-responses"),
             data_dir: dirs.as_ref().map_or_else(
                 || std::env::temp_dir().join("rigel"),
-                |d| d.data_dir().to_owned(),
+                |d| d.data_local_dir().to_owned(),
             ),
             user_policy: directories::BaseDirs::new()
                 .map(|b| b.home_dir().join(".config/rigel/agent-policy.toml")),

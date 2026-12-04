@@ -14,6 +14,10 @@ if [ "$product" = rigel-desktop ] && [[ "$label" == *linux* ]]; then
   cp "$root/packaging/linux/dev.rigel.Rigel.desktop" "$stage/"
   cp "$root/packaging/icons/rigel-256.png" "$stage/dev.rigel.Rigel.png"
 fi
+if [ "$product" = rigel-desktop ] && [[ "$label" == *windows* ]]; then
+  # scripts/install.ps1 points the Start menu shortcut at it (the .exe has no icon resource).
+  cp "$root/packaging/icons/rigel.ico" "$stage/"
+fi
 out=$(cd "$out" && pwd)
 if [[ "$label" == *windows* ]]; then
   if command -v 7z >/dev/null; then

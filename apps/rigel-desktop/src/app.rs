@@ -577,7 +577,8 @@ impl AppView {
     fn open_workspace_now(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the collection we are leaving restorable.
         self.flush_session(cx);
-        let root = std::fs::canonicalize(&root).unwrap_or(root);
+        // Windows: `C:\…`, not `\\?\C:\…`, in titles, recents and session keys.
+        let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
         let cache_dir = self.cache_dir.clone();
         let session_path = session_file(&cache_dir, &root);
         let legacy_path = cache_dir.join("session.bin");

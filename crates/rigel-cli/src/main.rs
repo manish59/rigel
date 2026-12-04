@@ -603,10 +603,11 @@ fn apply_run_config(args: &mut RunArgs, path: &Path) -> Result<()> {
 fn rel_to(root: &Path, path: &Path) -> String {
     let abs = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    // `/`-separated on every OS, like every other collection-relative path.
     abs.strip_prefix(&root)
         .unwrap_or(&abs)
         .to_string_lossy()
-        .into_owned()
+        .replace('\\', "/")
 }
 
 async fn run(mut args: RunArgs, json: bool) -> Result<bool> {
@@ -1310,6 +1311,8 @@ pm.test("server received our JSON", () => {
     save_request(&path.join("examples/post.req.toml"), &post)?;
 
     std::fs::write(path.join(".gitignore"), ".rigel/\n")?;
+    // LF on every checkout, even with Windows `core.autocrlf=true`.
+    rigel_model::fs::write_gitattributes(path)?;
     save_environment(
         path,
         &Environment {

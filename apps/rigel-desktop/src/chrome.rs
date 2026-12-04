@@ -66,12 +66,12 @@ fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
             ("New folder".into(), Act::NewFolder(String::new()), false),
             ("Settings…".into(), Act::Settings(None), false),
             (
-                "Import…  (Shift+Cmd+I)".into(),
+                crate::ui::plat("Import…  (Shift+Cmd+I)"),
                 Act::Tool(crate::panels::host::Tool::Import),
                 false,
             ),
             (
-                "Export collection…  (Shift+Cmd+E)".into(),
+                crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
                 Act::Tool(crate::panels::host::Tool::Export),
                 false,
             ),

@@ -48,34 +48,49 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
 
 ## Install
 
-**macOS and Linux**, prebuilt from the latest GitHub release (no Rust needed):
+**1. One line** (prebuilt from the latest GitHub release, no Rust, no admin):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/get.sh | sh
+# macOS and Linux
+curl -fsSL https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.sh | sh
 ```
 
-This installs the desktop app (`~/Applications/Rigel.app` on macOS; an app-menu entry on
-Linux) and the `rigel` CLI to `~/.local/bin`. Every download is checked against the release's
-`SHA256SUMS` first. Options: `sh -s -- --version 0.9.0-beta.1`, `--cli-only`, `--uninstall`.
-**Windows**: download the `.msi` from the [releases page](https://github.com/manish59/rigel/releases).
-Beta builds are not yet signed: Windows SmartScreen shows "More info, Run anyway".
+```powershell
+# Windows (PowerShell)
+irm https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.ps1 | iex
+```
 
-**From source.** You need [Rust](https://rustup.rs) 1.97 or newer and CMake (for the Kafka
-client):
+This installs the desktop app and the `rigel` CLI for your user: `~/Applications/Rigel.app` and
+`~/.local/bin/rigel` on macOS; `~/.local/bin` plus an app-menu entry on Linux;
+`%LOCALAPPDATA%\Programs\Rigel` plus a Start menu entry and your `PATH` on Windows. Every
+download is checked against the release's `SHA256SUMS` first (a mismatch stops the install).
+Files fetched by the script are not quarantined, so the unsigned beta opens without a
+Gatekeeper or SmartScreen prompt. Options: `sh -s -- --version 0.9.0-beta.1`,
+`--channel beta`, `--cli-only`, `--uninstall` (PowerShell: `-Version`, `-Channel`, `-CliOnly`,
+`-Uninstall`; or `RIGEL_VERSION` / `RIGEL_CHANNEL`). Details for Windows:
+[docs/install-windows.md](docs/install-windows.md).
+
+**2. Download a package** from the [releases page](https://github.com/manish59/rigel/releases):
+`.msi` (Windows), `.dmg` (macOS), `.deb`, `.rpm`, `.AppImage` (Linux). Beta builds are not yet
+signed, so the first start asks once: Windows SmartScreen "Windows protected your PC" → **More
+info** → **Run anyway**; macOS 15 → **System Settings → Privacy & Security → Open Anyway**.
+
+**3. From source.** You need CMake (for the Kafka client); Rust 1.97+ is set up privately if
+missing:
 
 ```sh
 git clone https://github.com/manish59/rigel && cd rigel
-./scripts/install.sh --deps        # macOS and Ubuntu/Debian
+./scripts/install.sh --from-source --deps        # macOS and Ubuntu/Debian
 ```
 
-This builds a release, installs the `rigel` CLI to `~/.local/bin`, and installs the desktop app
-(`~/Applications/Rigel.app` on macOS; an app-menu entry on Linux). `--deps` installs missing
-system packages (Homebrew `cmake` on macOS; the `apt` packages below on Linux, with `sudo`).
-If your Rust is missing or too old, the script downloads a private toolchain into
-`~/.local/share/rigel/rust` and leaves your own Rust setup unchanged; `--check` only sets up and
-checks prerequisites. Update with `git pull && ./scripts/install.sh`; remove with `./scripts/install.sh --uninstall`.
-On Windows run `powershell -ExecutionPolicy Bypass -File scripts\install.ps1` (needs Visual
-Studio Build Tools, CMake, Perl and NASM; not yet verified on real Windows hardware).
+This builds with the `local` profile and installs like the prebuilt path. `--deps` installs
+missing system packages (Homebrew `cmake` on macOS; the `apt` packages below on Linux, with
+`sudo`). If your Rust is missing or too old, the script downloads a private toolchain into
+`~/.local/share/rigel/rust` and leaves your own Rust setup unchanged; `--check` only checks
+prerequisites. Update with `git pull && ./scripts/install.sh --from-source`; remove with
+`./scripts/install.sh --uninstall`. On Windows:
+`powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -FromSource` (needs Visual Studio
+Build Tools, CMake, Perl and NASM; see [docs/install-windows.md](docs/install-windows.md)).
 
 Linux packages the desktop app needs: `build-essential cmake pkg-config libssl-dev
 libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev
@@ -88,7 +103,7 @@ tests in Docker.
 |---|---|
 | macOS (Apple silicon, Intel) | Primary. Native menu bar, traffic-light title bar. |
 | Linux (Wayland or X11) | Built and tested in CI. Needs a Vulkan-capable GPU driver (Mesa `vulkan-*`/proprietary) plus the libraries above at run time. Uses the window manager's title bar; if the compositor only offers client-side decorations, Rigel draws its own minimize/maximize/close. |
-| Windows 10/11 (x64) | Pure-Rust crates and the CLI build and test in CI. The desktop app and Kafka client build is experimental. Rigel draws its own title bar and window buttons. Needs CMake, Perl and NASM to build the Kafka client from source. |
+| Windows 10/11 (x64) | Release-blocking: the whole workspace (desktop and Kafka included) is linted and tested in CI on Windows, the desktop window is smoke-tested and the MSI is installed and uninstalled on every change. Rigel draws its own title bar and window buttons; per-monitor HiDPI and long paths are on. ARM64 runs the x64 build until a native one ships. See [docs/install-windows.md](docs/install-windows.md). |
 
 Shortcuts use Cmd on macOS and Ctrl elsewhere. There is no native menu bar off macOS;
 every command is in the command palette (Ctrl+K or Ctrl+Shift+P).

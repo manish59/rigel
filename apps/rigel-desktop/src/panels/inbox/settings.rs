@@ -163,9 +163,14 @@ impl CaptureSettings {
         crate::model::config_dir().join("capture.toml")
     }
 
-    /// Where persisted items live.
+    /// Where persisted items live. On Windows the local (non-roaming) data
+    /// folder, so captured traffic never syncs with a roaming profile.
     pub fn data_dir() -> PathBuf {
-        crate::model::config_dir().join("capture")
+        if cfg!(windows) {
+            crate::paths::data_dir().join("capture")
+        } else {
+            crate::model::config_dir().join("capture")
+        }
     }
 
     /// Load from `path`; a missing or unreadable file gives the defaults.

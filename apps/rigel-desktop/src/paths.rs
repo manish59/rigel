@@ -53,12 +53,17 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-/// Clones and imported collections.
+/// Clones, imported collections, diagnostics. The local (non-roaming) data
+/// folder: `%LOCALAPPDATA%` on Windows, the same as the data dir elsewhere.
 pub fn data_dir() -> PathBuf {
     if cfg!(test) {
         test_root().join("data")
     } else {
-        resolve("RIGEL_DATA_DIR", |d| d.data_dir().to_owned(), "rigel-data")
+        resolve(
+            "RIGEL_DATA_DIR",
+            |d| d.data_local_dir().to_owned(),
+            "rigel-data",
+        )
     }
 }
 
@@ -92,7 +97,7 @@ mod tests {
                 d.display()
             );
             if let Some(real) = &real {
-                for r in [real.config_dir(), real.cache_dir(), real.data_dir()] {
+                for r in [real.config_dir(), real.cache_dir(), real.data_local_dir()] {
                     assert!(
                         !d.starts_with(r),
                         "{} is a real Rigel directory",

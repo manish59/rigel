@@ -22,6 +22,13 @@
             <File Id="RigelDesktopExe" Name="rigel-desktop.exe" DiskId="1" KeyPath="yes"
                   Source="$(var.CargoTargetBinDir)\rigel-desktop.exe"/>
           </Component>
+          <!-- The `rigel` CLI next to the app, on the system PATH (removed on uninstall). -->
+          <Component Id="CliExecutable" Guid="CEF27CB3-CA4F-4A99-81FC-D5B5D68D026B" Win64="yes">
+            <File Id="RigelCliExe" Name="rigel.exe" DiskId="1" KeyPath="yes"
+                  Source="$(var.CargoTargetBinDir)\rigel.exe"/>
+            <Environment Id="RigelPath" Name="PATH" Value="[APPLICATIONFOLDER]" Permanent="no"
+                         Part="last" Action="set" System="yes"/>
+          </Component>
         </Directory>
       </Directory>
       <Directory Id="ProgramMenuFolder">
@@ -37,6 +44,7 @@
 
     <Feature Id="Complete" Title="Rigel" Level="1" ConfigurableDirectory="APPLICATIONFOLDER">
       <ComponentRef Id="MainExecutable"/>
+      <ComponentRef Id="CliExecutable"/>
       <ComponentRef Id="StartMenuShortcut"/>
     </Feature>
   </Product>

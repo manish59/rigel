@@ -88,16 +88,13 @@ pub fn resolve(root: &Path, picked: &Path, how: Placement) -> Result<Resolved, S
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .ok_or("not a file")?;
+            // The copy is committed: its name must be valid on every OS.
+            let name = rigel_model::portable::portable_file_name(&name, 100, "file");
             let (stem, ext) = match name.rsplit_once('.') {
-                Some((s, e)) => (s.to_owned(), format!(".{e}")),
-                None => (name.clone(), String::new()),
+                Some((s, e)) if !s.is_empty() => (s.to_owned(), format!(".{e}")),
+                _ => (name.clone(), String::new()),
             };
-            let mut dest = dir.join(&name);
-            let mut n = 2;
-            while dest.exists() {
-                dest = dir.join(format!("{stem}-{n}{ext}"));
-                n += 1;
-            }
+            let dest = dir.join(rigel_model::portable::free_name_in_dir(&dir, &stem, &ext));
             std::fs::copy(picked, &dest).map_err(|e| e.to_string())?;
             let file = dest
                 .file_name()

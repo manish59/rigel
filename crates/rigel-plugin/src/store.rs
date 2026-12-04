@@ -73,7 +73,7 @@ impl PluginStore {
         }
         let base = directories::ProjectDirs::from("dev", "rigel", "rigel").map_or_else(
             || std::env::temp_dir().join("rigel"),
-            |d| d.data_dir().to_owned(),
+            |d| d.data_local_dir().to_owned(),
         );
         Self::at(base.join("plugins"))
     }

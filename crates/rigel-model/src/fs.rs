@@ -65,9 +65,20 @@ fn escape_hint(e: &toml::de::Error) -> &'static str {
 }
 
 fn read(path: &Path) -> Result<String, FsError> {
-    std::fs::read_to_string(path).map_err(|source| FsError::Io {
+    read_text(path)
+}
+
+/// Read a collection text file, with CRLF line endings turned into LF
+/// (a Windows checkout with `core.autocrlf=true` has CRLF; see
+/// [`crate::portable::normalize_newlines`]).
+pub fn read_text(path: &Path) -> Result<String, FsError> {
+    let text = std::fs::read_to_string(path).map_err(|source| FsError::Io {
         path: path.to_owned(),
         source,
+    })?;
+    Ok(match crate::portable::normalize_newlines(&text) {
+        std::borrow::Cow::Borrowed(_) => text,
+        std::borrow::Cow::Owned(lf) => lf,
     })
 }
 
@@ -411,6 +422,10 @@ fn load_folder(root: &Path, dir: &Path, is_root: bool) -> Result<Folder, FsError
 // ---------------------------------------------------------------------------
 
 /// Turn a display name into a safe file name: `Get User #1` → `get-user-1`.
+///
+/// The result is lower-case ASCII letters, digits and `-`, at most
+/// [`portable::MAX_NAME_LEN`](crate::portable::MAX_NAME_LEN) bytes, and never
+/// a Windows device name (`CON` → `con_`), so it is valid on every OS.
 pub fn slugify(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     let mut dash = false;
@@ -423,12 +438,7 @@ pub fn slugify(name: &str) -> String {
             dash = true;
         }
     }
-    let trimmed = out.trim_end_matches('-');
-    if trimmed.is_empty() {
-        "untitled".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    crate::portable::safe_stem(&out, "untitled")
 }
 
 /// Write `rigel.toml`. Values of secret variables are blanked so they never
@@ -528,12 +538,23 @@ fn save_environment_as(root: &Path, env: &Environment, stem: &str) -> Result<Pat
 /// item order, and the `path` fields of the input are ignored.
 pub fn save_collection(root: &Path, collection: &Collection) -> Result<(), FsError> {
     save_collection_meta(root, &collection.meta)?;
+    write_gitattributes(root)?;
     let mut taken = std::collections::HashSet::new();
     for env in &collection.environments {
         let stem = unique(&mut taken, slugify(&env.name));
         save_environment_as(root, env, &stem)?;
     }
     save_items(root, &collection.root.items, true)
+}
+
+/// Write the recommended [`crate::portable::GITATTRIBUTES`] to
+/// `<root>/.gitattributes` unless the file already exists (it is never changed).
+pub fn write_gitattributes(root: &Path) -> Result<(), FsError> {
+    let path = root.join(".gitattributes");
+    if path.exists() {
+        return Ok(());
+    }
+    atomic_write(&path, crate::portable::GITATTRIBUTES.as_bytes())
 }
 
 fn unique(taken: &mut std::collections::HashSet<String>, base: String) -> String {
@@ -622,6 +643,138 @@ mod tests {
         assert_eq!(slugify("Get User #1"), "get-user-1");
         assert_eq!(slugify("  ??  "), "untitled");
         assert_eq!(slugify("Créer un compte"), "cr-er-un-compte");
+        // Valid on Windows too: no device names, bounded length.
+        assert_eq!(slugify("CON"), "con_");
+        assert_eq!(slugify("Nul"), "nul_");
+        assert_eq!(slugify("com1"), "com1_");
+        assert_eq!(slugify("console"), "console");
+        let long = slugify(&"word ".repeat(40));
+        assert!(long.len() <= crate::portable::MAX_NAME_LEN, "{long}");
+        assert!(!long.ends_with('-'));
+    }
+
+    #[test]
+    fn case_only_name_differences_never_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let reqs = ["Users", "users", "USERS"].map(|n| {
+            Item::Request(RequestItem {
+                path: String::new(),
+                request: Request::new(n, "GET", "u"),
+            })
+        });
+        let folders = ["Admin", "admin"].map(|n| {
+            Item::Folder(Folder {
+                name: n.into(),
+                seq: 0,
+                path: String::new(),
+                auth: Auth::Inherit,
+                scripts: Scripts::default(),
+                items: vec![],
+            })
+        });
+        let items: Vec<Item> = reqs.into_iter().chain(folders).collect();
+        save_collection(dir.path(), &empty_collection(items, vec![])).unwrap();
+        let back = load_collection(dir.path()).unwrap();
+        assert_eq!(back.root.items.len(), 5);
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(crate::portable::folder_problems(names.iter().map(String::as_str)).is_empty());
+        assert!(names.contains(&"users-3.req.toml".to_owned()), "{names:?}");
+        assert!(names.contains(&"admin-2".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn save_collection_recommends_lf_line_endings_once() {
+        let dir = tempfile::tempdir().unwrap();
+        save_collection(dir.path(), &empty_collection(vec![], vec![])).unwrap();
+        let attrs = dir.path().join(".gitattributes");
+        assert!(
+            std::fs::read_to_string(&attrs)
+                .unwrap()
+                .contains("*.toml text eol=lf")
+        );
+        // An existing file is the user's: never rewritten.
+        std::fs::write(&attrs, "custom\n").unwrap();
+        save_collection(dir.path(), &empty_collection(vec![], vec![])).unwrap();
+        assert_eq!(std::fs::read_to_string(&attrs).unwrap(), "custom\n");
+    }
+
+    fn first_request(c: &Collection) -> Request {
+        match &c.root.items[0] {
+            Item::Request(r) => r.request.clone(),
+            Item::Folder(_) => panic!("expected a request"),
+        }
+    }
+
+    #[test]
+    fn crlf_checkouts_load_without_carriage_returns() {
+        // What git writes with core.autocrlf=true on Windows.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let crlf = |s: &str| s.replace('\n', "\r\n");
+        std::fs::write(root.join(COLLECTION_FILE), crlf("name = \"C\"\n")).unwrap();
+        std::fs::create_dir(root.join(ENV_DIR)).unwrap();
+        std::fs::write(
+            root.join(ENV_DIR).join("dev.toml"),
+            crlf("[[variables]]\nkey = \"base\"\nvalue = \"http://x\"\n"),
+        )
+        .unwrap();
+        let req = r#"name = "Create"
+method = "POST"
+url = "{{base}}/u"
+
+[body]
+type = "json"
+text = """
+{
+  "a": 1
+}
+"""
+
+[scripts.tests]
+lang = "js"
+code = '''
+pm.test("ok", () => {});
+'''
+"#;
+        std::fs::write(root.join("create.req.toml"), crlf(req)).unwrap();
+        let c = load_collection(root).unwrap();
+        assert_eq!(c.environments[0].variables[0].value, "http://x");
+        let r = first_request(&c);
+        match &r.body {
+            Body::Json { text } => assert_eq!(text, "{\n  \"a\": 1\n}\n"),
+            other => panic!("unexpected body {other:?}"),
+        }
+        let code = &r.scripts.tests.as_ref().unwrap().code;
+        assert!(!code.contains('\r'), "{code:?}");
+        // Saving writes LF only, and saving again is byte-identical, so Rigel's
+        // writes never flip a file between CRLF and LF.
+        let p = root.join("create.req.toml");
+        save_request(&p, &r).unwrap();
+        let written = std::fs::read_to_string(&p).unwrap();
+        assert!(!written.contains('\r'));
+        save_request(&p, &first_request(&load_collection(root).unwrap())).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), written);
+    }
+
+    #[test]
+    fn a_deliberate_carriage_return_survives_saving_and_crlf_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("raw.req.toml");
+        let mut req = Request::new("Raw", "POST", "u");
+        req.body = Body::Raw {
+            text: "line1\r\nline2\r\n".into(),
+            content_type: None,
+        };
+        save_request(&p, &req).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains('\r'), "CR must be written escaped: {text:?}");
+        // Even a CRLF checkout of that file keeps the escaped CR.
+        std::fs::write(&p, text.replace('\n', "\r\n")).unwrap();
+        let back: Request = toml::from_str(&read_text(&p).unwrap()).unwrap();
+        assert_eq!(back.body, req.body);
     }
 
     #[test]

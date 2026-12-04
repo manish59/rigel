@@ -141,7 +141,7 @@ fn io_err(path: &Path, source: std::io::Error) -> FsError {
 
 /// Load one run configuration file.
 pub fn load_run_config(path: &Path) -> Result<RunConfig, FsError> {
-    let text = std::fs::read_to_string(path).map_err(|e| io_err(path, e))?;
+    let text = crate::fs::read_text(path)?;
     let mut cfg: RunConfig = toml::from_str(&text).map_err(|source| FsError::Parse {
         path: path.to_owned(),
         source,

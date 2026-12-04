@@ -242,6 +242,15 @@ jobs:
       - name: Smoke test CLI
         shell: bash
         run: target/release/rigel.exe --version
+      - name: Smoke test desktop (window opens, a request is sent and answered)
+        shell: pwsh
+        run: scripts/ci/desktop-smoke.ps1 -Exe target\release\rigel-desktop.exe -OutDir smoke-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-smoke-release-windows
+          path: smoke-out/
+          if-no-files-found: warn
       - uses: actions/upload-artifact@v4
         with:
           name: dist-windows-x86_64

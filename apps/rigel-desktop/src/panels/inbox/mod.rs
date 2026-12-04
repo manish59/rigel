@@ -585,7 +585,7 @@ impl InboxView {
         col = col.child(label("Body", p)).child(
             div()
                 .text_size(s(font::S))
-                .font_family("Menlo")
+                .font_family(font::MONO)
                 .text_color(p.c(p.text))
                 .child(if body.is_empty() {
                     "(empty)".to_owned()

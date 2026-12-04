@@ -57,35 +57,181 @@ jobs:
       - run: cargo test --workspace --locked --no-fail-fast
 
   windows:
-    # Pure-Rust crates (no gpui, no librdkafka): must build and pass tests.
-    name: build + test (windows)
+    # Release-blocking: the whole workspace (desktop, Kafka client included) builds, lints
+    # and passes every test on Windows, where most beta testers are.
+    name: clippy + test (windows)
     # Pinned like release.yml: windows-latest ships Visual Studio 2026, which the
     # bundled cmake cannot drive yet (rdkafka-sys: "Could not create named generator").
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
-      # aws-lc-sys / ring / zstd-sys compile C; MSVC builds need NASM for aws-lc.
+      # aws-lc-sys / ring / zstd-sys compile C; MSVC builds need NASM for aws-lc. librdkafka
+      # builds a vendored OpenSSL (Perl, NASM); CMake is preinstalled on the image.
       - uses: ilammy/setup-nasm@v1
-      - run: cargo build --workspace --locked --exclude rigel-desktop --exclude rigel-stream
-      - run: cargo test --workspace --locked --no-fail-fast --exclude rigel-desktop --exclude rigel-stream
+      - uses: shogo82148/actions-setup-perl@v1
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
 
-  windows-full:
-    # Desktop app + Kafka client on Windows. Not required yet: rigel-stream
-    # builds librdkafka from source with a vendored OpenSSL (needs CMake, Perl
-    # and NASM, all installed here) and the desktop window code has never been
-    # run on Windows. Promote to required once it has been green for a while.
-    name: build desktop + kafka (windows, experimental)
+  desktop-smoke:
+    # Launch the real desktop window, send one request to the in-process demo API and check
+    # the response arrived (`rigel-desktop --smoke-test`). Screenshot + logs are uploaded.
+    # Windows is release-blocking; macOS/Linux runners have no real GPU, so they only report.
+    name: desktop smoke (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os != 'windows-2022' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libx11-xcb-dev libfontconfig-dev libasound2-dev libdbus-1-dev pkg-config \
+            xvfb mesa-vulkan-drivers imagemagick
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: smoke
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - uses: shogo82148/actions-setup-perl@v1
+        if: runner.os == 'Windows'
+      - run: cargo build --locked -p rigel-desktop
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/ci/desktop-smoke.ps1 -Exe target\debug\rigel-desktop.exe -OutDir smoke-out
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/ci/desktop-smoke.sh target/debug/rigel-desktop smoke-out
+      - name: Smoke test (Linux, Xvfb)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/ci/desktop-smoke.sh target/debug/rigel-desktop smoke-out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: desktop-smoke-${{ matrix.os }}
+          path: smoke-out/
+          if-no-files-found: warn
+
+  install-smoke-windows:
+    # The MSI exactly as release.yml packages it: silent install, `rigel --version` and the
+    # desktop smoke test from Program Files, silent uninstall, nothing left behind.
+    name: MSI install smoke (windows)
     runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msi
+      - uses: ilammy/setup-nasm@v1
+      - uses: shogo82148/actions-setup-perl@v1
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-wix
+      # The `local` profile (release without cross-crate LTO) keeps this job's build time
+      # reasonable; the binaries go where release.yml's `cargo wix --no-build` reads them.
+      - run: cargo build --profile local --locked -p rigel-cli -p rigel-desktop
+      - name: Build the MSI (release.yml's command)
+        shell: bash
+        run: |
+          mkdir -p target/release dist
+          cp target/local/rigel.exe target/local/rigel-desktop.exe target/release/
+          cargo wix -p rigel-desktop --no-build --nocapture \
+            -o dist/rigel-desktop-ci.msi packaging/windows/rigel-desktop.wxs
+      - name: Install, run, uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force smoke-out | Out-Null
+          $msi = (Resolve-Path dist\rigel-desktop-ci.msi).Path
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList @("/i", "`"$msi`"", "/qn", "/norestart", "/l*v", "smoke-out\install.log")
+          if ($p.ExitCode -ne 0) { throw "msiexec /i exited with $($p.ExitCode)" }
+          $dir = Join-Path $env:ProgramFiles "Rigel"
+          foreach ($f in "rigel.exe", "rigel-desktop.exe") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f was not installed" }
+          }
+          if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath("CommonPrograms")) "Rigel.lnk")) -and
+              -not (Test-Path (Join-Path ([Environment]::GetFolderPath("Programs")) "Rigel.lnk"))) { throw "no Start menu shortcut" }
+          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if (($machinePath -split ";") -notcontains "$dir\") { Write-Host "Machine PATH: $machinePath"; throw "install dir is not on PATH" }
+          & (Join-Path $dir "rigel.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "rigel --version failed" }
+          scripts/ci/desktop-smoke.ps1 -Exe (Join-Path $dir "rigel-desktop.exe") -OutDir smoke-out
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList @("/x", "`"$msi`"", "/qn", "/norestart", "/l*v", "smoke-out\uninstall.log")
+          if ($p.ExitCode -ne 0) { throw "msiexec /x exited with $($p.ExitCode)" }
+          if (Test-Path (Join-Path $dir "rigel.exe")) { throw "files left in $dir" }
+          $machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if (($machinePath -split ";") -contains "$dir\") { throw "PATH entry left behind" }
+          Write-Host "MSI install/uninstall OK"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: msi-install-smoke
+          path: |
+            smoke-out/
+            dist/*.msi
+          if-no-files-found: warn
+
+  install-scripts:
+    # scripts/install.sh and install.ps1 against a fake local release (no github.com).
+    name: install scripts (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck -s sh scripts/install.sh scripts/get.sh scripts/ci/desktop-smoke.sh && shellcheck scripts/ci/fake-release.sh scripts/ci/test-install.sh
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake pkg-config libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: install-scripts
+      - uses: ilammy/setup-nasm@v1
+        if: runner.os == 'Windows'
+      - run: cargo build --locked -p rigel-cli --no-default-features
+      - name: install.sh
+        if: runner.os != 'Windows'
+        run: scripts/ci/test-install.sh target/debug/rigel
+      - name: Fake release (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: scripts/ci/fake-release.sh 0.0.0-ci x86_64-pc-windows-msvc target/debug/rigel.exe "$RUNNER_TEMP/release"
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/ci/test-install.ps1 -Release "$env:RUNNER_TEMP\release" -Version 0.0.0-ci
+
+  windows-arm64:
+    # Snapdragon laptops: does the workspace build natively on Windows on ARM? Reports only
+    # until it is green; then aarch64-pc-windows-msvc joins release.yml.
+    name: build (windows arm64, experimental)
+    runs-on: windows-11-arm
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: ilammy/setup-nasm@v1
       - uses: shogo82148/actions-setup-perl@v1
-      - run: cargo build --workspace --locked
+      - run: cargo build --locked -p rigel-cli -p rigel-desktop
 
   msrv:
     name: MSRV (1.97)

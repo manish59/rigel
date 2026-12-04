@@ -27,6 +27,9 @@ pub enum SecretError {
     /// The platform keychain reported a failure.
     #[error("keychain error: {0}")]
     Keychain(String),
+    /// The secret (or its name) is larger than the OS keychain can hold.
+    #[error("{0}")]
+    TooLarge(String),
     /// The in-memory store lock was poisoned.
     #[error("secret store lock poisoned")]
     Poisoned,
@@ -71,9 +74,28 @@ impl SecretKey {
 }
 
 /// Stable scope id for a collection root path (FNV-1a 64, hex).
+///
+/// On Windows the path is first spelled one way (no `\\?\` prefix, upper-case
+/// drive letter, `\` separators), so the desktop app and the CLI find the same
+/// secrets whether or not the root they were given was canonicalized.
 pub fn scope_for_root(root: &Path) -> String {
+    scope_for_text(&root.to_string_lossy(), cfg!(windows))
+}
+
+fn scope_for_text(root: &str, windows: bool) -> String {
+    let text = if windows {
+        let n = rigel_model::portable::normalize_windows_path(root);
+        // `C:\repo\` and `C:\repo` are one root.
+        if n.len() > 3 && n.ends_with('\\') {
+            n[..n.len() - 1].to_owned()
+        } else {
+            n
+        }
+    } else {
+        root.to_owned()
+    };
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in root.to_string_lossy().as_bytes() {
+    for b in text.as_bytes() {
         h ^= u64::from(*b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
@@ -151,6 +173,47 @@ impl KeychainStore {
     }
 }
 
+/// Windows Credential Manager limits: the secret blob is at most 2560 bytes
+/// (stored as UTF-16, so 1280 UTF-16 code units), the account name 513
+/// characters and the target name (`<account>.<service>`) 32767.
+pub mod windows_limits {
+    /// Largest credential blob, in bytes.
+    pub const MAX_BLOB_BYTES: usize = 2560;
+    /// Longest user name, in UTF-16 code units.
+    pub const MAX_USERNAME: usize = 513;
+    /// Longest generic target name, in UTF-16 code units.
+    pub const MAX_TARGET: usize = 32767;
+}
+
+/// Check a secret against the Windows Credential Manager limits, with an
+/// error that says what to do instead. The keyring crate would refuse these
+/// too, but with a bare "too long"; nothing is ever truncated.
+pub fn check_windows_limits(service: &str, key: &SecretKey, value: &str) -> Result<()> {
+    use windows_limits::*;
+    let account = key.account();
+    let bytes = value.encode_utf16().count() * 2;
+    if bytes > MAX_BLOB_BYTES {
+        return Err(SecretError::TooLarge(format!(
+            "secret `{}` is {} characters; Windows Credential Manager holds at most {} \
+             (2560 bytes as UTF-16). Keep it in a file referenced from the collection, or in \
+             an external secret provider (vault://, aws-sm://, azure-kv://, gcp-sm://)",
+            key.name,
+            value.chars().count(),
+            MAX_BLOB_BYTES / 2
+        )));
+    }
+    if account.encode_utf16().count() > MAX_USERNAME
+        || account.encode_utf16().count() + 1 + service.encode_utf16().count() > MAX_TARGET
+    {
+        return Err(SecretError::TooLarge(format!(
+            "the name of secret `{}` (with its environment and collection) is longer than the \
+             {MAX_USERNAME} characters Windows Credential Manager allows; use shorter names",
+            key.name
+        )));
+    }
+    Ok(())
+}
+
 impl SecretStore for KeychainStore {
     fn get(&self, key: &SecretKey) -> Result<Option<String>> {
         match self.entry(key)?.get_password() {
@@ -160,6 +223,9 @@ impl SecretStore for KeychainStore {
         }
     }
     fn set(&self, key: &SecretKey, value: &str) -> Result<()> {
+        if cfg!(windows) {
+            check_windows_limits(&self.service, key, value)?;
+        }
         self.entry(key)?
             .set_password(value)
             .map_err(|e| SecretError::Keychain(e.to_string()))
@@ -284,6 +350,40 @@ mod tests {
         let b = SecretKey::new("a", Some("b"), "c").account();
         let c = SecretKey::new("a", None, "b|c").account();
         assert!(a != b && a != c && b != c);
+    }
+
+    #[test]
+    fn windows_credential_limits_fail_clearly_instead_of_truncating() {
+        let key = SecretKey::new("0123456789abcdef", Some("dev"), "token");
+        assert!(check_windows_limits(SERVICE, &key, &"x".repeat(1280)).is_ok());
+        let err = check_windows_limits(SERVICE, &key, &"x".repeat(1281)).unwrap_err();
+        assert!(matches!(err, SecretError::TooLarge(_)));
+        assert!(err.to_string().contains("token") && err.to_string().contains("1281"));
+        // Non-ASCII counts in UTF-16 units: 1280 two-unit emoji is 5120 bytes.
+        assert!(check_windows_limits(SERVICE, &key, &"\u{1F600}".repeat(641)).is_err());
+        let long = SecretKey::new("s", Some(&"e".repeat(300)), "n".repeat(300));
+        assert!(matches!(
+            check_windows_limits(SERVICE, &long, "v"),
+            Err(SecretError::TooLarge(_))
+        ));
+    }
+
+    #[test]
+    fn windows_scope_ignores_verbatim_prefix_and_drive_case() {
+        let plain = scope_for_text(r"C:\Users\me\api", true);
+        for same in [
+            r"\\?\C:\Users\me\api",
+            r"c:\Users\me\api",
+            r"C:/Users/me/api",
+            r"C:\Users\me\api\",
+        ] {
+            assert_eq!(scope_for_text(same, true), plain, "{same}");
+        }
+        assert_ne!(scope_for_text(r"C:\Users\me\other", true), plain);
+        // Unix paths hash exactly as before (existing keychain entries stay found).
+        if !cfg!(windows) {
+            assert_eq!(scope_for_text("/a", false), scope_for_root(Path::new("/a")));
+        }
     }
 
     #[test]

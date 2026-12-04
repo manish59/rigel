@@ -298,26 +298,33 @@ pub fn install(staged: &Staged) -> Result<Relaunch, UpdateError> {
             ],
         }),
         Staged::Replace { new_file, target } => {
-            if cfg!(windows) {
-                // A running .exe cannot be overwritten, but it can be renamed.
-                let old = sibling(target, "old")?;
-                let _ = std::fs::remove_file(&old);
-                std::fs::rename(target, &old)
-                    .map_err(|e| apply_err(format!("cannot move the old binary aside: {e}")))?;
-                if let Err(e) = std::fs::rename(new_file, target) {
-                    let _ = std::fs::rename(&old, target);
-                    return Err(apply_err(format!(
-                        "cannot move the new binary in place: {e}"
-                    )));
-                }
-            } else {
-                std::fs::rename(new_file, target)
-                    .map_err(|e| apply_err(format!("cannot replace {}: {e}", target.display())))?;
-            }
+            replace_file(new_file, target, cfg!(windows))?;
             Ok(Relaunch::Exec(target.clone()))
         }
         Staged::OpenInstaller { file, .. } => Ok(Relaunch::OpenFile(file.clone())),
     }
+}
+
+/// Put `new_file` at `target`. With `rename_aside` (Windows, where a running
+/// `.exe` cannot be overwritten or deleted but can be renamed) the old file is
+/// first renamed to `.<name>.old` (removed by [`cleanup`] on the next start)
+/// and put back if the second rename fails. Otherwise one atomic rename.
+fn replace_file(new_file: &Path, target: &Path, rename_aside: bool) -> Result<(), UpdateError> {
+    if !rename_aside {
+        return std::fs::rename(new_file, target)
+            .map_err(|e| apply_err(format!("cannot replace {}: {e}", target.display())));
+    }
+    let old = sibling(target, "old")?;
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(target, &old)
+        .map_err(|e| apply_err(format!("cannot move the old binary aside: {e}")))?;
+    if let Err(e) = std::fs::rename(new_file, target) {
+        let _ = std::fs::rename(&old, target);
+        return Err(apply_err(format!(
+            "cannot move the new binary in place: {e}"
+        )));
+    }
+    Ok(())
 }
 
 /// Start what [`install`] returned, detached.
@@ -362,6 +369,57 @@ pub fn cleanup(kind: &InstallKind) {
     for s in ["old", "new"] {
         if let Ok(p) = sibling(target, s) {
             let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Windows path (rename the running exe aside, then rename the new one
+    /// in) runs on every OS here; CI on windows-2022 runs it for real too.
+    #[test]
+    fn rename_aside_replaces_and_cleanup_removes_the_old_binary() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("rigel.exe");
+        std::fs::write(&target, "v1").unwrap();
+        let new_file = sibling(&target, "new").unwrap();
+        std::fs::write(&new_file, "v2").unwrap();
+        replace_file(&new_file, &target, true).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "v2");
+        let old = d.path().join(".rigel.exe.old");
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "v1");
+        assert!(!new_file.exists());
+        cleanup(&InstallKind::Standalone {
+            exe: target.clone(),
+        });
+        assert!(!old.exists());
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn rename_aside_restores_the_old_binary_when_the_new_one_is_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("rigel.exe");
+        std::fs::write(&target, "v1").unwrap();
+        let err = replace_file(&d.path().join("missing"), &target, true).unwrap_err();
+        assert!(err.to_string().contains("new binary"), "{err}");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "v1");
+    }
+
+    #[test]
+    fn msi_hands_off_to_msiexec() {
+        let staged = Staged::Msi {
+            msi: PathBuf::from(r"C:\Temp\rigel.msi"),
+        };
+        match install(&staged).unwrap() {
+            Relaunch::Installer { program, args } => {
+                assert_eq!(program, "msiexec");
+                assert_eq!(args[0], "/i");
+                assert!(args.contains(&"/passive".to_owned()));
+            }
+            other => panic!("{other:?}"),
         }
     }
 }

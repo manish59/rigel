@@ -24,10 +24,8 @@ pub(crate) enum Node<T> {
 }
 
 pub(crate) fn parse_toml<T: DeserializeOwned>(path: &Path) -> Result<T, FsError> {
-    let text = std::fs::read_to_string(path).map_err(|source| FsError::Io {
-        path: path.to_owned(),
-        source,
-    })?;
+    // CRLF checkouts (git core.autocrlf on Windows) read as LF.
+    let text = rigel_model::fs::read_text(path)?;
     toml::from_str(&text).map_err(|source| FsError::Parse {
         path: path.to_owned(),
         source,
