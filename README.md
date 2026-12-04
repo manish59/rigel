@@ -1,8 +1,9 @@
 # Rigel
 
-**A fast, native, open-source API client.** Git-native collections, Postman-compatible
-scripts, every auth scheme, gRPC, WebSocket, Kafka, an MCP server for AI agents, and a
-self-hosted server for teams. No forced login, no telemetry, no Electron.
+**Fast, open-source end-to-end API testing.** One native app (and CLI) to test a full-stack
+app the way it really runs: HTTP and GraphQL, gRPC, WebSocket, databases, Kafka and message
+brokers, storage, logs and traces, in one flow. Git-native collections, Postman-compatible
+scripts, every auth scheme. No forced login, no telemetry, no Electron, no paid edition.
 
 [![CI](https://github.com/manish59/rigel/actions/workflows/ci.yml/badge.svg)](https://github.com/manish59/rigel/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -13,10 +14,11 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
   <img src="docs/desktop-light.png" alt="Rigel desktop app, light theme" width="49%">
 </p>
 
-> **Status: pre-alpha.** The engine, CLI, importers, protocol clients and MCP server work
-> and are tested (600+ tests). The desktop app runs, but several request panels are
-> still being built. Expect breaking changes before 1.0.
-> See the [feature catalog](docs/features.toml) and [ARCHITECTURE.md](ARCHITECTURE.md).
+> **Status: beta (0.9.0-beta.1).** The desktop app, CLI, importers and protocol clients work
+> and are tested (2,900+ tests on Windows, macOS and Linux). Expect rough edges and some
+> breaking changes before 1.0; please [report problems](https://github.com/manish59/rigel/issues)
+> (the command palette's "Report a problem…" attaches a redacted log). Release notes:
+> [docs/release/0.9.0-beta.1.md](docs/release/0.9.0-beta.1.md).
 
 ## Why Rigel
 
@@ -28,6 +30,23 @@ self-hosted server for teams. No forced login, no telemetry, no Electron.
 | **Secret-safe** | Secrets are marked `secret = true`, never written to disk, and masked in reports, the GUI and agent output. |
 | **AI-native** | `rigel mcp` lets agents call your APIs with policy guardrails and secret masking, using up to 99% fewer tokens than raw `curl` on large responses ([docs/ai.md](docs/ai.md)). |
 | **Self-hostable** | `rigel-server`: orgs, RBAC, OIDC SSO, API tokens and a tamper-evident audit log, on Postgres ([docs/server.md](docs/server.md)). |
+
+## What you can test
+
+| Kind of test | How Rigel does it |
+|---|---|
+| **API** (REST, GraphQL, SOAP) | Requests with assertions in `pm.test` scripts; Preview shows the exact request before it is sent. |
+| **End-to-end flows** | Chain requests, pass values between steps, check the database, the message that was published and the log line that was written, in one run. |
+| **Database checks** | Postgres, MySQL, SQL Server, SQLite, MongoDB, Redis, DynamoDB: read-only by default, bound parameters, results in tests (`pm.db`). |
+| **Messaging** | Kafka produce/consume, RabbitMQ, NATS, MQTT, Redis pub/sub, cloud queues: publish and wait for the message (`pm.messages`). |
+| **Realtime and RPC** | WebSocket, Server-Sent Events, Socket.IO, GraphQL subscriptions, gRPC (all streaming modes). |
+| **Storage, logs, traces** | S3-compatible storage (`pm.storage`), Loki logs (`pm.logs`), Jaeger/OTLP traces (`pm.traces`). |
+| **Contract** | Import OpenAPI and check responses against the spec. |
+| **Regression and CI** | `rigel run` with data files, JUnit/JSON reports, CI-friendly exit codes, flaky-test detection. |
+| **Load** | The same requests under concurrent workers, with latency percentiles. |
+| **Mocks** | A local mock server from saved examples. |
+
+Browser UI testing is out of scope: Rigel tests what your app sends and stores, not its pixels.
 
 ## Features
 
@@ -104,6 +123,12 @@ tests in Docker.
 | macOS (Apple silicon, Intel) | Primary. Native menu bar, traffic-light title bar. |
 | Linux (Wayland or X11) | Built and tested in CI. Needs a Vulkan-capable GPU driver (Mesa `vulkan-*`/proprietary) plus the libraries above at run time. Uses the window manager's title bar; if the compositor only offers client-side decorations, Rigel draws its own minimize/maximize/close. |
 | Windows 10/11 (x64) | Release-blocking: the whole workspace (desktop and Kafka included) is linted and tested in CI on Windows, the desktop window is smoke-tested and the MSI is installed and uninstalled on every change. Rigel draws its own title bar and window buttons; per-monitor HiDPI and long paths are on. ARM64 runs the x64 build until a native one ships. See [docs/install-windows.md](docs/install-windows.md). |
+
+**System requirements.** Windows 10 (1809+) or 11, x64; macOS 11+ (Apple silicon or Intel);
+Linux x64 with Wayland or X11. 4 GB RAM. No dedicated graphics card is needed: on Windows Rigel
+draws with DirectX and falls back to the built-in software renderer (WARP); on Linux it needs a
+Vulkan driver (Mesa's `lavapipe` works without a GPU). If graphics cannot start, Rigel says so
+and the CLI (`rigel`) still works.
 
 Shortcuts use Cmd on macOS and Ctrl elsewhere. There is no native menu bar off macOS;
 every command is in the command palette (Ctrl+K or Ctrl+Shift+P).
