@@ -1,0 +1,43 @@
+{
+  "info": {
+    "_postman_id": "00000000-0000-4000-8000-000000000021",
+    "name": "QA Shop (Postman v2.1)",
+    "description": "Synthetic collection for Rigel QA case M1.3. No real hosts or secrets.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [{ "key": "base_url", "value": "http://127.0.0.1:18080" }],
+  "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}", "type": "string" }] },
+  "item": [
+    {
+      "name": "Users",
+      "item": [
+        {
+          "name": "List users",
+          "request": { "method": "GET", "url": { "raw": "{{base_url}}/users?page=1", "host": ["{{base_url}}"], "path": ["users"], "query": [{ "key": "page", "value": "1" }] } },
+          "event": [{ "listen": "test", "script": { "exec": ["pm.test('status is 200', () => pm.response.to.have.status(200));"] } }]
+        },
+        {
+          "name": "Create user",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\"name\": \"Ada\", \"email\": \"ada@example.test\"}", "options": { "raw": { "language": "json" } } },
+            "url": "{{base_url}}/users"
+          }
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "request": { "method": "GET", "auth": { "type": "noauth" }, "url": "{{base_url}}/health" }
+    },
+    {
+      "name": "Upload note",
+      "request": {
+        "method": "PUT",
+        "body": { "mode": "formdata", "formdata": [{ "key": "note", "value": "hello", "type": "text" }] },
+        "url": "{{base_url}}/users/1/note"
+      }
+    }
+  ]
+}

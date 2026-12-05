@@ -357,7 +357,10 @@ fn ruby_net_http_executes_identically() {
         eprintln!("skipping: ruby not installed");
         return;
     }
-    run_case(Target::RubyNetHttp, &script_runner("ruby", "snippet.rb", &[]));
+    run_case(
+        Target::RubyNetHttp,
+        &script_runner("ruby", "snippet.rb", &[]),
+    );
 }
 
 #[test]

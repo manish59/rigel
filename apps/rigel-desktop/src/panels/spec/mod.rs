@@ -489,14 +489,27 @@ impl SpecView {
         let rx = cx.prompt_for_new_path(&dir, Some("rigel-lint.sarif"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(out))) = rx.await else { return };
-            let res = std::fs::write(&out, sarif).map_err(|e| e.to_string());
-            this.update(cx, |this, cx| match res {
-                Ok(()) => this.say(format!("Saved SARIF to {}", out.display()), false, cx),
-                Err(e) => this.say(format!("Cannot save SARIF: {e}"), true, cx),
-            })
-            .ok();
+            this.update(cx, |this, cx| this.write_sarif(&sarif, &out, cx))
+                .ok();
         })
         .detach();
+    }
+
+    /// Write `sarif` to `out` (the save dialog's answer) and say how it went.
+    fn write_sarif(&mut self, sarif: &str, out: &Path, cx: &mut Context<Self>) {
+        match std::fs::write(out, sarif) {
+            Ok(()) => self.say(format!("Saved SARIF to {}", out.display()), false, cx),
+            Err(e) => self.say(format!("Cannot save SARIF: {e}"), true, cx),
+        }
+    }
+
+    /// What "Export SARIF…" does once the save dialog answered `out` (`--qa` driver).
+    pub(crate) fn qa_save_sarif(&mut self, out: &Path, cx: &mut Context<Self>) {
+        let Some(path) = self.path.clone() else {
+            return;
+        };
+        let sarif = lint::render_sarif(&self.rel(&path), &self.analysis.diags);
+        self.write_sarif(&sarif, out, cx);
     }
 
     // ---- diff -----------------------------------------------------------------

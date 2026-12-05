@@ -848,7 +848,7 @@ impl VcsView {
     }
 }
 
-#[cfg(test)]
+/// Read access for tests and the `--qa` driver.
 impl VcsView {
     /// Test accessor: the diff list as `(path, field paths)`.
     pub fn diff_summary(&self) -> Vec<(String, Vec<String>)> {
@@ -887,6 +887,24 @@ impl VcsView {
         self.staged_state(path)
     }
 
+    /// The commit message field of the Changes tab.
+    pub fn qa_commit_msg(&self) -> Entity<InputState> {
+        self.commit_msg.clone()
+    }
+
+    /// The two revision fields of "Compare" (old, new).
+    pub fn qa_revs(&self) -> (Entity<InputState>, Entity<InputState>) {
+        (self.old_rev.clone(), self.new_rev.clone())
+    }
+
+    /// Local branches offered by the Merge tab.
+    pub fn qa_branches(&self) -> Vec<String> {
+        self.ov.branches.clone()
+    }
+}
+
+#[cfg(test)]
+impl VcsView {
     /// Test hooks that call the private actions.
     pub fn t_stage(&mut self, paths: Vec<String>, on: bool, cx: &mut Context<Self>) {
         self.stage(paths, on, cx);

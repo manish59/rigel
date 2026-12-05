@@ -1,0 +1,21 @@
+openapi: 3.0.3
+info:
+  title: QA Split Spec
+  version: 1.0.0
+  description: An OpenAPI document whose schemas live in a second file (relative $ref), for M1.6.
+servers:
+  - url: http://127.0.0.1:18080
+paths:
+  /users:
+    post:
+      operationId: createUser
+      summary: Create a user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/user.yaml#/NewUser"
+      responses:
+        "201":
+          description: Created

@@ -1,0 +1,10 @@
+NewUser:
+  type: object
+  required: [name]
+  properties:
+    name:
+      type: string
+      example: Ada
+    email:
+      type: string
+      example: ada@example.test

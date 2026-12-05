@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<definitions xmlns="http://schemas.xmlsoap.org/wsdl/"
+             xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/"
+             xmlns:tns="http://qa.example.test/calc"
+             xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+             targetNamespace="http://qa.example.test/calc"
+             name="QaCalculator">
+  <types>
+    <xsd:schema targetNamespace="http://qa.example.test/calc">
+      <xsd:element name="Add">
+        <xsd:complexType><xsd:sequence>
+          <xsd:element name="a" type="xsd:int"/>
+          <xsd:element name="b" type="xsd:int"/>
+        </xsd:sequence></xsd:complexType>
+      </xsd:element>
+      <xsd:element name="AddResponse">
+        <xsd:complexType><xsd:sequence>
+          <xsd:element name="result" type="xsd:int"/>
+        </xsd:sequence></xsd:complexType>
+      </xsd:element>
+      <xsd:element name="Ping"><xsd:complexType/></xsd:element>
+      <xsd:element name="PingResponse"><xsd:complexType/></xsd:element>
+    </xsd:schema>
+  </types>
+  <message name="AddIn"><part name="parameters" element="tns:Add"/></message>
+  <message name="AddOut"><part name="parameters" element="tns:AddResponse"/></message>
+  <message name="PingIn"><part name="parameters" element="tns:Ping"/></message>
+  <message name="PingOut"><part name="parameters" element="tns:PingResponse"/></message>
+  <portType name="CalcPort">
+    <operation name="Add"><input message="tns:AddIn"/><output message="tns:AddOut"/></operation>
+    <operation name="Ping"><input message="tns:PingIn"/><output message="tns:PingOut"/></operation>
+  </portType>
+  <binding name="CalcBinding" type="tns:CalcPort">
+    <soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="Add"><soap:operation soapAction="http://qa.example.test/calc/Add"/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+    <operation name="Ping"><soap:operation soapAction="http://qa.example.test/calc/Ping"/><input><soap:body use="literal"/></input><output><soap:body use="literal"/></output></operation>
+  </binding>
+  <service name="CalcService">
+    <port name="CalcPort" binding="tns:CalcBinding">
+      <soap:address location="http://127.0.0.1:18080/soap/calc"/>
+    </port>
+  </service>
+</definitions>

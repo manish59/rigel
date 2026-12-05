@@ -1,0 +1,24 @@
+# Synthetic GraphQL schema for Rigel QA (M1.12).
+type Query {
+  user(id: ID!): User
+  users(first: Int = 10): [User!]!
+}
+
+type Mutation {
+  createUser(input: NewUser!): User!
+}
+
+type Subscription {
+  userCreated: User!
+}
+
+input NewUser {
+  name: String!
+  email: String
+}
+
+type User {
+  id: ID!
+  name: String!
+  email: String
+}

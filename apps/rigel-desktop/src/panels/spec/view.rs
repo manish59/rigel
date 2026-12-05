@@ -197,8 +197,7 @@ impl SpecView {
                 .left_0()
                 .size_full()
                 .child(
-                    div()
-                        .id("spec-picker-scrim")
+                    crate::qa::idiv("spec-picker-scrim")
                         .absolute()
                         .size_full()
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -271,8 +270,7 @@ impl SpecView {
                     "info" => "info",
                     _ => "braces",
                 };
-                div()
-                    .id(("spec-outline", i))
+                crate::qa::idiv(("spec-outline", i))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -347,8 +345,7 @@ impl SpecView {
             .child(format!("{} operations", a.operations))
             .child(div().flex_1())
             .child(
-                div()
-                    .id("spec-status-problems")
+                crate::qa::idiv("spec-status-problems")
                     .cursor_pointer()
                     .text_color(if e > 0 { p.c(p.err) } else { p.c(p.muted) })
                     .on_click(cx.listener(|this, _, _, cx| this.set_tab(Tab::Problems, cx)))
@@ -388,8 +385,13 @@ impl SpecView {
             .enumerate()
             .map(|(i, d)| {
                 let (line, col) = (d.line, d.column);
-                kv_row(p)
-                    .id(("spec-problem", i))
+                crate::qa::idiv(("spec-problem", i))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .min_h(s(crate::theme::row_h()))
+                    .border_b_1()
+                    .border_color(p.c(p.hairline))
                     .flex_none()
                     .gap(s(10.))
                     .px(s(12.))
@@ -536,8 +538,7 @@ impl SpecView {
                     .px(s(12.))
                     .py(s(4.))
                     .child(
-                        div()
-                            .id(("spec-rule-on", i))
+                        crate::qa::idiv(("spec-rule-on", i))
                             .flex_none()
                             .size(s(14.))
                             .rounded(s(3.))
@@ -569,8 +570,7 @@ impl SpecView {
                             ),
                     )
                     .child(
-                        div()
-                            .id(("spec-rule-sev", i))
+                        crate::qa::idiv(("spec-rule-sev", i))
                             .flex_none()
                             .w(s(64.))
                             .cursor_pointer()
@@ -742,8 +742,13 @@ impl SpecView {
                     .enumerate()
                     .map(|(i, c)| {
                         let col = impact_color(c.impact, p);
-                        kv_row(p)
-                            .id(("spec-change", i))
+                        crate::qa::idiv(("spec-change", i))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .min_h(s(crate::theme::row_h()))
+                    .border_b_1()
+                    .border_color(p.c(p.hairline))
                             .flex_none()
                             .gap(s(10.))
                             .px(s(12.))
@@ -810,8 +815,7 @@ impl SpecView {
     fn tests_tab(&self, window: &mut Window, cx: &mut Context<Self>, p: Palette) -> AnyElement {
         let kinds = CaseKind::ALL.into_iter().enumerate().map(|(i, k)| {
             let on = self.kinds.contains(&k);
-            div()
-                .id(("spec-kind", i))
+            crate::qa::idiv(("spec-kind", i))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -914,8 +918,7 @@ impl SpecView {
             }
             let on = i == self.preview_sel;
             rows.push(
-                div()
-                    .id(("spec-case", i))
+                crate::qa::idiv(("spec-case", i))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1368,8 +1371,7 @@ impl Render for SpecView {
                 Tab::Contract => self.contract_tab(window, cx, p),
             }
         };
-        div()
-            .id("spec-window")
+        crate::qa::idiv("spec-window")
             .relative()
             .flex()
             .flex_col()

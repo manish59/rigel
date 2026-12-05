@@ -1,0 +1,26 @@
+{
+  "info": {
+    "name": "QA Shop (Postman v2.0)",
+    "_postman_id": "00000000-0000-4000-8000-000000000020",
+    "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Orders",
+      "item": [
+        { "name": "List orders", "request": { "url": "http://127.0.0.1:18080/orders", "method": "GET" } },
+        {
+          "name": "Create order",
+          "request": {
+            "url": "http://127.0.0.1:18080/orders",
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+            "body": { "mode": "urlencoded", "urlencoded": [{ "key": "sku", "value": "A-1" }, { "key": "qty", "value": "2" }] },
+            "auth": { "type": "basic", "basic": { "username": "qa", "password": "not-a-real-password" } }
+          }
+        }
+      ]
+    },
+    { "name": "Ping", "request": { "url": "http://127.0.0.1:18080/health", "method": "GET" } }
+  ]
+}

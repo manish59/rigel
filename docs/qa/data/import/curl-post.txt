@@ -1,0 +1,4 @@
+curl -X POST https://api.example.test/orders \
+  -H 'Content-Type: application/json' \
+  -u qa:not-a-real-password \
+  -d '{"sku":"A-1","qty":2}'
