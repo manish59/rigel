@@ -1889,8 +1889,7 @@ impl DatabaseView {
                 .px(s(10.))
                 .border_color(p.c(p.border));
         }
-        div()
-            .id(id)
+        crate::ui::id_div(id)
             .flex()
             .items_center()
             .justify_center()
@@ -2060,8 +2059,10 @@ impl DatabaseView {
             RowKind::Column | RowKind::Index => p.c(p.muted),
             _ => p.c(p.text),
         };
+        let sel = r.label.clone();
         let mut row = div()
             .id(("db-tree-row", ix))
+            .debug_selector(move || format!("db-tree-{sel}"))
             .flex()
             .items_center()
             .gap(s(5.))
@@ -2253,7 +2254,13 @@ impl DatabaseView {
             .border_b_1()
             .border_color(p.c(p.border))
             .child(toolbar)
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .debug_selector(|| "db-editor".into())
+                    .child(self.editor.clone()),
+            )
             .child(chips)
             .into_any_element()
     }
@@ -3256,6 +3263,7 @@ impl DatabaseView {
                         )
                         .child(
                             div()
+                                .debug_selector(|| "db-confirm-input".into())
                                 .rounded(s(radius::S))
                                 .border_1()
                                 .border_color(p.c(p.border))

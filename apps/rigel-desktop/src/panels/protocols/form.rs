@@ -159,8 +159,7 @@ pub fn button(
     } else {
         (p.c(p.raised), p.c(p.text))
     };
-    div()
-        .id(id)
+    crate::ui::id_div(id)
         .flex()
         .items_center()
         .justify_center()
@@ -211,8 +210,7 @@ pub fn seg_sized<V: 'static>(
     for (ix, name) in items.iter().enumerate() {
         let sel = ix == active;
         row = row.child(
-            div()
-                .id((SharedString::from(id), ix))
+            crate::ui::id_div((SharedString::from(id), ix))
                 .px(s(if h > 24.0 { 11. } else { 9. }))
                 .h(s(h))
                 .flex()
@@ -240,8 +238,7 @@ pub fn toggle<V: 'static>(
     cx: &mut Context<V>,
     flip: fn(&mut V, &mut Context<V>),
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::ui::id_div(id)
         .flex()
         .items_center()
         .gap(s(6.))

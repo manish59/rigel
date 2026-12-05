@@ -101,7 +101,7 @@ seed() {
     "${db[@]}" "$conn" --allow-writes --sql "DROP TABLE IF EXISTS demo_products; $create; $insert" >/dev/null
   done
   echo "seed: mongo products" >&2
-  "${db[@]}" mongo --allow-writes --op delete --target products --args '{"filter": {}, "many": true}' >/dev/null
+  "${db[@]}" mongo --allow-writes --op delete --target products --args '{"filter": {}, "many": true, "all": true}' >/dev/null
   "${db[@]}" mongo --allow-writes --op insert --target products --args \
     '{"documents": [{"sku": "A-1", "name": "Apple", "price": 1.5}, {"sku": "B-2", "name": "Banana", "price": 7.25}, {"sku": "C-3", "name": "Cherry", "price": 12}]}' >/dev/null
   echo "seed: redis keys" >&2

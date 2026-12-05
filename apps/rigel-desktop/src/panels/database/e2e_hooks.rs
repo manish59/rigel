@@ -15,6 +15,10 @@ impl DatabaseView {
         self.editor.update(cx, |e, cx| e.set_text(sql, cx));
         self.run(true, cx);
     }
+    /// The editor's text.
+    pub(crate) fn e2e_editor_text(&self, cx: &gpui::App) -> String {
+        self.editor.read(cx).text()
+    }
     /// Labels of the schema tree rows.
     pub(crate) fn e2e_tree(&self) -> Vec<String> {
         self.tree.iter().map(|r| r.label.clone()).collect()
