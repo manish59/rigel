@@ -34,3 +34,7 @@ secret = true
 key = "APP_DB_PASSWORD"
 value = ""
 secret = true
+
+[[variables]]
+key = "user_events_topic"
+value = "user-events"

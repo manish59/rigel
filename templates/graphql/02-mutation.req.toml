@@ -30,6 +30,6 @@ const body = pm.response.json();
 pm.test("no GraphQL errors", () => pm.expect(body.errors).to.be.undefined);
 pm.test("order created for that user", () => {
   pm.expect(body.data.addOrder.id).to.be.a("string").and.not.empty;
-  pm.expect(body.data.addOrder.userId).to.equal(pm.collectionVariables.get("user_id"));
+  pm.expect(body.data.addOrder.userId).to.equal(pm.environment.get("user_id"));
 });
 '''

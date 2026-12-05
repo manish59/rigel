@@ -13,6 +13,6 @@ What to change: the path and the fields you compare.
 code = '''
 pm.test("status is 200", () => pm.response.to.have.status(200));
 const item = pm.response.json();
-pm.test("same id as created", () => pm.expect(item.id).to.equal(pm.collectionVariables.get("item_id")));
+pm.test("same id as created", () => pm.expect(item.id).to.equal(pm.environment.get("item_id")));
 pm.test("stored what we sent", () => pm.expect(item.name).to.equal("Blue widget"));
 '''

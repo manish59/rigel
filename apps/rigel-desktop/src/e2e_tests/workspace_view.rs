@@ -424,12 +424,18 @@ fn bulk_postman_import_opens_a_workspace(cx: &mut TestAppContext) {
     let mut names = coll_names(&view, cx);
     names.sort();
     assert_eq!(names, ["Billing API", "Health checks", "Shop API"]);
-    let shop = rigel_model::fs::load_collection(&into.join("shop-api")).unwrap();
+    // ADR 0030: the import is a project; collections under collections/, shared
+    // environments holding the collection variables.
+    let shop = rigel_model::fs::load_collection(&into.join("collections/shop-api")).unwrap();
     let envs: Vec<&str> = shop.environments.iter().map(|e| e.name.as_str()).collect();
     assert_eq!(envs, ["Shop local", "Staging"]);
-    assert!(shop.meta.variables.iter().any(|v| v.key == "tenant"));
-    let billing = rigel_model::fs::load_collection(&into.join("billing-api")).unwrap();
-    assert_eq!(billing.environments.len(), 1);
+    assert!(
+        shop.environments
+            .iter()
+            .all(|e| e.variables.iter().any(|v| v.key == "tenant"))
+    );
+    let billing = rigel_model::fs::load_collection(&into.join("collections/billing-api")).unwrap();
+    assert_eq!(billing.environments.len(), 2);
     let toast = view
         .read_with(cx, |v, _| v.toast.clone())
         .unwrap_or_default();

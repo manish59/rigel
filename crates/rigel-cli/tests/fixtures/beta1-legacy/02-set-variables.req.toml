@@ -1,0 +1,12 @@
+name = "02 Set variables"
+seq = 2
+method = "GET"
+url = "{{base_url}}/echo"
+
+[scripts.tests]
+code = '''
+pm.collectionVariables.set("carried_c", "c1");
+pm.environment.set("carried_e", "e1");
+pm.globals.set("carried_g", "g1");
+pm.test("set", () => pm.expect(pm.collectionVariables.get("carried_c")).to.equal("c1"));
+'''

@@ -23,12 +23,24 @@ pub type VarMap = IndexMap<String, String>;
 
 /// Variable scopes visible to a script. Resolution precedence, highest
 /// first: `local` > `data` > `environment` > `collection` > `globals`.
+///
+/// The user-visible model (ADR 0030) has three layers: run values (`local`: what scripts,
+/// extract rules and `--global-var` set during a run; never written to a file), test data
+/// (`data`) and the selected environment (`environment`). `collection` only holds legacy
+/// `[[variables]]` of collections not yet migrated (lowest, as defaults) and `globals` what
+/// a host still keeps there; scripts' `pm.environment`/`pm.collectionVariables`/`pm.globals`
+/// read through the normal lookup and write run values.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VariableScopes {
+    /// Host-held globals (lowest).
     pub globals: VarMap,
+    /// Legacy collection variables (defaults below the environment).
     pub collection: VarMap,
+    /// The selected environment.
     pub environment: VarMap,
+    /// The current test-data row.
     pub data: VarMap,
+    /// Run values (highest).
     pub local: VarMap,
 }
 

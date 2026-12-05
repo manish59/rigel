@@ -4,9 +4,3 @@ description = """
 Starter: a GraphQL query with variables, a mutation that reuses a value from the query, and
 GraphQL error handling. Runs offline against Rigel's mock of api.yaml; see README.md.
 """
-
-# The mock (`rigel mock --from api.yaml --port 4010`). For your app, set base_url to the
-# origin and keep `/graphql` (or change the path in each request).
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"

@@ -12,5 +12,5 @@ What to change: the path, and the status your API answers (200 or 204).
 [scripts.tests]
 code = '''
 pm.test("deleted", () => pm.expect(pm.response.code).to.be.oneOf([200, 204]));
-pm.collectionVariables.set("item_deleted", "yes");
+pm.environment.set("item_deleted", "yes");
 '''

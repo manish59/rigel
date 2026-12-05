@@ -1,0 +1,16 @@
+# The app's Postgres. One file per connection, shared through git, with no credentials in
+# it: `user_var` and `password_var` name secrets. The desktop app asks for them once
+# ("Sign in to app") and keeps them in the OS keychain, per environment; in CI set
+# RIGEL_SECRET_APP_DB_USER and RIGEL_SECRET_APP_DB_PASSWORD.
+#
+# `environments` says where this connection exists: selecting any other environment refuses
+# to use it. Host, port and database come from the active environment's variables.
+#
+# Read-only: statements that write are refused unless `allow_writes = true`.
+kind = "postgres"
+environments = ["local", "staging"]
+host = "{{db_host}}"
+port = "{{db_port}}"
+database = "{{db_name}}"
+user_var = "APP_DB_USER"
+password_var = "APP_DB_PASSWORD"

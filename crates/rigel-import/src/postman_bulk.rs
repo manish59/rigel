@@ -14,10 +14,10 @@
 //! skipped with a warning. Zip archives are not read (no zip support in the
 //! workspace): extract the archive and import the folder.
 //!
-//! Environments are not tied to a collection in Postman. Each one goes to the
-//! collections whose requests use at least one of its variables; one used by none of
-//! them is copied to every collection. Globals are added to every collection's
-//! variables (a variable the collection already defines is kept).
+//! The result is a project (ADR 0030): one shared `environments/` folder and one
+//! collection per imported collection under `collections/`. Collection variables and
+//! globals go into every environment (an environment's own value wins). The plan still
+//! records which collections use which environment, for the preview.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -103,7 +103,7 @@ impl BulkPlan {
         }
         if self.globals > 0 {
             out.push(format!(
-                "Globals ({} variable{}) → copied into every collection's variables",
+                "Globals ({} variable{}) → copied into every environment",
                 self.globals,
                 if self.globals == 1 { "" } else { "s" }
             ));
@@ -262,7 +262,7 @@ fn load_file(path: &Path, src: &mut BulkSource) {
             return;
         }
     }
-    match crate::import_path(path, &text, None) {
+    match crate::import_path_raw(path, &text, None) {
         Ok(imp) => src.collections.push(imp),
         Err(e) => src.warnings.push(format!("{label}: {e}")),
     }
@@ -475,19 +475,79 @@ pub fn unique_dir(parent: &Path, name: &str) -> PathBuf {
     dest
 }
 
-/// Write each planned collection to its own new folder inside `into` (created if
-/// missing). Never overwrites: a name in use gets `-2`, `-3`… Returns the roots.
+/// The project's shared environments for `plan` (ADR 0030): every environment of every
+/// collection (by name), each holding every collection's variables and the globals it lacks
+/// (the environment's own value wins; between collections the first one wins). With no
+/// environment at all, one `local` environment holds them.
+pub fn shared_environments(plan: &BulkPlan) -> Vec<Environment> {
+    let mut envs: Vec<Environment> = Vec::new();
+    for c in &plan.collections {
+        for e in &c.collection.environments {
+            match envs.iter_mut().find(|x| x.name == e.name) {
+                Some(have) => merge_vars(&mut have.variables, e.variables.clone()),
+                None => envs.push(e.clone()),
+            }
+        }
+    }
+    let mut defaults: Vec<Variable> = Vec::new();
+    for c in &plan.collections {
+        merge_vars(&mut defaults, c.collection.meta.variables.clone());
+    }
+    rigel_model::project::fold_variables_into(&mut envs, &defaults);
+    envs
+}
+
+/// Write the plan as a project in `into` (created if missing; ADR 0030): a
+/// `rigel-project.toml` (unless `into` already is inside a project), the shared
+/// environments in `environments/` ([`shared_environments`]) and one new folder per
+/// collection under `collections/`. Never overwrites a collection: a name in use gets `-2`,
+/// `-3`…; an environment that already exists only gains the keys it lacks. Returns the
+/// collection roots.
 pub fn write(into: &Path, plan: &BulkPlan) -> Result<Vec<PathBuf>, String> {
-    std::fs::create_dir_all(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let err = |p: &Path, e: &dyn std::fmt::Display| format!("{}: {e}", p.display());
+    std::fs::create_dir_all(into).map_err(|e| err(into, &e))?;
+    match rigel_model::project::find_project(into) {
+        Some(root) => write_environments(&root.join(rigel_model::fs::ENV_DIR), plan)?,
+        None => {
+            let name = into
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Project".into());
+            // Environments first, so the project starts on one of them, not an empty `local`.
+            write_environments(&into.join(rigel_model::fs::ENV_DIR), plan)?;
+            rigel_model::project::create_project(into, &name).map_err(|e| err(into, &e))?;
+        }
+    }
+    let parent = into.join(rigel_model::project::COLLECTIONS_DIR);
+    std::fs::create_dir_all(&parent).map_err(|e| err(&parent, &e))?;
     let mut roots = Vec::with_capacity(plan.collections.len());
     for c in &plan.collections {
-        let dest = unique_dir(into, &c.collection.meta.name);
-        std::fs::create_dir(&dest).map_err(|e| format!("{}: {e}", dest.display()))?;
-        rigel_model::fs::save_collection(&dest, &c.collection)
-            .map_err(|e| format!("{}: {e}", dest.display()))?;
+        let dest = unique_dir(&parent, &c.collection.meta.name);
+        std::fs::create_dir(&dest).map_err(|e| err(&dest, &e))?;
+        let mut coll = c.collection.clone();
+        coll.meta.variables.clear();
+        coll.environments.clear();
+        rigel_model::fs::save_collection(&dest, &coll).map_err(|e| err(&dest, &e))?;
         roots.push(dest);
     }
     Ok(roots)
+}
+
+/// Write [`shared_environments`] into `dir`, merging into files that exist.
+fn write_environments(dir: &Path, plan: &BulkPlan) -> Result<(), String> {
+    let existing = rigel_model::fs::environment_files(dir).map_err(|e| e.to_string())?;
+    for env in shared_environments(plan) {
+        let res = match existing.iter().find(|(e, _)| e.name == env.name) {
+            Some((have, path)) => {
+                let mut merged = have.clone();
+                merge_vars(&mut merged.variables, env.variables);
+                rigel_model::fs::save_environment_file(path, &merged)
+            }
+            None => rigel_model::fs::save_environment_in(dir, &env).map(|_| ()),
+        };
+        res.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -626,24 +686,64 @@ mod tests {
             "{s:?}"
         );
 
-        // Written side by side, unique names, never overwriting.
+        // Written as a project: collections side by side under collections/, unique
+        // names, never overwriting; one shared environments/ folder (ADR 0030).
         let into = t.path().join("ws");
-        std::fs::create_dir_all(into.join("orders")).unwrap();
+        std::fs::create_dir_all(into.join("collections/orders")).unwrap();
         let roots = write(&into, &p).unwrap();
         let names: Vec<String> = roots
             .iter()
             .map(|r| r.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["orders-2", "billing", "orders-3"]);
-        let back = rigel_model::fs::load_collection(&roots[0]).unwrap();
-        assert_eq!(back.meta.name, "Orders");
-        assert_eq!(back.environments.len(), 2);
         assert!(
-            std::fs::read_dir(into.join("orders"))
+            roots
+                .iter()
+                .all(|r| r.parent() == Some(&into.join("collections")))
+        );
+        let meta = rigel_model::project::load_project(&into).unwrap();
+        assert_eq!(meta.environment.as_deref(), Some("Orders dev"));
+        for r in &roots {
+            let back = rigel_model::fs::load_collection(r).unwrap();
+            assert!(back.meta.variables.is_empty());
+            assert!(!r.join("environments").exists());
+            let envs: Vec<&str> = back.environments.iter().map(|e| e.name.as_str()).collect();
+            assert_eq!(
+                envs,
+                ["Orders dev", "Shared"],
+                "every collection sees every environment"
+            );
+            for e in &back.environments {
+                assert!(
+                    e.variables
+                        .iter()
+                        .any(|v| v.key == "tenant" && v.value == "acme")
+                );
+            }
+        }
+        assert_eq!(
+            rigel_model::fs::load_collection(&roots[0])
+                .unwrap()
+                .meta
+                .name,
+            "Orders"
+        );
+        assert!(
+            std::fs::read_dir(into.join("collections/orders"))
                 .unwrap()
                 .next()
                 .is_none(),
             "the existing folder is untouched"
+        );
+        // A second bulk import into the same project adds collections and merges keys.
+        let again = write(&into, &p).unwrap();
+        assert_eq!(again.len(), 3);
+        assert_eq!(
+            rigel_model::fs::load_collection(&again[0])
+                .unwrap()
+                .environments
+                .len(),
+            2
         );
     }
 

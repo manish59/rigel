@@ -15,7 +15,8 @@ rigel mock --from api.yaml --port 4010     # terminal 1
 rigel run .                                # terminal 2
 ```
 
-The collection variables hold stand-in values (`example-...`) that only the mock accepts.
+The `local` environment (selected by default) holds stand-in values (`example-...`) that only
+the mock accepts.
 
 ## Point it at your app
 

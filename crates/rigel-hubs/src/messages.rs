@@ -55,7 +55,7 @@ pub struct HubContext {
     pub vars: rigel_script::VariableScopes,
     /// Active environment name.
     pub env_name: Option<String>,
-    /// Keychain scope (`rigel_secrets::scope_for_root`).
+    /// Keychain scope (`rigel_secrets::scope_for_collection`).
     pub scope: String,
     /// OS keychain (or a test store).
     pub store: Option<Arc<dyn rigel_secrets::SecretStore>>,
@@ -120,10 +120,12 @@ impl std::fmt::Debug for MessageHub {
 }
 
 impl MessageHub {
-    /// A hub reading profiles from `<root>/messaging/`. Create inside a tokio runtime.
+    /// A hub reading profiles from the `messaging/` of the collection at `root` (its own
+    /// folder, or its project's `connections/messaging/`; ADR 0030). Create inside a tokio
+    /// runtime.
     pub fn new(root: PathBuf) -> Arc<Self> {
         Arc::new(Self {
-            root,
+            root: rigel_model::project::context_for(&root).connections_root,
             handle: Handle::current(),
             open: Mutex::default(),
             memory: std::sync::Mutex::default(),

@@ -205,13 +205,17 @@ pub struct ProduceArgs {
 fn profile_from(c: &ConnArgs) -> Result<KafkaProfile> {
     let mut p = match &c.profile {
         Some(name) => {
-            let mut p = KafkaProfile::resolve(name, &c.dir)?;
+            // `messaging/` of the collection, or of its project (ADR 0030).
+            let conns = rigel_model::project::context_for(&c.dir).connections_root;
+            let mut p = KafkaProfile::resolve(name, &conns)?;
             // `*_var` secrets: the keychain (collection level), then RIGEL_SECRET_<NAME>.
             let root = std::fs::canonicalize(&c.dir).unwrap_or_else(|_| c.dir.clone());
-            let scope = rigel_secrets::scope_for_root(&root);
-            let store = rigel_secrets::KeychainStore::new();
+            let (store, scope) = rigel_secrets::store_for(
+                std::sync::Arc::new(rigel_secrets::KeychainStore::new()),
+                &rigel_model::project::context_for(&root),
+            );
             p.fill_named_secrets(&|n| {
-                rigel_secrets::lookup_named(&|_| None, Some(&store), &scope, None, n)
+                rigel_secrets::lookup_named(&|_| None, Some(store.as_ref()), &scope, None, n)
             })?;
             p
         }

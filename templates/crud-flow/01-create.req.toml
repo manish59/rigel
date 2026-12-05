@@ -25,6 +25,6 @@ pm.test("echoes what we sent", () => {
 });
 
 // Pass the id to the next requests.
-pm.collectionVariables.set("item_id", item.id);
-pm.collectionVariables.set("item_deleted", "no");
+pm.environment.set("item_id", item.id);
+pm.environment.set("item_deleted", "no");
 '''

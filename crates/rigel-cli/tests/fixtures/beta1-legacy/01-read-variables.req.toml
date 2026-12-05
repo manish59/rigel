@@ -1,0 +1,16 @@
+name = "01 Read variables"
+seq = 1
+method = "GET"
+url = "{{base_url}}/echo?host={{db_host}}&port={{db_port}}&name={{db_name}}"
+
+[scripts.tests]
+code = '''
+const q = pm.response.json().query_params;
+const staging = pm.environment.name === "staging";
+pm.test("environment wins over the collection default", () =>
+  pm.expect(q.host).to.eql([staging ? "staging-db.example.test" : "localhost"]));
+pm.test("collection default fills what no environment sets", () => pm.expect(q.name).to.eql(["app"]));
+pm.test("port", () => pm.expect(q.port).to.eql(["5432"]));
+pm.test("collectionVariables.get reads the collection default", () =>
+  pm.expect(pm.collectionVariables.get("db_name")).to.equal("app"));
+'''

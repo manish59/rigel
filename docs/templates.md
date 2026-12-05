@@ -51,8 +51,11 @@ rigel mock --from my-tests/api.yaml --port 4010 &
 rigel run my-tests
 ```
 
-To test your app instead, change `base_url` (collection variables, or the `my-app`
-environment) and keep or replace `api.yaml` with your spec.
+Each template is a project (`rigel-project.toml`, see [environments.md](environments.md)):
+its `local` environment points at the mock and is selected, so `rigel run` needs no `-e`. To
+test your app instead, set `base_url` in the `my-app` environment, select it
+(`rigel env use my-app`, or the environment menu in the desktop app) and keep or replace
+`api.yaml` with your spec.
 
 ## Templates that need a service
 

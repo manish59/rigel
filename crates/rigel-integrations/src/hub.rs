@@ -27,6 +27,9 @@ pub type Settings = Context;
 /// Open connections of one run.
 pub struct Integrations {
     ctx: Context,
+    /// Folder holding `storage/` and `observability/`: the collection's own, or its
+    /// project's `connections/` (ADR 0030).
+    connections: std::path::PathBuf,
     handle: Handle,
     storage: Mutex<HashMap<String, Arc<S3>>>,
     obs: Mutex<HashMap<String, Arc<Obs>>>,
@@ -46,15 +49,18 @@ impl Integrations {
     /// Whether `root` has anything this service would serve (storage/, observability/, or an
     /// enabled browser.toml).
     pub fn configured(root: &Path) -> bool {
-        root.join(STORAGE_DIR).is_dir()
-            || root.join(OBSERVABILITY_DIR).is_dir()
+        let conns = rigel_model::project::context_for(root).connections_root;
+        conns.join(STORAGE_DIR).is_dir()
+            || conns.join(OBSERVABILITY_DIR).is_dir()
             || root.join(BROWSER_FILE).is_file()
     }
 
-    /// A service over `ctx`. Call inside a tokio runtime (scripts call back into it).
+    /// A service over `ctx` (`ctx.root` is the collection folder). Call inside a tokio
+    /// runtime (scripts call back into it).
     pub fn new(ctx: Context) -> Arc<Self> {
         let browser_cfg = config::load_browser(&ctx.root);
         Arc::new(Self {
+            connections: rigel_model::project::context_for(&ctx.root).connections_root,
             handle: Handle::current(),
             storage: Mutex::default(),
             obs: Mutex::default(),
@@ -81,7 +87,7 @@ impl Integrations {
             return Ok(c.clone());
         }
         let (cfg, warnings) =
-            config::load_storage_in(&self.ctx.root, name, self.ctx.environment.as_deref())?;
+            config::load_storage_in(&self.connections, name, self.ctx.environment.as_deref())?;
         warn_once(warnings);
         let c = Arc::new(S3::new(&cfg, &self.ctx)?);
         self.storage
@@ -95,8 +101,11 @@ impl Integrations {
         if let Some(c) = self.obs.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
             return Ok(c.clone());
         }
-        let (cfg, warnings) =
-            config::load_observability_in(&self.ctx.root, name, self.ctx.environment.as_deref())?;
+        let (cfg, warnings) = config::load_observability_in(
+            &self.connections,
+            name,
+            self.ctx.environment.as_deref(),
+        )?;
         warn_once(warnings);
         let c = Arc::new(Obs::new(&cfg, &self.ctx)?);
         self.obs

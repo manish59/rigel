@@ -17,10 +17,10 @@ token = "{{session_token}}"
 [scripts.tests]
 code = '''
 pm.test("sent the token from the login", () => {
-  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer " + pm.collectionVariables.get("session_token"));
+  pm.expect(pm.request.headers.get("Authorization")).to.equal("Bearer " + pm.environment.get("session_token"));
 });
 pm.test("status is 200", () => pm.response.to.have.status(200));
 pm.test("orders belong to the logged-in user", () => {
-  pm.expect(String(pm.response.json().owner)).to.equal(pm.collectionVariables.get("user_id"));
+  pm.expect(String(pm.response.json().owner)).to.equal(pm.environment.get("user_id"));
 });
 '''

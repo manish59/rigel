@@ -38,6 +38,6 @@ pm.test("Kafka is reachable", async () => {
 [scripts.tests]
 code = '''
 const m = pm.response.json().messages[0];
-pm.test("the record from 01 arrived", () => pm.expect(m.key).to.equal(pm.collectionVariables.get("order_key")));
+pm.test("the record from 01 arrived", () => pm.expect(m.key).to.equal(pm.environment.get("order_key")));
 pm.test("it is an order.created event", () => pm.expect(m.json.type).to.equal("order.created"));
 '''

@@ -4,9 +4,3 @@ description = """
 Starter: a browse journey (list products, open one) and a saved load profile with latency and
 error-rate thresholds. Runs offline against Rigel's mock of api.yaml; see README.md.
 """
-
-# The mock (`rigel mock --from api.yaml --port 4010`). Only load test systems you own or
-# are allowed to test.
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"

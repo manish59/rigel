@@ -93,7 +93,8 @@ const finish = (function () {
 
   const VAR_RE = /\{\{([^{}]+)\}\}/g;
 
-  // Precedence, highest first: local > data > environment > collection > globals.
+  // Precedence, highest first: run values (local) > data > environment > legacy collection
+  // variables > globals (ADR 0030).
   function resolveVar(key) {
     for (const scope of ["local", "data", "environment", "collection", "globals"]) {
       const s = state.vars[scope];
@@ -131,6 +132,23 @@ const finish = (function () {
       toObject: () => Object.assign({}, state.vars[name]),
       replaceIn: replaceIn,
     };
+  }
+
+  // `pm.environment`, `pm.collectionVariables` and `pm.globals` (ADR 0030): `get`/`has` use
+  // the normal lookup; `set`/`unset`/`clear` act on run values (`local`), which win over
+  // everything for the rest of the run and are never written to a file. The named scope
+  // gets the same change so hosts that show "what the script set" still see it.
+  function runScope(name) {
+    const s = scope(name);
+    s.get = (k) => resolveVar(k);
+    s.has = (k) => resolveVar(k) !== undefined;
+    s.set = (k, v) => { const val = toStr(v); state.vars.local[k] = val; state.vars[name][k] = val; };
+    s.unset = (k) => { delete state.vars.local[k]; delete state.vars[name][k]; };
+    s.clear = () => {
+      const o = state.vars[name];
+      for (const k of Object.keys(o)) { delete o[k]; delete state.vars.local[k]; }
+    };
+    return s;
   }
 
   // ---------------------------------------------------------------- headers
@@ -713,9 +731,9 @@ const finish = (function () {
   function setNext(name) { state.next = name === null || name === undefined ? null : String(name); }
 
   const pm = {
-    environment: Object.assign(scope("environment"), { name: input.info.environment_name || "" }),
-    globals: scope("globals"),
-    collectionVariables: scope("collection"),
+    environment: Object.assign(runScope("environment"), { name: input.info.environment_name || "" }),
+    globals: runScope("globals"),
+    collectionVariables: runScope("collection"),
     variables: variables,
     iterationData: Object.assign(scope("data"), { set: undefined, unset: undefined, clear: undefined, toJSON: () => Object.assign({}, state.vars.data) }),
     get cookies() { return extras().cookies; },

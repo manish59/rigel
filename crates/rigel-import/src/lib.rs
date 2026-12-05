@@ -66,7 +66,22 @@ pub fn importers() -> Vec<Box<dyn Importer>> {
 }
 
 /// Import with an explicit format id, or auto-detect when `format` is `None`.
+///
+/// Collection variables and globals of the source go into every environment of the result
+/// (an environment's own value wins); with no environment a `local` one is created
+/// (ADR 0030). The format modules themselves still fill `meta.variables`.
 pub fn import(input: &str, format: Option<&str>) -> Result<Imported, ImportError> {
+    import_raw(input, format).map(into_environments)
+}
+
+/// Move an import's collection variables into its environments ([`import`]).
+pub fn into_environments(mut imported: Imported) -> Imported {
+    rigel_model::project::fold_legacy_variables(&mut imported.collection);
+    imported
+}
+
+/// [`import`] without moving collection variables into environments.
+pub(crate) fn import_raw(input: &str, format: Option<&str>) -> Result<Imported, ImportError> {
     let all = importers();
     let ids = || all.iter().map(|i| i.id()).collect::<Vec<_>>().join(", ");
     let chosen = match format {
@@ -87,8 +102,17 @@ pub fn import(input: &str, format: Option<&str>) -> Result<Imported, ImportError
 /// Formats that refer to other files (OpenAPI `$ref`s, WSDL imports, RAML `!include`s)
 /// are read from `path` so relative references resolve; `text` is the file's contents
 /// (ignored for a directory). The CLI and the desktop share this so both import a path
-/// the same way.
+/// the same way. Collection variables go into the environments, as with [`import`].
 pub fn import_path(
+    path: &std::path::Path,
+    text: &str,
+    format: Option<&str>,
+) -> Result<Imported, ImportError> {
+    import_path_raw(path, text, format).map(into_environments)
+}
+
+/// [`import_path`] without moving collection variables into environments.
+pub(crate) fn import_path_raw(
     path: &std::path::Path,
     text: &str,
     format: Option<&str>,
@@ -112,7 +136,7 @@ pub fn import_path(
         Some("openapi") => openapi::OpenApiImporter.import_file(path),
         Some("wsdl") => wsdl::WsdlImporter.import_file(path),
         Some("raml") => raml::RamlImporter.import_file(path),
-        _ => import(text, format),
+        _ => import_raw(text, format),
     }
 }
 

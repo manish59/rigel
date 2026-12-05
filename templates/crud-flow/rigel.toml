@@ -5,17 +5,12 @@ Starter: create an item, read it, update it, delete it and confirm it is gone, p
 id from one request to the next. Runs offline against Rigel's mock of api.yaml; see README.md.
 """
 
-# The mock (`rigel mock --from api.yaml --port 4010`).
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"
-
 # Runs once after the last request, even when one failed: delete the item if the flow
 # stopped before "04 Delete", so no test data is left behind.
 [scripts.teardown]
 code = '''
-const id = pm.collectionVariables.get("item_id");
-if (id && pm.collectionVariables.get("item_deleted") !== "yes") {
+const id = pm.environment.get("item_id");
+if (id && pm.environment.get("item_deleted") !== "yes") {
   pm.sendRequest({ method: "DELETE", url: pm.variables.get("base_url") + "/items/" + id });
 }
 '''

@@ -73,33 +73,139 @@ impl SecretKey {
     }
 }
 
-/// Stable scope id for a collection root path (FNV-1a 64, hex).
+/// Stable scope id for a collection root path (FNV-1a 64, hex): the scope every secret
+/// had before projects, and still the scope of a collection without a project.
 ///
 /// On Windows the path is first spelled one way (no `\\?\` prefix, upper-case
 /// drive letter, `\` separators), so the desktop app and the CLI find the same
 /// secrets whether or not the root they were given was canonicalized.
 pub fn scope_for_root(root: &Path) -> String {
-    scope_for_text(&root.to_string_lossy(), cfg!(windows))
+    rigel_model::project::path_scope(root)
 }
 
+#[cfg(test)]
 fn scope_for_text(root: &str, windows: bool) -> String {
-    let text = if windows {
-        let n = rigel_model::portable::normalize_windows_path(root);
-        // `C:\repo\` and `C:\repo` are one root.
-        if n.len() > 3 && n.ends_with('\\') {
-            n[..n.len() - 1].to_owned()
-        } else {
-            n
-        }
-    } else {
-        root.to_owned()
-    };
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.as_bytes() {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
+    rigel_model::project::path_scope_text(root, windows)
+}
+
+/// Keychain scope of a project (ADR 0030): its id, which moves with the folder. A
+/// manifest without an id has no scope of its own (empty).
+pub fn scope_for_project(meta: &rigel_model::project::ProjectMeta) -> String {
+    meta.id.trim().to_owned()
+}
+
+/// Keychain scope of the collection at `root`: its project's id, or [`scope_for_root`]
+/// when it has no project. Pair it with [`store_for`] so older secrets are still found.
+pub fn scope_for_collection(root: &Path) -> String {
+    rigel_model::project::context_for(root).id
+}
+
+/// A store that reads the project scope first and falls back to the old path-hash scope of
+/// the collection ([`scope_for_root`]); a hit there is copied to the project scope, so
+/// secrets survive making a collection part of a project, or moving it. Writes and deletes
+/// go to the scope the key names.
+pub struct FallbackStore {
+    inner: std::sync::Arc<dyn SecretStore>,
+    scope: String,
+    legacy: String,
+}
+
+impl std::fmt::Debug for FallbackStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FallbackStore")
+            .field("scope", &self.scope)
+            .field("legacy", &self.legacy)
+            .finish()
     }
-    format!("{h:016x}")
+}
+
+impl FallbackStore {
+    /// Read `scope` keys from `inner`, falling back to `legacy`.
+    pub fn new(
+        inner: std::sync::Arc<dyn SecretStore>,
+        scope: impl Into<String>,
+        legacy: impl Into<String>,
+    ) -> Self {
+        Self {
+            inner,
+            scope: scope.into(),
+            legacy: legacy.into(),
+        }
+    }
+}
+
+impl SecretStore for FallbackStore {
+    fn get(&self, key: &SecretKey) -> Result<Option<String>> {
+        if let Some(v) = self.inner.get(key)? {
+            return Ok(Some(v));
+        }
+        if key.scope != self.scope || self.legacy == self.scope {
+            return Ok(None);
+        }
+        let old = SecretKey {
+            scope: self.legacy.clone(),
+            ..key.clone()
+        };
+        let Some(v) = self.inner.get(&old)? else {
+            return Ok(None);
+        };
+        // Copy over; the old entry stays for older builds reading the same keychain.
+        let _ = self.inner.set(key, &v);
+        Ok(Some(v))
+    }
+    fn set(&self, key: &SecretKey, value: &str) -> Result<()> {
+        self.inner.set(key, value)
+    }
+    fn delete(&self, key: &SecretKey) -> Result<()> {
+        self.inner.delete(key)
+    }
+}
+
+/// The store and scope to use for `ctx`'s collection: `inner` as is for a collection without
+/// a project, else a [`FallbackStore`] from the project id to the collection's old scope.
+pub fn store_for(
+    inner: std::sync::Arc<dyn SecretStore>,
+    ctx: &rigel_model::project::ProjectContext,
+) -> (std::sync::Arc<dyn SecretStore>, String) {
+    if ctx.id == ctx.legacy_scope {
+        return (inner, ctx.id.clone());
+    }
+    let store = FallbackStore::new(inner, ctx.id.clone(), ctx.legacy_scope.clone());
+    (std::sync::Arc::new(store), ctx.id.clone())
+}
+
+/// Move the secret values of a variable migration
+/// ([`rigel_model::project::migrate_collection_variables`]): each collection-level secret
+/// (old scope, no environment) is stored for every environment that received the key, in the
+/// project scope. Call with the dry-run report before the files are rewritten. The old entry
+/// is deleted once copied. Returns how many values were stored.
+pub fn move_migrated_secrets(
+    store: &dyn SecretStore,
+    ctx: &rigel_model::project::ProjectContext,
+    report: &rigel_model::project::MigrationReport,
+) -> Result<usize> {
+    let mut stored = 0;
+    for m in &report.secrets {
+        let from = SecretKey::new(&ctx.legacy_scope, None, &m.key);
+        let value = match &m.value {
+            Some(v) => Some(v.clone()),
+            None => store.get(&from)?,
+        };
+        let Some(value) = value.filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        for env in &m.environments {
+            let to = SecretKey::new(&ctx.id, Some(env), &m.key);
+            if store.get(&to)?.is_none_or(|v| v.is_empty()) {
+                store.set(&to, &value)?;
+                stored += 1;
+            }
+        }
+        if m.value.is_none() {
+            store.delete(&from)?;
+        }
+    }
+    Ok(stored)
 }
 
 /// A place to keep secret values.
@@ -509,6 +615,89 @@ mod tests {
         let got = s.get(&SecretKey::new("c", Some("e"), "tok")).unwrap();
         assert_eq!(got.as_deref(), Some("v"));
         assert_eq!(s.get(&SecretKey::new("c", Some("e"), "e")).unwrap(), None);
+    }
+
+    #[test]
+    fn project_scope_falls_back_to_the_old_path_scope_and_copies_the_hit() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("shop");
+        let c = root.join("collections/orders");
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(c.join("rigel.toml"), "name = \"orders\"\n").unwrap();
+        let mem = std::sync::Arc::new(MemoryStore::new());
+        // Stored by beta.1 under the collection's path hash.
+        let old = SecretKey::new(scope_for_root(&c), Some("dev"), "TOKEN");
+        mem.set(&old, "s3cret").unwrap();
+
+        // No project: the scope is still the path hash and the store is used as is.
+        assert_eq!(scope_for_collection(&c), scope_for_root(&c));
+
+        let meta = rigel_model::project::create_project(&root, "Shop").unwrap();
+        let ctx = rigel_model::project::context_for(&c);
+        assert_eq!(scope_for_project(&meta), meta.id);
+        assert_eq!(scope_for_collection(&c), meta.id);
+        let (store, scope) = store_for(mem.clone(), &ctx);
+        assert_eq!(scope, meta.id);
+        let new = SecretKey::new(&scope, Some("dev"), "TOKEN");
+        assert_eq!(mem.get(&new).unwrap(), None);
+        assert_eq!(store.get(&new).unwrap().as_deref(), Some("s3cret"));
+        assert_eq!(
+            mem.get(&new).unwrap().as_deref(),
+            Some("s3cret"),
+            "copied to the project scope"
+        );
+        assert_eq!(
+            store
+                .get(&SecretKey::new(&scope, Some("prod"), "TOKEN"))
+                .unwrap(),
+            None
+        );
+        // `lookup_named` through the wrapped store finds it too.
+        mem.delete(&new).unwrap();
+        let got = lookup_named(
+            &|_| None,
+            Some(store.as_ref()),
+            &scope,
+            Some("dev"),
+            "TOKEN",
+        );
+        assert_eq!(got.as_deref(), Some("s3cret"));
+    }
+
+    #[test]
+    fn migration_moves_collection_secrets_into_each_environment() {
+        let t = tempfile::tempdir().unwrap();
+        let c = t.path().join("api");
+        std::fs::create_dir_all(c.join("environments")).unwrap();
+        std::fs::write(
+            c.join("rigel.toml"),
+            "name = \"api\"\n[[variables]]\nkey = \"pw\"\nvalue = \"\"\nsecret = true\n",
+        )
+        .unwrap();
+        std::fs::write(c.join("environments/dev.toml"), "name = \"dev\"\n").unwrap();
+        std::fs::write(c.join("environments/prod.toml"), "name = \"prod\"\n").unwrap();
+        let ctx = rigel_model::project::context_for(&c);
+        let mem = MemoryStore::new();
+        mem.set(&SecretKey::new(&ctx.legacy_scope, None, "pw"), "hunter2")
+            .unwrap();
+        // prod already has its own value in the keychain: it wins.
+        mem.set(&SecretKey::new(&ctx.id, Some("prod"), "pw"), "prod-pw")
+            .unwrap();
+        let plan = rigel_model::project::migrate_collection_variables(&c, true).unwrap();
+        assert_eq!(move_migrated_secrets(&mem, &ctx, &plan).unwrap(), 1);
+        rigel_model::project::migrate_collection_variables(&c, false).unwrap();
+        let get = |e: &str| mem.get(&SecretKey::new(&ctx.id, Some(e), "pw")).unwrap();
+        assert_eq!(get("dev").as_deref(), Some("hunter2"));
+        assert_eq!(get("prod").as_deref(), Some("prod-pw"));
+        assert_eq!(
+            mem.get(&SecretKey::new(&ctx.legacy_scope, None, "pw"))
+                .unwrap(),
+            None,
+            "the collection-level entry is removed"
+        );
+        // Idempotent: nothing left to move.
+        let again = rigel_model::project::migrate_collection_variables(&c, true).unwrap();
+        assert_eq!(move_migrated_secrets(&mem, &ctx, &again).unwrap(), 0);
     }
 
     #[test]

@@ -26,7 +26,10 @@ struct Open {
 
 /// Open connections and the policy they run under.
 pub struct DbHub {
+    /// Folder holding `databases/` (the collection's, or its project's `connections/`).
     root: PathBuf,
+    /// Keychain scope for named secrets (the project id, or the collection's path scope).
+    scope: String,
     vars: VariableScopes,
     env_name: Option<String>,
     registry: Registry,
@@ -47,7 +50,8 @@ impl std::fmt::Debug for DbHub {
 }
 
 impl DbHub {
-    /// A hub over `<root>/databases/`. `vars` fill `{{placeholders}}` in connection files.
+    /// A hub over the `databases/` of the collection at `root` (its own folder, or its
+    /// project's `connections/databases/`; ADR 0030). `vars` fill `{{placeholders}}` in connection files.
     /// Must be created inside a tokio runtime (scripts call back into it).
     pub fn new(
         root: PathBuf,
@@ -77,8 +81,11 @@ impl DbHub {
     ) -> Arc<Self> {
         let mut registry = Registry::with_builtin();
         rigel_db_nosql::register(&mut registry);
+        let ctx = rigel_model::project::context_for(&root);
+        let (store, scope) = rigel_secrets::store_for(store, &ctx);
         Arc::new(Self {
-            root,
+            root: ctx.connections_root,
+            scope,
             vars,
             env_name,
             registry,
@@ -97,11 +104,10 @@ impl DbHub {
         }
         let config: ConnectionConfig = load_connection(&self.root, name)
             .map_err(|e| format!("no database connection `{name}` in databases/ ({e})"))?;
-        let scope = rigel_secrets::scope_for_root(&self.root);
         let ctx = ResolveContext {
             vars: &self.vars,
             store: Some(self.store.as_ref()),
-            scope: &scope,
+            scope: &self.scope,
             environment: self.env_name.as_deref(),
         };
         if let Some(why) = config.environment_problem(name, self.env_name.as_deref()) {

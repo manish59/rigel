@@ -1,0 +1,8 @@
+# Offline: Rigel's mock (`rigel mock --from api.yaml --port 4010`) and the stand-in
+# values it accepts. Selected by default; switch with `rigel env use my-app`.
+name = "local"
+
+# The mock (`rigel mock --from api.yaml --port 4010`).
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"

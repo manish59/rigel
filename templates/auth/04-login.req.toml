@@ -23,6 +23,6 @@ const body = pm.response.json();
 pm.test("returns a token", () => pm.expect(body.token).to.be.a("string").and.not.empty);
 
 // Keep it for the rest of the run (not written to any file).
-pm.collectionVariables.set("session_token", body.token);
-pm.collectionVariables.set("user_id", String(body.user.id));
+pm.environment.set("session_token", body.token);
+pm.environment.set("user_id", String(body.user.id));
 '''

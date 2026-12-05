@@ -5,6 +5,7 @@ mod cmd_capture;
 mod cmd_check;
 mod cmd_codegen;
 mod cmd_db;
+mod cmd_env;
 mod cmd_export;
 mod cmd_git;
 mod cmd_grpc;
@@ -102,6 +103,10 @@ enum Command {
     },
     /// Export a collection as Postman v2.1, HAR or a Postman environment.
     Export(cmd_export::ExportArgs),
+    /// Environments: list, copy (keys only by default), check for missing values, select.
+    Env(cmd_env::EnvArgs),
+    /// Move collection variables into the environments (`rigel migrate variables`).
+    Migrate(cmd_env::MigrateArgs),
     /// Create a new collection: the quick example, empty, or a starter template for one
     /// kind of testing (`--template api-checks`; `--list-templates`).
     New(cmd_new::NewArgs),
@@ -204,7 +209,8 @@ struct RunArgs {
     /// several variables; results are grouped per combination.
     #[arg(long = "var", value_name = "NAME=A,B")]
     matrix_vars: Vec<String>,
-    /// Set a global variable: KEY=VALUE (repeatable).
+    /// Deprecated (globals are gone, ADR 0030): set a run value, KEY=VALUE (repeatable). Run
+    /// values win over the environment and test data for the whole run.
     #[arg(long = "global-var", value_name = "KEY=VALUE")]
     global_vars: Vec<String>,
     /// Iteration data file (CSV with a header row, or a JSON array of objects).
@@ -736,14 +742,19 @@ async fn run_collection_once(
     let collection = load_collection(dir)?;
     let suffix = matrix::suffix(pairs);
 
-    let environment = match &args.environment {
+    // `-e`, else the environment selected in the project (ADR 0030).
+    let selected = cmd_env::selected(dir, args.environment.as_deref());
+    let environment = match &selected {
         None => None,
         Some(sel) => {
             let as_path = Path::new(sel);
             if as_path.is_file() {
                 Some(load_environment(as_path)?)
             } else {
-                let found = collection.environment(sel).cloned();
+                let found = match collection.environment(sel) {
+                    Some(e) => Some(cmd_env::with_overlay(dir, e.clone())?),
+                    None => None,
+                };
                 if found.is_none() {
                     let names: Vec<_> = collection
                         .environments
@@ -798,6 +809,7 @@ async fn run_collection_once(
     secret_keys.extend(env_vars.keys().cloned());
     overrides.extend(env_vars);
 
+    // `--global-var` (deprecated) and the capture/mock addresses are run values (ADR 0030).
     let mut globals = parse_kv(&args.global_vars)?;
     // Held until the run ends; dropping it stops the capture servers.
     let capture = if args.capture {
@@ -942,7 +954,7 @@ async fn run_collection_once(
         capture: script_capture,
         environment: environment.clone(),
         environment_overrides: overrides,
-        globals,
+        run_values: globals,
         iterations: args.iterations,
         data: match &args.data {
             Some(p) => load_data(p)?,
@@ -1348,6 +1360,10 @@ fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<
     }
     let imported = load_import(input, format)?;
     rigel_model::fs::save_collection(out, &imported.collection)?;
+    // The folder becomes a project (ADR 0030) unless it is inside one already.
+    if rigel_model::project::find_project(out).is_none() {
+        rigel_model::project::create_project(out, &imported.collection.meta.name)?;
+    }
     let count = imported.collection.flatten().len();
     if json {
         json_out::emit(
@@ -1491,6 +1507,8 @@ async fn main() -> ExitCode {
             (None, None) => Err(anyhow::anyhow!("give an output directory or --into <dir>")),
         },
         Command::Export(a) => cmd_export::run(a, json).map(|()| true),
+        Command::Env(a) => cmd_env::run(a, json),
+        Command::Migrate(a) => cmd_env::migrate(a, json),
         Command::Clone(a) => vcs::clone(a).await.map(|()| true),
         Command::Pull(a) => vcs::pull(a).await,
         Command::Status(a) => vcs::status(a).await.map(|()| true),
@@ -1547,6 +1565,8 @@ fn command_name(c: &Command) -> &'static str {
         Command::Trust(_) => "trust",
         Command::Import { .. } => "import",
         Command::Export(_) => "export",
+        Command::Env(_) => "env",
+        Command::Migrate(_) => "migrate",
         Command::New(_) => "new",
         Command::Clone(_) => "clone",
         Command::Pull(_) => "pull",

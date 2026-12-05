@@ -129,7 +129,8 @@ it.
 `~/Documents/Rigel`, created if missing; imports made with no collection open go there
 too). Rigel creates `<location>/<name as a slug>/` holding
 only `rigel.toml` and a `.gitignore` for local state (`.rigel/`): no sample requests, no
-environments, no example data. A folder that already exists and is not empty is refused, so
+environments, no example data. (`rigel new` with the example or a starter template also
+writes `rigel-project.toml`: see [Projects and environments](../environments.md).) A folder that already exists and is not empty is refused, so
 nothing is overwritten. Tick **Initialize git repository** to run `git init` and add a
 `.gitattributes` that keeps `*.toml` files at LF line endings on every OS.
 
@@ -144,8 +145,11 @@ a collection with two example requests instead.
 `base` and switch with `-e staging` (CLI) or the environment picker in the top bar (desktop).
 Override one value for a single run with `--env-var base=http://127.0.0.1:5000`.
 
-Lookup order for `{{name}}`: script-set (local) > data file row > environment > collection >
-globals.
+Lookup order for `{{name}}`: run values (set by scripts, or `--global-var`) > data file row >
+environment. Old `[[variables]]` in `rigel.toml` still work as defaults below the environment;
+`rigel migrate variables` moves them into the environments. In a project
+(`rigel-project.toml`), `rigel env use staging` selects the environment a run uses without
+`-e`. See [Projects and environments](../environments.md).
 
 ## Secrets never land in git
 
