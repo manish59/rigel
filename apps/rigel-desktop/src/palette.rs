@@ -398,12 +398,12 @@ pub const COMMANDS: &[Cmd] = &[
     },
     Cmd {
         title: "Next collection",
-        keys: "",
+        keys: crate::actions::NEXT_COLLECTION_KEYS,
         run: |a, w, cx| a.step_collection(1, w, cx),
     },
     Cmd {
         title: "Previous collection",
-        keys: "",
+        keys: crate::actions::PREV_COLLECTION_KEYS,
         run: |a, w, cx| a.step_collection(-1, w, cx),
     },
     Cmd {

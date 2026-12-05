@@ -393,6 +393,12 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PrevTab, w, cx| this.step_tab(-1, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &NextCollection, w, cx| this.step_collection(1, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &PrevCollection, w, cx| this.step_collection(-1, w, cx)),
+            )
             .on_action(cx.listener(|this, _: &PinTab, _, cx| {
                 let ix = this.active;
                 this.toggle_pin(ix, cx)
