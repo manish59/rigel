@@ -954,8 +954,9 @@ impl AppView {
                                         )
                                     })
                                     .child(btn("confirm-cancel", "Cancel", false).on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                        cx.listener(|this, _, window, cx| {
                                             this.confirm = None;
+                                            window.focus(&this.focus);
                                             cx.notify();
                                         }),
                                     ))
@@ -980,6 +981,9 @@ impl AppView {
     }
 
     pub(crate) fn confirm_accept(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The dialog (and the Save as field that had focus) goes away: give the keyboard back
+        // to the window, or shortcuts stop working until something is clicked.
+        window.focus(&self.focus);
         match self.confirm.take() {
             Some(Confirm::SaveAs { input, .. }) => {
                 let text = input.read(cx).value().to_string();
