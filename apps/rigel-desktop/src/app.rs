@@ -1581,6 +1581,7 @@ impl AppView {
             }
         };
         let policy_guard = env.policy;
+        let before = self.scopes();
         let tab = &mut self.tabs[ix];
         let id = tab.id;
         let Some(live) = tab.live.as_mut() else {
@@ -1628,6 +1629,10 @@ impl AppView {
                                 this.toast(note, cx);
                             }
                         }
+                        // Values the scripts set (a login saving its token) carry to the
+                        // next request, as in the runner; quietly, like Postman.
+                        let scripted = crate::panels::extract::script_sets(&before, after);
+                        let _ = this.apply_var_sets(&scripted, cx);
                     }
                 }
                 if let Some(g) = &policy_guard {

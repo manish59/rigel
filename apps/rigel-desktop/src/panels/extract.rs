@@ -44,6 +44,48 @@ pub fn sets_from(rules: &[Extract], after: &VariableScopes) -> Vec<VarSet> {
         .collect()
 }
 
+/// What the request's scripts changed with `pm.environment.set`, `pm.globals.set` or
+/// `pm.collectionVariables.set`: every environment or global value that differs from
+/// `before` (the scopes the send started with), and collection values the app already
+/// had. Collection keys new to `after` are skipped (the send adds the collection file's own
+/// variables there), and so are secret references (`after` holds their resolved value).
+pub fn script_sets(before: &VariableScopes, after: &VariableScopes) -> Vec<VarSet> {
+    let mut out = Vec::new();
+    let mut diff = |scope: ExtractScope,
+                    b: &rigel_script::VarMap,
+                    a: &rigel_script::VarMap,
+                    only_known: bool| {
+        for (k, v) in a {
+            let old = b.get(k);
+            if old == Some(v) || (only_known && old.is_none()) {
+                continue;
+            }
+            if old.is_some_and(|o| rigel_model::is_reference(o)) {
+                continue;
+            }
+            out.push(VarSet {
+                scope,
+                name: k.clone(),
+                value: v.clone(),
+            });
+        }
+    };
+    diff(
+        ExtractScope::Environment,
+        &before.environment,
+        &after.environment,
+        false,
+    );
+    diff(ExtractScope::Global, &before.globals, &after.globals, false);
+    diff(
+        ExtractScope::Collection,
+        &before.collection,
+        &after.collection,
+        true,
+    );
+    out
+}
+
 /// Set `name` in `list`, adding it when missing.
 pub fn upsert(list: &mut Vec<Variable>, name: &str, value: &str) {
     if let Some(v) = list.iter_mut().find(|v| v.key == name) {
@@ -224,6 +266,37 @@ impl AppView {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn script_sets_carry_what_scripts_changed() {
+        let mut before = VariableScopes::default();
+        before
+            .environment
+            .insert("base_url".into(), "http://x".into());
+        before
+            .environment
+            .insert("vault".into(), "vault://kv/app#token".into());
+        before.collection.insert("page".into(), "1".into());
+        let mut after = before.clone();
+        after.environment.insert("item_id".into(), "42".into());
+        after.environment.insert("vault".into(), "s3cr3t".into());
+        after.globals.insert("g".into(), "1".into());
+        after.collection.insert("page".into(), "2".into());
+        after.collection.insert("from_file".into(), "v".into());
+        let got: Vec<(ExtractScope, String, String)> = script_sets(&before, &after)
+            .into_iter()
+            .map(|s| (s.scope, s.name, s.value))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (ExtractScope::Environment, "item_id".into(), "42".into()),
+                (ExtractScope::Global, "g".into(), "1".into()),
+                (ExtractScope::Collection, "page".into(), "2".into()),
+            ]
+        );
+    }
+
     use super::*;
     use rigel_model::{ExtractFrom, Script, ScriptLang};
 
