@@ -79,7 +79,11 @@ pub fn is_secret_name(name: &str) -> bool {
         .filter(|c| *c != '-' && *c != '_' && *c != ' ')
         .flat_map(char::to_lowercase)
         .collect();
-    n == "user" || n == "auth" || SECRET_WORDS.iter().any(|w| n.contains(w))
+    // Where a credential is fetched from is not one (`token_url`, `auth_endpoint`).
+    let locator = ["url", "uri", "endpoint", "path", "host"]
+        .iter()
+        .any(|s| n.ends_with(s));
+    !locator && (n == "user" || n == "auth" || SECRET_WORDS.iter().any(|w| n.contains(w)))
 }
 
 #[derive(Default)]
@@ -366,7 +370,14 @@ pub(crate) mod tests {
         ] {
             assert!(is_secret_name(n), "{n}");
         }
-        for n in ["base_url", "region", "X-Trace", "userId_count"] {
+        for n in [
+            "base_url",
+            "region",
+            "X-Trace",
+            "userId_count",
+            "token_url",
+            "auth_endpoint",
+        ] {
             assert!(!is_secret_name(n), "{n}");
         }
     }
