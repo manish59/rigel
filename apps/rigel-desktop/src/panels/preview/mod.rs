@@ -181,8 +181,7 @@ impl PreviewView {
         // ---- notices, errors, unresolved variables
         let mut notes: Vec<AnyElement> = Vec::new();
         let banner = |id: &'static str, tone: gpui::Hsla, icon_name: &str, text: String| {
-            div()
-                .id(id)
+            crate::qa::idiv(id)
                 .flex()
                 .items_start()
                 .gap(s(8.))
@@ -287,8 +286,7 @@ impl PreviewView {
             };
             let copy_value = value.clone();
             let line = format!("{}: {}", h.key, value);
-            div()
-                .id(("pv-h", i))
+            crate::qa::idiv(("pv-h", i))
                 .flex()
                 .items_center()
                 .gap(s(8.))
@@ -396,8 +394,7 @@ impl PreviewView {
                     ),
             )
             .child(
-                div()
-                    .id("pv-headers")
+                crate::qa::idiv("pv-headers")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

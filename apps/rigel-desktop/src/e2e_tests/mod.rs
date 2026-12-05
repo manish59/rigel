@@ -27,6 +27,7 @@ mod qa_traffic;
 mod qa_ui;
 mod runner;
 mod safety;
+mod saving;
 mod sidebar;
 mod tabs;
 mod traffic;

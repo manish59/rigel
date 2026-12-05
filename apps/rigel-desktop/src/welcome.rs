@@ -269,8 +269,7 @@ impl AppView {
                 "w-curl" => "terminal",
                 _ => "import",
             };
-            div()
-                .id(id)
+            crate::qa::idiv(id)
                 .flex()
                 .flex_col()
                 .gap(s(2.))
@@ -313,8 +312,7 @@ impl AppView {
                 .unwrap_or_default();
             let full = path.display().to_string();
             let pp = path.clone();
-            div()
-                .id(("recent", i))
+            crate::qa::idiv(("recent", i))
                 .flex()
                 .items_center()
                 .gap(s(10.))
@@ -348,8 +346,7 @@ impl AppView {
         let has_recent = !self.settings.recent.is_empty();
         // Scrolls when the window is short; the column narrows (cards wrap to
         // one per row, the tagline wraps) when it is narrow. Nothing shrinks.
-        div()
-            .id("welcome-scroll")
+        crate::qa::idiv("welcome-scroll")
             .flex()
             .flex_col()
             .flex_1()
@@ -363,8 +360,11 @@ impl AppView {
                     .flex_col()
                     .flex_none()
                     .gap(s(22.))
-                    .w_full()
-                    .max_w(s(582.))
+                    // A fixed width (capped by the window) rather than `w_full().max_w(..)`:
+                    // the page height is then measured with the cards at their real two per
+                    // row, so the scroll range reaches the Recent list (QA A1.6).
+                    .w(s(582.))
+                    .max_w_full()
                     .mx_auto()
                     .px(s(16.))
                     .child(

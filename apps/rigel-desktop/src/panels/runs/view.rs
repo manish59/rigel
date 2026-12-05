@@ -37,8 +37,7 @@ pub fn btn(
         Kind::Normal => (p.text, None, p.border),
         Kind::Danger => (p.err, None, p.err),
     };
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .justify_center()
@@ -75,8 +74,7 @@ fn chip(
     on: bool,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(24.))
@@ -143,8 +141,7 @@ fn spark(bars: &[model::Bar], tz_offset_min: i32, p: Palette) -> Div {
         .h(s(SPARK_H))
         .children(bars.iter().enumerate().map(|(i, b)| {
             let color = p.c(if b.ok { p.ok } else { p.err });
-            div()
-                .id(("runs-spark", i))
+            crate::qa::idiv(("runs-spark", i))
                 .flex()
                 .items_end()
                 .h_full()
@@ -196,8 +193,7 @@ impl RunsView {
         let mut list = div().flex().flex_col().p(s(8.)).gap(s(4.));
         let all_on = self.sel == Sel::All;
         list = list.child(
-            div()
-                .id("runs-all")
+            crate::qa::idiv("runs-all")
                 .flex()
                 .items_center()
                 .gap(s(8.))
@@ -243,8 +239,7 @@ impl RunsView {
                 meta.push(format!("{} combos", c.matrix_combinations().len()));
             }
             list = list.child(
-                div()
-                    .id(("runs-cfg", i))
+                crate::qa::idiv(("runs-cfg", i))
                     .flex()
                     .items_start()
                     .gap(s(8.))
@@ -278,8 +273,7 @@ impl RunsView {
                                     .child(meta.join("  ·  ")),
                             )
                             .children((!c.description.is_empty()).then(|| {
-                                div()
-                                    .id(("runs-cfg-desc", i))
+                                crate::qa::idiv(("runs-cfg-desc", i))
                                     .tooltip(crate::ui::tip(c.description.clone()))
                                     .text_size(s(font::XS))
                                     .text_color(p.c(p.faint))
@@ -424,8 +418,7 @@ impl RunsView {
                 .clone()
                 .unwrap_or_else(|| "No environment".into()),
         };
-        div()
-            .id(("runs-hist", ix))
+        crate::qa::idiv(("runs-hist", ix))
             .w_full()
             .flex()
             .items_center()
@@ -1112,8 +1105,7 @@ impl RunsView {
     }
 
     fn result_row(&self, row: Row, ix: usize, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let base = div()
-            .id(("runs-row", ix))
+        let base = crate::qa::idiv(("runs-row", ix))
             .flex()
             .items_center()
             .gap(s(8.))
@@ -1651,8 +1643,7 @@ impl RunsView {
             } else {
                 ("stable", p.ok)
             };
-            div()
-                .id(("trend-row", i))
+            crate::qa::idiv(("trend-row", i))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1745,8 +1736,7 @@ impl RunsView {
                             .and_then(|i| r.steps.get(i).map(|s| s.duration_ms))
                             .unwrap_or(r.time_ms);
                         Some(
-                            div()
-                                .id(("tl", ix))
+                            crate::qa::idiv(("tl", ix))
                                 .flex()
                                 .items_center()
                                 .gap(s(10.))
@@ -2137,8 +2127,7 @@ impl RunsView {
         for (i, r) in d.requests.iter().enumerate().filter(|(_, r)| r.differs()) {
             let open = c.open_req == Some(i);
             col = col.child(
-                div()
-                    .id(ElementId::Name(format!("resp-diff-{i}").into()))
+                crate::qa::idiv(ElementId::Name(format!("resp-diff-{i}").into()))
                     .flex()
                     .items_center()
                     .gap(s(8.))
@@ -2377,8 +2366,7 @@ impl RunsView {
                 let path = it.path.clone();
                 let on = chosen.contains(&it.path);
                 list = list.child(
-                    div()
-                        .id(("pick", i))
+                    crate::qa::idiv(("pick", i))
                         .flex()
                         .items_center()
                         .gap(s(8.))

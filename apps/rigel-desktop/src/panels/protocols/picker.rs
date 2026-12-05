@@ -265,8 +265,7 @@ impl AppView {
         ];
         for (ix, c) in CHOICES.into_iter().enumerate() {
             let tint = c.tint(p);
-            let row = div()
-                .id(("pick-type", ix))
+            let row = crate::qa::idiv(("pick-type", ix))
                 .flex()
                 .items_center()
                 .gap(s(10.))

@@ -239,12 +239,28 @@ async fn mock_window_record_passes(cx: &mut TestAppContext) {
     // The "real API": a mock of another collection on a free port.
     let upstream = mock_collection(true);
     let up = rigel_model::fs::load_collection(&upstream.dir).unwrap();
-    let port = free_port();
-    let mock = rigel_mock::Mock::new(&up, &upstream.dir);
-    crate::exec::runtime().spawn(async move {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let _ = rigel_mock::serve(mock, addr, |_| {}).await;
-    });
+    // Start it and wait until it answers: a released free port can be taken by a parallel
+    // test, and recording before the server listens records nothing.
+    let port = (0..20)
+        .find_map(|_| {
+            let port = free_port();
+            let mock = rigel_mock::Mock::new(&up, &upstream.dir);
+            crate::exec::runtime().spawn(async move {
+                let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                let _ = rigel_mock::serve(mock, addr, |_| {}).await;
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if http_get(&format!("http://127.0.0.1:{port}/orders"))
+                    .is_ok_and(|r| r.status == 200 && r.body.contains("[1,2]"))
+                {
+                    return Some(port);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None
+        })
+        .expect("the upstream mock to start");
     let mut col = Collection::new();
     col.request("List orders", "GET", "/orders", "", "");
     col.env("local", &[("base", &format!("http://127.0.0.1:{port}"))]);

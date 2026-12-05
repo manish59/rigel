@@ -300,8 +300,7 @@ pub(crate) fn small_btn(
     text: &'static str,
     p: Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(26.))
@@ -432,8 +431,7 @@ impl Render for SettingsPanel {
 
         let network = over.then(|| self.network_section(&net, p, cx));
 
-        let content = div()
-            .id("settings-body")
+        let content = crate::qa::idiv("settings-body")
             .flex()
             .flex_col()
             .max_w(s(820.))

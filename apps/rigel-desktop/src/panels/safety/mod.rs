@@ -382,8 +382,7 @@ impl Render for SafetyView {
             Section::Plugins => self.render_plugins(p, window, cx),
             Section::Tokens => self.render_tokens(p, window, cx),
         };
-        div()
-            .id("safety")
+        crate::qa::idiv("safety")
             .flex()
             .flex_col()
             .size_full()

@@ -12,8 +12,7 @@ pub fn view(
     on_set: impl Fn(String, String, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_set = std::rc::Rc::new(on_set);
-    div()
-        .id("resp-headers")
+    crate::qa::idiv("resp-headers")
         .flex()
         .flex_col()
         .flex_1()
@@ -23,8 +22,7 @@ pub fn view(
         .children(headers.iter().enumerate().map(|(ix, (k, v))| {
             let copy_text = format!("{k}: {v}");
             let (set_name, set_value, cb) = (k.clone(), v.clone(), on_set.clone());
-            div()
-                .id(("hdr-row", ix))
+            crate::qa::idiv(("hdr-row", ix))
                 .group("hdr-row")
                 .flex()
                 .items_start()
@@ -50,8 +48,7 @@ pub fn view(
                         .child(v.clone()),
                 )
                 .child(
-                    div()
-                        .id(("hdr-set", ix))
+                    crate::qa::idiv(("hdr-set", ix))
                         .flex_none()
                         .px(s(6.))
                         .h(s(18.))
@@ -70,8 +67,7 @@ pub fn view(
                         .child("Set variable"),
                 )
                 .child(
-                    div()
-                        .id(("hdr-copy", ix))
+                    crate::qa::idiv(("hdr-copy", ix))
                         .flex_none()
                         .px(s(6.))
                         .h(s(18.))

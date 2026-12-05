@@ -348,6 +348,37 @@ async fn http_environment_switch_passes(cx: &mut TestAppContext) {
     );
 }
 
+/// A value a script sets with `pm.environment.set` is there for the next request, as a
+/// login saving its token needs (QA C1.12 / D3.8: the second request said
+/// "Variables item_id are not set").
+#[gpui::test]
+async fn http_script_variables_carry_to_the_next_request_passes(cx: &mut TestAppContext) {
+    let a = Fixture::start();
+    let mut c = Collection::new();
+    c.env("local", &[("base", &a.url())]);
+    let create = c.request(
+        "create",
+        "GET",
+        "/echo?step=create",
+        "",
+        "pm.environment.set('item_id', '42');",
+    );
+    let read = c.request("read", "GET", "/echo?id={{item_id}}", "", STATUS_200);
+    let (view, vcx) = open_app(cx, &c.dir);
+    view.update(vcx, |v, cx| v.set_env(Some(0), cx));
+    let _ = send(&view, vcx, &create);
+    assert_green(&send(&view, vcx, &read));
+    let last = a
+        .requests()
+        .last()
+        .map(|r| r.query_pairs())
+        .unwrap_or_default();
+    assert!(
+        last.contains(&("id".to_owned(), "42".to_owned())),
+        "{last:?}"
+    );
+}
+
 #[gpui::test]
 async fn http_environment_unreachable_fails_correctly(cx: &mut TestAppContext) {
     let mut c = Collection::new();

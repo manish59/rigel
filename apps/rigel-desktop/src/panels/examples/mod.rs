@@ -114,8 +114,7 @@ impl Render for ExamplesView {
         for (ix, e) in self.examples.iter().enumerate() {
             let on = self.selected == Some(ix);
             list = list.child(
-                div()
-                    .id(("example-row", ix))
+                crate::qa::idiv(("example-row", ix))
                     .flex()
                     .items_center()
                     .gap(s(8.))

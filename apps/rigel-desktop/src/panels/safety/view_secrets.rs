@@ -548,8 +548,7 @@ impl SafetyView {
 
     fn secret_form(&mut self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let chip = |id: String, label: String, on: bool| {
-            div()
-                .id(SharedString::from(id))
+            crate::qa::idiv(SharedString::from(id))
                 .flex()
                 .items_center()
                 .flex_none()

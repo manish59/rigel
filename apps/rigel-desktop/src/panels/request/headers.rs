@@ -346,8 +346,7 @@ fn text_button(
     text: &'static str,
     p: Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(28.))
@@ -424,8 +423,7 @@ impl Render for HeadersPanel {
                                     .child(if key_focus { "Names" } else { "Values" }),
                             )
                             .children(sugg.into_iter().enumerate().map(|(si, text)| {
-                                div()
-                                    .id(("hdr-sug", i * 16 + si))
+                                crate::qa::idiv(("hdr-sug", i * 16 + si))
                                     .px(s(7.))
                                     .h(s(20.))
                                     .flex()
@@ -461,8 +459,7 @@ impl Render for HeadersPanel {
                                 .gap(s(8.))
                                 .h(s(34.))
                                 .child(
-                                    div()
-                                        .id(("hdr-on", i))
+                                    crate::qa::idiv(("hdr-on", i))
                                         .size(s(16.))
                                         .flex_none()
                                         .rounded(s(4.))
@@ -639,8 +636,7 @@ impl Render for HeadersPanel {
             }))
             .child(body)
             .child(
-                div()
-                    .id("hdr-auto-head")
+                crate::qa::idiv("hdr-auto-head")
                     .flex()
                     .items_center()
                     .gap(s(6.))
@@ -667,7 +663,12 @@ impl Render for HeadersPanel {
                     ),
             )
             .when(auto_on, |d| {
-                d.child(div().id("hdr-auto").flex().flex_col().children(auto_rows))
+                d.child(
+                    crate::qa::idiv("hdr-auto")
+                        .flex()
+                        .flex_col()
+                        .children(auto_rows),
+                )
             });
         crate::ui::vscroll("hdr-panel-scroll", window, cx, content)
     }

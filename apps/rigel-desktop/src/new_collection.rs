@@ -334,8 +334,7 @@ impl AppView {
         };
         let picker = (!scratch).then(|| self.render_template_picker(cx));
         let parent = d.parent.display().to_string();
-        let checkbox = div()
-            .id("nc-git")
+        let checkbox = crate::qa::idiv("nc-git")
             .flex()
             .items_center()
             .gap(s(8.))
@@ -373,8 +372,7 @@ impl AppView {
             );
         Some(
             deferred(
-                div()
-                    .id("nc-overlay")
+                crate::qa::idiv("nc-overlay")
                     .absolute()
                     .size_full()
                     .top_0()
@@ -386,8 +384,7 @@ impl AppView {
                     .justify_center()
                     .on_action(cx.listener(|this, _: &Escape, _, cx| this.close_new_collection(cx)))
                     .child(
-                        div()
-                            .id("nc-dialog")
+                        crate::qa::idiv("nc-dialog")
                             .flex()
                             .flex_col()
                             .gap(s(10.))
@@ -470,8 +467,7 @@ impl AppView {
                             )
                             .child(checkbox)
                             .children(d.error.clone().map(|e| {
-                                div()
-                                    .id("nc-error")
+                                crate::qa::idiv("nc-error")
                                     .text_size(s(font::S))
                                     .text_color(p.c(p.err))
                                     .child(e)
@@ -565,8 +561,7 @@ impl AppView {
             .map_or(Template::Empty, |d| d.template);
         let cards = Template::all().into_iter().enumerate().map(|(i, t)| {
             let on = t == picked;
-            div()
-                .id(("nc-tpl", i))
+            crate::qa::idiv(("nc-tpl", i))
                 .debug_selector(move || format!("nc-tpl-{}", t.id()))
                 .flex()
                 .flex_col()
@@ -622,15 +617,13 @@ impl AppView {
             .gap(s(6.))
             .child(label("Start from", p))
             .child(
-                div()
-                    .id("nc-templates")
+                crate::qa::idiv("nc-templates")
                     .max_h(s(310.))
                     .overflow_y_scroll()
                     .child(div().flex().flex_wrap().gap(s(8.)).children(cards)),
             )
             .child(
-                div()
-                    .id("nc-template-hint")
+                crate::qa::idiv("nc-template-hint")
                     .text_size(s(font::XS))
                     .text_color(p.c(p.faint))
                     .child(hint),

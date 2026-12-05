@@ -278,8 +278,7 @@ impl AppView {
                     id,
                     title: title.clone(),
                 };
-                div()
-                    .id(("tab", ix))
+                crate::qa::idiv(("tab", ix))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -380,8 +379,7 @@ impl AppView {
                         )
                     })
                     .child(
-                        div()
-                            .id(("close", ix))
+                        crate::qa::idiv(("close", ix))
                             .flex_none()
                             .size(s(18.))
                             .flex()
@@ -413,8 +411,7 @@ impl AppView {
         let clear = chrome.opacity(0.0);
         let arrow =
             |id: &'static str, icon: &'static str, dir: i32, enabled: bool, tip: &'static str| {
-                div()
-                    .id(id)
+                crate::qa::idiv(id)
                     .flex_none()
                     .flex()
                     .items_center()
@@ -464,8 +461,7 @@ impl AppView {
                     .min_w_0()
                     .h_full()
                     .child(
-                        div()
-                            .id("tabs")
+                        crate::qa::idiv("tabs")
                             .flex()
                             .flex_row()
                             .items_end()
@@ -521,8 +517,7 @@ impl AppView {
                 ))
             })
             .child(
-                div()
-                    .id("tab-new")
+                crate::qa::idiv("tab-new")
                     .flex_none()
                     .flex()
                     .items_center()
@@ -542,8 +537,7 @@ impl AppView {
             )
             .when(overflowing, |d| {
                 d.child(
-                    div()
-                        .id("tab-list")
+                    crate::qa::idiv("tab-list")
                         .flex_none()
                         .flex()
                         .items_center()
@@ -591,8 +585,7 @@ impl AppView {
         let items = self.tabs.iter().enumerate().map(|(ix, t)| {
             let id = t.id;
             let active = ix == self.active;
-            div()
-                .id(("tab-item", ix))
+            crate::qa::idiv(("tab-item", ix))
                 .flex()
                 .items_center()
                 .gap(s(8.))

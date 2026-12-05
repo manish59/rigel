@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rigel_secrets::{KeychainStore, SecretKey, SecretStore};
+use rigel_secrets::{SecretKey, SecretStore};
 use rigel_vcs::github::Token;
 use rigel_vcs::github_auth::TokenStore;
 use rigel_vcs::{Result, VcsError};
@@ -39,9 +39,11 @@ impl TokenStore for SecretsTokenStore {
     }
 }
 
-/// The app's token store: the OS keychain.
+/// The app's token store: the OS keychain (memory in tests and `--qa` runs).
 pub fn app_token_store() -> Arc<dyn TokenStore> {
-    Arc::new(SecretsTokenStore::new(Arc::new(KeychainStore::new())))
+    Arc::new(SecretsTokenStore::new(
+        crate::panels::env::secrets::default_store(),
+    ))
 }
 
 #[cfg(test)]

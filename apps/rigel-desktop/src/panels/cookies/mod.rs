@@ -249,8 +249,7 @@ impl CookiePanel {
 }
 
 fn btn(id: &'static str, label: &str, p: Palette, primary: bool) -> gpui::Stateful<gpui::Div> {
-    let b = div()
-        .id(id)
+    let b = crate::qa::idiv(id)
         .flex()
         .items_center()
         .justify_center()
@@ -360,8 +359,7 @@ impl Render for CookiePanel {
             }
             let (edit, del) = (c.clone(), c.clone());
             body.push(
-                div()
-                    .id(("ck-row", i))
+                crate::qa::idiv(("ck-row", i))
                     .flex()
                     .items_center()
                     .gap(s(6.))
@@ -457,8 +455,7 @@ impl Render for CookiePanel {
             .child(div().px(s(10.)).pb(s(8.)).child(Input::new(&self.search)))
             .children(self.render_form(p, cx))
             .child(
-                div()
-                    .id("ck-list")
+                crate::qa::idiv("ck-list")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()

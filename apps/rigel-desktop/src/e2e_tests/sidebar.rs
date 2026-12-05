@@ -137,3 +137,150 @@ fn escape_cancels_an_inline_rename(cx: &mut TestAppContext) {
     assert!(c.dir.join("a.req.toml").exists());
     assert!(view.read_with(cx, |v, _| v.rows.iter().any(|r| r.label.as_ref() == "A")));
 }
+
+/// "New folder" in a long collection: the new folder's name field is scrolled into view
+/// (QA B1.2 found it drawn below the fold, so typing went to an unseen field).
+#[gpui::test]
+fn new_folder_scrolls_its_name_field_into_view(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    for r in 0..80 {
+        c.file(
+            &format!("r{r:03}.req.toml"),
+            format!(
+                "name = \"Request {r}\"\nseq = {r}\nmethod = \"GET\"\nurl = \"http://x/{r}\"\n"
+            ),
+        );
+    }
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| v.rows.len() == 80)
+    });
+    let offset = |cx: &mut gpui::VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            v.sidebar_scroll.0.borrow().base_handle.offset().y
+        })
+    };
+    assert_eq!(offset(cx), gpui::px(0.));
+    view.update(cx, |v, cx| v.new_folder_in("", cx));
+    wait_until(cx, "the rename field", |c| {
+        view.read_with(c, |v, _| v.rename.is_some())
+    });
+    wait_until(cx, "the list to scroll", |c| offset(c) < gpui::px(0.));
+}
+
+/// A context menu opened near the bottom of the window stays inside it (QA B1.4 found its
+/// last items, Delete among them, below the window edge).
+#[gpui::test]
+fn context_menu_near_the_bottom_stays_in_the_window(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    c.file(
+        "a.req.toml",
+        "name = \"A\"\nmethod = \"GET\"\nurl = \"http://x/\"\n",
+    );
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| !v.rows.is_empty())
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("sidebar-body").expect("sidebar drawn");
+    let at = gpui::point(body.center().x, body.bottom() - gpui::px(10.));
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    wait_until(cx, "the menu", |c| {
+        view.read_with(c, |v, _| v.menu.is_some())
+    });
+    let menu = cx.debug_bounds("ctx-menu").expect("menu drawn");
+    assert!(menu.bottom() <= gpui::px(600.), "menu at {menu:?}");
+    assert!(menu.top() < at.y, "the menu moved up");
+}
+
+/// The welcome screen scrolls when its content is taller than the window, so the Recent
+/// list is reachable at 1280x800 (QA A1.6).
+#[gpui::test]
+fn welcome_scrolls_to_the_recent_list(cx: &mut TestAppContext) {
+    let (view, cx) = super::open_view(cx, |window, cx| {
+        crate::app::AppView::new(window, cx, None, true)
+    });
+    view.update(cx, |v, cx| {
+        v.settings.recent = (0..12)
+            .map(|i| std::path::PathBuf::from(format!("/tmp/recent-{i}")))
+            .collect();
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let page = cx.debug_bounds("welcome-scroll").expect("welcome drawn");
+    let last = view.read_with(cx, |v, _| v.settings.recent.len() - 1);
+    let key: &'static str = format!("recent-{last}").leak();
+    let before = cx.debug_bounds(key).expect("recent row drawn");
+    assert!(
+        before.bottom() > page.bottom(),
+        "the list ends below the fold: {before:?} {page:?}"
+    );
+    cx.simulate_event(gpui::MouseMoveEvent {
+        position: page.center(),
+        pressed_button: None,
+        modifiers: gpui::Modifiers::none(),
+    });
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: page.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let after = cx.debug_bounds(key).expect("recent row drawn");
+    assert!(
+        after.top() < before.top(),
+        "the page scrolled: {before:?} -> {after:?}"
+    );
+    assert!(
+        after.bottom() <= page.bottom(),
+        "the row is in view: {before:?} -> {after:?} {page:?}"
+    );
+}
+
+/// The mouse wheel scrolls a long sidebar (QA: rows below the fold are reached by scrolling).
+#[gpui::test]
+fn wheel_scrolls_the_sidebar(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    for r in 0..80 {
+        c.file(
+            &format!("r{r:03}.req.toml"),
+            format!(
+                "name = \"Request {r}\"\nseq = {r}\nmethod = \"GET\"\nurl = \"http://x/{r}\"\n"
+            ),
+        );
+    }
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| v.rows.len() == 80)
+    });
+    let body = cx.debug_bounds("sidebar-body").expect("sidebar drawn");
+    cx.simulate_event(gpui::MouseMoveEvent {
+        position: body.center(),
+        pressed_button: None,
+        modifiers: gpui::Modifiers::none(),
+    });
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+    let y = view.read_with(cx, |v, _| {
+        v.sidebar_scroll.0.borrow().base_handle.offset().y
+    });
+    assert!(y < gpui::px(0.), "the list scrolled ({y:?})");
+}

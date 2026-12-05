@@ -72,6 +72,26 @@ pub struct RunnerView {
 }
 
 impl RunnerView {
+    /// What the QA driver checks after a run: phase, the selected folder, iterations, bail,
+    /// and the results so far.
+    pub(crate) fn qa_state(
+        &self,
+    ) -> (
+        RunPhase,
+        Option<String>,
+        u32,
+        bool,
+        &[rigel_engine::runner::RequestResult],
+    ) {
+        (
+            self.state.phase.clone(),
+            self.config.only.clone(),
+            self.config.iterations,
+            self.config.bail,
+            &self.state.results,
+        )
+    }
+
     /// Create a runner for `collection` rooted at `base_dir`.
     pub fn new(
         collection: Arc<Collection>,
@@ -480,8 +500,7 @@ impl RunnerView {
         on: bool,
         p: Palette,
     ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
+        crate::qa::idiv(id)
             .px(s(8.))
             .py(s(3.))
             .rounded(s(radius::S))
@@ -909,8 +928,7 @@ fn result_row(r: &RequestResult, ix: usize, flaky: bool, p: Palette) -> gpui::St
                 .map(|t| format!("{}: {}", t.name, t.error.clone().unwrap_or_default()))
         })
         .unwrap_or_default();
-    div()
-        .id(("run-row", ix))
+    crate::qa::idiv(("run-row", ix))
         .flex()
         .items_center()
         .gap(s(8.))

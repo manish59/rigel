@@ -167,8 +167,7 @@ impl AppView {
         let mut out = Vec::new();
         if let Some((name, Some(c))) = self.active_env_color() {
             out.push(
-                div()
-                    .id("env-bar")
+                crate::qa::idiv("env-bar")
                     .absolute()
                     .top_0()
                     .left_0()
@@ -182,8 +181,7 @@ impl AppView {
         if self.env_panel.confirm_send {
             let name = self.active_env_color().map(|(n, _)| n).unwrap_or_default();
             let btn = |id: &'static str, text: &'static str, primary: bool| {
-                div()
-                    .id(id)
+                crate::qa::idiv(id)
                     .flex()
                     .items_center()
                     .h(s(30.))

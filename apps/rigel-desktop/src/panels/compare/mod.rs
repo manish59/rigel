@@ -192,8 +192,7 @@ impl ComparePanel {
                 .flex_col()
                 .child(heading(&format!("{title} ({})", rows.len()), p))
                 .child(
-                    div()
-                        .id(SharedString::from(format!("cmp-{title}")))
+                    crate::qa::idiv(SharedString::from(format!("cmp-{title}")))
                         .max_h(s(150.))
                         .overflow_y_scroll()
                         .flex()
@@ -250,8 +249,7 @@ fn heading(text: &str, p: Palette) -> gpui::Div {
 }
 
 fn btn(id: &'static str, label: &str, p: Palette, active: bool) -> gpui::Stateful<gpui::Div> {
-    let b = div()
-        .id(id)
+    let b = crate::qa::idiv(id)
         .flex()
         .items_center()
         .justify_center()

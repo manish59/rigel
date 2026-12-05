@@ -124,8 +124,7 @@ fn mode_button(
     on: bool,
     p: Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(24.))
@@ -166,7 +165,7 @@ impl Render for DocsPanel {
                     .on_click(cx.listener(|t, _, _, cx| t.set_mode(Mode::Preview, cx))),
             );
 
-        let editor = div()
+        let editor = crate::qa::idiv("docs-editor")
             .flex_1()
             .min_w_0()
             .h_full()
@@ -186,8 +185,7 @@ impl Render for DocsPanel {
             );
 
         let empty = self.blocks.is_empty();
-        let preview = div()
-            .id("docs-preview-pane")
+        let preview = crate::qa::idiv("docs-preview-pane")
             .flex_1()
             .min_w_0()
             .h_full()

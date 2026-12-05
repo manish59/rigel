@@ -304,8 +304,7 @@ impl Render for ReportSheet {
         let preview_lines: Vec<String> = self.preview_text().lines().map(str::to_owned).collect();
         let include = self.include;
         let open = self.preview_open && include;
-        let toggle = div()
-            .id("report-preview-toggle")
+        let toggle = crate::qa::idiv("report-preview-toggle")
             .flex()
             .flex_none()
             .items_center()
@@ -339,8 +338,7 @@ impl Render for ReportSheet {
                 .flex_col()
                 .gap(s(6.))
                 .child(
-                    div()
-                        .id("report-preview")
+                    crate::qa::idiv("report-preview")
                         .max_h(s(190.))
                         .overflow_y_scroll()
                         .p(s(10.))
@@ -525,8 +523,7 @@ impl Render for ReportSheet {
                 .bg(gpui::black().opacity(0.35))
                 .occlude()
                 .child(
-                    div()
-                        .id("report-sheet")
+                    crate::qa::idiv("report-sheet")
                         .w(s(620.))
                         .max_h(s(720.))
                         .overflow_y_scroll()
@@ -659,8 +656,7 @@ impl AppView {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
-                        .id("crash-banner")
+                    crate::qa::idiv("crash-banner")
                         .flex()
                         .items_center()
                         .gap(s(10.))

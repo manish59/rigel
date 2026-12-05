@@ -123,8 +123,7 @@ impl Render for ConsoleView {
         let p = pal(cx);
         let chips = Level::ALL.iter().map(|&l| {
             let on = self.console.is_shown(l);
-            div()
-                .id(("console-level", l as usize))
+            crate::qa::idiv(("console-level", l as usize))
                 .px(s(7.))
                 .py(s(2.))
                 .rounded(s(radius::S))
