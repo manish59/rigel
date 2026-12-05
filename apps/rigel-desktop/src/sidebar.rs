@@ -514,9 +514,14 @@ impl AppView {
 
     /// Begin inline rename of the row at `path` (needs the row to be visible).
     pub fn start_rename(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.iter().find(|r| r.path == path) else {
+        let Some(ix) = self.rows.iter().position(|r| r.path == path) else {
             return;
         };
+        // A new row lands at the end of its folder, often below the fold: bring the field
+        // into view so the user sees what they are typing.
+        self.sidebar_scroll
+            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
+        let row = &self.rows[ix];
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
         let text = row.label.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));
