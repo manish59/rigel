@@ -37,3 +37,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0027](0027-connections-default-values-and-environment-overrides.md) | Connections: Default values plus per-environment overrides; one editor and a grid for every kind | accepted |
 | [0028](0028-secret-sources-team-secrets-and-audit.md) | Secret source per environment, age-encrypted team secrets in the repo, local hash-chained audit log with SIEM forwarding, admin policy | Deferred |
 | [0029](0029-workspace-view-bulk-import-and-secret-free-exports.md) | Workspace view of a folder of collections, bulk Postman import, exports never carry credentials | accepted |
+| [0030](0030-projects-environments-only-and-secret-policy.md) | Project = one app = one repo; environments are the only place for variables; secrets by field, provider format, name and shape, kept out of git by a pre-commit hook; in-app git screens removed | accepted |
