@@ -582,10 +582,16 @@ fn import_into_workspace(text: &str, format: Option<&str>) -> Result<PathBuf, St
     write_workspace(&imported)
 }
 
-/// Write an imported collection to a fresh workspace folder. Returns its root.
+/// Write an imported collection to a fresh folder under the collections folder
+/// (`~/Documents/Rigel`, where new collections go too). Returns its root.
 fn write_workspace(imported: &rigel_import::Imported) -> Result<PathBuf, String> {
+    write_workspace_in(&crate::paths::collections_dir(), imported)
+}
+
+/// Write an imported collection to a fresh folder under `base`, never reusing one
+/// (`shop`, then `shop-2`…). Returns its root.
+fn write_workspace_in(base: &Path, imported: &rigel_import::Imported) -> Result<PathBuf, String> {
     let name = imported.collection.meta.name.clone();
-    let base = data_dir().join("imports");
     let slug = rigel_model::fs::slugify(&name);
     let mut dest = base.join(&slug);
     let mut n = 2;
@@ -601,6 +607,24 @@ fn write_workspace(imported: &rigel_import::Imported) -> Result<PathBuf, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn imports_get_a_fresh_folder_under_the_base() {
+        let base = tempfile::tempdir().unwrap();
+        let imp = rigel_import::import("curl https://x.test/a", Some("curl")).unwrap();
+        let a = write_workspace_in(base.path(), &imp).unwrap();
+        let b = write_workspace_in(base.path(), &imp).unwrap();
+        assert!(a.starts_with(base.path()) && b.starts_with(base.path()));
+        assert_ne!(a, b, "a second import never reuses the first folder");
+        assert!(a.join(rigel_model::fs::COLLECTION_FILE).is_file());
+        // Without a base: the collections folder, as for new collections.
+        let c = import_into_workspace("curl https://x.test/b", Some("curl")).unwrap();
+        assert!(
+            c.starts_with(crate::paths::collections_dir()),
+            "{}",
+            c.display()
+        );
+    }
 
     #[test]
     fn clone_dirs_do_not_collide() {

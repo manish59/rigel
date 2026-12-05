@@ -379,6 +379,63 @@ async fn http_script_variables_carry_to_the_next_request_passes(cx: &mut TestApp
     );
 }
 
+/// Every file under `dir` with its bytes.
+fn snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().filter_map(Result::ok) {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(p.clone(), std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// A script's `pm.environment.set` / `pm.collectionVariables.set` / `pm.globals.set` stay
+/// in memory: the environment holds the value, and no file of the collection changes
+/// (the Scripts tab says so). QA decision 7.
+#[gpui::test]
+async fn http_script_variables_are_never_written_to_files(cx: &mut TestAppContext) {
+    let a = Fixture::start();
+    let mut c = Collection::new();
+    c.env("local", &[("base", &a.url())]);
+    let set = c.request(
+        "set",
+        "GET",
+        "/echo?step=set",
+        "",
+        "pm.environment.set('token', 'from-script'); \
+         pm.collectionVariables.set('cv', '1'); \
+         pm.globals.set('g', '2');",
+    );
+    let before = snapshot(&c.dir);
+    let (view, vcx) = open_app(cx, &c.dir);
+    view.update(vcx, |v, cx| v.set_env(Some(0), cx));
+    let _ = send(&view, vcx, &set);
+    let token = view.read_with(vcx, |v, _| {
+        v.ws.as_ref()
+            .and_then(|w| w.envs.first())
+            .and_then(|e| e.variables.iter().find(|x| x.key == "token"))
+            .map(|x| x.value.clone())
+    });
+    assert_eq!(token.as_deref(), Some("from-script"), "held in memory");
+    let after = snapshot(&c.dir);
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>(),
+        "no file was added or removed"
+    );
+    for (p, bytes) in &before {
+        assert!(after[p] == *bytes, "{} changed", p.display());
+    }
+    assert!(crate::panels::request::scripts::SCRIPT_VARS_NOTE.contains("never saved"));
+}
+
 #[gpui::test]
 async fn http_environment_unreachable_fails_correctly(cx: &mut TestAppContext) {
     let mut c = Collection::new();

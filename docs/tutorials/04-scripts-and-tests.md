@@ -61,8 +61,9 @@ from = "json"
 path = "$.plan"
 ```
 
-Requests run in `seq` order. Values set by scripts live for the run; they are not written back
-to `environments/local.toml`, so tokens never end up in git. `pm.execution.setNextRequest("name")`
+Requests run in `seq` order. Values set by scripts live for the run (in the desktop app: while
+the collection stays open); they are never written back to
+`environments/local.toml` or any other file, so tokens never end up in git. `pm.execution.setNextRequest("name")`
 jumps to another request when order alone is not enough. In the desktop app the response viewer
 has **Set as variable** on a JSON value, which writes the same `[[extract]]` rule.
 

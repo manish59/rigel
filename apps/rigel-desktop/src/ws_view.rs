@@ -680,11 +680,7 @@ impl AppView {
                 window,
                 cx,
             ),
-            WsAfter::Run => {
-                if self.tools.open != Some(crate::panels::host::Tool::Runner) {
-                    self.toggle_tool(crate::panels::host::Tool::Runner, window, cx);
-                }
-            }
+            WsAfter::Run => self.open_runner(None, window, cx),
         }
     }
 

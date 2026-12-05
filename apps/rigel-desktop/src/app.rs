@@ -147,7 +147,10 @@ impl RowKind {
 }
 
 /// Matching requests and the tree they index into.
-pub type FilterMatches = (Arc<crate::sidebar_index::TreeIndex>, Arc<Vec<u32>>);
+pub type FilterMatches = (
+    Arc<crate::sidebar_index::TreeIndex>,
+    Arc<crate::sidebar_index::Matches>,
+);
 
 /// The sidebar filter's current result.
 #[derive(Default)]
@@ -1095,12 +1098,12 @@ impl AppView {
             })
             .map(|(_, m)| m.clone());
         if tree.len() <= SYNC_FILTER_NODES {
-            let m = tree.filter(&q, base.as_deref().map(Vec::as_slice));
+            let m = tree.filter(&q, base.as_deref().map(|m| m.ids.as_slice()));
             self.apply_filter(generation, q, tree, m, cx);
             return;
         }
         let job = cx.background_executor().spawn(async move {
-            let m = tree.filter(&q, base.as_deref().map(Vec::as_slice));
+            let m = tree.filter(&q, base.as_deref().map(|m| m.ids.as_slice()));
             (q, tree, m)
         });
         self.filtering.task = Some(cx.spawn(async move |this, cx| {
@@ -1115,7 +1118,7 @@ impl AppView {
         generation: u64,
         q: String,
         tree: Arc<crate::sidebar_index::TreeIndex>,
-        m: Vec<u32>,
+        m: crate::sidebar_index::Matches,
         cx: &mut Context<Self>,
     ) {
         if generation != self.filtering.generation {

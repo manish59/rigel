@@ -32,6 +32,8 @@ pub(crate) enum Act {
     Tool(crate::panels::host::Tool),
     LoadTest(String),
     ShowChanges(String),
+    /// Open the runner on a folder (`None`: the whole collection).
+    Run(Option<String>),
     /// A workspace-view collection action (`ws_view.rs`).
     Ws(crate::ws_view::WsAct),
 }
@@ -52,6 +54,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::Settings(_) => "settings",
         Act::Tool(_) => "import",
         Act::LoadTest(_) => "zap",
+        Act::Run(_) => "play",
         Act::ShowChanges(_) => "git-branch",
         Act::Ws(a) => a.icon(),
     }
@@ -67,6 +70,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
         MenuTarget::Root => vec![
             ("New request".into(), Act::NewRequest(String::new()), false),
             ("New folder".into(), Act::NewFolder(String::new()), false),
+            ("Run collection…".into(), Act::Run(None), false),
             ("Settings…".into(), Act::Settings(None), false),
             (
                 crate::ui::plat("Import…  (Shift+Cmd+I)"),
@@ -86,6 +90,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             ("New request".into(), Act::NewRequest(path.clone()), false),
             ("New folder".into(), Act::NewFolder(path.clone()), false),
             ("Rename".into(), Act::Rename(path.clone()), false),
+            ("Run folder…".into(), Act::Run(Some(path.clone())), false),
             ("Settings…".into(), Act::Settings(Some(path.clone())), false),
             (
                 "Export folder…".into(),
@@ -778,6 +783,7 @@ impl AppView {
             Act::Open(path) => self.open_request(&path, window, cx),
             Act::Tool(t) => self.toggle_tool(t, window, cx),
             Act::LoadTest(path) => self.open_load(Some(path), window, cx),
+            Act::Run(folder) => self.open_runner(folder, window, cx),
             Act::ShowChanges(path) => {
                 self.open_vcs(crate::panels::vcs::Tab::Changes, Some(path), cx)
             }

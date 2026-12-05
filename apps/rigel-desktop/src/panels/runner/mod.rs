@@ -67,6 +67,8 @@ pub struct RunnerView {
     tests: Vec<tests_mode::TestEntry>,
     /// Slow/flaky summary over the saved runs, shown under the progress bar.
     trend_hint: Option<SharedString>,
+    /// The folder dropdown is open.
+    folder_menu: bool,
     /// Requests that passed in some saved runs and failed in others.
     flaky_paths: std::collections::HashSet<String>,
 }
@@ -135,6 +137,7 @@ impl RunnerView {
             },
             trend_hint: None,
             flaky_paths: Default::default(),
+            folder_menu: false,
         }
     }
 
@@ -169,11 +172,72 @@ impl RunnerView {
         true
     }
 
-    /// Pre-select a folder or request path to run.
-    #[allow(dead_code)] // for a sidebar 'run this folder' entry
+    /// Pre-select a folder or request path to run (`None`: the whole collection).
     pub fn select_path(&mut self, path: Option<String>, cx: &mut Context<Self>) {
         self.config.only = path;
+        self.folder_menu = false;
         cx.notify();
+    }
+
+    /// The folder choices the dropdown lists (QA and tests): (path, label, depth).
+    pub(crate) fn folder_list(&self) -> Vec<(Option<String>, String, usize)> {
+        self.folders
+            .iter()
+            .map(|f| (f.path.clone(), f.label.clone(), f.depth))
+            .collect()
+    }
+
+    /// The folder dropdown is open (QA and tests).
+    pub(crate) fn folder_menu_open(&self) -> bool {
+        self.folder_menu
+    }
+
+    /// The "Folder" dropdown's trigger.
+    fn folder_trigger(&self, label: &str, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        crate::ui::select_trigger("run-folder", label, self.folder_menu, p)
+            .w(s(320.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.folder_menu = !this.folder_menu;
+                cx.notify();
+            }))
+            .into_any_element()
+    }
+
+    /// The open "Folder" dropdown: the whole collection, then every folder (nested ones
+    /// indented under their parent). Drawn in the panel's flow under the trigger: the
+    /// runner is itself a floating sheet, so the list cannot float again.
+    fn folder_menu_list(&self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if !self.folder_menu {
+            return None;
+        }
+        let current = self.config.only.clone();
+        let mut list = crate::qa::idiv("run-folder-menu")
+            .ml(s(120.))
+            .w(s(320.))
+            .max_h(s(280.))
+            .overflow_y_scroll()
+            .p(s(4.))
+            .rounded(s(radius::L))
+            .bg(p.c(p.panel))
+            .border_1()
+            .border_color(p.c(p.border))
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.folder_menu = false;
+                cx.notify();
+            }));
+        for (i, f) in self.folders.iter().enumerate() {
+            let check = (f.path == current).then_some("check");
+            let path = f.path.clone();
+            list = list.child(
+                crate::ui::menu_item(("run-folder-opt", i), check, &f.label, None, false, p)
+                    .pl(s(8. + 16. * f.depth as f32))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_path(path.clone(), cx);
+                    })),
+            );
+        }
+        Some(list.into_any_element())
     }
 
     fn refresh(&mut self) {
@@ -612,20 +676,8 @@ impl RunnerView {
             .border_b_1()
             .border_color(p.c(p.border))
             .child(mode_row)
-            .child(row("Folder").child(
-                Self::chip("run-folder", format!("{folder_label}  ▸"), true, p).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        let i = this
-                            .folders
-                            .iter()
-                            .position(|f| f.path == this.config.only)
-                            .map(|i| i + 1)
-                            .unwrap_or(0);
-                        this.config.only = this.folders[i % this.folders.len()].path.clone();
-                        cx.notify();
-                    }),
-                ),
-            ))
+            .child(row("Folder").child(self.folder_trigger(&folder_label, p, cx)))
+            .children(self.folder_menu_list(p, cx))
             .child(row("Environment").child(
                 Self::chip("run-env", format!("{env_label}  ▸"), true, p).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -769,22 +821,28 @@ impl RunnerView {
                 div()
                     .flex()
                     .gap(s(8.))
-                    .child(if running {
-                        Self::chip("run-stop", "Stop", true, p)
-                            .text_color(p.c(p.err))
-                            .border_color(p.c(p.err))
-                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-                    } else {
+                    // Run stays drawn while running (busy): a clicked button keeps the
+                    // keyboard focus, and replacing it would drop the focus with it, leaving
+                    // every shortcut dead until the next click.
+                    .child(
                         crate::ui::button(
                             "run-start",
                             "Run",
                             Some("play"),
                             crate::ui::BtnKind::Primary,
                             crate::ui::BtnSize::Sm,
-                            false,
+                            running,
                             p,
                         )
-                        .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                        .on_click(cx.listener(|this, _, _, cx| this.start(cx))),
+                    )
+                    .when(running, |d| {
+                        d.child(
+                            Self::chip("run-stop", "Stop", true, p)
+                                .text_color(p.c(p.err))
+                                .border_color(p.c(p.err))
+                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                        )
                     })
                     .child(
                         Self::chip("run-failed-only", "Failed only", self.state.only_failed, p)

@@ -32,6 +32,16 @@ pub enum ImportEvent {
     /// Pasted cURL requests were added to the open collection at these
     /// collection-relative paths: open them as tabs.
     Added(Vec<String>),
+    /// Postman environments were added to the open collection at `root`: (imported name,
+    /// saved name) each, and the collection's environments as they now are on disk.
+    EnvsAdded {
+        /// The collection the environments were added to.
+        root: PathBuf,
+        /// (imported name, saved name) per environment.
+        added: Vec<(String, String)>,
+        /// Every environment of the collection, reloaded.
+        envs: Vec<rigel_model::Environment>,
+    },
     /// The user dismissed the dialog.
     Close,
 }
@@ -43,8 +53,8 @@ pub struct ImportView {
     plan: Option<(Collection, Plan)>,
     existing: Option<PathBuf>,
     target: PathBuf,
-    /// The open collection (root, name): a pasted cURL command is added to it
-    /// instead of becoming a new collection.
+    /// The open collection (root, name): a pasted cURL command or a Postman environment
+    /// is added to it instead of becoming a new collection.
     into: Option<(PathBuf, String)>,
     clone_dir: PathBuf,
     status: Option<String>,
@@ -100,18 +110,26 @@ impl ImportView {
         }
     }
 
-    /// Add pasted cURL requests to this open collection (root, display name).
+    /// Add pasted cURL requests and Postman environments to this open collection (root,
+    /// display name).
     pub fn with_open_collection(mut self, root: PathBuf, name: String) -> Self {
         self.into = Some((root, name));
         self
     }
 
-    /// The collection a commit adds to: set when a collection is open and the
-    /// input is a cURL command (requests, not a collection of its own).
+    /// The collection a commit adds to: set when a collection is open and the input is a
+    /// cURL command (requests) or a Postman environment, not a collection of its own.
     fn adds_to(&self) -> Option<&(PathBuf, String)> {
         let (_, plan) = self.plan.as_ref()?;
-        (plan.format == "curl").then_some(())?;
+        matches!(plan.format.as_str(), "curl" | "postman-env").then_some(())?;
         self.into.as_ref()
+    }
+
+    /// The preview is a Postman environment (added as environments, not requests).
+    fn is_env(&self) -> bool {
+        self.plan
+            .as_ref()
+            .is_some_and(|(_, p)| p.format == "postman-env")
     }
 
     /// A cURL preview is ready to add to the open collection (tests).
@@ -255,6 +273,40 @@ impl ImportView {
         .detach();
     }
 
+    /// Write the previewed Postman environments into the open collection `root`, never
+    /// overwriting one that exists (a same-named one is saved as `<name>-2`).
+    fn add_envs_to_open(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let Some((c, _)) = self.plan.as_ref() else {
+            return;
+        };
+        let envs = c.environments.clone();
+        self.busy = true;
+        self.status_err = false;
+        self.status = Some(format!("Adding {} environment(s)…", envs.len()));
+        cx.notify();
+        let r2 = root.clone();
+        let job = runtime().spawn_blocking(move || {
+            let added = logic::add_environments(&r2, &envs)?;
+            Ok::<_, String>((added, logic::load_environments(&r2)))
+        });
+        cx.spawn(async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok((added, envs)) => cx.emit(ImportEvent::EnvsAdded { root, added, envs }),
+                    Err(e) => {
+                        this.status_err = true;
+                        this.status = Some(format!("Import failed: {e}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn pick_target(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -283,7 +335,11 @@ impl ImportView {
             return;
         }
         if let Some((root, _)) = self.adds_to().cloned() {
-            self.add_to_open(root, cx);
+            if self.is_env() {
+                self.add_envs_to_open(root, cx);
+            } else {
+                self.add_to_open(root, cx);
+            }
             return;
         }
         let Some((c, _)) = self.plan.clone() else {
@@ -490,6 +546,7 @@ impl Render for ImportView {
             )
             .child(div().flex_1().h(gpui::px(1.)).bg(p.c(p.border)));
         let adds_to = self.adds_to().map(|(_, n)| n.clone());
+        let env_count = self.plan.as_ref().map_or(0, |(_, p)| p.environments);
         let target = div()
             .flex()
             .items_center()
@@ -571,10 +628,11 @@ impl Render for ImportView {
             .child(
                 button(
                     "imp-go",
-                    if adds_to.is_some() {
-                        "Add request"
-                    } else {
-                        "Import"
+                    match (&adds_to, self.is_env()) {
+                        (Some(_), true) if env_count > 1 => "Add environments",
+                        (Some(_), true) => "Add environment",
+                        (Some(_), false) => "Add request",
+                        (None, _) => "Import",
                     },
                     Some("upload"),
                     BtnKind::Primary,

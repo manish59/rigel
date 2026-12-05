@@ -288,6 +288,82 @@ pub(crate) fn validate_ref(what: &'static str, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Check a revision typed where a commit is expected (compare and diff fields): a branch,
+/// tag or commit id, plus `~N`, `^N` and `@{N}` / `@{-N}` / `@{upstream}` suffixes
+/// (`HEAD~1`, `main^2`, `HEAD@{1}`, `abc1234`). Still refused: a leading `-` (a git
+/// option), whitespace and control characters, `:` (a path), glob characters, and `..`
+/// ranges unless `ranges` is true (then each side must be a revision). Branch names keep
+/// the strict [`validate_ref`].
+pub fn validate_rev(what: &'static str, rev: &str, ranges: bool) -> Result<()> {
+    no_dash(what, rev)?;
+    let invalid = || VcsError::Invalid {
+        what,
+        reason: format!("{rev:?} is not a valid revision"),
+    };
+    if rev.contains("..") {
+        if !ranges {
+            return Err(VcsError::Invalid {
+                what,
+                reason: format!("{rev:?} is a range; give one revision"),
+            });
+        }
+        let (a, b) = rev
+            .split_once("...")
+            .or_else(|| rev.split_once(".."))
+            .unwrap_or((rev, ""));
+        if a.is_empty() && b.is_empty() {
+            return Err(invalid());
+        }
+        // An empty side means HEAD (`main..`), as in git.
+        for side in [a, b].into_iter().filter(|s| !s.is_empty()) {
+            validate_rev(what, side, false)?;
+        }
+        return Ok(());
+    }
+    let bad_char = rev
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '?' | '*' | '[' | '\\'));
+    if bad_char {
+        return Err(invalid());
+    }
+    // The name: up to the first suffix character.
+    let cut = rev.find(['~', '^', '@']).unwrap_or(rev.len());
+    let (name, mut rest) = rev.split_at(cut);
+    let name_ok = if name.is_empty() {
+        rest.starts_with('@')
+    } else {
+        !name.ends_with('/')
+            && !name.ends_with(".lock")
+            && !name.ends_with('.')
+            && !name.contains(['{', '}'])
+    };
+    if !name_ok {
+        return Err(invalid());
+    }
+    // Suffixes: `~N`, `^N`, `@{…}`, and a lone `@` (HEAD).
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '~' | '^' => {
+                let digits = rest.chars().take_while(char::is_ascii_digit).count();
+                rest = &rest[digits..];
+            }
+            '@' if rest.is_empty() => {}
+            '@' if rest.starts_with('{') => {
+                let end = rest.find('}').ok_or_else(invalid)?;
+                let inner = &rest[1..end];
+                let body = inner.strip_prefix('-').unwrap_or(inner);
+                if body.is_empty() || !body.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    return Err(invalid());
+                }
+                rest = &rest[end + 1..];
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    Ok(())
+}
+
 /// Expand `owner/repo` to a GitHub clone URL; other input is returned as is.
 pub fn expand_repo_url(input: &str) -> String {
     let simple = |s: &str| {
@@ -829,8 +905,8 @@ impl Repo {
 
     /// Request-level changes between two revisions (branches, tags or commit ids).
     pub fn diff_revs(&self, old: &str, new: &str) -> Result<ChangeSummary> {
-        validate_ref("revision", old)?;
-        validate_ref("revision", new)?;
+        validate_rev("revision", old, false)?;
+        validate_rev("revision", new, false)?;
         Ok(diff_trees(self, old, new))
     }
 
@@ -843,7 +919,7 @@ impl Repo {
 
 #[cfg(test)]
 mod tests {
-    use super::{redact, validate_url};
+    use super::{redact, validate_ref, validate_rev, validate_url};
 
     #[cfg(unix)]
     #[test]
@@ -934,5 +1010,81 @@ mod tests {
         ] {
             assert!(validate_url(u).is_ok(), "{u}");
         }
+    }
+
+    #[test]
+    fn revision_expressions_are_accepted() {
+        for r in [
+            "HEAD",
+            "HEAD~1",
+            "HEAD^",
+            "HEAD^2",
+            "HEAD~2^",
+            "main~2",
+            "origin/main^",
+            "v1.2.0",
+            "abc1234",
+            "0123456789abcdef0123456789abcdef01234567",
+            "HEAD@{1}",
+            "@{-1}",
+            "main@{upstream}",
+            "@",
+            "feature/x~3",
+        ] {
+            assert!(validate_rev("revision", r, false).is_ok(), "{r}");
+        }
+    }
+
+    #[test]
+    fn unsafe_revisions_are_refused() {
+        for r in [
+            "",
+            "-n",
+            "--output=/tmp/x",
+            "-HEAD~1",
+            "HEAD 1",
+            " HEAD",
+            "HEAD\n",
+            "HEAD\t",
+            "a\u{7}b",
+            "HEAD:secret.txt",
+            "main..dev",
+            "main...dev",
+            "HEAD~1..HEAD",
+            "ma*n",
+            "ma?n",
+            "ma[n",
+            "a\\b",
+            "main/",
+            "main.lock",
+            "main.",
+            "HEAD@{",
+            "HEAD@{}",
+            "HEAD@{a b}",
+            "HEAD@{1}x",
+            "HEAD~x",
+            "ma{in",
+        ] {
+            assert!(validate_rev("revision", r, false).is_err(), "{r:?}");
+        }
+    }
+
+    #[test]
+    fn ranges_only_where_asked() {
+        for r in ["main..dev", "main...dev", "HEAD~3..HEAD", "main..", "..dev"] {
+            assert!(validate_rev("range", r, false).is_err(), "{r}");
+            assert!(validate_rev("range", r, true).is_ok(), "{r}");
+        }
+        for r in ["..", "...", "main..-x", "-a..b", "a b..c", "a:b..c"] {
+            assert!(validate_rev("range", r, true).is_err(), "{r}");
+        }
+    }
+
+    #[test]
+    fn branch_names_stay_strict() {
+        for r in ["HEAD~1", "HEAD^", "HEAD@{1}", "main..dev", "-x", "a b"] {
+            assert!(validate_ref("branch", r).is_err(), "{r}");
+        }
+        assert!(validate_ref("branch", "feature/x").is_ok());
     }
 }

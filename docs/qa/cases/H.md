@@ -9,7 +9,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 
 - **Preconditions:** Collection open, env `local`
 - **Test data:** folder `01-public`
-- **Steps:** ⌥⌘R; click the Folder chip until `01-public`; **Run**.
+- **Steps:** ⌥⌘R; open the Folder dropdown and click `01-public`; **Run**.
 - **Expected:** 18 results, all passing.
 - **Automated:** `--qa=H1.1` (`apps/rigel-desktop/src/qa/h.rs`)
 - **Screenshots:** `01-runner.png`, `02-finished.png`
@@ -49,6 +49,15 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Expected:** Failure details shown; the list filters to failures.
 - **Automated:** `--qa=H2.1` (`apps/rigel-desktop/src/qa/h.rs`)
 - **Screenshots:** `01-failure-detail.png`, `02-failed-only.png`
+
+## H1.5 Run folder / Run collection from the sidebar; the Folder dropdown
+
+- **Preconditions:** Collection open, env `local`; a nested folder `02-crud/qa-nested` with one request (written by the case)
+- **Test data:** -
+- **Steps:** Right-click `QA nested` ▸ **Run folder…**; **Run**; open the Folder dropdown; click `01-public`; **Run**; close the runner (⌥⌘R); collapse the folders; right-click the empty sidebar ▸ **Run collection…**.
+- **Expected:** The runner opens on the right-clicked folder and runs its one request; the dropdown lists "Whole collection" first, then every folder, nested ones indented under their parent; picking `01-public` runs its 18 requests; Run collection… opens the runner on the whole collection.
+- **Automated:** `--qa=H1.5` (`apps/rigel-desktop/src/qa/h.rs`), `e2e_tests::runner::run_folder_from_the_sidebar_menu`
+- **Screenshots:** `01-folder-menu.png`, `02-runner-on-folder.png`, `03-folder-dropdown.png`, `04-collection-menu.png`, `05-runner-on-collection.png`
 
 ## Manual checklist
 

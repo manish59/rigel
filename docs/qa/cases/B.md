@@ -55,7 +55,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Preconditions:** Collection open, env `local`
 - **Test data:** -
 - **Steps:** Type `oauth` in the filter; type `zzzz-nothing`; clear.
-- **Expected:** Only matching rows (fuzzy, letters in order); a no-match message; clearing restores.
+- **Expected:** Only matching rows; requests whose name or URL contains `oauth` first (tree order), then letter-by-letter matches such as "Digest (MD5, qop=auth)"; a no-match message; clearing restores.
 - **Automated:** `--qa=B1.6` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-filtered.png`, `02-no-match.png`
 

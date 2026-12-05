@@ -122,6 +122,15 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A3.3` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-before-quit.png`, `51-restored.png`
 
+## A3.4 Collection tabs: next/previous by keyboard, palette and tooltip
+
+- **Preconditions:** 3 collections open (`orders`, `payments`, `users`), `users` active
+- **Test data:** -
+- **Steps:** Press ⌃⌘] twice, ⌃⌘[ twice (Ctrl+Alt+] / Ctrl+Alt+[ on Windows and Linux); click the sidebar filter and press ⌃⌘]; ⌘K, type `collection`; hover a collection tab.
+- **Expected:** ⌃⌘] goes to the next tab and wraps (users → orders → payments), ⌃⌘[ goes back (→ orders → users); the shortcut also works from a text field; the palette shows the keys next to "Next collection" / "Previous collection"; the tab tooltip names both shortcuts.
+- **Automated:** `--qa=A3.4` (`apps/rigel-desktop/src/qa/a.rs`), `coll_tabs::tests::shortcuts_step_through_collections`
+- **Screenshots:** `01-switched-by-keys.png`, `02-palette-keys.png`, `03-tab-tooltip.png`
+
 ## A4.1 Title bar: environment picker, theme, layout, palette (wide)
 
 - **Preconditions:** Collection open, env `local`

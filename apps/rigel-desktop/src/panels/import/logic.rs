@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rigel_model::{Collection, Folder, Item};
+use rigel_model::{Collection, Environment, Folder, Item};
 use rigel_vcs::{CloneOpts, CollectionKind};
 
 /// Largest file the import dialog will read (guards against dropping a disk image).
@@ -188,6 +188,97 @@ pub fn write_collection(target: &Path, c: &Collection) -> Result<PathBuf, String
     Ok(dest)
 }
 
+/// Add `envs` to the collection at `root` as `environments/<slug>.toml`, never overwriting:
+/// a name already used there (case-insensitive) or a file already there gets `-2`, `-3`…
+/// (`QA staging` becomes `QA staging-2`). Returns (imported name, saved name) per
+/// environment. Secret values are blanked on disk, as for every environment file.
+pub fn add_environments(
+    root: &Path,
+    envs: &[Environment],
+) -> Result<Vec<(String, String)>, String> {
+    use rigel_model::fs::slugify;
+    use std::collections::HashSet;
+    let mut names: HashSet<String> = HashSet::new();
+    let mut stems: HashSet<String> = HashSet::new();
+    let dir = root.join(rigel_model::fs::ENV_DIR);
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
+            if p.extension().is_none_or(|x| x != "toml") {
+                continue;
+            }
+            if let Some(stem) = p.file_stem() {
+                stems.insert(stem.to_string_lossy().to_lowercase());
+            }
+            if let Ok(e) = rigel_model::fs::load_environment(&p) {
+                names.insert(e.name.to_lowercase());
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(envs.len());
+    for env in envs {
+        let mut name = env.name.clone();
+        let mut n = 2;
+        while names.contains(&name.to_lowercase()) || stems.contains(&slugify(&name)) {
+            name = format!("{}-{n}", env.name);
+            n += 1;
+        }
+        let mut e = env.clone();
+        e.name = name.clone();
+        rigel_model::fs::save_environment(root, &e).map_err(|e| e.to_string())?;
+        names.insert(name.to_lowercase());
+        stems.insert(slugify(&name));
+        out.push((env.name.clone(), name));
+    }
+    Ok(out)
+}
+
+/// The environments of the collection at `root`, in file order (as opening it loads them).
+pub fn load_environments(root: &Path) -> Vec<Environment> {
+    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml"))
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    paths
+        .iter()
+        .filter_map(|p| rigel_model::fs::load_environment(p).ok())
+        .collect()
+}
+
+/// The message after environments were added to the open collection `coll`: short
+/// enough for the status bar; a renamed one says why (`“QA” already exists, saved as
+/// “QA-2”`).
+pub fn envs_added_message(coll: &str, added: &[(String, String)]) -> String {
+    let parts: Vec<String> = added
+        .iter()
+        .map(|(a, s)| {
+            if a == s {
+                format!("“{s}”")
+            } else {
+                format!("“{a}” already exists, saved as “{s}”")
+            }
+        })
+        .collect();
+    if added.iter().any(|(a, s)| a != s) {
+        let parts: Vec<String> = added
+            .iter()
+            .zip(parts)
+            .map(|((a, s), p)| if a == s { format!("Added {p}") } else { p })
+            .collect();
+        return parts.join("; ");
+    }
+    let what = if parts.len() == 1 {
+        "environment"
+    } else {
+        "environments"
+    };
+    format!("Added {what} {} to {coll}", parts.join(", "))
+}
+
 /// Read a file for import, refusing huge or non-UTF-8 files.
 pub fn read_text_file(path: &Path) -> Result<String, String> {
     let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -268,6 +359,104 @@ pub fn load(source: &Source, clone_dir: &Path) -> Result<Loaded, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env(name: &str, vars: &[(&str, &str, bool)]) -> Environment {
+        let mut e = Environment {
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        for (k, v, secret) in vars {
+            e.variables.push(rigel_model::Variable {
+                key: (*k).to_owned(),
+                value: (*v).to_owned(),
+                secret: *secret,
+                ..Default::default()
+            });
+        }
+        e
+    }
+
+    #[test]
+    fn environments_are_added_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        rigel_model::fs::save_environment(
+            root,
+            &env("QA staging", &[("base", "http://old", false)]),
+        )
+        .unwrap();
+        let before = std::fs::read(root.join("environments/qa-staging.toml")).unwrap();
+        // A new name is kept; a taken one (any case) gets -2, then -3.
+        let added = add_environments(
+            root,
+            &[
+                env("Prod", &[("base", "https://prod", false)]),
+                env("qa STAGING", &[("token", "s3cret", true)]),
+                env("QA staging", &[]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            [
+                ("Prod".to_owned(), "Prod".to_owned()),
+                ("qa STAGING".to_owned(), "qa STAGING-2".to_owned()),
+                ("QA staging".to_owned(), "QA staging-3".to_owned()),
+            ]
+        );
+        assert_eq!(
+            std::fs::read(root.join("environments/qa-staging.toml")).unwrap(),
+            before,
+            "the existing environment is untouched"
+        );
+        let names: Vec<String> = load_environments(root)
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        // File order: `qa-staging-2.toml` sorts before `qa-staging.toml`.
+        assert_eq!(
+            names,
+            ["Prod", "qa STAGING-2", "QA staging-3", "QA staging"]
+        );
+        // Secrets never reach the file.
+        let text = std::fs::read_to_string(root.join("environments/qa-staging-2.toml")).unwrap();
+        assert!(!text.contains("s3cret"), "{text}");
+        // A file whose stem is taken but whose name differs is not overwritten either.
+        std::fs::write(
+            root.join("environments/dev.toml"),
+            "name = \"Development\"\n",
+        )
+        .unwrap();
+        let added = add_environments(root, &[env("dev", &[])]).unwrap();
+        assert_eq!(added[0].1, "dev-2");
+        assert!(root.join("environments/dev-2.toml").is_file());
+        assert_eq!(
+            std::fs::read_to_string(root.join("environments/dev.toml")).unwrap(),
+            "name = \"Development\"\n"
+        );
+    }
+
+    #[test]
+    fn envs_added_message_names_renames() {
+        let one = vec![("QA".to_owned(), "QA".to_owned())];
+        assert_eq!(
+            envs_added_message("Shop", &one),
+            "Added environment “QA” to Shop"
+        );
+        let renamed = vec![("QA".to_owned(), "QA-2".to_owned())];
+        assert_eq!(
+            envs_added_message("Shop", &renamed),
+            "“QA” already exists, saved as “QA-2”"
+        );
+        let both = vec![
+            ("Prod".to_owned(), "Prod".to_owned()),
+            ("QA".to_owned(), "QA-2".to_owned()),
+        ];
+        assert_eq!(
+            envs_added_message("Shop", &both),
+            "Added “Prod”; “QA” already exists, saved as “QA-2”"
+        );
+    }
 
     const POSTMAN: &str = r#"{"info":{"name":"Demo","schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
       "item":[{"name":"Users","item":[{"name":"List","request":{"method":"GET","url":"https://x.test/users"}}]},

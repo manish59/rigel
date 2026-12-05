@@ -25,6 +25,10 @@ pub mod vars;
 
 use snippets::Phase;
 
+/// Shown above the snippets: where script-set variables live.
+pub(crate) const SCRIPT_VARS_NOTE: &str =
+    "Variables scripts set last for this session; they are never saved to files.";
+
 /// Registration entry for this panel.
 pub const DEF: PanelDef = PanelDef {
     id: "scripts",
@@ -578,6 +582,15 @@ impl Render for ScriptsPanel {
                 .flex()
                 .flex_col()
                 .gap(s(4.))
+                // First, so a long snippet list never pushes it out of sight.
+                .child(
+                    crate::qa::idiv("script-vars-note")
+                        .pb(s(4.))
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .font_weight(FontWeight::NORMAL)
+                        .child(SCRIPT_VARS_NOTE),
+                )
                 .child(crate::qa::idiv("script-snippets").flex().flex_col().children(items))
                 .child(
                     div()

@@ -207,3 +207,46 @@ async fn unknown_identity_with_a_bad_email_fails_correctly(cx: &mut TestAppConte
     assert!(vcs.read_with(vcx, |v, _| v.identity_prompt()));
     assert_eq!(local_config(&c.dir, "user.name"), "t");
 }
+
+/// Compare takes revision expressions (`HEAD~1`) typed into its fields, and still refuses a
+/// range or an option-like value (QA O2.2).
+#[gpui::test]
+async fn compare_accepts_revision_expressions_passes(cx: &mut TestAppContext) {
+    let (c, rel) = repo_with_request();
+    let text = std::fs::read_to_string(c.dir.join(&rel)).unwrap();
+    std::fs::write(c.dir.join(&rel), text.replace("/users", "/users?page=2")).unwrap();
+    git(&c.dir, &["commit", "-q", "-am", "page 2"]);
+    let (vcs, vcx) = open_vcs(cx, &c.dir, Tab::Changes);
+    super::qa_ui::click(vcx, "vcs-src-3");
+    let (old, new) = vcs.read_with(vcx, |v, _| v.qa_revs());
+    let set = |vcx: &mut VisualTestContext, old_v: &str, new_v: &str| {
+        let (old_v, new_v) = (old_v.to_owned(), new_v.to_owned());
+        vcx.update(|w, a| {
+            old.update(a, |s, cx| s.set_value(old_v, w, cx));
+            new.update(a, |s, cx| s.set_value(new_v, w, cx));
+        });
+    };
+    set(vcx, "HEAD~1", "HEAD");
+    super::qa_ui::click(vcx, "vcs-compare");
+    wait_until(vcx, "the diff of HEAD~1 against HEAD", |c| {
+        vcs.read_with(c, |v, _| {
+            v.diff_summary().iter().any(|(_, f)| f == &["url"])
+        })
+    });
+    set(vcx, "HEAD~1..HEAD", "HEAD");
+    super::qa_ui::click(vcx, "vcs-compare");
+    wait_until(vcx, "the range to be refused", |c| {
+        vcs.read_with(c, |v, _| {
+            v.notice_text().is_some_and(|t| t.contains("is a range"))
+        })
+    });
+    set(vcx, "--output=x", "HEAD");
+    super::qa_ui::click(vcx, "vcs-compare");
+    wait_until(vcx, "the option-like value to be refused", |c| {
+        vcs.read_with(c, |v, _| {
+            v.notice_text()
+                .is_some_and(|t| t.contains("must not start with '-'"))
+        })
+    });
+    assert!(!c.dir.join("x").exists());
+}

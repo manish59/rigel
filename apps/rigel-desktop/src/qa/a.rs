@@ -38,6 +38,11 @@ pub fn cases() -> Vec<Case> {
         ("A3.2", "Collection tabs: the + menu", a3_2),
         ("A3.3", "Collection tabs: restart restores them", a3_3),
         (
+            "A3.4",
+            "Collection tabs: next/previous by keyboard, palette and tooltip",
+            a3_4
+        ),
+        (
             "A4.1",
             "Title bar: environment picker, theme, layout, palette (wide)",
             a4_1
@@ -416,6 +421,56 @@ async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .unwrap_or(0);
     q.eq("collection tabs after closing one", n, 2);
     q.shot(cx, "closed-one").await;
+}
+
+async fn a3_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    three(q, cx).await;
+    // "users" (the last opened) is active: ⌃⌘] wraps to "orders", then "payments".
+    for (keys, want) in [
+        ("ctrl-cmd-]", "orders"),
+        ("ctrl-cmd-]", "payments"),
+        ("ctrl-cmd-[", "orders"),
+        ("ctrl-cmd-[", "users"),
+    ] {
+        q.key(cx, keys);
+        let ok = wait_root(q, cx, want).await;
+        q.check(format!("{keys} switches to {want}"), ok);
+    }
+    q.shot(cx, "switched-by-keys").await;
+    // The keys work while a text field has focus (the sidebar filter).
+    let filter = q.read(cx, |v, _| v.filter.clone());
+    if let Some(f) = filter {
+        let key = Qa::input_key(&f);
+        q.click(cx, &key).await;
+    }
+    q.key(cx, "ctrl-cmd-]");
+    let ok = wait_root(q, cx, "orders").await;
+    q.check("the shortcut works from the sidebar filter", ok);
+    // The palette lists both commands with their keys.
+    q.key(cx, "cmd-k");
+    if q.wait(cx, "the palette", 5, |v, _| v.palette.is_some())
+        .await
+    {
+        q.type_text(cx, "collection");
+        sleep(cx, 300).await;
+        q.shot(cx, "palette-keys").await;
+        q.key(cx, "escape");
+        sleep(cx, 200).await;
+    }
+    for (title, keys) in [
+        ("Next collection", "ctrl-secondary-]"),
+        ("Previous collection", "ctrl-secondary-["),
+    ] {
+        let shown = crate::palette::COMMANDS
+            .iter()
+            .find(|c| c.title == title)
+            .map(|c| c.keys);
+        q.eq(&format!("palette keys of {title}"), shown, Some(keys));
+    }
+    // The tab tooltip names the keys: hover a collection tab.
+    q.point_at(cx, "coll-tab-1").await;
+    sleep(cx, 900).await;
+    q.shot(cx, "tab-tooltip").await;
 }
 
 async fn a3_2(q: &mut Qa, cx: &mut AsyncWindowContext) {

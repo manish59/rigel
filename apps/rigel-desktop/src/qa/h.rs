@@ -17,6 +17,11 @@ pub fn cases() -> Vec<Case> {
             "Failures: drill into a failed request, Failed only",
             h2_1
         ),
+        (
+            "H1.5",
+            "Run folder / Run collection from the sidebar; the Folder dropdown",
+            h1_5
+        ),
     ]
 }
 
@@ -66,17 +71,45 @@ async fn open_runner(q: &mut Qa, cx: &mut AsyncWindowContext) -> bool {
     ok
 }
 
-/// Click the folder chip until it shows `folder` ("" for the whole collection).
+/// The runner's folder dropdown entries: (path, label, depth).
+fn folder_list(q: &mut Qa, cx: &mut AsyncWindowContext) -> Vec<(Option<String>, String, usize)> {
+    q.read(cx, |v, cx| {
+        v.tools
+            .qa_runner()
+            .map(|r| r.read(cx).folder_list())
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
+}
+
+/// Open the Folder dropdown and click `folder` ("" for the whole collection).
 async fn pick_folder(q: &mut Qa, cx: &mut AsyncWindowContext, folder: &str) -> bool {
-    for _ in 0..12 {
-        let cur = snap(q, cx).and_then(|s| s.only).unwrap_or_default();
-        if cur == folder {
-            return true;
-        }
-        q.click(cx, "run-folder").await;
+    let want = (!folder.is_empty()).then(|| folder.to_owned());
+    let Some(i) = folder_list(q, cx).iter().position(|f| f.0 == want) else {
+        q.fail(format!("the Folder dropdown has no {folder:?}"));
+        return false;
+    };
+    if !q.click(cx, "run-folder").await {
+        return false;
     }
-    q.fail(format!("the folder chip never showed {folder:?}"));
-    false
+    let open = q
+        .wait(cx, "the Folder dropdown to open", 3, |v, cx| {
+            v.tools
+                .qa_runner()
+                .is_some_and(|r| r.read(cx).folder_menu_open())
+        })
+        .await;
+    if !open || !q.click(cx, &format!("run-folder-opt-{i}")).await {
+        return false;
+    }
+    let w2 = want.clone();
+    q.wait(cx, &format!("the runner on {folder:?}"), 3, move |v, cx| {
+        v.tools.qa_runner().is_some_and(|r| {
+            let r = r.read(cx);
+            !r.folder_menu_open() && r.qa_state().1 == w2
+        })
+    })
+    .await
 }
 
 /// Click Run and wait for the run to end.
@@ -212,4 +245,138 @@ async fn h2_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.shot(cx, "failure-detail").await;
     q.click(cx, "run-failed-only").await;
     q.shot(cx, "failed-only").await;
+}
+
+async fn h1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    // A nested folder (setup: written into the case's copy before it opens).
+    let nested = q.collection().join("02-crud/qa-nested");
+    let _ = std::fs::create_dir_all(&nested);
+    let _ = std::fs::write(
+        nested.join("folder.toml"),
+        "name = \"QA nested\"\nseq = 99\n",
+    );
+    let _ = std::fs::copy(
+        q.collection().join("01-public/01-health.req.toml"),
+        nested.join("01-health.req.toml"),
+    );
+    q.open_collection(cx).await;
+    // Right-click the nested folder: Run folder… opens the runner on it.
+    let key = q.reveal_row(cx, "02-crud/qa-nested").await;
+    if !q
+        .context(cx, &key, "Run folder…", Some("folder-menu"))
+        .await
+    {
+        return;
+    }
+    let ok = q
+        .wait(cx, "the runner on the folder", 10, |v, cx| {
+            v.tools
+                .qa_runner()
+                .is_some_and(|r| r.read(cx).qa_state().1.as_deref() == Some("02-crud/qa-nested"))
+        })
+        .await;
+    q.check("Run folder… opens the runner on that folder", ok);
+    q.shot(cx, "runner-on-folder").await;
+    let Some(s) = run(q, cx, 60).await else {
+        return;
+    };
+    q.eq("the nested folder's one request ran", s.results.len(), 1);
+    q.check("it passed", s.results.first().is_some_and(|r| r.1));
+    // The Folder field is a dropdown: the whole collection, then every folder, nested
+    // folders one level deeper.
+    let list = folder_list(q, cx);
+    q.eq(
+        "the first entry is the whole collection",
+        list.first().map(|f| (f.0.clone(), f.2)),
+        Some((None, 0)),
+    );
+    let depth_of = |p: &str| list.iter().find(|f| f.0.as_deref() == Some(p)).map(|f| f.2);
+    q.eq(
+        "a top-level folder is one level in",
+        depth_of("02-crud"),
+        Some(1),
+    );
+    q.eq(
+        "the nested folder is two levels in",
+        depth_of("02-crud/qa-nested"),
+        Some(2),
+    );
+    let parent = list.iter().position(|f| f.0.as_deref() == Some("02-crud"));
+    let child = list
+        .iter()
+        .position(|f| f.0.as_deref() == Some("02-crud/qa-nested"));
+    q.check(
+        "the nested folder is listed under its parent",
+        parent.zip(child).is_some_and(|(a, b)| b > a),
+    );
+    q.click(cx, "run-folder").await;
+    q.wait(cx, "the Folder dropdown", 3, |v, cx| {
+        v.tools
+            .qa_runner()
+            .is_some_and(|r| r.read(cx).folder_menu_open())
+    })
+    .await;
+    for (i, f) in list.iter().enumerate() {
+        let shown = q.shown(cx, &format!("run-folder-opt-{i}")).await;
+        q.check(format!("dropdown entry {i} ({}) is shown", f.1), shown);
+    }
+    q.shot(cx, "folder-dropdown").await;
+    // Pick 01-public from the dropdown and run it.
+    if let Some(i) = list
+        .iter()
+        .position(|f| f.0.as_deref() == Some("01-public"))
+    {
+        q.click(cx, &format!("run-folder-opt-{i}")).await;
+    }
+    let only = snap(q, cx).and_then(|s| s.only);
+    q.eq(
+        "picking 01-public selects it",
+        only.as_deref(),
+        Some("01-public"),
+    );
+    let Some(s) = run(q, cx, 60).await else {
+        return;
+    };
+    q.eq("one result per request in 01-public", s.results.len(), 18);
+    // Close the runner; collapse the folders and right-click the empty sidebar: Run
+    // collection… opens it on the whole collection.
+    q.key(cx, "cmd-alt-r");
+    q.wait(cx, "the runner to close", 5, |v, _| {
+        v.tools.qa_runner().is_none()
+    })
+    .await;
+    for f in ["01-public", "02-crud", "03-auth", "04-errors"] {
+        let f2 = f.to_owned();
+        let open = q
+            .read(cx, move |v, _| v.expanded.contains(&f2))
+            .unwrap_or(false);
+        if open {
+            let k = q.row_key(cx, f);
+            q.click(cx, &k).await;
+        }
+    }
+    sleep(cx, 300).await;
+    if !q
+        .context(
+            cx,
+            "sidebar-body",
+            "Run collection…",
+            Some("collection-menu"),
+        )
+        .await
+    {
+        return;
+    }
+    let ok = q
+        .wait(cx, "the runner on the whole collection", 10, |v, cx| {
+            v.tools
+                .qa_runner()
+                .is_some_and(|r| r.read(cx).qa_state().1.is_none())
+        })
+        .await;
+    q.check(
+        "Run collection… opens the runner on the whole collection",
+        ok,
+    );
+    q.shot(cx, "runner-on-collection").await;
 }

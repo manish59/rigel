@@ -443,33 +443,54 @@ async fn o2_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
         Some(r) => r,
         None => return,
     };
-    // Revision expressions (HEAD~1) are refused: branch, tag or commit only.
+    let url_changed = |v: &crate::app::AppView, cx: &gpui::App| {
+        v.tools
+            .vcs
+            .read(cx)
+            .diff_summary()
+            .iter()
+            .any(|(p, f)| p.ends_with("01-health.req.toml") && f.iter().any(|x| x == "url"))
+    };
+    // Revision expressions are accepted: HEAD~1 against HEAD shows the last commit.
     q.fill(cx, Some(old.clone()), "HEAD~1").await;
     q.fill(cx, Some(new.clone()), "HEAD").await;
     q.click(cx, "vcs-compare").await;
+    let ok = q
+        .wait(cx, "the diff of HEAD~1 against HEAD", 10, url_changed)
+        .await;
+    q.check("HEAD~1..HEAD shows the url change", ok);
+    q.shot(cx, "expression").await;
+    // A range or a leading dash is still refused, with a reason.
+    q.fill(cx, Some(old.clone()), "HEAD~1..HEAD").await;
+    q.click(cx, "vcs-compare").await;
     let refused = q
-        .wait(cx, "HEAD~1 to be refused", 10, |v, cx| {
+        .wait(cx, "a range to be refused", 10, |v, cx| {
             v.tools
                 .vcs
                 .read(cx)
                 .notice_text()
-                .is_some_and(|n| n.contains("not a valid git ref name"))
+                .is_some_and(|n| n.contains("is a range"))
         })
         .await;
-    q.check("a revision expression is refused with a reason", refused);
-    q.shot(cx, "expression-refused").await;
+    q.check("a range in one field is refused with a reason", refused);
+    q.fill(cx, Some(old.clone()), "--output=x").await;
+    q.click(cx, "vcs-compare").await;
+    let refused = q
+        .wait(cx, "an option-like revision to be refused", 10, |v, cx| {
+            v.tools
+                .vcs
+                .read(cx)
+                .notice_text()
+                .is_some_and(|n| n.contains("must not start with '-'"))
+        })
+        .await;
+    q.check("a revision starting with - is refused", refused);
+    q.shot(cx, "refused").await;
     q.fill(cx, Some(old), "v1").await;
     q.fill(cx, Some(new), "main").await;
     q.click(cx, "vcs-compare").await;
     let ok = q
-        .wait(cx, "the diff between revisions", 10, |v, cx| {
-            v.tools
-                .vcs
-                .read(cx)
-                .diff_summary()
-                .iter()
-                .any(|(p, f)| p.ends_with("01-health.req.toml") && f.iter().any(|x| x == "url"))
-        })
+        .wait(cx, "the diff between revisions", 10, url_changed)
         .await;
     q.check("v1..main shows the url change", ok);
     q.shot(cx, "compare").await;
