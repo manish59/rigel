@@ -71,10 +71,24 @@ pub fn default_parent() -> PathBuf {
     crate::paths::collections_dir()
 }
 
+/// Where "New collection" puts a collection: the open project's `collections/` folder
+/// (it then shares the project's environments; ADR 0030), else the default folder.
+pub fn parent_for(project: Option<&rigel_model::project::ProjectContext>) -> PathBuf {
+    match project.filter(|p| !p.is_implicit()) {
+        Some(p) => p.project_root.join("collections"),
+        None => default_parent(),
+    }
+}
+
 /// Create a collection named `name` under `parent` from `template`, optionally as
-/// a git repository, and trust it.
+/// a git repository, and trust it. Outside a project the collection becomes its own
+/// project (`rigel-project.toml`, environment `local` selected; ADR 0030).
 pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Result<Created, String> {
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let root = scaffold::create_collection_in(parent, name, template).map_err(|e| e.to_string())?;
+    if rigel_model::project::find_project(&root).is_none() {
+        rigel_model::project::create_project(&root, name).map_err(|e| e.to_string())?;
+    }
     let first_request = match template {
         Template::Empty => None,
         _ => rigel_workspace::load_collection_parallel(&root)
@@ -129,9 +143,10 @@ impl AppView {
         window.on_next_frame(|window, cx| {
             window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
         });
+        let parent = parent_for(self.ws.as_ref().map(|w| &w.project));
         self.welcome.new_collection = Some(Dialog {
             name,
-            parent: default_parent(),
+            parent,
             git: false,
             error: None,
             busy: false,
@@ -685,8 +700,27 @@ mod tests {
         // Every new collection keeps request files LF (see scaffold::create_collection).
         assert!(root.join(".gitattributes").exists());
         let c = rigel_model::fs::load_collection(&root).unwrap();
-        assert!(c.root.items.is_empty() && c.environments.is_empty());
+        assert!(c.root.items.is_empty());
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
+        // Outside a project it is its own project with `local` selected.
+        let ctx = rigel_model::project::context_for(&root);
+        assert!(!ctx.is_implicit());
+        assert_eq!(ctx.selected_environment(), Some("local"));
+    }
+
+    #[test]
+    fn inside_a_project_it_goes_under_collections_and_shares_environments() {
+        let dir = tempfile::tempdir().unwrap();
+        rigel_model::project::create_project(dir.path(), "Shop").unwrap();
+        let ctx = rigel_model::project::context_for(dir.path());
+        let parent = parent_for(Some(&ctx));
+        assert_eq!(parent, dir.path().join("collections"));
+        let made = create(&parent, "Orders", false, Template::Empty).unwrap();
+        assert_eq!(made.root, dir.path().join("collections/orders"));
+        assert!(!made.root.join(rigel_model::project::PROJECT_FILE).exists());
+        let inner = rigel_model::project::context_for(&made.root);
+        assert_eq!(inner.project_root, ctx.project_root);
+        assert_eq!(parent_for(None), default_parent());
     }
 
     #[test]
@@ -755,7 +789,9 @@ mod tests {
             assert_eq!(ws.root, root);
             assert_eq!(ws.index.collection_name, DEFAULT_NAME);
             assert!(ws.index.requests().is_empty());
-            assert!(ws.envs.is_empty());
+            // Its own project: environment `local`, selected.
+            assert_eq!(ws.envs.len(), 1);
+            assert_eq!(ws.active_env, Some(0));
             assert!(v.rows.is_empty());
             assert!(v.welcome.new_collection.is_none());
             assert_eq!(v.tabs.len(), 1);
@@ -770,13 +806,22 @@ mod tests {
             gpui::Focusable::focus_handle(v.url_input.read(app), app).is_focused(window)
         });
         assert!(focused, "the URL field has focus");
-        // Nothing but the collection file and .gitignore on disk.
+        // The collection, its project file and the `local` environment; nothing else.
         let mut names: Vec<String> = std::fs::read_dir(&root)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, [".gitattributes", ".gitignore", "rigel.toml"]);
+        assert_eq!(
+            names,
+            [
+                ".gitattributes",
+                ".gitignore",
+                "environments",
+                "rigel-project.toml",
+                "rigel.toml"
+            ]
+        );
     }
 
     #[gpui::test]

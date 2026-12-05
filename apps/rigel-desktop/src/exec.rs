@@ -332,7 +332,13 @@ pub async fn preview(
 fn send_options(env: &Env) -> SendOptions {
     SendOptions {
         environment: env.environment.clone(),
-        environment_overrides: env.vars.environment.clone(),
+        // Run values (extracted, set by scripts or by hand) beat the environment
+        // (ADR 0030); a single send has no run-values slot, so they ride as overrides.
+        environment_overrides: {
+            let mut m = env.vars.environment.clone();
+            m.extend(env.vars.local.iter().map(|(k, v)| (k.clone(), v.clone())));
+            m
+        },
         globals: env.vars.globals.clone(),
         collection_overrides: env.vars.collection.clone(),
         base_dir: env.base_dir.clone(),

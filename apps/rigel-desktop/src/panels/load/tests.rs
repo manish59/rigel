@@ -13,7 +13,8 @@ fn ctx(root: &std::path::Path) -> LoadContext {
         root: root.to_path_buf(),
         allow_outside: false,
         trust: rigel_engine::Trust::Full,
-        env_name: None,
+        // The demo project's selected environment (holds `base_url`).
+        env_name: Some("local".into()),
     }
 }
 
@@ -33,7 +34,7 @@ async fn runs_against_a_local_server_and_shows_throughput(cx: &mut TestAppContex
     let dir = tempfile::tempdir().unwrap();
     let (listener, port) = crate::demo_server::bind().unwrap();
     crate::exec::runtime().spawn(crate::demo_server::serve(listener));
-    rigel_model::fs::save_collection(dir.path(), &crate::demo::collection(port)).unwrap();
+    crate::demo::save_at(dir.path(), port);
 
     cx.update(|cx| {
         gpui_component::init(cx);
@@ -74,7 +75,7 @@ async fn runs_against_a_local_server_and_shows_throughput(cx: &mut TestAppContex
 #[gpui::test]
 async fn non_local_host_asks_before_sending(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    rigel_model::fs::save_collection(dir.path(), &crate::demo::collection(1)).unwrap();
+    crate::demo::save_at(dir.path(), 1);
     rigel_model::fs::save_request(
         &dir.path().join("remote.req.toml"),
         &Request::new("Remote", "GET", "https://api.example.com/health"),

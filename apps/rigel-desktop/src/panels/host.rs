@@ -636,10 +636,6 @@ impl AppView {
                         CollSettingsEvent::Close => {
                             this.close_tool(cx);
                         }
-                        CollSettingsEvent::EditVariables => {
-                            this.close_tool(cx);
-                            this.open_env_editor(window, cx);
-                        }
                         CollSettingsEvent::Saved(target, name) => {
                             this.after_settings_saved(target, name, window, cx)
                         }

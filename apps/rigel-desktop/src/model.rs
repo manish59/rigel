@@ -79,8 +79,10 @@ pub struct Settings {
     pub updates: rigel_update::UserSettings,
     /// Collections open as title-bar tabs, in strip order (see `coll_tabs.rs`).
     pub open_collections: Vec<OpenCollection>,
-    /// Folders opened as a workspace of collections, newest first (`ws_view.rs`).
-    pub workspaces: Vec<WorkspacePref>,
+    /// Projects (folders of collections) opened in Project view, newest first
+    /// (`ws_view.rs`). Read from `workspaces` in settings written before projects.
+    #[serde(alias = "workspaces")]
+    pub projects: Vec<WorkspacePref>,
     /// Offer Collection view when a workspace is large ("Don't ask again" clears it).
     pub ask_large_workspace: bool,
 }
@@ -136,7 +138,7 @@ impl Default for Settings {
             active_collection: 0,
             updates: rigel_update::UserSettings::default(),
             open_collections: Vec::new(),
-            workspaces: Vec::new(),
+            projects: Vec::new(),
             ask_large_workspace: true,
         }
     }
@@ -152,7 +154,7 @@ impl Settings {
         self.split_ratio = fin(self.split_ratio, 0.45).clamp(0.2, 0.8);
         self.recent.truncate(10);
         self.open_collections.truncate(64);
-        self.workspaces.truncate(32);
+        self.projects.truncate(32);
     }
 
     /// Zoom the editor font by `steps` (`0` resets).
@@ -634,6 +636,29 @@ mod tests {
         );
         assert_eq!(remap_path("a/xy/r.toml", "a/x", "b/x"), None);
         assert_eq!(remap_path("c.toml", "a", "b"), None);
+    }
+
+    #[test]
+    fn settings_read_workspaces_as_projects_and_write_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            "editor_px = 14.0\n\n[[workspaces]]\npath = \"/w/shop\"\nview = \"collection\"\n",
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.editor_px, 14.0, "the rest of the file still loads");
+        assert_eq!(s.projects.len(), 1);
+        assert_eq!(s.projects[0].path, Path::new("/w/shop"));
+        assert_eq!(s.projects[0].view, SidebarView::Collection);
+        s.save(&path);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("[[projects]]") && !text.contains("workspaces"),
+            "{text}"
+        );
+        assert_eq!(Settings::load(&path).projects, s.projects);
     }
 
     #[test]

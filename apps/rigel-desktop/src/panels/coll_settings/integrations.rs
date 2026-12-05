@@ -141,10 +141,10 @@ pub fn service(
     }
     vars.environment.extend(overrides.clone());
     let env_name = environment.map(|e| e.name.clone());
-    let store = crate::panels::env::secrets::default_store();
+    let (store, scope) = crate::panels::env::secrets::store_for(&root);
     Some(rigel_integrations::Integrations::new(
         rigel_integrations::config::Context {
-            scope: rigel_secrets::scope_for_root(&root),
+            scope,
             artifacts_dir: root.join(".rigel").join("artifacts"),
             root,
             vars,

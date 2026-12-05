@@ -62,10 +62,10 @@ pub fn is_demo_root(root: &Path) -> bool {
     root == demo || canon(root) == canon(&demo)
 }
 
-/// Keychain scope of a collection (the canonical root, so resolving and saving agree).
+/// Keychain scope of a collection: its project id (tests).
+#[cfg(test)]
 pub(crate) fn secret_scope(root: &Path) -> String {
-    let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    rigel_secrets::scope_for_root(&root)
+    crate::panels::env::secrets::scope_id(root)
 }
 
 /// Store typed connection secrets in the keychain (blocking): `(environment, name, value)`,
@@ -74,8 +74,7 @@ pub fn store_secrets(
     root: &Path,
     secrets: &[(Option<String>, String, String)],
 ) -> Result<(), String> {
-    let store = crate::panels::env::secrets::default_store();
-    let scope = secret_scope(root);
+    let (store, scope) = crate::panels::env::secrets::store_for(root);
     for (i, (env, name, value)) in secrets.iter().enumerate() {
         if let Err(e) = store.set(&SecretKey::new(&scope, env.as_deref(), name), value) {
             forget_secrets(root, &secrets[..i]);
@@ -87,8 +86,7 @@ pub fn store_secrets(
 
 /// Remove keychain entries written by [`store_secrets`] (a save that failed later).
 pub fn forget_secrets(root: &Path, secrets: &[(Option<String>, String, String)]) {
-    let store = crate::panels::env::secrets::default_store();
-    let scope = secret_scope(root);
+    let (store, scope) = crate::panels::env::secrets::store_for(root);
     for (env, n, _) in secrets {
         let _ = store.delete(&SecretKey::new(&scope, env.as_deref(), n));
     }
@@ -96,7 +94,7 @@ pub fn forget_secrets(root: &Path, secrets: &[(Option<String>, String, String)])
 
 /// The collection's environments (blocking): names, production flag and plain variables.
 pub fn load_envs(root: &Path) -> Vec<model::EnvInfo> {
-    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let dir = rigel_model::project::context_for(root).env_dir;
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -133,7 +131,7 @@ pub fn write_env_values(
     root: &Path,
     env_vars: &[(String, Vec<(String, String)>)],
 ) -> Result<(), String> {
-    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let dir = rigel_model::project::context_for(root).env_dir;
     let envs: Vec<rigel_model::Environment> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(Result::ok)
@@ -167,7 +165,7 @@ pub fn write_env_values(
 /// Create `environments/<name>.toml` (blocking) when the collection has no environment of
 /// that name: a tab added with "+ environment" in a connection editor.
 pub fn create_env(root: &Path, name: &str) -> Result<(), String> {
-    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let dir = rigel_model::project::context_for(root).env_dir;
     let exists = std::fs::read_dir(&dir).is_ok_and(|rd| {
         rd.filter_map(Result::ok)
             .map(|e| e.path())
@@ -191,8 +189,7 @@ pub fn create_env(root: &Path, name: &str) -> Result<(), String> {
 /// Secret variables (user, password, URL) with no value for the active environment
 /// (blocking: reads the keychain). Empty when the connection can resolve its credentials.
 pub fn missing_credentials(ctx: &DbContext, config: &ConnectionConfig) -> Vec<String> {
-    let scope = secret_scope(&ctx.root);
-    let keychain = crate::panels::env::secrets::default_store();
+    let (keychain, scope) = crate::panels::env::secrets::store_for(&ctx.root);
     let rc = ResolveContext {
         vars: &ctx.scopes,
         store: Some(keychain.as_ref()),
@@ -239,8 +236,7 @@ pub fn resolve(
             ctx.env_name.as_deref(),
         )));
     }
-    let scope = secret_scope(&ctx.root);
-    let keychain = crate::panels::env::secrets::default_store();
+    let (keychain, scope) = crate::panels::env::secrets::store_for(&ctx.root);
     let rc = ResolveContext {
         vars: &ctx.scopes,
         store: Some(keychain.as_ref()),

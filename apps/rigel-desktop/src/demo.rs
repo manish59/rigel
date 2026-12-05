@@ -102,17 +102,12 @@ pub fn collection(port: u16) -> Collection {
         name: "Rigel Demo API".into(),
         format: rigel_model::FORMAT_VERSION,
         description: None,
-        variables: vec![Variable {
-            description: Default::default(),
-            key: "base_url".into(),
-            value: format!("http://127.0.0.1:{port}"),
-            secret: false,
-            enabled: true,
-            ..Default::default()
-        }],
+        // Variables live in environments only (ADR 0030).
+        variables: Vec::new(),
         auth: Auth::None,
         scripts: Scripts::default(),
     };
+    let base = format!("http://127.0.0.1:{port}");
     let var = |k: &str, v: &str, secret: bool| Variable {
         description: Default::default(),
         key: k.into(),
@@ -136,6 +131,7 @@ pub fn collection(port: u16) -> Collection {
                 color: Default::default(),
                 name: "local".into(),
                 variables: vec![
+                    var("base_url", &base, false),
                     var("region", "eu-west-1", false),
                     var("api_token", "demo-secret-token", true),
                 ],
@@ -143,7 +139,10 @@ pub fn collection(port: u16) -> Collection {
             Environment {
                 color: Default::default(),
                 name: "staging".into(),
-                variables: vec![var("region", "us-east-2", false)],
+                variables: vec![
+                    var("base_url", &base, false),
+                    var("region", "us-east-2", false),
+                ],
             },
         ],
     }
@@ -183,6 +182,15 @@ pub fn deep_collection(port: u16) -> Collection {
     c
 }
 
+/// Save the demo collection at `dir` as a project of its own (`local` selected), the way
+/// `--demo` writes it (tests).
+#[cfg(test)]
+pub fn save_at(dir: &std::path::Path, port: u16) {
+    let c = collection(port);
+    rigel_model::fs::save_collection(dir, &c).unwrap();
+    rigel_model::project::create_project(dir, &c.meta.name).unwrap();
+}
+
 /// Write the demo collection into a fresh temp dir and return it; `deep` adds
 /// the nested long-name fixture.
 pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
@@ -195,6 +203,8 @@ pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
         collection(port)
     };
     rigel_model::fs::save_collection(&dir, &c).map_err(|e| e.to_string())?;
+    // The demo is a project of its own: `local` selected (ADR 0030).
+    rigel_model::project::create_project(&dir, &c.meta.name).map_err(|e| e.to_string())?;
     crate::panels::spec::demo::write(&dir);
     write_protocol_items(&dir);
     Ok(dir)

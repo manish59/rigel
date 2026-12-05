@@ -33,6 +33,7 @@ mod ops;
 mod palette;
 mod panels;
 mod paths;
+mod project_ui;
 mod proto_tab;
 mod qa;
 mod render;

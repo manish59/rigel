@@ -563,7 +563,7 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap(s(4.))
-                                .child(label("Recent workspaces", p))
+                                .child(label("Recent", p))
                                 .child(div().flex().flex_col().children(recent_rows)),
                         )
                     })

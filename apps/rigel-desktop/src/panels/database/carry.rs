@@ -88,7 +88,7 @@ pub(crate) fn renamed(
 }
 
 fn load_envs(root: &Path) -> Vec<Environment> {
-    let Ok(rd) = std::fs::read_dir(root.join(rigel_model::fs::ENV_DIR)) else {
+    let Ok(rd) = std::fs::read_dir(rigel_model::project::context_for(root).env_dir) else {
         return Vec::new();
     };
     rd.filter_map(Result::ok)
@@ -116,12 +116,9 @@ pub fn carry_connections(
         .collect();
     names.sort();
     names.dedup();
-    let canon =
-        |p: &Path| rigel_model::portable::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (from_scope, to_scope) = (
-        rigel_secrets::scope_for_root(&canon(from)),
-        rigel_secrets::scope_for_root(&canon(to)),
-    );
+    // Each collection's project scope (ADR 0030).
+    let from_scope = crate::panels::env::secrets::scope_id(from);
+    let to_scope = crate::panels::env::secrets::scope_id(to);
     let src_envs = load_envs(from);
     let mut dst_envs = load_envs(to);
     let mut envs_changed: Vec<String> = Vec::new();
@@ -267,7 +264,7 @@ mod tests {
     }
 
     fn scope(p: &Path) -> String {
-        rigel_secrets::scope_for_root(&rigel_model::portable::canonicalize(p).unwrap())
+        crate::panels::env::secrets::scope_id(p)
     }
 
     #[test]

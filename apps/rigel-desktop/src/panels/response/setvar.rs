@@ -117,7 +117,7 @@ impl ResponseView {
     /// The form, when open.
     pub(super) fn set_var_form(&mut self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let f = self.setvar.as_ref()?;
-        let (scope, keep) = (f.scope, f.keep);
+        let keep = f.keep;
         let what = match f.from {
             ExtractFrom::Header => format!("header {}", f.path),
             _ => f.path.clone(),
@@ -125,11 +125,6 @@ impl ResponseView {
         let shown: String = f.value.chars().take(80).collect();
         let err = f.error.clone();
         let name_input = f.name.clone();
-        let scopes = [
-            (ExtractScope::Environment, "Environment"),
-            (ExtractScope::Collection, "Collection"),
-            (ExtractScope::Global, "Global"),
-        ];
         Some(
             div()
                 .flex()
@@ -173,23 +168,13 @@ impl ResponseView {
                                         .focus_bordered(false),
                                 ),
                         )
-                        .children(scopes.iter().map(|(sc, t)| {
-                            let sc = *sc;
-                            crate::panels::request::scripts::side::opt(
-                                ("setvar-scope", sc as usize),
-                                t,
-                                scope == sc,
-                                p,
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    if let Some(f) = &mut this.setvar {
-                                        f.scope = sc;
-                                    }
-                                    cx.notify();
-                                },
-                            ))
-                        })),
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.faint))
+                                .child("for this session"),
+                        ),
                 )
                 .child(
                     crate::qa::idiv("setvar-keep")

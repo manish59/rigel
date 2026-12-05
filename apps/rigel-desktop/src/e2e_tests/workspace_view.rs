@@ -268,7 +268,7 @@ fn the_toggle_switches_views(cx: &mut TestAppContext) {
         assert!(v.wsh.items.is_empty());
         let p = v
             .settings
-            .workspaces
+            .projects
             .iter()
             .find(|w| w.path == folder)
             .unwrap();
@@ -312,7 +312,7 @@ fn the_large_workspace_banner(cx: &mut TestAppContext) {
 
     // Ask again (as for a new workspace), then Keep.
     let reset = |v: &mut AppView| {
-        if let Some(p) = v.settings.workspaces.iter_mut().find(|w| w.path == folder) {
+        if let Some(p) = v.settings.projects.iter_mut().find(|w| w.path == folder) {
             p.large_answered = false;
             p.view = SidebarView::Workspace;
         }
@@ -441,7 +441,7 @@ fn bulk_postman_import_opens_a_workspace(cx: &mut TestAppContext) {
         .unwrap_or_default();
     assert!(toast.contains("Imported 3 collections"), "{toast}");
     assert!(
-        toast.contains("Staging → copied to every collection"),
+        toast.contains("Staging") && toast.contains("shared by every collection"),
         "{toast}"
     );
 }

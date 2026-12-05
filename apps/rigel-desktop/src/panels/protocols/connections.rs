@@ -28,10 +28,10 @@ pub struct Scope {
     pub scopes: VariableScopes,
 }
 
-/// Keychain scope of a collection: the canonical root, as the CLI computes it.
+/// Keychain scope of a collection: its project id, else the canonical root's path hash (as
+/// the CLI computes it).
 pub fn secret_scope(root: &Path) -> String {
-    let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    rigel_secrets::scope_for_root(&root)
+    crate::panels::env::secrets::scope_id(root)
 }
 
 /// Look a named secret up: variables, keychain (environment, then collection level), then
@@ -338,17 +338,18 @@ pub enum Fld {
 
 /// The collection's environments with their production flag (name or red colour), sorted.
 pub fn env_tabs(root: &Path) -> Vec<(String, bool)> {
-    let mut v: Vec<(String, bool)> = std::fs::read_dir(root.join("environments"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
-        .filter_map(|e| rigel_model::fs::load_environment(&e.path()).ok())
-        .map(|e| {
-            let prod = rigel_model::env::is_production_env(&e);
-            (e.name, prod)
-        })
-        .collect();
+    let mut v: Vec<(String, bool)> =
+        std::fs::read_dir(rigel_model::project::context_for(root).env_dir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
+            .filter_map(|e| rigel_model::fs::load_environment(&e.path()).ok())
+            .map(|e| {
+                let prod = rigel_model::env::is_production_env(&e);
+                (e.name, prod)
+            })
+            .collect();
     v.sort();
     v.dedup_by(|a, b| a.0 == b.0);
     v

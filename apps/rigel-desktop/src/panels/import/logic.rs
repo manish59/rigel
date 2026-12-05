@@ -200,7 +200,7 @@ pub fn add_environments(
     use std::collections::HashSet;
     let mut names: HashSet<String> = HashSet::new();
     let mut stems: HashSet<String> = HashSet::new();
-    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let dir = rigel_model::project::context_for(root).env_dir;
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
             if p.extension().is_none_or(|x| x != "toml") {
@@ -234,7 +234,7 @@ pub fn add_environments(
 
 /// The environments of the collection at `root`, in file order (as opening it loads them).
 pub fn load_environments(root: &Path) -> Vec<Environment> {
-    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let dir = rigel_model::project::context_for(root).env_dir;
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))

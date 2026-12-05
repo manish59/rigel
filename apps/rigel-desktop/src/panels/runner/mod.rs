@@ -39,6 +39,8 @@ enum Msg {
     Hint(String),
     /// Paths of requests the saved runs show as flaky.
     Flaky(std::collections::HashSet<String>),
+    /// The environment leaves values the collection uses empty: ask first (ADR 0030).
+    Missing(String),
 }
 
 /// The runner view entity.
@@ -71,6 +73,10 @@ pub struct RunnerView {
     folder_menu: bool,
     /// Requests that passed in some saved runs and failed in others.
     flaky_paths: std::collections::HashSet<String>,
+    /// "prod is missing `user`. Fill them or run anyway?" before a run.
+    missing: Option<SharedString>,
+    /// The next start skips the missing-values question ("Run anyway").
+    run_anyway: bool,
 }
 
 impl RunnerView {
@@ -138,6 +144,8 @@ impl RunnerView {
             trend_hint: None,
             flaky_paths: Default::default(),
             folder_menu: false,
+            missing: None,
+            run_anyway: false,
         }
     }
 
@@ -167,6 +175,11 @@ impl RunnerView {
             Msg::Note(n) => self.note = Some(n.into()),
             Msg::Hint(h) => self.trend_hint = Some(h.into()),
             Msg::Flaky(f) => self.flaky_paths = f,
+            Msg::Missing(m) => {
+                self.state = RunState::default();
+                self.cancel = None;
+                self.missing = Some(m.into());
+            }
         }
         cx.notify();
         true
@@ -257,6 +270,8 @@ impl RunnerView {
         }
         self.run_id += 1;
         let id = self.run_id;
+        self.missing = None;
+        let ask_missing = !std::mem::take(&mut self.run_anyway);
         let per_iter = model::planned_requests(&self.collection, self.config.only.as_deref());
         self.sync_option_inputs(cx);
         let options = self.options.clone();
@@ -305,6 +320,14 @@ impl RunnerView {
                 let _ = tx.send(Msg::Error(e));
                 return;
             }
+            // Secret values from the keychain and the personal overlay, as Send fills them.
+            let filled = crate::panels::env::host::fill_run_secrets(&base_dir, &mut base);
+            if ask_missing
+                && let Some(m) = crate::panels::env::host::run_missing(&collection, &base)
+            {
+                let _ = tx.send(Msg::Missing(m));
+                return;
+            }
             // Held until the run ends; dropping it stops the capture servers.
             let _capture = if options.capture {
                 match tokio::runtime::Handle::current().block_on(options::start_capture(&mut base))
@@ -322,7 +345,7 @@ impl RunnerView {
             let tx2 = tx.clone();
             // Every run lands in the run history (`.rigel/runs/`).
             let writer = std::cell::RefCell::new(
-                rigel_engine::run_store::RunWriter::begin(&base_dir, None, Vec::new()).ok(),
+                rigel_engine::run_store::RunWriter::begin(&base_dir, None, filled).ok(),
             );
             // Keep each response too, so runs can be diffed and pinned as a baseline.
             if let Some(w) = writer.borrow_mut().as_mut() {
@@ -881,7 +904,7 @@ impl RunnerView {
             .children(extra)
     }
 
-    fn progress_bar(&self, p: Palette) -> gpui::Div {
+    fn progress_bar(&self, p: Palette, cx: &mut Context<Self>) -> gpui::Div {
         let c = self.state.counts();
         let (done, total) = self.state.progress();
         let color = if c.failed > 0 { p.err } else { p.ok };
@@ -951,6 +974,49 @@ impl RunnerView {
                     .clone()
                     .map(|h| div().text_size(s(font::S)).text_color(p.c(p.warn)).child(h)),
             )
+            .children(self.missing.clone().map(|m| {
+                crate::qa::idiv("run-missing")
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .p(s(8.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.err).opacity(0.6))
+                    .bg(p.c(p.err).opacity(0.06))
+                    .text_size(s(font::S))
+                    .child(div().flex_1().text_color(p.c(p.text)).child(m))
+                    .child(
+                        crate::ui::button(
+                            "run-missing-cancel",
+                            "Cancel",
+                            None,
+                            crate::ui::BtnKind::Secondary,
+                            crate::ui::BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.missing = None;
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        crate::ui::button(
+                            "run-anyway",
+                            "Run anyway",
+                            None,
+                            crate::ui::BtnKind::Danger,
+                            crate::ui::BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_anyway = true;
+                            this.start(cx);
+                        })),
+                    )
+            }))
     }
 }
 
@@ -1140,7 +1206,7 @@ impl Render for RunnerView {
             .size_full()
             .bg(p.c(p.bg))
             .child(self.config_panel(p, window, cx))
-            .child(self.progress_bar(p))
+            .child(self.progress_bar(p, cx))
             .when(!self.shown.is_empty(), |d| d.child(result_header(p)))
             .child(body)
     }

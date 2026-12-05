@@ -6,10 +6,8 @@ use rigel_model::Variable;
 /// The variable layers visible to a request.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Layers<'a> {
-    /// Global variables.
-    pub globals: &'a [Variable],
-    /// Collection variables.
-    pub collection: &'a [Variable],
+    /// Run values (what extract rules, Set as variable and scripts set this session).
+    pub run: &'a [Variable],
     /// Variables of the active environment.
     pub environment: Option<&'a [Variable]>,
 }
@@ -17,21 +15,20 @@ pub struct Layers<'a> {
 /// Build an app-core context (secret flags included) from the layers.
 pub fn context(l: Layers<'_>) -> VarContext {
     let mut c = VarContext::default();
-    c.add_variables(VarScope::Global, l.globals);
-    c.add_variables(VarScope::Collection, l.collection);
     if let Some(e) = l.environment {
         c.add_variables(VarScope::Environment, e);
     }
+    c.add_variables(VarScope::Local, l.run);
     c
 }
 
 /// Human label of a scope.
 pub fn scope_label(s: VarScope) -> &'static str {
     match s {
-        VarScope::Local => "local",
+        VarScope::Local => "run value",
         VarScope::Data => "data file",
         VarScope::Environment => "environment",
-        VarScope::Collection => "collection",
+        VarScope::Collection => "collection (legacy)",
         VarScope::Global => "globals",
         VarScope::Dynamic => "dynamic",
     }
@@ -52,9 +49,8 @@ pub struct ScopeHit {
 /// is `winning`; the rest are shadowed.
 pub fn definitions(l: Layers<'_>, name: &str) -> Vec<ScopeHit> {
     let layers = [
+        (VarScope::Local, l.run),
         (VarScope::Environment, l.environment.unwrap_or(&[])),
-        (VarScope::Collection, l.collection),
-        (VarScope::Global, l.globals),
     ];
     let mut out: Vec<ScopeHit> = Vec::new();
     for (scope, vars) in layers {
@@ -115,14 +111,12 @@ mod tests {
     }
 
     #[test]
-    fn environment_beats_collection_beats_globals() {
+    fn run_values_beat_the_environment() {
         let g = [v("a", "g", false, true)];
-        let c = [v("a", "c", false, true)];
         let e = [v("a", "e", false, true)];
         let hits = definitions(
             Layers {
-                globals: &g,
-                collection: &c,
+                run: &g,
                 environment: Some(&e),
             },
             "a",
@@ -130,19 +124,15 @@ mod tests {
         let order: Vec<_> = hits.iter().map(|h| (h.scope, h.winning)).collect();
         assert_eq!(
             order,
-            vec![
-                (VarScope::Environment, true),
-                (VarScope::Collection, false),
-                (VarScope::Global, false)
-            ]
+            vec![(VarScope::Local, true), (VarScope::Environment, false)]
         );
     }
 
     #[test]
     fn disabled_and_missing_do_not_resolve() {
-        let c = [v("a", "c", false, false)];
+        let e = [v("a", "c", false, false)];
         let l = Layers {
-            collection: &c,
+            environment: Some(&e),
             ..Default::default()
         };
         assert!(definitions(l, "a").is_empty());
@@ -152,15 +142,14 @@ mod tests {
 
     #[test]
     fn hover_shows_value_and_scope_and_masks_secrets() {
-        let c = [v("base", "https://x", false, true)];
+        let r = [v("base", "https://x", false, true)];
         let e = [v("token", "s3cret", true, true)];
         let l = Layers {
-            collection: &c,
+            run: &r,
             environment: Some(&e),
-            ..Default::default()
         };
         let s = hover_summary(l, "{{base}}/a?t={{token}}&x={{nope}}&{{$guid}}").unwrap();
-        assert!(s.contains("base = https://x  (collection)"));
+        assert!(s.contains("base = https://x  (run value)"), "{s}");
         assert!(s.contains(&format!("token = {MASK}  (environment)")));
         assert!(!s.contains("s3cret"));
         assert!(s.contains("nope  unresolved"));

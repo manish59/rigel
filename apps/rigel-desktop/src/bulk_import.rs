@@ -1,11 +1,10 @@
-//! Bulk import (ADR 0029): a Postman "Export data" dump (the extracted folder or a
-//! dump file) or several collection files at once. Each collection becomes its own
-//! collection folder inside a workspace folder; environments go to the collections
-//! that use them (one used by none is copied to every collection), globals are copied
-//! into every collection's variables. A preview comes first; after the import the
-//! workspace opens in Workspace view and a toast says what was done with the
-//! environments and globals. The logic is `rigel_import::postman_bulk` (shared with
-//! `rigel import <export> --into <dir>`).
+//! Bulk import (ADR 0029, 0030): a Postman "Export data" dump (the extracted folder or a
+//! dump file) or several collection files at once. The target folder becomes a project:
+//! each collection its own folder under `collections/`, every environment in the
+//! project's one shared `environments/` folder, globals and collection variables copied
+//! into every environment. A preview comes first; after the import the project opens in
+//! Project view and a toast says what was done with the environments and globals. The
+//! logic is `rigel_import::postman_bulk` (shared with `rigel import <export> --into <dir>`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,8 +24,8 @@ use crate::ui::{BtnKind, BtnSize, button, icon, kbd};
 const SHOW_ROWS: usize = 200;
 /// Warnings shown at most.
 const SHOW_WARNINGS: usize = 6;
-/// Folder name for a new workspace made by an import.
-const NEW_WORKSPACE: &str = "Postman workspace";
+/// Folder name for a new project made by an import.
+const NEW_WORKSPACE: &str = "Postman project";
 
 /// Where the dialog is.
 pub enum BulkState {
@@ -72,6 +71,38 @@ pub fn preview_lines(plan: &BulkPlan) -> Vec<(String, usize, Vec<String>)> {
         .collect()
 }
 
+/// What happens to the environments and globals: they all go to the project's one
+/// shared `environments/` folder (ADR 0030), not to each collection.
+pub fn summary_lines(plan: &BulkPlan) -> Vec<String> {
+    let mut envs: Vec<&str> = Vec::new();
+    for e in plan
+        .collections
+        .iter()
+        .flat_map(|c| c.environments.iter())
+        .chain(plan.shared_environments.iter())
+    {
+        if !envs.contains(&e.as_str()) {
+            envs.push(e);
+        }
+    }
+    let mut out = Vec::new();
+    if !envs.is_empty() {
+        out.push(format!(
+            "Environment{} {} → the project's environments/ folder, shared by every collection",
+            if envs.len() == 1 { "" } else { "s" },
+            envs.join(", ")
+        ));
+    }
+    if plan.globals > 0 {
+        out.push(format!(
+            "Globals ({} variable{}) → copied into every environment",
+            plan.globals,
+            if plan.globals == 1 { "" } else { "s" }
+        ));
+    }
+    out
+}
+
 /// The toast after an import.
 pub fn done_message(plan: &BulkPlan, into: &Path) -> String {
     let mut parts = vec![format!(
@@ -81,7 +112,7 @@ pub fn done_message(plan: &BulkPlan, into: &Path) -> String {
         plan.requests(),
         crate::open_ui::folder_name(into)
     )];
-    parts.extend(plan.summary());
+    parts.extend(summary_lines(plan));
     parts.join(". ")
 }
 
@@ -225,14 +256,10 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         // An import shows what it made: Workspace view, whatever was chosen before.
-        let ws = self
-            .settings
-            .workspaces
-            .iter_mut()
-            .find(|w| w.path == folder);
+        let ws = self.settings.projects.iter_mut().find(|w| w.path == folder);
         match ws {
             Some(w) => w.view = crate::model::SidebarView::Workspace,
-            None => self.settings.workspaces.insert(
+            None => self.settings.projects.insert(
                 0,
                 crate::model::WorkspacePref {
                     path: folder.clone(),
@@ -254,9 +281,9 @@ impl AppView {
         };
         let into = b.into.display().to_string();
         let into_note = if b.into_is_new {
-            "a new workspace folder"
+            "a new project folder"
         } else {
-            "the workspace folder"
+            "the project folder"
         };
         let (title, body, can_import): (String, AnyElement, bool) =
             match &b.state {
@@ -349,7 +376,7 @@ impl AppView {
                         }))
                         .collect();
                     let more = warnings.len().saturating_sub(SHOW_WARNINGS);
-                    let summary = plan.summary();
+                    let summary = summary_lines(plan);
                     (
                         format!(
                             "Import {} collection{} ({} requests)",
@@ -560,7 +587,8 @@ mod tests {
             "{msg}"
         );
         assert!(
-            msg.contains("Staging → copied to every collection"),
+            msg.contains("the project's environments/ folder, shared by every collection")
+                && !msg.contains("copied to every collection"),
             "{msg}"
         );
         assert!(msg.contains("Globals (1 variable)"), "{msg}");
@@ -573,6 +601,6 @@ mod tests {
         std::fs::create_dir_all(&a).unwrap();
         let b = new_workspace_dir(t.path());
         assert_ne!(a, b);
-        assert!(b.ends_with("postman-workspace-2"));
+        assert!(b.ends_with("postman-project-2"));
     }
 }

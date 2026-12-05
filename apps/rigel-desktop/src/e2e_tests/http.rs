@@ -419,11 +419,10 @@ async fn http_script_variables_are_never_written_to_files(cx: &mut TestAppContex
     let _ = send(&view, vcx, &set);
     let token = view.read_with(vcx, |v, _| {
         v.ws.as_ref()
-            .and_then(|w| w.envs.first())
-            .and_then(|e| e.variables.iter().find(|x| x.key == "token"))
+            .and_then(|w| w.run.iter().find(|x| x.key == "token"))
             .map(|x| x.value.clone())
     });
-    assert_eq!(token.as_deref(), Some("from-script"), "held in memory");
+    assert_eq!(token.as_deref(), Some("from-script"), "held as a run value");
     let after = snapshot(&c.dir);
     assert_eq!(
         before.keys().collect::<Vec<_>>(),

@@ -1,11 +1,12 @@
-//! Workspace view (ADR 0029): every collection of a folder in one sidebar.
+//! Project view (ADR 0029, 0030): every collection of a project in one sidebar. The code
+//! still says "workspace" for it; the window says "Project".
 //!
 //! A workspace is a folder holding collection folders (what the open-folder chooser
 //! finds). In Workspace view the sidebar shows each collection as a top-level node
 //! (name, request count) with its folders and requests below; Collection view is the
 //! sidebar as it always was. The choice, the answer to the large-workspace prompt and
 //! the collections removed from the view are remembered per workspace folder
-//! (`settings.workspaces`).
+//! (`settings.projects`).
 //!
 //! Only one `Workspace` (collection) is ever live, as with collection tabs: the open
 //! collection's rows are the ordinary sidebar rows (`AppView::rows`); the other
@@ -253,7 +254,7 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
             false,
         ),
         (
-            "Export workspace…".into(),
+            "Export project…".into(),
             Act::Ws(WsAct::ExportWorkspace),
             false,
         ),
@@ -264,7 +265,7 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
             false,
         ),
         (
-            "Remove from workspace view".into(),
+            "Remove from project view".into(),
             Act::Ws(WsAct::Hide(i)),
             false,
         ),
@@ -285,7 +286,7 @@ impl AppView {
     }
 
     fn ws_pref(&self, folder: &Path) -> Option<&WorkspacePref> {
-        self.settings.workspaces.iter().find(|w| w.path == folder)
+        self.settings.projects.iter().find(|w| w.path == folder)
     }
 
     fn ws_pref_view(&self, folder: &Path) -> SidebarView {
@@ -302,7 +303,7 @@ impl AppView {
 
     /// The remembered state of `folder` (created, newest first).
     fn ws_pref_mut(&mut self, folder: &Path) -> &mut WorkspacePref {
-        let list = &mut self.settings.workspaces;
+        let list = &mut self.settings.projects;
         let ix = match list.iter().position(|w| w.path == folder) {
             Some(i) => i,
             None => {
@@ -474,11 +475,19 @@ impl AppView {
             // a recent, a title-bar tab) is shown in it again.
             let folder = self
                 .settings
-                .workspaces
+                .projects
                 .iter()
                 .map(|w| w.path.clone())
                 .filter(|w| root.starts_with(w) && root != w)
-                .max_by_key(|w| w.components().count());
+                .max_by_key(|w| w.components().count())
+                // A collection of a project shows in its project (ADR 0030).
+                .or_else(|| {
+                    self.ws
+                        .as_ref()
+                        .filter(|w| !w.project.is_implicit())
+                        .map(|w| w.project.project_root.clone())
+                        .filter(|p| p != root)
+                });
             match folder {
                 Some(folder) => {
                     let me = FoundCollection {
@@ -827,7 +836,7 @@ impl AppView {
     pub fn ws_hide(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = &self.wsh.view else { return };
         if v.members.len() <= 1 {
-            self.toast("The last collection of a workspace stays in its view", cx);
+            self.toast("The last collection of a project stays in its view", cx);
             return;
         }
         let Some(root) = v.members.get(i).map(|m| m.root.clone()) else {
@@ -1222,12 +1231,12 @@ impl AppView {
                         .border_1()
                         .border_color(p.c(p.hairline))
                         .tooltip(crate::ui::tip(format!(
-                            "Workspace {}: all its collections, or only the open one",
+                            "Project {}: all its collections, or only the open one",
                             v.name()
                         )))
                         .child(seg(
                             "sb-view-ws",
-                            "Workspace",
+                            "Project",
                             SidebarView::Workspace,
                             "layers",
                         ))
@@ -1274,7 +1283,7 @@ impl AppView {
                                     p.c(p.info),
                                 )))
                                 .child(div().flex_1().min_w_0().child(
-                                    "This workspace is large. Switch to Collection view for a \
+                                    "This project is large. Switch to Collection view for a \
                                      focused sidebar?",
                                 )),
                         )
@@ -1302,7 +1311,7 @@ impl AppView {
                                 .child(
                                     button(
                                         "ws-large-keep",
-                                        "Keep workspace view",
+                                        "Keep project view",
                                         None,
                                         BtnKind::Secondary,
                                         BtnSize::Sm,
@@ -1421,7 +1430,7 @@ impl AppView {
                             .flex_basis(s(110.))
                             .max_w_full()
                             .min_w(s(110.))
-                            .child(label("Workspace", p).whitespace_nowrap())
+                            .child(label("Project", p).whitespace_nowrap())
                             .child(
                                 crate::qa::idiv("ws-name")
                                     .truncate()
@@ -1440,7 +1449,7 @@ impl AppView {
                                 icon_btn(
                                     "ws-export",
                                     "@upload",
-                                    "Export every collection of the workspace",
+                                    "Export every collection of the project",
                                     p,
                                 )
                                 .on_click(cx.listener(
@@ -1567,7 +1576,7 @@ impl AppView {
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.muted))
                                 .child(format!(
-                                    "No requests in this workspace match \u{201c}{query}\u{201d}"
+                                    "No requests in this project match \u{201c}{query}\u{201d}"
                                 ))
                                 .child(
                                     crate::qa::idiv("sb-clear-filter")

@@ -19,7 +19,7 @@ fn open_app(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext
         crate::theme::set_dark(cx, true);
     });
     let dir = tempfile::tempdir().unwrap().keep();
-    rigel_model::fs::save_collection(&dir, &crate::demo::collection(1)).unwrap();
+    crate::demo::save_at(&dir, 1);
     let slot: Rc<RefCell<Option<Entity<AppView>>>> = Rc::default();
     let s2 = slot.clone();
     let window = cx.add_window(move |window, cx| {

@@ -218,7 +218,10 @@ features = [
   { id = "gui.shell", area = "Desktop GUI", name = "Native window, sidebar, tabs", status = "done", verify = ["unit", "live", "review"], task = "desktop-foundation" },
   { id = "gui.request-editor", area = "Desktop GUI", name = "Request editor (params/headers/body/auth/scripts)", status = "partial", verify = ["unit", "live", "review"], defects = 1, task = "desktop-foundation" },
   { id = "gui.response-viewer", area = "Desktop GUI", name = "Virtualized response viewer + syntax highlighting", status = "done", verify = ["live", "review"], defects = 1, task = "desktop-foundation" },
-  { id = "gui.environments", area = "Desktop GUI", name = "Environment & variable editor", status = "done", verify = ["unit"], task = "wave6-env" },
+  { id = "gui.environments", area = "Desktop GUI", name = "Environment editor: one grid of keys x environments (no Globals or Collection scopes); add/rename/delete a key in every environment, rename previews and rewrites the requests using it; empty values red (ADR 0030)", status = "done", verify = ["unit"], task = "projects-envs", tested = true },
+  { id = "gui.env-duplicate", area = "Desktop GUI", name = "Duplicate environment: keys only (default; source values as grey hints, never sent), keys and values, or empty; secret values and production never copied; production tick", status = "done", verify = ["unit"], task = "projects-envs", tested = true },
+  { id = "gui.env-missing", area = "Desktop GUI", name = "Before Send and before a run: the environment leaves a value the request or collection uses empty -> 'Fill them or send/run anyway?'", status = "done", verify = ["unit", "mock"], task = "projects-envs", tested = true },
+  { id = "gui.projects", area = "Desktop GUI", name = "Projects in the desktop: Project view, one environment picker for every collection (saved in rigel-project.toml, never 'No environment'), 'Create project here' for a folder of collections, New collection under the open project's collections/ or as its own project; runner and Runs fill keychain secrets and .local values like Send", status = "done", verify = ["unit", "mock"], task = "projects-envs", tested = true },
   { id = "gui.env-color", area = "Desktop GUI", name = "Color-coded environments (prod = red accent bar, confirm before send)", status = "done", verify = ["unit"], task = "wave6-env" },
   { id = "gui.env-diff", area = "Desktop GUI", name = "Environment diff (dev vs prod: missing/different variables)", status = "done", verify = ["unit"], task = "wave6-env" },
   { id = "gui.var-usages", area = "Desktop GUI", name = "Find all usages of a variable across the collection", status = "done", verify = ["unit"], task = "wave6-env" },
@@ -713,4 +716,4 @@ note = "docs/tasks/run-history-diff.md: stored responses, run diff, baselines (e
 
 [tasks.projects-envs]
 model = "opus-5.5"
-note = "docs/tasks/projects-envs-secrets.md lane 1: project format, environments-only variables, migration, env ops, keychain scope by project id (ADR 0030)"
+note = "docs/tasks/projects-envs-secrets.md lanes 1 and 3: project format, environments-only variables, migration, env ops, keychain scope by project id; desktop project and environment screens (ADR 0030)"

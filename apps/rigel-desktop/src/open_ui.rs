@@ -263,7 +263,7 @@ impl AppView {
                     .child(muted(
                         p,
                         format!(
-                            "{name} is not a Rigel collection itself. Choose one to open{}",
+                            "{name} is not a Rigel project yet. Create one here so these collections share environments, or open one collection{}",
                             if *truncated {
                                 " (only the first levels were searched)."
                             } else {
@@ -466,29 +466,26 @@ fn choose_another(p: Palette, cx: &mut Context<AppView>) -> gpui::Stateful<gpui:
     }))
 }
 
-/// "Open all as a workspace": every collection found, in one sidebar (ADR 0029).
+/// "Create project here" (ADR 0030): the folder becomes a project (`rigel-project.toml`,
+/// nothing moved) and opens in Project view with every collection found.
 fn open_all(p: Palette, n: usize, cx: &mut Context<AppView>) -> impl IntoElement {
+    let _ = n;
     button(
         "open-as-workspace",
-        &if n == 1 {
-            "Open as workspace".to_owned()
-        } else {
-            format!("Open all {n} as workspace")
-        },
+        "Create project here",
         Some("layers"),
         BtnKind::Primary,
         BtnSize::Md,
         false,
         p,
     )
+    .tooltip(crate::ui::tip(
+        "Writes rigel-project.toml here: the collections share one set of environments. \
+         Nothing is moved.",
+    ))
     .on_click(cx.listener(|this, _, window, cx| {
-        if let Some(OpenState::Choose {
-            root,
-            found,
-            truncated,
-        }) = this.opening.take()
-        {
-            this.open_as_workspace(root, found, truncated, window, cx);
+        if let Some(OpenState::Choose { root, .. }) = this.opening.take() {
+            this.make_project(root, window, cx);
         }
     }))
 }

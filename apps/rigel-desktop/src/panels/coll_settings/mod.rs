@@ -1,4 +1,4 @@
-//! Collection and folder settings sheet: Overview, Auth, Variables, Scripts,
+//! Collection and folder settings sheet: Overview, Auth, Scripts,
 //! Hooks and Network tabs.
 //!
 //! The request panels (authorization, scripts, network settings) are reused
@@ -27,15 +27,12 @@ pub enum CollSettingsEvent {
     Saved(Target, String),
     /// Close the sheet.
     Close,
-    /// Close and open the variables editor.
-    EditVariables,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Overview,
     Auth,
-    Variables,
     Scripts,
     Hooks,
     Fixtures,
@@ -48,7 +45,6 @@ impl Tab {
         match self {
             Tab::Overview => "Overview",
             Tab::Auth => "Auth",
-            Tab::Variables => "Variables",
             Tab::Scripts => "Scripts",
             Tab::Hooks => "Setup / teardown",
             Tab::Fixtures => "Fixtures",
@@ -61,7 +57,6 @@ impl Tab {
         match self {
             Tab::Overview => "info",
             Tab::Auth => "key",
-            Tab::Variables => "layers",
             Tab::Scripts => "terminal",
             Tab::Hooks => "repeat",
             Tab::Network => "network",
@@ -161,7 +156,6 @@ impl CollSettingsView {
             Target::Collection => vec![
                 Tab::Overview,
                 Tab::Auth,
-                Tab::Variables,
                 Tab::Scripts,
                 Tab::Hooks,
                 Tab::Fixtures,
@@ -258,35 +252,6 @@ impl CollSettingsView {
             .child(card)
             .into_any_element()
     }
-
-    fn variables(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let p = pal(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(s(8.))
-            .p(s(14.))
-            .child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
-                "Collection variables live in rigel.toml and are edited in the \
-                         environments editor, next to globals and environments. Secret \
-                         values stay in the keychain and are never written to the file.",
-            ))
-            .child(
-                div().flex().child(
-                    crate::ui::button(
-                        "coll-vars",
-                        "Edit variables...",
-                        Some("pencil"),
-                        crate::ui::BtnKind::Primary,
-                        crate::ui::BtnSize::Lg,
-                        false,
-                        p,
-                    )
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CollSettingsEvent::EditVariables))),
-                ),
-            )
-            .into_any_element()
-    }
 }
 
 impl Render for CollSettingsView {
@@ -343,7 +308,6 @@ impl Render for CollSettingsView {
                 .size_full()
                 .child(self.auth.clone())
                 .into_any_element(),
-            Tab::Variables => self.variables(cx),
             Tab::Scripts => div()
                 .p(s(14.))
                 .size_full()

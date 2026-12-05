@@ -65,8 +65,7 @@ impl AppView {
     fn layers_for<'a>(&'a self) -> Option<Layers<'a>> {
         let ws = self.ws.as_ref()?;
         Some(Layers {
-            globals: &self.env_panel.globals,
-            collection: &ws.vars,
+            run: &ws.run,
             environment: ws
                 .active_env
                 .and_then(|i| ws.envs.get(i))
@@ -80,17 +79,17 @@ impl AppView {
         use rigel_app_core::state::var_complete::variable_items;
         use rigel_app_core::state::variables::VarContext;
         let mut ctx = VarContext::new(Default::default());
-        ctx.add_variables(VarScope::Global, &self.env_panel.globals);
         let mut create_in = None;
         if let Some(ws) = &self.ws {
-            ctx.add_variables(VarScope::Collection, &ws.vars);
             let env = ws.active_env.and_then(|i| ws.envs.get(i));
             if let Some(env) = env {
                 ctx.add_variables(VarScope::Environment, &env.variables);
             }
-            create_in = Some(match env {
-                Some(e) => format!("environment '{}'", e.name),
-                None => "the collection variables".to_owned(),
+            ctx.add_variables(VarScope::Local, &ws.run);
+            create_in = Some(if ws.envs.is_empty() {
+                "a new environment".to_owned()
+            } else {
+                "every environment".to_owned()
             });
         }
         crate::widgets::var_complete::Source {
@@ -99,9 +98,8 @@ impl AppView {
         }
     }
 
-    /// "Create variable" from the autocomplete: open the environment editor
-    /// (on the active environment, else the collection variables) with a new
-    /// row named `name`, its value focused.
+    /// "Create variable" from the autocomplete: open the environment editor with `name`
+    /// added to every environment, the active environment's value focused.
     pub fn create_variable(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_env_editor(window, cx);
         if let Some(ed) = self.env_panel.editor.clone() {
@@ -151,7 +149,6 @@ impl AppView {
             .unwrap_or(&[]);
         env.iter()
             .rev()
-            .chain(ws.vars.iter().rev())
             .find(|v| v.enabled && v.key == name && !v.choices.is_empty())
             .map(|v| (v.choices.clone(), v.multi))
     }
@@ -199,33 +196,9 @@ impl AppView {
         let Some(ws) = self.ws.as_mut() else { return };
         let root = ws.root.clone();
         match target {
-            VarScope::Global => {
-                set(&mut self.env_panel.globals);
-                self.toast(format!("{name} set in globals (this session)"), cx);
-            }
-            VarScope::Collection => {
-                let prev = set(&mut ws.vars);
-                let vars = ws.vars.clone();
-                let r2 = root.clone();
-                cx.spawn(async move |this, cx| {
-                    let res = crate::exec::runtime()
-                        .spawn_blocking(move || {
-                            let st = secrets::default_store();
-                            let sc = secrets::scope_id(&r2);
-                            ops::save_collection_vars(&r2, &*st, &sc, &vars, &prev)
-                        })
-                        .await;
-                    this.update(cx, |this, cx| {
-                        let msg = match res {
-                            Ok(Ok(())) => "Saved to the collection variables".to_owned(),
-                            Ok(Err(e)) => format!("Could not save: {e}"),
-                            Err(e) => format!("Could not save: {e}"),
-                        };
-                        this.toast(msg, cx);
-                    })
-                    .ok();
-                })
-                .detach();
+            VarScope::Local => {
+                set(&mut ws.run);
+                self.toast(format!("{name} set for this session"), cx);
             }
             _ => {
                 let Some(ix) = ws.active_env else {
@@ -237,12 +210,33 @@ impl AppView {
                 };
                 let prev = set(&mut env.variables);
                 let env = env.clone();
+                // A new key goes into every environment, empty (ADR 0030).
+                let others: Vec<rigel_model::Environment> = ws
+                    .envs
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(i, _)| *i != ix)
+                    .filter_map(|(_, e)| {
+                        (!e.variables.iter().any(|v| v.key == name)).then(|| {
+                            e.variables.push(Variable {
+                                key: name.clone(),
+                                enabled: true,
+                                ..Default::default()
+                            });
+                            e.clone()
+                        })
+                    })
+                    .collect();
                 cx.spawn(async move |this, cx| {
                     let res = crate::exec::runtime()
                         .spawn_blocking(move || {
-                            let st = secrets::default_store();
-                            let sc = secrets::scope_id(&root);
-                            ops::save_env(&root, &*st, &sc, &env, &prev)
+                            let (st, sc) = secrets::store_for(&root);
+                            ops::save_env(&root, &*st, &sc, &env, &prev)?;
+                            for o in &others {
+                                // Files only: the in-memory secrets of `o` are unchanged.
+                                rigel_model::fs::save_environment(&root, o)?;
+                            }
+                            anyhow::Ok(())
                         })
                         .await;
                     this.update(cx, |this, cx| {
@@ -411,7 +405,7 @@ impl AppView {
                 )
                 .children((defs.is_empty()).then(|| {
                     div().text_size(s(font::S)).text_color(p.c(p.err)).child(
-                        "Not defined in any scope. Enter a value and pick where to create it.",
+                        "Not defined. Enter a value: save it to the environment, or set it for this session.",
                     )
                 }))
                 .children(rows)
@@ -459,11 +453,10 @@ impl AppView {
                             ))
                         })
                         .child(btn(
-                            "var-save-coll",
-                            "Save to collection",
-                            VarScope::Collection,
-                        ))
-                        .child(btn("var-save-glob", "Save to globals", VarScope::Global)),
+                            "var-save-run",
+                            "Set for this session",
+                            VarScope::Local,
+                        )),
                 )
         });
         Some(

@@ -407,8 +407,14 @@ async fn m1_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     .await;
     if let Some(c) = root.as_deref().and_then(on_disk) {
         q.check(
-            "the collection variable base_url came across",
-            c.meta.variables.iter().any(|v| v.key == "base_url"),
+            "the collection variable base_url came across into the environments",
+            root.as_deref().is_some_and(|r| {
+                rigel_model::project::context_for(r)
+                    .load_environments()
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|e| e.variables.iter().any(|v| v.key == "base_url"))
+            }),
         );
         q.check(
             "the collection's bearer auth came across",

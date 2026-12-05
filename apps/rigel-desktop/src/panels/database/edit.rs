@@ -486,8 +486,7 @@ impl DatabaseView {
                 return Ok((0, Vec::new()));
             }
             let uses = ops::rewrite_uses(&r, &o, &n)?;
-            let store = crate::panels::env::secrets::default_store();
-            let scope = conn::secret_scope(&r);
+            let (store, scope) = crate::panels::env::secrets::store_for(&r);
             let envs = ops::env_names(&r);
             let warnings = ops::move_secrets(store.as_ref(), &scope, &envs, &pairs, &written);
             let path = rigel_db::config::connection_path(&r, &o);
@@ -592,8 +591,7 @@ impl DatabaseView {
         let new = ops::copy_name(name, &taken);
         let (n, nn) = (name.to_owned(), new.clone());
         let job = runtime().spawn_blocking(move || {
-            let store = crate::panels::env::secrets::default_store();
-            let scope = conn::secret_scope(&root);
+            let (store, scope) = crate::panels::env::secrets::store_for(&root);
             ops::duplicate_connection(&root, &n, &nn, store.as_ref(), &scope)
         });
         let name = name.to_owned();
@@ -645,8 +643,7 @@ impl DatabaseView {
         };
         let (n, r) = (name.to_owned(), root.clone());
         let job = runtime().spawn_blocking(move || {
-            let store = crate::panels::env::secrets::default_store();
-            let scope = conn::secret_scope(&r);
+            let (store, scope) = crate::panels::env::secrets::store_for(&r);
             let envs = ops::env_names(&r);
             ops::delete_connection(&r, &n, store.as_ref(), &scope, &envs)
         });

@@ -19,15 +19,6 @@ pub fn unique_name(existing: &[&str], base: &str) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-/// A copy of `env` named "<name> copy" (made unique among `existing`).
-pub fn duplicate(env: &Environment, existing: &[&str]) -> Environment {
-    Environment {
-        color: Default::default(),
-        name: unique_name(existing, &format!("{} copy", env.name)),
-        variables: env.variables.clone(),
-    }
-}
-
 /// Validate a new environment name.
 pub fn check_name(existing: &[&str], current: Option<&str>, new: &str) -> Result<String, String> {
     let n = new.trim();
@@ -47,7 +38,8 @@ pub fn check_name(existing: &[&str], current: Option<&str>, new: &str) -> Result
 }
 
 fn env_file(root: &Path, name: &str) -> std::path::PathBuf {
-    root.join(fs::ENV_DIR)
+    rigel_model::project::context_for(root)
+        .env_dir
         .join(format!("{}.toml", fs::slugify(name)))
 }
 
@@ -96,25 +88,6 @@ pub fn rename_env(
     Ok(())
 }
 
-/// Replace the `variables` of `rigel.toml` (secret values are blanked on
-/// disk and kept in the store).
-pub fn save_collection_vars(
-    root: &Path,
-    store: &dyn SecretStore,
-    scope: &str,
-    vars: &[Variable],
-    previous: &[Variable],
-) -> Result<()> {
-    let file = root.join(fs::COLLECTION_FILE);
-    let text = std::fs::read_to_string(&file).with_context(|| file.display().to_string())?;
-    let mut meta: rigel_model::CollectionMeta =
-        toml::from_str(&text).with_context(|| format!("parsing {}", file.display()))?;
-    secrets::persist_secrets(store, scope, None, vars, previous)?;
-    meta.variables = vars.to_vec();
-    fs::save_collection_meta(root, &meta)?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::secrets::{MemoryStore, SecretKey};
@@ -135,14 +108,7 @@ mod tests {
     fn unique_and_duplicate_names() {
         assert_eq!(unique_name(&["dev"], "prod"), "prod");
         assert_eq!(unique_name(&["dev", "Dev 2"], "dev"), "dev 3");
-        let e = Environment {
-            color: Default::default(),
-            name: "dev".into(),
-            variables: vec![var("a", "1", false)],
-        };
-        let d = duplicate(&e, &["dev", "dev copy"]);
-        assert_eq!(d.name, "dev copy 2");
-        assert_eq!(d.variables, e.variables);
+        assert_eq!(unique_name(&["dev", "dev copy"], "dev copy"), "dev copy 2");
     }
 
     #[test]
@@ -189,27 +155,5 @@ mod tests {
         assert_eq!(st.get(&key("staging")).unwrap(), None);
         // Deleting again is not an error.
         delete_env(dir.path(), &st, "sc", &renamed).unwrap();
-    }
-
-    #[test]
-    fn collection_vars_keep_the_rest_of_the_manifest() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("rigel.toml"),
-            "name = \"My API\"\ndescription = \"d\"\n",
-        )
-        .unwrap();
-        let st = MemoryStore::default();
-        let vars = vec![var("base", "https://x", false), var("k", "sec", true)];
-        save_collection_vars(dir.path(), &st, "sc", &vars, &[]).unwrap();
-        let text = std::fs::read_to_string(dir.path().join("rigel.toml")).unwrap();
-        assert!(text.contains("My API") && text.contains("base"));
-        assert!(!text.contains("sec\""));
-        let key = SecretKey {
-            scope: "sc".into(),
-            environment: None,
-            name: "k".into(),
-        };
-        assert_eq!(st.get(&key).unwrap().as_deref(), Some("sec"));
     }
 }

@@ -2,9 +2,9 @@
 //! rules (or "Set as variable") produced to the app's variable scopes, and
 //! starting the capture servers on demand.
 //!
-//! Values are kept in memory (the open environment, collection variables or
-//! globals), never written to disk: a token extracted from a login must not
-//! end up in a committed environment file by accident.
+//! Values are run values (ADR 0030): kept in memory for the session, above the
+//! environment, never written to disk. A token extracted from a login must not end up
+//! in a committed environment file by accident.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,11 +44,12 @@ pub fn sets_from(rules: &[Extract], after: &VariableScopes) -> Vec<VarSet> {
         .collect()
 }
 
-/// What the request's scripts changed with `pm.environment.set`, `pm.globals.set` or
-/// `pm.collectionVariables.set`: every environment or global value that differs from
-/// `before` (the scopes the send started with), and collection values the app already
-/// had. Collection keys new to `after` are skipped (the send adds the collection file's own
-/// variables there), and so are secret references (`after` holds their resolved value).
+/// What the request's scripts changed with `pm.environment.set`, `pm.globals.set`,
+/// `pm.collectionVariables.set` or `pm.variables.set` (all run values since ADR 0030):
+/// every run, environment or global value that differs from `before` (the scopes the send
+/// started with), and collection values the app already had. Collection keys new to `after`
+/// are skipped (the send adds the collection file's own variables there), and so are secret
+/// references (`after` holds their resolved value).
 pub fn script_sets(before: &VariableScopes, after: &VariableScopes) -> Vec<VarSet> {
     let mut out = Vec::new();
     let mut diff = |scope: ExtractScope,
@@ -70,6 +71,12 @@ pub fn script_sets(before: &VariableScopes, after: &VariableScopes) -> Vec<VarSe
             });
         }
     };
+    diff(
+        ExtractScope::Environment,
+        &before.local,
+        &after.local,
+        false,
+    );
     diff(
         ExtractScope::Environment,
         &before.environment,
@@ -101,26 +108,12 @@ pub fn upsert(list: &mut Vec<Variable>, name: &str, value: &str) {
     });
 }
 
-/// Write `sets` into the three scopes. Environment values need an environment
-/// (`env`); returns how many were skipped for lack of one.
-pub fn apply(
-    sets: &[VarSet],
-    globals: &mut Vec<Variable>,
-    collection: &mut Vec<Variable>,
-    mut env: Option<&mut Vec<Variable>>,
-) -> usize {
-    let mut skipped = 0;
+/// Write `sets` into the run values, whatever scope a rule names (there are no
+/// collection variables or globals to write any more; ADR 0030).
+pub fn apply(sets: &[VarSet], run: &mut Vec<Variable>) {
     for s in sets {
-        match s.scope {
-            ExtractScope::Global => upsert(globals, &s.name, &s.value),
-            ExtractScope::Collection => upsert(collection, &s.name, &s.value),
-            ExtractScope::Environment => match env.as_deref_mut() {
-                Some(e) => upsert(e, &s.name, &s.value),
-                None => skipped += 1,
-            },
-        }
+        upsert(run, &s.name, &s.value);
     }
-    skipped
 }
 
 /// Add `rule`, replacing a rule that sets the same variable.
@@ -166,24 +159,15 @@ impl AppView {
         if sets.is_empty() {
             return String::new();
         }
-        let skipped = {
-            let Some(ws) = &mut self.ws else {
-                return "Open a collection first".into();
-            };
-            let active = ws.active_env;
-            let env = active
-                .and_then(|i| ws.envs.get_mut(i))
-                .map(|e| &mut e.variables);
-            apply(sets, &mut self.env_panel.globals, &mut ws.vars, env)
+        let Some(ws) = &mut self.ws else {
+            return "Open a collection first".into();
         };
+        apply(sets, &mut ws.run);
         cx.notify();
-        let done = sets.len() - skipped;
-        if skipped > 0 {
-            format!("Select an environment to set {skipped} variable(s)")
-        } else if done == 1 {
-            format!("Set {}", sets[0].name)
+        if sets.len() == 1 {
+            format!("Set {} for this session", sets[0].name)
         } else {
-            format!("Set {done} variables")
+            format!("Set {} variables for this session", sets.len())
         }
     }
 
@@ -278,6 +262,7 @@ mod tests {
             .insert("vault".into(), "vault://kv/app#token".into());
         before.collection.insert("page".into(), "1".into());
         let mut after = before.clone();
+        after.local.insert("token".into(), "T".into());
         after.environment.insert("item_id".into(), "42".into());
         after.environment.insert("vault".into(), "s3cr3t".into());
         after.globals.insert("g".into(), "1".into());
@@ -290,6 +275,7 @@ mod tests {
         assert_eq!(
             got,
             vec![
+                (ExtractScope::Environment, "token".into(), "T".into()),
                 (ExtractScope::Environment, "item_id".into(), "42".into()),
                 (ExtractScope::Global, "g".into(), "1".into()),
                 (ExtractScope::Collection, "page".into(), "2".into()),
@@ -341,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_updates_adds_and_reports_missing_environment() {
+    fn apply_writes_run_values_whatever_the_scope() {
         let sets = vec![
             VarSet {
                 scope: ExtractScope::Environment,
@@ -359,13 +345,13 @@ mod tests {
                 value: "2".into(),
             },
         ];
-        let (mut g, mut c, mut e) = (vec![], vec![], vec![var("token", "old")]);
-        assert_eq!(apply(&sets, &mut g, &mut c, Some(&mut e)), 0);
-        assert_eq!(e[0].value, "new");
-        assert_eq!(c[0].key, "c");
-        assert_eq!(g[0].value, "2");
-        let (mut g, mut c) = (vec![], vec![]);
-        assert_eq!(apply(&sets, &mut g, &mut c, None), 1);
+        let mut run = vec![var("token", "old")];
+        apply(&sets, &mut run);
+        let got: Vec<(&str, &str)> = run
+            .iter()
+            .map(|v| (v.key.as_str(), v.value.as_str()))
+            .collect();
+        assert_eq!(got, [("token", "new"), ("c", "1"), ("g", "2")]);
     }
 
     #[test]

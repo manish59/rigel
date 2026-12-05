@@ -393,7 +393,7 @@ impl AppView {
         let d = self.wsh.export.as_ref()?;
         let title = match &d.target {
             ExportTarget::Workspace => format!(
-                "Export workspace {}",
+                "Export project {}",
                 self.wsh.view.as_ref().map(|v| v.name()).unwrap_or_default()
             ),
             ExportTarget::Request(path) => format!(

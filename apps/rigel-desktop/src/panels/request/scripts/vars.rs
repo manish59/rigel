@@ -1,11 +1,12 @@
 //! The Variables sub-tab: no-code extraction rules saved as `[[extract]]` on
 //! the request (value from JSON path, header, regex or status into a
-//! variable that later requests use as `{{name}}`).
+//! variable that later requests use as `{{name}}`). Extracted values are run values
+//! (ADR 0030): they last for the session or run and are never written to files.
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, Window, div};
 use gpui_component::input::{InputEvent, InputState};
-use rigel_model::{Extract, ExtractFrom, ExtractScope};
+use rigel_model::{Extract, ExtractFrom};
 
 use super::ScriptsPanel;
 use super::side::{field, opt};
@@ -25,11 +26,6 @@ const FROMS: [(ExtractFrom, &str); 4] = [
     (ExtractFrom::Header, "Header"),
     (ExtractFrom::Regex, "Regex"),
     (ExtractFrom::Status, "Status"),
-];
-const SCOPES: [(ExtractScope, &str); 3] = [
-    (ExtractScope::Environment, "Environment"),
-    (ExtractScope::Collection, "Collection"),
-    (ExtractScope::Global, "Global"),
 ];
 
 fn path_hint(from: ExtractFrom) -> &'static str {
@@ -133,7 +129,7 @@ impl ScriptsPanel {
         self.sync_rows(window, cx);
         let rules = self.rules(cx);
         let cards = rules.iter().enumerate().map(|(i, r)| {
-            let (from, scope) = (r.from, r.scope);
+            let from = r.from;
             let row = &self.rows[i];
             div()
                 .flex()
@@ -176,14 +172,7 @@ impl ScriptsPanel {
                             )
                         }))
                         .child(div().w(s(12.)))
-                        .children(SCOPES.iter().map(|(sc, t)| {
-                            let sc = *sc;
-                            opt(("ex-scope", i * 10 + sc as usize), t, scope == sc, p).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.edit_rule(i, cx, |r| r.scope = sc)
-                                }),
-                            )
-                        }))
+                        .child(label("into a run value", p))
                         .child(div().flex_1())
                         .child(opt(("ex-del", i), "Remove", false, p).on_click(cx.listener(
                             move |this, _, _, cx| {

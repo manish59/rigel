@@ -63,14 +63,8 @@ pub fn planned(collection: &Collection, selection: &[String]) -> usize {
 }
 
 /// Variable scopes that fill `{{placeholders}}` in connection files for a run.
-fn run_scopes(
-    collection: &rigel_model::Collection,
-    opts: &RunOptions,
-) -> rigel_script::VariableScopes {
+fn run_scopes(opts: &RunOptions) -> rigel_script::VariableScopes {
     let mut v = rigel_script::VariableScopes::default();
-    for var in collection.meta.variables.iter().filter(|x| x.enabled) {
-        v.collection.insert(var.key.clone(), var.value.clone());
-    }
     if let Some(e) = &opts.environment {
         for var in e.variables.iter().filter(|x| x.enabled) {
             v.environment.insert(var.key.clone(), var.value.clone());
@@ -106,6 +100,16 @@ pub fn execute(
         let _ = tx.send(Msg::Error(e));
         return;
     }
+    // No environment in the config: the project's selected one, as the CLI does.
+    if opts.environment.is_none() {
+        let ctx = rigel_model::project::context_for(&job.root);
+        let chosen = ctx.selected_environment().map(str::to_owned);
+        let ix =
+            crate::panels::env::grid::pick_selected(&collection.environments, chosen.as_deref());
+        opts.environment = ix.and_then(|i| collection.environments.get(i)).cloned();
+    }
+    // Secret values from the keychain and the personal overlay, as Send fills them.
+    let filled = crate::panels::env::host::fill_run_secrets(&job.root, &mut opts);
     // A re-run reproduces the seed of the run it repeats.
     if job.seed.is_some() {
         opts.seed = job.seed;
@@ -147,7 +151,7 @@ pub fn execute(
         crate::exec::Hubs::new(
             &job.root,
             opts.environment.as_ref(),
-            run_scopes(&collection, &opts),
+            run_scopes(&opts),
             opts.trust,
             opts.guard.clone(),
         )
@@ -177,6 +181,7 @@ pub fn execute(
         .chain(collection.meta.variables.iter())
         .filter(|v| v.secret && !v.value.is_empty())
         .map(|v| v.value.clone())
+        .chain(filled)
         .collect();
     let writer = match RunWriter::begin(&job.root, Some(&job.config.name), secrets.clone()) {
         Ok(mut w) => {

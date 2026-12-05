@@ -49,14 +49,22 @@ pub struct Workspace {
     pub index: Arc<WorkspaceIndex>,
     /// Flat search index of `index` for the sidebar rows and filter.
     pub tree: Arc<crate::sidebar_index::TreeIndex>,
-    /// Environments from `environments/`.
+    /// Environments: the project's shared `environments/`, or the collection's own
+    /// (ADR 0030). Personal `.local/` values are not in here (they are never saved).
     pub envs: Vec<Environment>,
-    /// Selected environment.
+    /// Selected environment. Always set in a project with environments; a collection that
+    /// is in no project may have none selected, as in beta.1.
     pub active_env: Option<usize>,
+    /// Where environments and connections come from, and the keychain scope.
+    pub project: rigel_model::project::ProjectContext,
+    /// Personal values per environment name (`environments/.local/<env>.toml`), applied
+    /// on top of the environment when sending and running, never written by a save.
+    pub overlays: HashMap<String, Vec<Variable>>,
+    /// Run values: what extract rules, "Set as variable" and scripts set this session.
+    /// Highest precedence, in memory only (ADR 0030).
+    pub run: Vec<Variable>,
     /// Git branch, if the root is in a repository.
     pub branch: Option<String>,
-    /// Collection variables from `rigel.toml`.
-    pub vars: Vec<Variable>,
     /// Workspace trust (restricted until the user trusts the collection).
     pub trust: crate::trust::WorkspaceTrust,
 }
@@ -308,6 +316,10 @@ pub struct AppView {
     pub env_open: bool,
     /// Environment previewed in the popover.
     pub env_preview: Option<usize>,
+    /// The environment chosen per project root this session (the picker writes it to
+    /// `rigel-project.toml` in the background; opening another collection of the project
+    /// reads this first).
+    pub project_envs: HashMap<PathBuf, String>,
     /// Context menu.
     pub menu: Option<CtxMenu>,
     /// Confirmation dialog.
@@ -530,6 +542,7 @@ impl AppView {
             method_open: false,
             env_open: false,
             env_preview: None,
+            project_envs: HashMap::new(),
             menu: None,
             confirm: None,
             rename: None,
@@ -749,10 +762,10 @@ impl AppView {
                     session = old;
                 }
             }
+            let project = rigel_model::project::context_for(&r2);
             let mut envs = load_envs(&r2);
-            let ctx = exec::read_context(&r2, None);
-            let mut vars = ctx.variables;
-            crate::panels::env::host::fill_workspace_secrets(&r2, &mut envs, &mut vars);
+            crate::panels::env::host::fill_workspace_secrets(&r2, &mut envs, &mut []);
+            let overlays = load_overlays(&project, &envs);
             let branch = rigel_vcs::Repo::open(&r2)
                 .ok()
                 .and_then(|r| r.current_branch());
@@ -765,9 +778,10 @@ impl AppView {
                 idx,
                 session,
                 envs,
-                vars,
                 branch,
                 trust,
+                project,
+                overlays,
             }))
         });
         self.begin_opening(&root, gen_, cancel, window, cx);
@@ -805,6 +819,14 @@ impl AppView {
                 return;
             }
             Opened::NotACollection(found) => {
+                // A project folder opens in Project view directly (ADR 0030).
+                if !found.found.is_empty()
+                    && root.join(rigel_model::project::PROJECT_FILE).is_file()
+                {
+                    self.opening = None;
+                    self.open_as_workspace(root, found.found, found.truncated, window, cx);
+                    return;
+                }
                 self.opening = Some(if found.found.is_empty() {
                     OpenState::NoCollection {
                         root,
@@ -828,10 +850,12 @@ impl AppView {
             idx: (index, tree),
             session,
             envs,
-            vars,
             branch,
             trust,
+            project,
+            overlays,
         } = *loaded;
+        let active_env = self.initial_env(&project, &envs);
         self.coll_opened(&root, &index.collection_name);
         if !self.ephemeral && !crate::scratch::is_scratch_root(&root) {
             self.settings.push_recent(&root);
@@ -845,9 +869,11 @@ impl AppView {
             index,
             tree,
             envs,
-            active_env: None,
+            active_env,
+            project,
+            overlays,
+            run: Vec::new(),
             branch,
-            vars,
             trust,
         });
         self.close_all_protos(cx);
@@ -998,27 +1024,70 @@ impl AppView {
 
     // ---- environments & variables ---------------------------------------------
 
-    /// Variable scopes for the active environment.
+    /// Variable scopes for sending: run values over the active environment with its
+    /// personal `.local/` values on top (ADR 0030).
     pub fn scopes(&self) -> VariableScopes {
         let mut v = VariableScopes::default();
-        self.env_panel.apply_globals(&mut v);
         if let Some(ws) = &self.ws {
-            for var in ws.vars.iter().filter(|x| x.enabled) {
-                v.collection.insert(var.key.clone(), var.value.clone());
-            }
             if let Some(env) = ws.active_env.and_then(|i| ws.envs.get(i)) {
                 for var in env.variables.iter().filter(|x| x.enabled) {
                     v.environment.insert(var.key.clone(), var.value.clone());
                 }
+                for var in ws.overlays.get(&env.name).into_iter().flatten() {
+                    if var.enabled {
+                        v.environment.insert(var.key.clone(), var.value.clone());
+                    } else {
+                        v.environment.shift_remove(&var.key);
+                    }
+                }
+            }
+            for var in ws.run.iter().filter(|x| x.enabled) {
+                v.local.insert(var.key.clone(), var.value.clone());
             }
         }
         v
     }
 
-    /// Select an environment (or none).
+    /// The environment to select when a collection opens: the one saved in its project
+    /// (this session's choice first), else `local`, else the first that is not production.
+    /// One is always selected when there is any (ADR 0030).
+    fn initial_env(
+        &self,
+        project: &rigel_model::project::ProjectContext,
+        envs: &[Environment],
+    ) -> Option<usize> {
+        let chosen = self
+            .project_envs
+            .get(&project.project_root)
+            .map(String::as_str)
+            .or(project.selected_environment());
+        crate::panels::env::grid::pick_selected(envs, chosen)
+    }
+
+    /// Select an environment. The choice switches every collection of the project and is
+    /// saved in `rigel-project.toml`; it cannot be cleared while there is an environment.
     pub fn set_env(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
+        let mut save = None;
         if let Some(ws) = &mut self.ws {
+            let in_project = !ws.project.is_implicit();
+            if ix.is_none() && !ws.envs.is_empty() {
+                self.env_open = false;
+                cx.notify();
+                return;
+            }
             ws.active_env = ix;
+            if in_project
+                && let Some(name) = ix.and_then(|i| ws.envs.get(i)).map(|e| e.name.clone())
+            {
+                self.project_envs
+                    .insert(ws.project.project_root.clone(), name.clone());
+                save = Some((ws.project.project_root.clone(), name));
+            }
+        }
+        if let Some((root, name)) = save {
+            runtime().spawn_blocking(move || {
+                let _ = rigel_model::project::set_selected_environment(&root, Some(&name));
+            });
         }
         self.env_open = false;
         self.follow_env(cx);
@@ -1588,6 +1657,9 @@ impl AppView {
         if self.block_unset_vars(cx) {
             return;
         }
+        if self.env_gate_missing(cx) {
+            return;
+        }
         if let Some(r) = self.active_live().map(|l| l.draft.read(cx).request.clone())
             && self.defer_send_for_capture(&r, window, cx)
         {
@@ -1686,7 +1758,7 @@ impl AppView {
         };
         let draft = live.draft.clone();
         let view = live.resp.clone();
-        let mut scopes = self.scopes();
+        let scopes = self.scopes();
         let left = {
             let req = &draft.read(cx).request;
             // Fast path, no file reads: everything already resolves.
@@ -1697,12 +1769,6 @@ impl AppView {
             let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
             let root = base_dir_for(self.root(), &self.cache_dir);
             let ctx = exec::read_context(&root, src.as_deref());
-            for v in ctx.variables.iter().filter(|v| v.enabled) {
-                scopes
-                    .collection
-                    .entry(v.key.clone())
-                    .or_insert_with(|| v.value.clone());
-            }
             let scripted = crate::send_gate::has_pre_request(req, &ctx.collection);
             crate::send_gate::unset_vars(req, &ctx.auth, scripted, &scopes)
         };
@@ -2236,21 +2302,43 @@ struct Loaded {
     idx: (Arc<WorkspaceIndex>, Arc<crate::sidebar_index::TreeIndex>),
     session: SessionState,
     envs: Vec<Environment>,
-    vars: Vec<rigel_model::Variable>,
     branch: Option<String>,
     trust: crate::trust::WorkspaceTrust,
+    project: rigel_model::project::ProjectContext,
+    overlays: HashMap<String, Vec<Variable>>,
+}
+
+/// The personal values (`environments/.local/<env>.toml`) of each environment that has
+/// them (blocking).
+pub(crate) fn load_overlays(
+    project: &rigel_model::project::ProjectContext,
+    envs: &[Environment],
+) -> HashMap<String, Vec<Variable>> {
+    let mut out = HashMap::new();
+    for e in envs {
+        let mut empty = Environment {
+            name: e.name.clone(),
+            ..Default::default()
+        };
+        if rigel_model::project::apply_local_overlay(&project.env_dir, &mut empty).unwrap_or(false)
+        {
+            out.insert(e.name.clone(), empty.variables);
+        }
+    }
+    out
 }
 
 /// The collection's environments (blocking), sorted by name.
 pub(crate) fn load_envs(root: &Path) -> Vec<Environment> {
-    let mut out: Vec<Environment> = std::fs::read_dir(root.join(rigel_model::fs::ENV_DIR))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
-        .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
-        .collect();
+    let mut out: Vec<Environment> =
+        std::fs::read_dir(rigel_model::project::context_for(root).env_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
+            .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
 }

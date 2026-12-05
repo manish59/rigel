@@ -87,7 +87,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             // Every collection of the workspace at once (ADR 0029).
             if view.in_workspace() {
                 v.push((
-                    "Export workspace…".into(),
+                    "Export project…".into(),
                     Act::Ws(crate::ws_view::WsAct::ExportWorkspace),
                     false,
                 ));
@@ -402,13 +402,12 @@ impl AppView {
         };
         let preview_ix = self.env_preview.or(ws.active_env);
         let preview = preview_ix.and_then(|i| ws.envs.get(i));
-        let rows = std::iter::once((None, "No environment".to_owned()))
-            .chain(
-                ws.envs
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| (Some(i), e.name.clone())),
-            )
+        // A project always has an environment selected (ADR 0030): no "No environment".
+        let rows = ws
+            .envs
+            .iter()
+            .enumerate()
+            .map(|(i, e)| (Some(i), e.name.clone()))
             .map(|(ix, name)| {
                 let on = ws.active_env == ix;
                 crate::qa::idiv(("env", ix.map(|i| i + 1).unwrap_or(0)))

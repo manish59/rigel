@@ -12,8 +12,7 @@ use super::{Pane, RunsContext, RunsView, Sel};
 
 /// The demo collection plus `checks/health` with an assertion on `expected`.
 pub(crate) fn collection(dir: &Path, port: u16) {
-    let c = crate::demo::collection(port);
-    rigel_model::fs::save_collection(dir, &c).unwrap();
+    crate::demo::save_at(dir, port);
     let mut req = Request::new("Health", "GET", "{{base_url}}/health");
     req.scripts.tests = Some(Script {
         lang: ScriptLang::Js,

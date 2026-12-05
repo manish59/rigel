@@ -34,4 +34,13 @@ impl RunnerView {
     pub(crate) fn e2e_state(&self) -> &RunState {
         &self.state
     }
+    /// The missing-values question shown before the run, if any.
+    pub(crate) fn e2e_missing(&self) -> Option<String> {
+        self.missing.as_ref().map(|m| m.to_string())
+    }
+    /// "Run anyway".
+    pub(crate) fn e2e_run_anyway(&mut self, cx: &mut Context<Self>) {
+        self.run_anyway = true;
+        self.start(cx);
+    }
 }

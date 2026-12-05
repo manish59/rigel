@@ -312,7 +312,7 @@ pub async fn m1_22(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.contains(
         "the toast says where environments went",
         &toast,
-        "Staging → copied to every collection",
+        "shared by every collection",
     );
     let shop = rigel_model::fs::load_collection(&q.scratch().join("imported/shop-api"));
     match shop {
@@ -324,8 +324,10 @@ pub async fn m1_22(q: &mut Qa, cx: &mut AsyncWindowContext) {
                 vec!["Shop local".into(), "Staging".into()],
             );
             q.check(
-                "globals are in its variables",
-                c.meta.variables.iter().any(|v| v.key == "tenant"),
+                "globals are in its environments",
+                c.environments
+                    .iter()
+                    .all(|e| e.variables.iter().any(|v| v.key == "tenant")),
             );
         }
         Err(e) => q.fail(format!("shop-api was not written: {e}")),
