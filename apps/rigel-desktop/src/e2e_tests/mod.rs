@@ -7,6 +7,7 @@
 //! shown as a red test with the failure text and the right counts.
 
 mod autocomplete;
+mod connections;
 mod database;
 mod http;
 mod import_curl;

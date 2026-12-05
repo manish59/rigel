@@ -91,6 +91,8 @@ pub enum Tool {
     Preview,
     /// Network log: every exchange sent, with attempt history (sheet).
     NetLog,
+    /// Every saved connection of the open and recent collections, with Test (sheet).
+    Connections,
 }
 
 impl Tool {
@@ -121,6 +123,7 @@ impl Tool {
             Tool::Vcs => "Version control",
             Tool::Preview => "Preview request",
             Tool::NetLog => "Network log",
+            Tool::Connections => "Connections",
         }
     }
 
@@ -154,6 +157,7 @@ impl Tool {
             Tool::Vcs => (1240.0, Some(0.9)),
             Tool::Preview => (1100.0, Some(0.86)),
             Tool::NetLog => (1280.0, Some(0.9)),
+            Tool::Connections => (1000.0, Some(0.86)),
         }
     }
 }
@@ -178,6 +182,9 @@ pub struct Tools {
     pub database: Entity<DatabaseView>,
     /// Runs window; lives for the whole session so a run keeps going when it is closed.
     pub runs: Entity<RunsView>,
+    /// Connections window; kept for the session so test results survive closing.
+    pub conns: Entity<super::conn_window::ConnWindow>,
+    _conns_sub: Subscription,
     /// Load test window; lives for the whole session so a run keeps going when it is closed.
     pub load: Entity<LoadView>,
     /// Safety window; lives for the whole session so a blocked send can leave its prompt.
@@ -230,6 +237,17 @@ impl Tools {
                 super::database::DbEvent::Renamed { .. } => {}
             },
         );
+        let conns = cx.new(|cx| super::conn_window::ConnWindow::new(window, cx));
+        let _conns_sub = cx.subscribe_in(
+            &conns,
+            window,
+            |this: &mut AppView, _, ev: &super::conn_window::ConnWindowEvent, window, cx| match ev {
+                super::conn_window::ConnWindowEvent::Open(root) => {
+                    this.close_tool(cx);
+                    this.open_collection_root(root.clone(), window, cx);
+                }
+            },
+        );
         let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
         let proxy_sub = cx.subscribe_in(
             &proxy,
@@ -264,6 +282,8 @@ impl Tools {
             database,
             _db_sub,
             runs: cx.new(|cx| RunsView::new(window, cx)),
+            conns,
+            _conns_sub,
             load: cx.new(|cx| LoadView::new(window, cx)),
             safety,
             _safety_sub,
@@ -390,6 +410,7 @@ impl AppView {
             Tool::Spec => self.open_spec(super::spec::Tab::Editor, window, cx),
             Tool::Preview => self.open_preview(window, cx),
             Tool::NetLog => self.open_netlog(None, None, None, window, cx),
+            Tool::Connections => self.open_connections(cx),
         }
         cx.notify();
     }
@@ -445,6 +466,32 @@ impl AppView {
         });
         self.tools.open = Some(Tool::Spec);
         cx.notify();
+    }
+
+    /// Open the Connections window: the open collection (with its active environment and
+    /// trust) and every collection in the title bar and the recents.
+    fn open_connections(&mut self, cx: &mut Context<Self>) {
+        let scopes = self.scopes();
+        let here = self.ws.as_ref().map(|ws| super::conn_window::Here {
+            root: ws.root.clone(),
+            env: ws
+                .active_env
+                .and_then(|i| ws.envs.get(i))
+                .map(|e| e.name.clone()),
+            scopes: scopes.clone(),
+            trusted: ws.trust.level() == rigel_engine::Trust::Full,
+        });
+        let others: Vec<std::path::PathBuf> = self
+            .settings
+            .open_collections
+            .iter()
+            .map(|c| c.path.clone())
+            .chain(self.settings.recent.iter().cloned())
+            .collect();
+        self.tools
+            .conns
+            .update(cx, |v, cx| v.open(here, others, scopes.globals, cx));
+        self.tools.open = Some(Tool::Connections);
     }
 
     /// Open the Runs window on the active collection.
@@ -930,6 +977,7 @@ impl AppView {
             Tool::Spec => self.tools.spec.clone()?.into_any_element(),
             Tool::Preview => self.preview_body()?,
             Tool::NetLog => self.tools.netlog.clone()?.into_any_element(),
+            Tool::Connections => self.tools.conns.clone().into_any_element(),
         };
         // Import, Export and Codegen carry their own Close button.
         let own_close = matches!(
@@ -970,6 +1018,7 @@ impl AppView {
                         Tool::Vcs => "git-branch",
                         Tool::Preview => "eye",
                         Tool::NetLog => "rows-2",
+                        Tool::Connections => "link",
                         _ => "panel-top",
                     },
                     16.0,

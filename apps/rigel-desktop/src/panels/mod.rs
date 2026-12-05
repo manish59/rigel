@@ -6,6 +6,7 @@ pub mod app_settings;
 pub mod codegen;
 pub mod coll_settings;
 pub mod compare;
+pub mod conn_window;
 pub mod console;
 pub mod cookies;
 pub mod database;
