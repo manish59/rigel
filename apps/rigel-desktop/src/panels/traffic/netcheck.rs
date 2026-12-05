@@ -637,7 +637,7 @@ impl Render for NetCheckView {
             .px(s(14.))
             .border_b_1()
             .border_color(p.c(p.hairline))
-            .child(field_flex(&self.target, p))
+            .child(field_flex(&self.target, p).debug_selector(|| "net-target".into()))
             .child(
                 button(
                     "net-run",

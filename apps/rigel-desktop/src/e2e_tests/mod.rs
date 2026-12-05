@@ -21,6 +21,7 @@ mod qa_inbox;
 mod qa_kafka;
 mod qa_messaging;
 mod qa_protocols;
+mod qa_traffic;
 mod qa_live;
 mod qa_ui;
 mod runner;

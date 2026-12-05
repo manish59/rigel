@@ -451,7 +451,9 @@ impl ProxyView {
                             .text_color(p.c(p.faint))
                             .child("PORT"),
                     )
-                    .child(field(&self.port, 72., p)),
+                    .child(
+                        field(&self.port, 72., p).debug_selector(|| "proxy-port".into()),
+                    ),
             )
             .child(match url {
                 Some(u) => {
@@ -577,8 +579,7 @@ impl ProxyView {
                     .to_owned()
             };
             rows = rows.child(
-                div()
-                    .id(("proxy-row", id as usize))
+                crate::ui::id_div(("proxy-row", id as usize))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -811,8 +812,10 @@ impl ProxyView {
                     .flex()
                     .items_center()
                     .gap(s(8.))
-                    .child(field_flex(&self.rule_host, p))
-                    .children((self.rule_kind != 0).then(|| field(&self.rule_arg, 110., p)))
+                    .child(field_flex(&self.rule_host, p).debug_selector(|| "proxy-rule-host".into()))
+                    .children((self.rule_kind != 0).then(|| {
+                        field(&self.rule_arg, 110., p).debug_selector(|| "proxy-rule-arg".into())
+                    }))
                     .children((self.rule_kind == 3).then(|| field(&self.rule_body, 200., p)))
                     .child(
                         button(

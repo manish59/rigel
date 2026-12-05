@@ -307,8 +307,7 @@ pub fn segmented(
         .children(items.iter().enumerate().map(|(i, it)| {
             let on = i == selected;
             let cb = on_select.clone();
-            div()
-                .id((id, i))
+            id_div((id, i))
                 .flex()
                 .items_center()
                 .h(s(crate::theme::control_h() - 4.0))
@@ -340,8 +339,7 @@ pub fn tab(
     count: Option<usize>,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    id_div(id)
         .flex()
         .items_center()
         .gap(s(6.))

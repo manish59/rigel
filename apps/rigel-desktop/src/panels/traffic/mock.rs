@@ -814,7 +814,7 @@ impl MockView {
                             .text_color(p.c(p.faint))
                             .child("PORT"),
                     )
-                    .child(field(&self.port, 72., p)),
+                    .child(field(&self.port, 72., p).debug_selector(|| "mock-port".into())),
             )
             .child(match url {
                 Some(u) => {
@@ -1261,8 +1261,13 @@ impl MockView {
                     .items_center()
                     .gap(s(8.))
                     .child(field(&self.fault_method, 84., p))
-                    .child(super::field_flex(&self.fault_path, p))
-                    .children(needs_arg.then(|| field(&self.fault_arg, 110., p)))
+                    .child(
+                        super::field_flex(&self.fault_path, p)
+                            .debug_selector(|| "mock-fault-path".into()),
+                    )
+                    .children(needs_arg.then(|| {
+                        field(&self.fault_arg, 110., p).debug_selector(|| "mock-fault-arg".into())
+                    }))
                     .child(
                         button(
                             "mock-fault-add",
