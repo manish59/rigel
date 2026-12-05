@@ -1,6 +1,6 @@
 # 0028: Secret sources per environment, team secrets in the repo, and a local audit log
 
-Date: 2026-12-05. Status: proposed (awaiting owner review). Amends the "Secrets never enter the
+Date: 2026-12-05. Status: **deferred** (2026-12-05, owner decision: keep the product simple; no secret sync, push or credential export for now; revisit after 1.0). Amends the "Secrets never enter the
 repo" point of [0019](0019-git-native-team-mode.md): **plaintext** secrets still never enter
 the repo; age-encrypted team secrets may, when a team turns them on and admin policy allows it.
 Keeps the credential rules of [0022](0022-reusable-connections.md) and
