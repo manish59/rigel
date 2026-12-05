@@ -14,6 +14,7 @@ use crate::theme::{font, pal, radius, s};
 use crate::ui::{BtnKind, BtnSize, button, icon, label};
 
 pub mod logic;
+mod qa_hooks;
 
 use logic::Format;
 
@@ -141,8 +142,7 @@ impl ExportView {
         let p = pal(cx);
         let on = f == self.format;
         let accent = p.c(p.accent);
-        div()
-            .id(f.label())
+        crate::qa::idiv(f.label())
             .flex_1()
             .min_w_0()
             .flex()
@@ -225,8 +225,7 @@ impl Render for ExportView {
         let env_row = self.format.takes_env().then(|| {
             let chip =
                 |id: String, text: String, on: bool, ix: Option<usize>, cx: &mut Context<Self>| {
-                    div()
-                        .id(gpui::SharedString::from(id))
+                    crate::qa::idiv(gpui::SharedString::from(id))
                         .h(s(24.))
                         .px(s(10.))
                         .flex()
@@ -327,38 +326,50 @@ impl Render for ExportView {
                             ),
                     ),
             )
-            .child(label("Format", p))
-            .child(div().flex().flex_col().gap(s(8.)).children(rows))
-            .children(env_row)
-            .children(self.note.clone().map(|n| {
-                div()
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.accent))
-                    .child(n)
-            }))
-            .children((!self.warnings.is_empty()).then(|| {
-                let mut col = div().flex().flex_col().gap(s(2.));
-                for w in self.warnings.iter().take(4) {
-                    col = col.child(
+            // Cards, options and the result scroll; the buttons below always stay in view
+            // (a long warning list used to push Close and Save out of the window).
+            .child(
+                crate::qa::idiv("exp-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(s(12.))
+                    .child(label("Format", p))
+                    .child(div().flex().flex_col().gap(s(8.)).children(rows))
+                    .children(env_row)
+                    .children(self.note.clone().map(|n| {
                         div()
-                            .text_size(s(font::XS))
-                            .text_color(p.c(p.warn))
-                            .child(format!("Warning: {w}")),
-                    );
-                }
-                if self.warnings.len() > 4 {
-                    col = col.child(
-                        div()
-                            .text_size(s(font::XS))
-                            .text_color(p.c(p.muted))
-                            .child(format!("and {} more", self.warnings.len() - 4)),
-                    );
-                }
-                col
-            }))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.accent))
+                            .child(n)
+                    }))
+                    .children((!self.warnings.is_empty()).then(|| {
+                        let mut col = div().flex().flex_col().gap(s(2.));
+                        for w in self.warnings.iter().take(4) {
+                            col = col.child(
+                                div()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.warn))
+                                    .child(format!("Warning: {w}")),
+                            );
+                        }
+                        if self.warnings.len() > 4 {
+                            col = col.child(
+                                div()
+                                    .text_size(s(font::XS))
+                                    .text_color(p.c(p.muted))
+                                    .child(format!("and {} more", self.warnings.len() - 4)),
+                            );
+                        }
+                        col
+                    })),
+            )
             .child(
                 div()
                     .flex()
+                    .flex_none()
                     .justify_end()
                     .gap(s(8.))
                     .child(

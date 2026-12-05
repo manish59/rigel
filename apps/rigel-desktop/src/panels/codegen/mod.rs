@@ -17,6 +17,7 @@ use crate::widgets::editor::CodeEditor;
 use rigel_app_core::editor::Language;
 
 pub mod logic;
+mod qa_hooks;
 
 /// What the panel tells its host.
 pub enum CodegenEvent {
