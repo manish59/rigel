@@ -101,6 +101,15 @@ the manual checklist at the end.
 - **Automated:** `--qa=M1.19`
 - **Screenshots:** `01-sidebar-button.png`, `02-dialog.png`, `03-preview.png`, `04-imported.png`, `05-menu.png`, `06-from-menu.png`
 
+### M1.20 Postman environment with a collection open
+
+- **Preconditions:** Collection open, env `local`
+- **Test data:** `data/import/qa.postman_environment.json` ("QA staging", a secret `token`)
+- **Steps:** ⇧⌘I; Choose file… the environment; **Add environment**; do it again.
+- **Expected:** The preview says 1 environment and the button is **Add environment** (to the open collection). The first import adds `environments/qa-staging.toml` to the open collection (no new collection) and the toast says "Added environment “QA staging” to …". The second is saved as `QA staging-2` (`qa-staging-2.toml`), the toast says "“QA staging” already exists, saved as “QA staging-2”", and the first file is unchanged. `local` stays active; the secret is blank on disk; both show in the environment picker.
+- **Automated:** `--qa=M1.20`, `e2e_tests::import_export::postman_environment_joins_the_open_collection`, `import::logic::tests::environments_are_added_without_overwriting`
+- **Screenshots:** `01-preview-1.png`, `02-added-1.png`, `03-preview-2.png`, `04-added-2.png`, `05-env-picker.png`
+
 ## M2 Export
 
 Each case opens Export (⇧⌘E), clicks the format card, saves into the case's scratch folder

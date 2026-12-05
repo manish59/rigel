@@ -750,6 +750,11 @@ impl AppView {
                         this.close_tool(cx);
                         this.open_workspace(root, window, cx);
                     }
+                    ImportEvent::EnvsAdded { root, added, envs } => {
+                        let (root, added, envs) = (root.clone(), added.clone(), envs.clone());
+                        this.close_tool(cx);
+                        this.apply_added_envs(&root, &added, envs, cx);
+                    }
                     ImportEvent::Added(paths) => {
                         let paths = paths.clone();
                         this.close_tool(cx);
@@ -766,6 +771,39 @@ impl AppView {
         ));
         self.tools.import = Some(view);
         self.tools.open = Some(Tool::Import);
+    }
+
+    /// Environments were imported into the collection at `root`: show the reloaded list
+    /// (the active environment stays active) and say what was added, and under which name.
+    fn apply_added_envs(
+        &mut self,
+        root: &std::path::Path,
+        added: &[(String, String)],
+        envs: Vec<rigel_model::Environment>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.ws.as_mut().filter(|w| w.root == root) else {
+            return;
+        };
+        let active = ws
+            .active_env
+            .and_then(|i| ws.envs.get(i))
+            .map(|e| e.name.clone());
+        // Environments already open keep their in-memory values (what scripts set this
+        // session); the added ones come from disk.
+        let mut old = std::mem::take(&mut ws.envs);
+        let merged: Vec<rigel_model::Environment> = envs
+            .into_iter()
+            .map(|e| match old.iter().position(|o| o.name == e.name) {
+                Some(i) => old.swap_remove(i),
+                None => e,
+            })
+            .collect();
+        ws.active_env = active.and_then(|n| merged.iter().position(|e| e.name == n));
+        ws.envs = merged;
+        let name = ws.index.collection_name.clone();
+        self.toast(super::import::logic::envs_added_message(&name, added), cx);
+        cx.notify();
     }
 
     /// Context menu "Export folder…": export one folder as a Postman collection.

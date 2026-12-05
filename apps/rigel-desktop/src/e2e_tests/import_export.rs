@@ -93,3 +93,78 @@ fn export_buttons_stay_in_view_with_warnings(cx: &mut TestAppContext) {
         view.read_with(c, |v, _| v.tools.qa_export().is_none())
     });
 }
+
+const ENV: &str = r#"{"name":"QA staging","values":[
+  {"key":"base_url","value":"http://127.0.0.1:9","type":"default","enabled":true},
+  {"key":"token","value":"s3cret","type":"secret","enabled":true}],
+  "_postman_variable_scope":"environment"}"#;
+
+/// Import a Postman environment with a collection open (⇧⌘I, pick, click the button):
+/// it joins the open collection's environments; a second import of the same name is
+/// saved as `QA staging-2` and the toast says so; nothing is overwritten (QA M1.20).
+#[gpui::test]
+fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    c.request("A", "GET", "/a", "", "");
+    c.env("local", &[("base", "http://127.0.0.1:9")]);
+    let file = c.file("in/qa.postman_environment.json", ENV);
+    let (view, vcx) = open_app(cx, &c.dir);
+    let root = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    let mut first: Option<Vec<u8>> = None;
+    for (round, want) in [(1, "QA staging"), (2, "QA staging-2")] {
+        vcx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+        vcx.simulate_keystrokes("cmd-shift-i");
+        wait_until(vcx, "the import dialog", |c| {
+            view.read_with(c, |v, _| v.tools.qa_import().is_some())
+        });
+        let imp = view.read_with(vcx, |v, _| v.tools.qa_import().unwrap());
+        let f = file.clone();
+        imp.update(vcx, |i, cx| i.qa_pick(f, cx));
+        wait_until(vcx, "the environment preview", |c| {
+            imp.read_with(c, |i, _| i.qa_plan().is_some_and(|p| p.environments == 1))
+        });
+        assert!(
+            imp.read_with(vcx, |i, _| i.qa_adds_to_open()),
+            "an environment is added to the open collection"
+        );
+        super::qa_ui::click(vcx, "imp-go");
+        wait_until(vcx, "the environment to be added", |c| {
+            view.read_with(c, |v, _| {
+                v.tools.qa_import().is_none()
+                    && v.ws
+                        .as_ref()
+                        .is_some_and(|w| w.envs.iter().any(|e| e.name == want))
+            })
+        });
+        let (same_root, names, toast) = view.read_with(vcx, |v, _| {
+            let w = v.ws.as_ref().unwrap();
+            (
+                w.root == root,
+                w.envs.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+                v.toast.clone().unwrap_or_default(),
+            )
+        });
+        assert!(same_root, "no new collection was made");
+        assert!(names.contains(&"local".to_owned()), "{names:?}");
+        if round == 1 {
+            assert_eq!(toast, "Added environment “QA staging” to e2e");
+            first = Some(std::fs::read(c.dir.join("environments/qa-staging.toml")).unwrap());
+        } else {
+            assert!(
+                toast.contains("“QA staging” already exists, saved as “QA staging-2”"),
+                "{toast}"
+            );
+            assert_eq!(
+                std::fs::read(c.dir.join("environments/qa-staging.toml")).unwrap(),
+                first.clone().unwrap(),
+                "the first import is not overwritten"
+            );
+            let text =
+                std::fs::read_to_string(c.dir.join("environments/qa-staging-2.toml")).unwrap();
+            assert!(
+                text.contains("QA staging-2") && !text.contains("s3cret"),
+                "{text}"
+            );
+        }
+    }
+}
