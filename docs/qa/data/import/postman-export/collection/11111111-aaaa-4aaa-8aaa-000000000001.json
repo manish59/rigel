@@ -1,0 +1,25 @@
+{
+  "info": {
+    "_postman_id": "11111111-aaaa-4aaa-8aaa-000000000001",
+    "name": "Shop API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Products",
+      "item": [
+        { "name": "List products", "request": { "method": "GET", "url": "{{shop_url}}/products" } },
+        { "name": "Get product", "request": { "method": "GET", "url": "{{shop_url}}/products/1" } }
+      ]
+    },
+    {
+      "name": "Create order",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "X-Tenant", "value": "{{tenant}}" }],
+        "body": { "mode": "raw", "raw": "{\"product\": 1}", "options": { "raw": { "language": "json" } } },
+        "url": "{{shop_url}}/orders"
+      }
+    }
+  ]
+}

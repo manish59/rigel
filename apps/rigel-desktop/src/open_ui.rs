@@ -221,8 +221,8 @@ impl AppView {
                         .focus(move |h| h.bg(p.c(p.raised)))
                         .tab_index(0)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.opening = None;
-                            this.open_workspace(target.clone(), window, cx);
+                            // Opens in the folder's workspace view (ADR 0029).
+                            this.pick_from_chooser(target.clone(), window, cx);
                         }))
                         .child(icon("folder", 16.0, p.c(p.accent)))
                         .child(
@@ -282,7 +282,8 @@ impl AppView {
                     .child(
                         buttons()
                             .child(cancel(p, cx))
-                            .child(choose_another(p, cx)),
+                            .child(choose_another(p, cx))
+                            .child(open_all(p, found.len(), cx)),
                     )
                     .child(esc_hint(p, "closes"))
                     .into_any_element()
@@ -462,6 +463,33 @@ fn choose_another(p: Palette, cx: &mut Context<AppView>) -> gpui::Stateful<gpui:
     .on_click(cx.listener(|this, _, window, cx| {
         this.dismiss_opening(window, cx);
         this.pick_folder(window, cx);
+    }))
+}
+
+/// "Open all as a workspace": every collection found, in one sidebar (ADR 0029).
+fn open_all(p: Palette, n: usize, cx: &mut Context<AppView>) -> impl IntoElement {
+    button(
+        "open-as-workspace",
+        &if n == 1 {
+            "Open as workspace".to_owned()
+        } else {
+            format!("Open all {n} as workspace")
+        },
+        Some("layers"),
+        BtnKind::Primary,
+        BtnSize::Md,
+        false,
+        p,
+    )
+    .on_click(cx.listener(|this, _, window, cx| {
+        if let Some(OpenState::Choose {
+            root,
+            found,
+            truncated,
+        }) = this.opening.take()
+        {
+            this.open_as_workspace(root, found, truncated, window, cx);
+        }
     }))
 }
 

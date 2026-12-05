@@ -417,7 +417,7 @@ impl Qa {
         {
             self.act(cx, move |v, _, cx| {
                 v.sidebar_scroll
-                    .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                    .scroll_to_item(v.sidebar_list_ix(ix), gpui::ScrollStrategy::Center);
                 cx.notify();
             });
             sleep(cx, 120).await;
@@ -901,7 +901,7 @@ impl Qa {
         {
             self.act(cx, move |v, _, cx| {
                 v.sidebar_scroll
-                    .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                    .scroll_to_item(v.sidebar_list_ix(ix), gpui::ScrollStrategy::Center);
                 cx.notify();
             });
             if self.shown(cx, key).await {

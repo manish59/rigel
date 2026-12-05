@@ -32,6 +32,8 @@ pub(crate) enum Act {
     Tool(crate::panels::host::Tool),
     LoadTest(String),
     ShowChanges(String),
+    /// A workspace-view collection action (`ws_view.rs`).
+    Ws(crate::ws_view::WsAct),
 }
 
 /// Icon for a context-menu action.
@@ -51,6 +53,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::Tool(_) => "import",
         Act::LoadTest(_) => "zap",
         Act::ShowChanges(_) => "git-branch",
+        Act::Ws(a) => a.icon(),
     }
 }
 
@@ -118,6 +121,7 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             ),
             ("Delete…".into(), Act::Delete(path.clone(), false), true),
         ],
+        MenuTarget::Coll(i) => crate::ws_view::coll_menu_items(*i, view),
         MenuTarget::Tab(id) => {
             let pinned = view
                 .tabs
@@ -782,6 +786,7 @@ impl AppView {
                 let t = folder.map_or(Target::Collection, Target::Folder);
                 self.open_coll_settings(t, window, cx)
             }
+            Act::Ws(a) => self.run_ws_act(a, window, cx),
             Act::TogglePin(id) => {
                 if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
                     self.toggle_pin(ix, cx);

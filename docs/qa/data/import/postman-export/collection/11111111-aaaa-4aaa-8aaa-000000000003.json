@@ -1,0 +1,10 @@
+{
+  "info": {
+    "_postman_id": "11111111-aaaa-4aaa-8aaa-000000000003",
+    "name": "Health checks",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    { "name": "Ping", "request": { "method": "GET", "url": "https://status.example.test/ping" } }
+  ]
+}

@@ -53,6 +53,8 @@ mod updater;
 mod varpop;
 mod welcome;
 mod widgets;
+mod ws_view;
+mod bulk_import;
 
 use std::path::PathBuf;
 use std::time::Instant;

@@ -83,12 +83,19 @@ enum Command {
     Runs(cmd_runs::RunsArgs),
     /// Trust a collection directory so its scripts and network settings are honored.
     Trust(cmd_trust::TrustArgs),
-    /// Import a Postman collection, cURL command, … into a new collection directory.
+    /// Import a Postman collection, cURL command, … into a new collection directory,
+    /// or a Postman data export (many collections) with `--into <dir>`.
     Import {
-        /// File to import (`-` for stdin), or a Bruno collection directory.
+        /// File to import (`-` for stdin), or a Bruno collection directory; with
+        /// `--into`, a Postman export folder or dump file.
         input: PathBuf,
-        /// Directory to write the collection to.
-        out: PathBuf,
+        /// Directory to write the collection to (not with `--into`).
+        #[arg(required_unless_present = "into", conflicts_with = "into")]
+        out: Option<PathBuf>,
+        /// Bulk import: write one collection folder per collection inside this folder
+        /// (a workspace); environments go to the collections that use them.
+        #[arg(long, value_name = "DIR")]
+        into: Option<PathBuf>,
         /// Input format; auto-detected when omitted.
         #[arg(long)]
         format: Option<String>,
@@ -1358,6 +1365,69 @@ fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<
     Ok(())
 }
 
+/// `rigel import <export> --into <dir>`: one collection folder per collection.
+fn import_bulk(input: &Path, into: &Path, json: bool) -> Result<()> {
+    let src = rigel_import::postman_bulk::load(&[input.to_owned()])?;
+    let plan = rigel_import::postman_bulk::plan(src);
+    let roots = rigel_import::postman_bulk::write(into, &plan).map_err(anyhow::Error::msg)?;
+    let mut warnings = plan.warnings.clone();
+    for c in &plan.collections {
+        warnings.extend(
+            c.warnings
+                .iter()
+                .map(|w| format!("{}: {w}", c.collection.meta.name)),
+        );
+    }
+    if json {
+        let colls: Vec<serde_json::Value> = plan
+            .collections
+            .iter()
+            .zip(&roots)
+            .map(|(c, r)| {
+                serde_json::json!({
+                    "name": c.collection.meta.name,
+                    "dir": r.display().to_string(),
+                    "requests": c.requests,
+                    "environments": c.environments,
+                })
+            })
+            .collect();
+        json_out::emit(
+            "import",
+            true,
+            &serde_json::json!({
+                "into": into.display().to_string(),
+                "collections": colls,
+                "requests": plan.requests(),
+                "summary": plan.summary(),
+            }),
+            &warnings,
+        );
+        return Ok(());
+    }
+    println!(
+        "Imported {} collection(s), {} request(s) into {}",
+        roots.len(),
+        plan.requests(),
+        into.display()
+    );
+    for (c, r) in plan.collections.iter().zip(&roots) {
+        println!(
+            "  {} ({} requests) -> {}",
+            c.collection.meta.name,
+            c.requests,
+            r.display()
+        );
+    }
+    for l in plan.summary() {
+        println!("  {l}");
+    }
+    for w in &warnings {
+        eprintln!("warning: {w}");
+    }
+    Ok(())
+}
+
 /// `rigel run … | head`: the reader closed the pipe. Exit quietly like other command-line
 /// tools (status 141 = 128 + SIGPIPE) instead of panicking in `println!` and writing a
 /// crash report.
@@ -1410,9 +1480,16 @@ async fn main() -> ExitCode {
         Command::Runs(a) => cmd_runs::run(a, json),
         Command::Trust(a) => cmd_trust::run(a, json),
         Command::New(a) => cmd_new::run(a, json),
-        Command::Import { input, out, format } => {
-            import(&input, &out, format.as_deref(), json).map(|()| true)
-        }
+        Command::Import {
+            input,
+            out,
+            into,
+            format,
+        } => match (out, into) {
+            (_, Some(into)) => import_bulk(&input, &into, json).map(|()| true),
+            (Some(out), None) => import(&input, &out, format.as_deref(), json).map(|()| true),
+            (None, None) => Err(anyhow::anyhow!("give an output directory or --into <dir>")),
+        },
         Command::Export(a) => cmd_export::run(a, json).map(|()| true),
         Command::Clone(a) => vcs::clone(a).await.map(|()| true),
         Command::Pull(a) => vcs::pull(a).await,

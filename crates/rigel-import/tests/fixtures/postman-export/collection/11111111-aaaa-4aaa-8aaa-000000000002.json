@@ -1,0 +1,11 @@
+{
+  "info": {
+    "_postman_id": "11111111-aaaa-4aaa-8aaa-000000000002",
+    "name": "Billing API",
+    "schema": "https://schema.getpostman.com/json/collection/v2.0.0/collection.json"
+  },
+  "item": [
+    { "name": "List invoices", "request": { "method": "GET", "url": "{{billing_url}}/invoices" } },
+    { "name": "Pay invoice", "request": { "method": "POST", "url": "{{billing_url}}/invoices/1/pay" } }
+  ]
+}

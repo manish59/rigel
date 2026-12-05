@@ -169,6 +169,8 @@ pub enum MenuTarget {
     Row { path: String, is_folder: bool },
     /// The sidebar background (root).
     Root,
+    /// A collection node of the workspace view (member index, `ws_view.rs`).
+    Coll(usize),
     /// A tab by id.
     Tab(u64),
 }
@@ -373,6 +375,8 @@ pub struct AppView {
     /// Collection tabs in the title bar: transient UI state (the list itself
     /// is `settings.open_collections`).
     pub(crate) colls: crate::coll_tabs::CollTabsUi,
+    /// Workspace view: every collection of a folder in one sidebar (`ws_view.rs`).
+    pub(crate) wsh: crate::ws_view::WsHost,
     _subs: Vec<Subscription>,
 }
 
@@ -563,6 +567,7 @@ impl AppView {
             reval_running: None,
             reval_shown: false,
             colls: Default::default(),
+            wsh: Default::default(),
             _subs: subs,
         };
         // Last chance: write the session synchronously when the app quits.
@@ -830,6 +835,8 @@ impl AppView {
         }
         self.save_settings();
         window.set_window_title(&format!("{} — Rigel", index.collection_name.clone()));
+        // Workspace view: the collection being left keeps its tree and folders.
+        self.ws_leaving();
         self.ws = Some(Workspace {
             root: root.clone(),
             index,
@@ -852,9 +859,11 @@ impl AppView {
                 }
             }
         }
+        self.ws_entered(&root, cx);
         self.rebuild_rows(cx);
         self.restore_session(session, window, cx);
         self.after_open_new_collection(&root, window, cx);
+        self.ws_after_open(&root, window, cx);
         self.revalidate_with(true, cx);
         cx.notify();
     }
@@ -1019,6 +1028,12 @@ impl AppView {
     /// and the current filter result. Cheap (no tree walk, no string copies),
     /// so expanding a folder or applying a filter result never stalls.
     pub fn rebuild_rows(&mut self, cx: &App) {
+        self.rebuild_live_rows(cx);
+        // Workspace view: the other collections' rows around these.
+        self.ws_rebuild_items(cx);
+    }
+
+    fn rebuild_live_rows(&mut self, cx: &App) {
         let Some(ws) = &self.ws else {
             self.rows.clear();
             return;
@@ -1053,6 +1068,8 @@ impl AppView {
     /// result when the query only grew), off the UI thread for large trees.
     /// Only the newest query's result is applied.
     pub fn filter_changed(&mut self, cx: &mut Context<Self>) {
+        // Workspace view: the other collections are filtered too.
+        self.ws_filter_changed(cx);
         self.filtering.generation += 1;
         let generation = self.filtering.generation;
         let Some(tree) = self.ws.as_ref().map(|w| w.tree.clone()) else {
@@ -2147,7 +2164,7 @@ impl AppView {
     }
 
     /// Show `p` in the platform file manager, off the UI thread; failures toast.
-    fn reveal_in_file_manager(&self, p: PathBuf, cx: &mut Context<Self>) {
+    pub(crate) fn reveal_in_file_manager(&self, p: PathBuf, cx: &mut Context<Self>) {
         let job = runtime().spawn_blocking(move || reveal_command(&p).status());
         cx.spawn(async move |this, cx| {
             let err = match job.await {

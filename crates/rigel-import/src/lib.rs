@@ -12,6 +12,7 @@ pub mod har;
 pub mod insomnia;
 pub mod openapi;
 pub mod postman;
+pub mod postman_bulk;
 pub mod postman_env;
 pub mod raml;
 mod tree;
