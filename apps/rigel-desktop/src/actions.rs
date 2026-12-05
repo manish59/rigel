@@ -22,6 +22,8 @@ actions!(
         ToggleSplit,
         NextTab,
         PrevTab,
+        NextCollection,
+        PrevCollection,
         PinTab,
         ZoomIn,
         ZoomOut,
@@ -85,6 +87,30 @@ pub const APP_CTX: &str = "RigelApp";
 /// Key context of the response viewer.
 pub const VIEWER_CTX: &str = "RigelViewer";
 
+/// Next collection tab: ⌃⌘] on macOS, Ctrl+Alt+] on Windows and Linux (a binding and the
+/// palette's hint: `secondary` is ⌘ on macOS).
+pub const NEXT_COLLECTION_KEYS: &str = if cfg!(target_os = "macos") {
+    "ctrl-secondary-]"
+} else {
+    "ctrl-alt-]"
+};
+/// Previous collection tab: ⌃⌘[ on macOS, Ctrl+Alt+[ elsewhere.
+pub const PREV_COLLECTION_KEYS: &str = if cfg!(target_os = "macos") {
+    "ctrl-secondary-["
+} else {
+    "ctrl-alt-["
+};
+
+/// The next / previous collection shortcut as shown in tooltips (`⌃⌘]` or `Ctrl+Alt+]`).
+pub fn collection_keys_label(next: bool) -> &'static str {
+    match (cfg!(target_os = "macos"), next) {
+        (true, true) => "⌃⌘]",
+        (true, false) => "⌃⌘[",
+        (false, true) => "Ctrl+Alt+]",
+        (false, false) => "Ctrl+Alt+[",
+    }
+}
+
 /// Register all key bindings. `secondary` is Cmd on macOS, Ctrl elsewhere.
 pub fn bind(cx: &mut App) {
     let app = Some(APP_CTX);
@@ -106,6 +132,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PrevTab, app),
         KeyBinding::new("secondary-alt-right", NextTab, app),
         KeyBinding::new("secondary-alt-left", PrevTab, app),
+        KeyBinding::new(NEXT_COLLECTION_KEYS, NextCollection, app),
+        KeyBinding::new(PREV_COLLECTION_KEYS, PrevCollection, app),
         KeyBinding::new("secondary-shift-p", OpenPalette, app),
         KeyBinding::new("secondary-k", OpenPalette, app),
         KeyBinding::new("secondary-=", ZoomIn, app),

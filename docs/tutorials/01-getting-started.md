@@ -126,7 +126,8 @@ it.
 **A new, empty collection.** To begin with nothing pre-filled but a folder, choose
 **New collection…** on the welcome screen (also **File > New Collection…** or
 **New collection** in the Cmd+K palette, even with another collection open). Give it a name (default "My API") and a location (default
-`~/Documents/Rigel`, created if missing). Rigel creates `<location>/<name as a slug>/` holding
+`~/Documents/Rigel`, created if missing; imports made with no collection open go there
+too). Rigel creates `<location>/<name as a slug>/` holding
 only `rigel.toml` and a `.gitignore` for local state (`.rigel/`): no sample requests, no
 environments, no example data. A folder that already exists and is not empty is refused, so
 nothing is overwritten. Tick **Initialize git repository** to run `git init` and add a

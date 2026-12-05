@@ -102,11 +102,14 @@ impl RunConfig {
 pub struct FolderChoice {
     /// Value for `RunOptions::only`; `None` is the whole collection.
     pub path: Option<String>,
-    /// Display label with nesting indent.
+    /// Display label (the folder's name).
     pub label: String,
+    /// Nesting depth: 0 for the whole collection, 1 for a top-level folder.
+    pub depth: usize,
 }
 
-/// "Whole collection" first, then every folder depth-first.
+/// "Whole collection" first, then every folder depth-first (nested folders after their
+/// parent, one level deeper).
 pub fn folder_choices(collection: &Collection) -> Vec<FolderChoice> {
     fn walk(f: &Folder, depth: usize, out: &mut Vec<FolderChoice>) {
         for sub in f.items.iter().filter_map(|i| match i {
@@ -115,7 +118,8 @@ pub fn folder_choices(collection: &Collection) -> Vec<FolderChoice> {
         }) {
             out.push(FolderChoice {
                 path: Some(sub.path.clone()),
-                label: format!("{}{}", "  ".repeat(depth), sub.name),
+                label: sub.name.clone(),
+                depth,
             });
             walk(sub, depth + 1, out);
         }
@@ -123,8 +127,9 @@ pub fn folder_choices(collection: &Collection) -> Vec<FolderChoice> {
     let mut out = vec![FolderChoice {
         path: None,
         label: "Whole collection".to_owned(),
+        depth: 0,
     }];
-    walk(&collection.root, 0, &mut out);
+    walk(&collection.root, 1, &mut out);
     out
 }
 

@@ -388,7 +388,7 @@ impl AppView {
             Tool::Console => self.tools.open = Some(Tool::Console),
             Tool::History => self.open_history(window, cx),
             Tool::Import => self.open_import(window, cx),
-            Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
+            Tool::Runner | Tool::Export => self.open_with_collection(tool, None, window, cx),
             Tool::Runs => self.open_runs(cx),
             Tool::Load => self.open_load(None, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
@@ -720,11 +720,8 @@ impl AppView {
             .as_ref()
             .filter(|_| !self.ephemeral)
             .and_then(|w| w.root.parent().map(|p| p.to_owned()))
-            .or_else(|| {
-                directories::UserDirs::new()
-                    .map(|d| d.document_dir().unwrap_or_else(|| d.home_dir()).to_owned())
-            })
-            .unwrap_or_else(std::env::temp_dir);
+            // No collection open: the one place new and imported collections go.
+            .unwrap_or_else(crate::paths::collections_dir);
         // A pasted cURL command joins the open collection (scratch included).
         let into = self
             .ws
@@ -750,6 +747,11 @@ impl AppView {
                         this.close_tool(cx);
                         this.open_workspace(root, window, cx);
                     }
+                    ImportEvent::EnvsAdded { root, added, envs } => {
+                        let (root, added, envs) = (root.clone(), added.clone(), envs.clone());
+                        this.close_tool(cx);
+                        this.apply_added_envs(&root, &added, envs, cx);
+                    }
                     ImportEvent::Added(paths) => {
                         let paths = paths.clone();
                         this.close_tool(cx);
@@ -766,6 +768,39 @@ impl AppView {
         ));
         self.tools.import = Some(view);
         self.tools.open = Some(Tool::Import);
+    }
+
+    /// Environments were imported into the collection at `root`: show the reloaded list
+    /// (the active environment stays active) and say what was added, and under which name.
+    fn apply_added_envs(
+        &mut self,
+        root: &std::path::Path,
+        added: &[(String, String)],
+        envs: Vec<rigel_model::Environment>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ws) = self.ws.as_mut().filter(|w| w.root == root) else {
+            return;
+        };
+        let active = ws
+            .active_env
+            .and_then(|i| ws.envs.get(i))
+            .map(|e| e.name.clone());
+        // Environments already open keep their in-memory values (what scripts set this
+        // session); the added ones come from disk.
+        let mut old = std::mem::take(&mut ws.envs);
+        let merged: Vec<rigel_model::Environment> = envs
+            .into_iter()
+            .map(|e| match old.iter().position(|o| o.name == e.name) {
+                Some(i) => old.swap_remove(i),
+                None => e,
+            })
+            .collect();
+        ws.active_env = active.and_then(|n| merged.iter().position(|e| e.name == n));
+        ws.envs = merged;
+        let name = ws.index.collection_name.clone();
+        self.toast(super::import::logic::envs_added_message(&name, added), cx);
+        cx.notify();
     }
 
     /// Context menu "Export folder…": export one folder as a Postman collection.
@@ -804,8 +839,38 @@ impl AppView {
         .detach();
     }
 
-    /// Runner and Export need the whole collection: load it off the UI thread.
-    fn open_with_collection(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sidebar "Run folder…" / "Run collection…": open the runner on `folder` (`None`: the
+    /// whole collection), replacing whatever tool is open.
+    pub fn open_runner(
+        &mut self,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ws.is_none() {
+            self.toast("Open a collection first", cx);
+            return;
+        }
+        if self.tools.loading {
+            return;
+        }
+        self.close_tool(cx);
+        self.git_panel = None;
+        // The menu that asked is gone: keep the keyboard on the window (⌥⌘R, Esc).
+        window.focus(&self.focus);
+        self.open_with_collection(Tool::Runner, folder, window, cx);
+        cx.notify();
+    }
+
+    /// Runner and Export need the whole collection: load it off the UI thread. The runner
+    /// starts on `folder` (`None`: the whole collection).
+    fn open_with_collection(
+        &mut self,
+        tool: Tool,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
             return;
         };
@@ -840,8 +905,11 @@ impl AppView {
                 this.close_tool(cx);
                 if tool == Tool::Runner {
                     let c = Arc::new(c);
-                    this.tools.runner =
-                        Some(cx.new(|_| RunnerView::new(c, root, allow, trust, env_name)));
+                    let view = cx.new(|_| RunnerView::new(c, root, allow, trust, env_name));
+                    if folder.is_some() {
+                        view.update(cx, |v, cx| v.select_path(folder, cx));
+                    }
+                    this.tools.runner = Some(view);
                 } else {
                     let view = cx.new(|_| ExportView::new(c));
                     this.tools.sub = Some(cx.subscribe_in(

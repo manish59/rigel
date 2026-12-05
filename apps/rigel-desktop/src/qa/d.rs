@@ -218,8 +218,29 @@ async fn d3_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.shot(cx, "auth-code").await;
 }
 
+/// Every file under `dir` with its bytes.
+fn files(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(b) = std::fs::read(&p) {
+                out.insert(p, b);
+            }
+        }
+    }
+    out
+}
+
 async fn d3_8(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.open_collection(cx).await;
+    let root = q.collection();
+    let before = files(&root);
     for (path, status) in [
         ("03-auth/06-jwt-login.req.toml", 200),
         ("03-auth/07-jwt-me.req.toml", 200),
@@ -231,6 +252,39 @@ async fn d3_8(q: &mut Qa, cx: &mut AsyncWindowContext) {
         q.expect_status(&o, status);
     }
     q.shot(cx, "refreshed").await;
+    // The tokens the scripts set live in memory only: no file of the collection changed.
+    let held = q
+        .read(cx, |v, _| {
+            v.ws.as_ref()
+                .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
+                .is_some_and(|e| {
+                    e.variables
+                        .iter()
+                        .any(|x| x.key == "jwt_access_token" && !x.value.is_empty())
+                })
+        })
+        .unwrap_or(false);
+    q.check("the token the login script set is held in memory", held);
+    let after = files(&root);
+    let changed: Vec<String> = after
+        .iter()
+        .filter(|(p, b)| before.get(*p) != Some(*b))
+        .map(|(p, _)| p.display().to_string())
+        .chain(
+            before
+                .keys()
+                .filter(|p| !after.contains_key(*p))
+                .map(|p| p.display().to_string()),
+        )
+        .collect();
+    q.check(
+        format!("no collection file changed (changed: {changed:?})"),
+        changed.is_empty(),
+    );
+    q.panel(cx, "scripts").await;
+    let note = q.shown(cx, "script-vars-note").await;
+    q.check("the Scripts tab says script variables are not saved", note);
+    q.shot(cx, "scripts-note").await;
 }
 
 async fn d3_9(q: &mut Qa, cx: &mut AsyncWindowContext) {

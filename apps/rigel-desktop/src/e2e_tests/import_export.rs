@@ -93,3 +93,131 @@ fn export_buttons_stay_in_view_with_warnings(cx: &mut TestAppContext) {
         view.read_with(c, |v, _| v.tools.qa_export().is_none())
     });
 }
+
+const ENV: &str = r#"{"name":"QA staging","values":[
+  {"key":"base_url","value":"http://127.0.0.1:9","type":"default","enabled":true},
+  {"key":"token","value":"s3cret","type":"secret","enabled":true}],
+  "_postman_variable_scope":"environment"}"#;
+
+/// Import a Postman environment with a collection open (⇧⌘I, pick, click the button):
+/// it joins the open collection's environments; a second import of the same name is
+/// saved as `QA staging-2` and the toast says so; nothing is overwritten (QA M1.20).
+#[gpui::test]
+fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    c.request("A", "GET", "/a", "", "");
+    c.env("local", &[("base", "http://127.0.0.1:9")]);
+    let file = c.file("in/qa.postman_environment.json", ENV);
+    let (view, vcx) = open_app(cx, &c.dir);
+    let root = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    let mut first: Option<Vec<u8>> = None;
+    for (round, want) in [(1, "QA staging"), (2, "QA staging-2")] {
+        vcx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+        vcx.simulate_keystrokes("cmd-shift-i");
+        wait_until(vcx, "the import dialog", |c| {
+            view.read_with(c, |v, _| v.tools.qa_import().is_some())
+        });
+        let imp = view.read_with(vcx, |v, _| v.tools.qa_import().unwrap());
+        let f = file.clone();
+        imp.update(vcx, |i, cx| i.qa_pick(f, cx));
+        wait_until(vcx, "the environment preview", |c| {
+            imp.read_with(c, |i, _| i.qa_plan().is_some_and(|p| p.environments == 1))
+        });
+        assert!(
+            imp.read_with(vcx, |i, _| i.qa_adds_to_open()),
+            "an environment is added to the open collection"
+        );
+        super::qa_ui::click(vcx, "imp-go");
+        wait_until(vcx, "the environment to be added", |c| {
+            view.read_with(c, |v, _| {
+                v.tools.qa_import().is_none()
+                    && v.ws
+                        .as_ref()
+                        .is_some_and(|w| w.envs.iter().any(|e| e.name == want))
+            })
+        });
+        let (same_root, names, toast) = view.read_with(vcx, |v, _| {
+            let w = v.ws.as_ref().unwrap();
+            (
+                w.root == root,
+                w.envs.iter().map(|e| e.name.clone()).collect::<Vec<_>>(),
+                v.toast.clone().unwrap_or_default(),
+            )
+        });
+        assert!(same_root, "no new collection was made");
+        assert!(names.contains(&"local".to_owned()), "{names:?}");
+        if round == 1 {
+            assert_eq!(toast, "Added environment “QA staging” to e2e");
+            first = Some(std::fs::read(c.dir.join("environments/qa-staging.toml")).unwrap());
+        } else {
+            assert!(
+                toast.contains("“QA staging” already exists, saved as “QA staging-2”"),
+                "{toast}"
+            );
+            assert_eq!(
+                std::fs::read(c.dir.join("environments/qa-staging.toml")).unwrap(),
+                first.clone().unwrap(),
+                "the first import is not overwritten"
+            );
+            let text =
+                std::fs::read_to_string(c.dir.join("environments/qa-staging-2.toml")).unwrap();
+            assert!(
+                text.contains("QA staging-2") && !text.contains("s3cret"),
+                "{text}"
+            );
+        }
+    }
+}
+
+/// With no collection open every import lands in one place, the collections folder (where
+/// New collection puts them too; `~/Documents/Rigel`, a throwaway folder in tests): the
+/// Import dialog's "Save to" (Change… stays), cURL from the clipboard, a dropped file.
+#[gpui::test]
+fn imports_with_no_collection_go_to_the_collections_folder(cx: &mut TestAppContext) {
+    let base = crate::paths::collections_dir();
+    assert_eq!(base, crate::new_collection::default_parent());
+    let (view, vcx) = super::open_view(cx, |window, cx| {
+        crate::app::AppView::new(window, cx, None, true)
+    });
+    // The welcome screen's Import… button.
+    super::qa_ui::click(vcx, "w-import");
+    wait_until(vcx, "the import dialog", |c| {
+        view.read_with(c, |v, _| v.tools.qa_import().is_some())
+    });
+    let imp = view.read_with(vcx, |v, _| v.tools.qa_import().unwrap());
+    assert_eq!(imp.read_with(vcx, |i, _| i.qa_target()), base);
+    // Change… is still there (`visible` fails the test when it is not drawn).
+    let _ = super::qa_ui::visible(vcx, "imp-target");
+    vcx.simulate_keystrokes("escape");
+    wait_until(vcx, "the dialog to close", |c| {
+        view.read_with(c, |v, _| v.tools.qa_import().is_none())
+    });
+    // cURL from the clipboard (the palette command).
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string(
+        "curl https://x.test/from-clipboard".to_owned(),
+    ));
+    super::qa_ui::palette(&view, vcx, "Import cURL from clipboard");
+    wait_until(vcx, "the cURL collection to open", |c| {
+        view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
+    });
+    // The opened root is canonical (`/private/var/…` on macOS).
+    let canon = std::fs::canonicalize(&base).unwrap();
+    let first = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    assert!(first.starts_with(&canon), "{}", first.display());
+    // A file dropped on the window.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("round.postman_collection.json");
+    std::fs::write(&file, POSTMAN).unwrap();
+    vcx.update(|w, a| view.update(a, |v, cx| v.import_dropped(&[file], w, cx)));
+    wait_until(vcx, "the dropped collection to open", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws
+                    .as_ref()
+                    .is_some_and(|w| w.index.collection_name == "Round")
+        })
+    });
+    let second = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    assert!(second.starts_with(&canon), "{}", second.display());
+    assert_ne!(first, second);
+}

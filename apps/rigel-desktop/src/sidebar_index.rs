@@ -66,9 +66,34 @@ pub fn normalize_query(q: &str) -> String {
         .to_lowercase()
 }
 
-/// True when `q` (a [`normalize_query`] result) matches a request.
-fn matches(q: &str, k: &Key) -> bool {
-    crate::model::fuzzy(q, &k.name).is_some() || k.method.contains(q) || k.url.contains(q)
+/// How a request matches a query.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Hit {
+    /// The name, method or URL contains the query as typed (case-insensitive).
+    Exact,
+    /// Only the name's letters, in order (`oauth` in "qop=auth").
+    Fuzzy,
+}
+
+/// How `q` (a [`normalize_query`] result) matches a request, if it does.
+fn hit(q: &str, k: &Key) -> Option<Hit> {
+    if k.name.contains(q) || k.method.contains(q) || k.url.contains(q) {
+        Some(Hit::Exact)
+    } else if crate::model::fuzzy(q, &k.name).is_some() {
+        Some(Hit::Fuzzy)
+    } else {
+        None
+    }
+}
+
+/// A filter result: matching requests (positions into the key list), exact substring
+/// matches first in display order, then fuzzy-only matches in display order.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Matches {
+    /// Exact matches, then fuzzy ones.
+    pub ids: Vec<u32>,
+    /// How many of `ids` are exact matches (the first ones).
+    pub exact: usize,
 }
 
 impl TreeIndex {
@@ -131,45 +156,76 @@ impl TreeIndex {
         self.keys.len()
     }
 
-    /// Requests matching `q` (normalized, non-empty), as positions into the key
-    /// list in display order. With `within` (the result for a query `q`
-    /// extends), only those are checked: a longer query never matches more.
-    pub fn filter(&self, q: &str, within: Option<&[u32]>) -> Vec<u32> {
+    /// Requests matching `q` (normalized, non-empty): exact substring matches of the
+    /// name, method or URL first, then fuzzy name matches, each in display order. With
+    /// `within` (the ids of the result for a query `q` extends), only those are checked:
+    /// a longer query never matches more.
+    pub fn filter(&self, q: &str, within: Option<&[u32]>) -> Matches {
+        let mut exact = Vec::new();
+        let mut fuzzy = Vec::new();
+        let mut take = |k: u32| match self.keys.get(k as usize).and_then(|key| hit(q, key)) {
+            Some(Hit::Exact) => exact.push(k),
+            Some(Hit::Fuzzy) => fuzzy.push(k),
+            None => {}
+        };
         match within {
-            Some(prev) => prev
-                .iter()
-                .copied()
-                .filter(|&k| self.keys.get(k as usize).is_some_and(|k| matches(q, k)))
-                .collect(),
-            None => (0..self.keys.len() as u32)
-                .filter(|&k| matches(q, &self.keys[k as usize]))
-                .collect(),
+            Some(prev) => {
+                let mut prev = prev.to_vec();
+                // The previous result is ranked: back to display order first.
+                prev.sort_unstable();
+                prev.into_iter().for_each(&mut take);
+            }
+            None => (0..self.keys.len() as u32).for_each(&mut take),
+        }
+        let n = exact.len();
+        exact.extend(fuzzy);
+        Matches {
+            ids: exact,
+            exact: n,
         }
     }
 
-    /// Visible rows: with no match set, the tree under `expanded`; with one,
-    /// every folder holding a match (open) and the matching requests.
-    pub fn rows(&self, expanded: &HashSet<String>, matched: Option<&[u32]>) -> Vec<Row> {
+    /// Visible rows: with no match set, the tree under `expanded`; with one, the exact
+    /// matches with their folders (open), then the fuzzy-only matches with theirs.
+    pub fn rows(&self, expanded: &HashSet<String>, matched: Option<&Matches>) -> Vec<Row> {
+        let Some(m) = matched else {
+            return self.tree_rows(expanded);
+        };
+        let split = m.exact.min(m.ids.len());
+        let mut out = Vec::with_capacity(m.ids.len());
+        self.match_rows(&m.ids[..split], &mut out);
+        self.match_rows(&m.ids[split..], &mut out);
+        out
+    }
+
+    fn tree_rows(&self, expanded: &HashSet<String>) -> Vec<Row> {
         let n = self.nodes.len();
         let mut out = Vec::new();
-        let Some(matched) = matched else {
-            let mut i = 0;
-            while i < n {
-                let node = &self.nodes[i];
-                match &node.kind {
-                    NodeKind::Folder(count) => {
-                        let open = expanded.contains(node.path.as_ref());
-                        out.push(row(node, RowKind::folder(open, *count)));
-                        i = if open { i + 1 } else { node.end as usize };
-                    }
-                    NodeKind::Req(m) => {
-                        out.push(row(node, RowKind::req(m)));
-                        i += 1;
-                    }
+        let mut i = 0;
+        while i < n {
+            let node = &self.nodes[i];
+            match &node.kind {
+                NodeKind::Folder(count) => {
+                    let open = expanded.contains(node.path.as_ref());
+                    out.push(row(node, RowKind::folder(open, *count)));
+                    i = if open { i + 1 } else { node.end as usize };
+                }
+                NodeKind::Req(m) => {
+                    out.push(row(node, RowKind::req(m)));
+                    i += 1;
                 }
             }
-            return out;
-        };
+        }
+        out
+    }
+
+    /// Append the requests `matched` (ascending key positions) with every folder holding
+    /// one of them (open), in display order.
+    fn match_rows(&self, matched: &[u32], out: &mut Vec<Row>) {
+        if matched.is_empty() {
+            return;
+        }
+        let n = self.nodes.len();
         // Matches per node: 1 for a matching request, the number of matching
         // requests below for a folder.
         let mut counts = vec![0u32; n];
@@ -202,7 +258,6 @@ impl TreeIndex {
             }
             i += 1;
         }
-        out
     }
 }
 
@@ -303,21 +358,93 @@ mod tests {
             ["a[-1]", " b[-1]", "  Pay invoice"]
         );
         // Method and URL match too.
-        assert_eq!(t.filter("delete", None).len(), 1);
-        assert_eq!(t.filter("customers", None).len(), 1);
-        assert!(t.filter("zzz", None).is_empty());
+        assert_eq!(t.filter("delete", None).ids.len(), 1);
+        assert_eq!(t.filter("customers", None).ids.len(), 1);
+        assert!(t.filter("zzz", None).ids.is_empty());
         let none = t.filter("zzz", None);
         assert!(t.rows(&HashSet::new(), Some(&none)).is_empty());
+    }
+
+    /// QA B1.6: `oauth` lists the OAuth requests (substring) before "Digest (MD5,
+    /// qop=auth)" (letters in order only), each group in tree order.
+    #[test]
+    fn substring_matches_rank_before_fuzzy_ones() {
+        let root = IndexFolder {
+            name: String::new(),
+            seq: 0,
+            path: String::new(),
+            items: vec![
+                folder(
+                    "auth",
+                    vec![
+                        req("auth/basic.req.toml", "Basic", "GET", "/basic"),
+                        req(
+                            "auth/digest.req.toml",
+                            "Digest (MD5, qop=auth)",
+                            "GET",
+                            "/digest-auth",
+                        ),
+                        req(
+                            "auth/cc.req.toml",
+                            "OAuth2 client credentials",
+                            "POST",
+                            "/token",
+                        ),
+                    ],
+                ),
+                folder(
+                    "flows",
+                    vec![req(
+                        "flows/pkce.req.toml",
+                        "Authorize (PKCE)",
+                        "GET",
+                        "/oauth/authorize",
+                    )],
+                ),
+                req("old.req.toml", "Old auth helper", "GET", "/old"),
+            ],
+        };
+        let t = TreeIndex::from_root(&root);
+        let m = t.filter("oauth", None);
+        assert_eq!(m.exact, 2, "OAuth2 by name, PKCE by URL");
+        assert_eq!(m.ids.len(), 4, "Digest and Old auth helper match fuzzily");
+        let rows: Vec<String> = t
+            .rows(&HashSet::new(), Some(&m))
+            .iter()
+            .map(|r| r.path.to_string())
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                // Exact matches, in tree order, with their folders.
+                "auth",
+                "auth/cc.req.toml",
+                "flows",
+                "flows/pkce.req.toml",
+                // Then fuzzy-only matches, in tree order, with theirs.
+                "auth",
+                "auth/digest.req.toml",
+                "old.req.toml",
+            ]
+        );
+        // Case-insensitive: the query is normalized to lower case.
+        assert_eq!(t.filter(&normalize_query("OAUTH"), None), m);
+        // Narrowing from a ranked result gives the same ranking as a full scan.
+        let o = t.filter("oa", None);
+        assert_eq!(t.filter("oauth", Some(&o.ids)), m);
+        // Only exact matches: one group.
+        let b = t.filter("basic", None);
+        assert_eq!((b.exact, b.ids.len()), (1, 1));
     }
 
     #[test]
     fn narrowing_matches_a_full_scan() {
         let t = TreeIndex::from_root(&index());
         let word = "customers";
-        let mut prev: Option<Vec<u32>> = None;
+        let mut prev: Option<Matches> = None;
         for n in 1..=word.len() {
             let q = &word[..n];
-            let narrowed = t.filter(q, prev.as_deref());
+            let narrowed = t.filter(q, prev.as_ref().map(|m| m.ids.as_slice()));
             assert_eq!(narrowed, t.filter(q, None), "{q}");
             prev = Some(narrowed);
         }
@@ -332,15 +459,22 @@ mod tests {
     /// every request once per ancestor and copied every label), kept as the
     /// reference for results and timings.
     fn tree_walk_rows(root: &IndexFolder, open: &HashSet<String>, q: &str) -> Vec<(usize, String)> {
-        fn m(q: &str, r: &IndexRequest) -> bool {
-            crate::model::fuzzy(q, &r.name).is_some()
+        // Pass 1: exact substring matches; pass 2: fuzzy-only matches.
+        fn exact(q: &str, r: &IndexRequest) -> bool {
+            r.name.to_lowercase().contains(q)
                 || r.method.to_lowercase().contains(q)
                 || r.url.to_lowercase().contains(q)
         }
-        fn has(q: &str, f: &IndexFolder) -> bool {
+        fn m(q: &str, pass: u8, r: &IndexRequest) -> bool {
+            match pass {
+                1 => exact(q, r),
+                _ => !exact(q, r) && crate::model::fuzzy(q, &r.name).is_some(),
+            }
+        }
+        fn has(q: &str, pass: u8, f: &IndexFolder) -> bool {
             f.items.iter().any(|i| match i {
-                IndexItem::Request(r) => m(q, r),
-                IndexItem::Folder(s) => has(q, s),
+                IndexItem::Request(r) => m(q, pass, r),
+                IndexItem::Folder(s) => has(q, pass, s),
             })
         }
         fn walk(
@@ -348,21 +482,22 @@ mod tests {
             d: usize,
             open: &HashSet<String>,
             q: &str,
+            pass: u8,
             out: &mut Vec<(usize, String)>,
         ) {
             for it in &f.items {
                 match it {
                     IndexItem::Folder(s) => {
-                        if !q.is_empty() && !has(q, s) {
+                        if !q.is_empty() && !has(q, pass, s) {
                             continue;
                         }
                         out.push((d, s.path.clone()));
                         if !q.is_empty() || open.contains(&s.path) {
-                            walk(s, d + 1, open, q, out);
+                            walk(s, d + 1, open, q, pass, out);
                         }
                     }
                     IndexItem::Request(r) => {
-                        if q.is_empty() || m(q, r) {
+                        if q.is_empty() || m(q, pass, r) {
                             out.push((d, r.path.clone()));
                         }
                     }
@@ -370,7 +505,12 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        walk(root, 0, open, q, &mut out);
+        if q.is_empty() {
+            walk(root, 0, open, q, 0, &mut out);
+        } else {
+            walk(root, 0, open, q, 1, &mut out);
+            walk(root, 0, open, q, 2, &mut out);
+        }
         out
     }
 
@@ -379,10 +519,10 @@ mod tests {
         let root = index();
         let t = TreeIndex::from_root(&root);
         let open: HashSet<String> = ["a".to_owned()].into();
-        for q in ["", "p", "pay", "get", "customers", "/x", "zz"] {
+        for q in ["", "p", "pay", "get", "customers", "/x", "zz", "ps", "lc"] {
             let m = (!q.is_empty()).then(|| t.filter(q, None));
             let new: Vec<(usize, String)> = t
-                .rows(&open, m.as_deref())
+                .rows(&open, m.as_ref())
                 .iter()
                 .map(|r| (r.depth, r.path.to_string()))
                 .collect();
@@ -433,7 +573,7 @@ mod tests {
         );
         let open = HashSet::new();
         let (mut old_max, mut new_max, mut new_ui_max) = (0f64, 0f64, 0f64);
-        let mut prev: Option<(String, Vec<u32>)> = None;
+        let mut prev: Option<(String, Matches)> = None;
         let word = "customer";
         let queries: Vec<&str> = (1..=word.len())
             .map(|n| &word[..n])
@@ -448,7 +588,7 @@ mod tests {
             let base = prev
                 .as_ref()
                 .filter(|(p, _)| q.starts_with(p.as_str()))
-                .map(|(_, m)| m.as_slice());
+                .map(|(_, m)| m.ids.as_slice());
             let m = tree.filter(q, base);
             let filtered = ms(t.elapsed());
             let t = Instant::now();

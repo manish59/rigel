@@ -292,6 +292,29 @@ async fn b1_6(q: &mut Qa, cx: &mut AsyncWindowContext) {
         format!("only matching requests show ({labels:?})"),
         !labels.is_empty() && labels.iter().all(|l| fuzzy(&l.to_lowercase(), "oauth")),
     );
+    // Requests whose name (or URL) contains "oauth" come first; letter-by-letter
+    // matches such as "Digest (MD5, qop=auth)" after them.
+    let exact = q
+        .read(cx, |v, _| {
+            v.filtering.matches.as_ref().map_or(0, |(_, m)| m.exact)
+        })
+        .unwrap_or(0);
+    let named = labels
+        .iter()
+        .take_while(|l| l.to_lowercase().contains("oauth"))
+        .count();
+    let digest = labels
+        .iter()
+        .position(|l| l.contains("Digest (MD5, qop=auth)"));
+    q.check(
+        format!("OAuth requests are listed before the fuzzy matches ({exact} exact: {labels:?})"),
+        exact > 0
+            && named > 0
+            && digest.is_some_and(|d| d >= exact)
+            && labels[exact..]
+                .iter()
+                .all(|l| !l.to_lowercase().contains("oauth")),
+    );
     q.shot(cx, "filtered").await;
     q.fill(cx, filter.clone(), "zzzz-nothing").await;
     sleep(cx, 400).await;

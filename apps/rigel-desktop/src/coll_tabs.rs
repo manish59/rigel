@@ -309,7 +309,12 @@ impl AppView {
                                 .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
                         }
                     })
-                    .tooltip(crate::ui::tip(format!("{name} — {}", c.path.display())))
+                    .tooltip(crate::ui::tip(format!(
+                        "{name} — {}\nNext collection {}, previous {}",
+                        c.path.display(),
+                        crate::actions::collection_keys_label(true),
+                        crate::actions::collection_keys_label(false),
+                    )))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.switch_collection(i, window, cx);
@@ -802,6 +807,83 @@ mod tests {
         assert!(
             view.read_with(cx, |v, _| !v.colls.menu_open),
             "Escape closes the menu"
+        );
+    }
+
+    /// ⌃⌘] / ⌃⌘[ (Ctrl+Alt+] / Ctrl+Alt+[ elsewhere) step through the collection tabs
+    /// and wrap around; the palette shows the same keys, the tab tooltip names them, and
+    /// nothing else is bound to them.
+    #[gpui::test]
+    fn shortcuts_step_through_collections(cx: &mut TestAppContext) {
+        let (view, cx) = app(cx, false);
+        let colls: Vec<_> = ["Alpha", "Beta", "Gamma"].map(coll).into_iter().collect();
+        for (c, root, _) in &colls {
+            open(&view, cx, &c.dir);
+            ws_is(&view, cx, root, "a collection to open");
+        }
+        let (next, prev) = if cfg!(target_os = "macos") {
+            ("ctrl-cmd-]", "ctrl-cmd-[")
+        } else {
+            ("ctrl-alt-]", "ctrl-alt-[")
+        };
+        cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+        // Gamma (2) → wraps to Alpha (0) → Beta (1); then back: Alpha (0) → Gamma (2).
+        for (keys, want) in [(next, 0), (next, 1), (prev, 0), (prev, 2)] {
+            cx.simulate_keystrokes(keys);
+            ws_is(
+                &view,
+                cx,
+                &colls[want].1,
+                &format!("{keys} to open #{want}"),
+            );
+            assert_eq!(view.read_with(cx, |v, _| v.coll_active()), Some(want));
+        }
+        // The keys work while a text field has focus (the sidebar filter).
+        cx.update(|w, a| view.update(a, |v, cx| v.filter.update(cx, |s, cx| s.focus(w, cx))));
+        cx.simulate_keystrokes(next);
+        ws_is(&view, cx, &colls[0].1, "the shortcut from a text field");
+        // One binding each, and the palette shows the same keys.
+        cx.update(|w, _| {
+            assert_eq!(
+                w.bindings_for_action(&crate::actions::NextCollection).len(),
+                1
+            );
+            assert_eq!(
+                w.bindings_for_action(&crate::actions::PrevCollection).len(),
+                1
+            );
+            for b in w.bindings_for_action(&crate::actions::NextCollection) {
+                let got: Vec<String> = b.keystrokes().iter().map(|k| k.unparse()).collect();
+                assert_eq!(got, [next]);
+            }
+        });
+        for (title, keys) in [
+            ("Next collection", crate::actions::NEXT_COLLECTION_KEYS),
+            ("Previous collection", crate::actions::PREV_COLLECTION_KEYS),
+        ] {
+            let cmd = crate::palette::COMMANDS
+                .iter()
+                .find(|c| c.title == title)
+                .unwrap();
+            assert_eq!(cmd.keys, keys);
+        }
+        // No other action answers the same keystrokes.
+        for keys in [next, prev] {
+            let ks = gpui::Keystroke::parse(keys).unwrap();
+            let n = cx.update(|_, a| {
+                a.key_bindings()
+                    .borrow()
+                    .bindings()
+                    .filter(|b| {
+                        b.keystrokes().len() == 1 && b.keystrokes()[0].unparse() == ks.unparse()
+                    })
+                    .count()
+            });
+            assert_eq!(n, 1, "{keys} is bound once");
+        }
+        let label = crate::actions::collection_keys_label(true);
+        assert!(
+            label.ends_with(']') && crate::actions::collection_keys_label(false).ends_with('[')
         );
     }
 

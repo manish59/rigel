@@ -119,8 +119,8 @@ fn input(
 impl VcsView {
     /// Create the window state (call `set_context` to point it at a collection).
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let old_rev = input(window, cx, "Older: branch, tag or commit", false);
-        let new_rev = input(window, cx, "Newer: branch, tag or commit", false);
+        let old_rev = input(window, cx, "Older: branch, tag, commit or HEAD~1", false);
+        let new_rev = input(window, cx, "Newer: branch, tag, commit or HEAD", false);
         let commit_msg = input(window, cx, "Commit message for the staged changes", false);
         let raw_edit = input(window, cx, "File contents", true);
         let review_body = input(

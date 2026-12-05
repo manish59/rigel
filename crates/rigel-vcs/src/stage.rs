@@ -143,8 +143,8 @@ impl Repo {
 
     /// The best common ancestor of two revisions.
     pub fn merge_base(&self, a: &str, b: &str) -> Result<String> {
-        crate::git::validate_ref("revision", a)?;
-        crate::git::validate_ref("revision", b)?;
+        crate::git::validate_rev("revision", a, false)?;
+        crate::git::validate_rev("revision", b, false)?;
         self.text(&["merge-base", a, b])
     }
 

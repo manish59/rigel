@@ -416,7 +416,7 @@ impl VcsView {
             let (t, sub) = match self.src {
                 Src::Compare if self.compare.is_none() => (
                     "Pick two revisions",
-                    "Type a branch, tag or commit on each side and press Compare.",
+                    "Type a branch, tag, commit or an expression such as HEAD~1 on each side and press Compare.",
                 ),
                 Src::Staged => (
                     "Nothing staged",

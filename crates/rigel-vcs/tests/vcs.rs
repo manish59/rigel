@@ -307,6 +307,42 @@ fn option_injection_is_rejected() {
 }
 
 #[test]
+fn compare_accepts_revision_expressions() {
+    if !have_git() {
+        return;
+    }
+    let w = world();
+    let api = w.a.root().join("api");
+    save_request(
+        &api.join("list.req.toml"),
+        &req("List", "GET", "{{u}}/items?limit=5"),
+    )
+    .unwrap();
+    w.a.commit("edit list", None).unwrap();
+    for (old, new) in [
+        ("HEAD~1", "HEAD"),
+        ("HEAD^", "main"),
+        ("main~1", "HEAD@{0}"),
+    ] {
+        let s = w.a.diff_revs(old, new).unwrap();
+        assert!(s.warnings.is_empty(), "{old}..{new}: {:?}", s.warnings);
+        assert_eq!(s.collections.len(), 1, "{old}..{new}");
+        assert_eq!(s.collections[0].modified[0].fields, vec!["url"]);
+    }
+    for bad in ["-HEAD", "HEAD~1..HEAD", "HEAD:api/list.req.toml", "HEAD 1"] {
+        assert!(
+            matches!(w.a.diff_revs(bad, "HEAD"), Err(VcsError::Invalid { .. })),
+            "{bad}"
+        );
+    }
+    // Branch names stay strict.
+    assert!(matches!(
+        w.a.create_branch("HEAD~1"),
+        Err(VcsError::Invalid { .. })
+    ));
+}
+
+#[test]
 fn discovery_finds_all_kinds_and_skips_ignored_dirs() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

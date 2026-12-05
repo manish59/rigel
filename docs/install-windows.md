@@ -81,13 +81,14 @@ Neither removes your collections, settings or saved secrets (see below).
 |---|---|
 | Settings, recent workspaces, network preferences, trusted folders | `%APPDATA%\rigel\Rigel\config` (roams with your profile) |
 | Response cache, sessions, workspace index | `%LOCALAPPDATA%\rigel\Rigel\cache` |
-| Cloned and imported collections, diagnostics log, crash reports | `%LOCALAPPDATA%\rigel\Rigel\data` |
+| New and imported collections (when no collection is open) | `Documents\Rigel` |
+| Cloned collections, diagnostics log, crash reports | `%LOCALAPPDATA%\rigel\Rigel\data` |
 | Captured traffic (capture inbox) | `%LOCALAPPDATA%\rigel\Rigel\data\capture` |
 | Plugins | `%LOCALAPPDATA%\rigel\rigel\data\plugins` |
 | Secret values | Windows Credential Manager → Windows Credentials → Generic, entries ending in `.dev.rigel.Rigel` |
 | Run history | `.rigel\` inside each collection (git-ignored) |
 
-`RIGEL_CONFIG_DIR`, `RIGEL_CACHE_DIR` and `RIGEL_DATA_DIR` move these.
+`RIGEL_CONFIG_DIR`, `RIGEL_CACHE_DIR`, `RIGEL_DATA_DIR` and `RIGEL_COLLECTIONS_DIR` move these.
 
 Credential Manager holds at most 2560 bytes per secret (1280 characters). A larger secret (a
 private key, a long certificate chain) is refused with an error that says so; keep it in a file

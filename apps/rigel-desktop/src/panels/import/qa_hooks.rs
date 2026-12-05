@@ -38,6 +38,11 @@ impl ImportView {
         self.drop_paths(&[path], cx);
     }
 
+    /// The "Save to" folder a new collection is written under.
+    pub fn qa_target(&self) -> PathBuf {
+        self.target.clone()
+    }
+
     /// What "Change…" does with the picked folder.
     pub fn qa_set_target(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.target = dir;
