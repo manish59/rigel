@@ -168,6 +168,38 @@ fn new_folder_scrolls_its_name_field_into_view(cx: &mut TestAppContext) {
     wait_until(cx, "the list to scroll", |c| offset(c) < gpui::px(0.));
 }
 
+/// A context menu opened near the bottom of the window stays inside it (QA B1.4 found its
+/// last items, Delete among them, below the window edge).
+#[gpui::test]
+fn context_menu_near_the_bottom_stays_in_the_window(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    c.file(
+        "a.req.toml",
+        "name = \"A\"\nmethod = \"GET\"\nurl = \"http://x/\"\n",
+    );
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| !v.rows.is_empty())
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1000.), gpui::px(600.)));
+    cx.run_until_parked();
+    let body = cx.debug_bounds("sidebar-body").expect("sidebar drawn");
+    let at = gpui::point(body.center().x, body.bottom() - gpui::px(10.));
+    cx.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: at,
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    wait_until(cx, "the menu", |c| {
+        view.read_with(c, |v, _| v.menu.is_some())
+    });
+    let menu = cx.debug_bounds("ctx-menu").expect("menu drawn");
+    assert!(menu.bottom() <= gpui::px(600.), "menu at {menu:?}");
+    assert!(menu.top() < at.y, "the menu moved up");
+}
+
 /// The mouse wheel scrolls a long sidebar (QA: rows below the fold are reached by scrolling).
 #[gpui::test]
 fn wheel_scrolls_the_sidebar(cx: &mut TestAppContext) {

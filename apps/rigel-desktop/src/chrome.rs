@@ -734,20 +734,27 @@ impl AppView {
                             cx.notify();
                         }),
                     )
+                    // Kept inside the window: a menu opened near the bottom or right edge
+                    // moves up / left instead of running off-screen.
                     .child(
-                        div()
-                            .absolute()
-                            .left(pos.x)
-                            .top(pos.y)
-                            .w(s(230.))
-                            .p(s(4.))
-                            .rounded(s(radius::L))
-                            .bg(p.c(p.panel))
-                            .border_1()
-                            .border_color(p.c(p.border))
-                            .shadow_lg()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .children(rows),
+                        gpui::anchored()
+                            .position(pos)
+                            .snap_to_window_with_margin(s(4.))
+                            .child(
+                                div()
+                                    .debug_selector(|| "ctx-menu".into())
+                                    .w(s(230.))
+                                    .p(s(4.))
+                                    .rounded(s(radius::L))
+                                    .bg(p.c(p.panel))
+                                    .border_1()
+                                    .border_color(p.c(p.border))
+                                    .shadow_lg()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .children(rows),
+                            ),
                     ),
             )
             .with_priority(50)
