@@ -25,8 +25,9 @@ by `file://` URLs: no network, no credentials.
 `scripts/qa/run.sh <case>`:
 
 1. starts its own copy of `testenv/api-server` on a free port (never 18080);
-2. for each case, makes fresh temporary settings, cache and data directories
-   (`RIGEL_CONFIG_DIR`, `RIGEL_CACHE_DIR`, `RIGEL_DATA_DIR`), copies the collection there,
+2. for each case, makes fresh temporary settings, cache, data and collections directories
+   (`RIGEL_CONFIG_DIR`, `RIGEL_CACHE_DIR`, `RIGEL_DATA_DIR`, `RIGEL_COLLECTIONS_DIR`, so
+   new and imported collections never go to `~/Documents/Rigel`), copies the collection there,
    points `base_url` at its server, trusts the copy (`rigel trust`) and resets the server;
 3. launches `rigel-desktop --qa=<case>` with `RIGEL_THEME=light`: a 1280x800 window at the
    top-left of the screen. In a QA run secrets live in memory (the keychain is never

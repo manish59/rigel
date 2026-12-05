@@ -720,11 +720,8 @@ impl AppView {
             .as_ref()
             .filter(|_| !self.ephemeral)
             .and_then(|w| w.root.parent().map(|p| p.to_owned()))
-            .or_else(|| {
-                directories::UserDirs::new()
-                    .map(|d| d.document_dir().unwrap_or_else(|| d.home_dir()).to_owned())
-            })
-            .unwrap_or_else(std::env::temp_dir);
+            // No collection open: the one place new and imported collections go.
+            .unwrap_or_else(crate::paths::collections_dir);
         // A pasted cURL command joins the open collection (scratch included).
         let into = self
             .ws

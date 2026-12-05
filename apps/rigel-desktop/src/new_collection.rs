@@ -65,20 +65,10 @@ pub fn suggested_name(t: Template) -> &'static str {
     }
 }
 
-/// Default parent folder: `~/Documents/Rigel` (or the OS equivalent). Test
-/// builds use a throwaway folder.
+/// Default parent folder: `~/Documents/Rigel` (or the OS equivalent), the same place
+/// imports go ([`crate::paths::collections_dir`]). Test builds use a throwaway folder.
 pub fn default_parent() -> PathBuf {
-    if cfg!(test) {
-        return crate::paths::data_dir().join("new-collections");
-    }
-    directories::UserDirs::new()
-        .and_then(|u| {
-            u.document_dir()
-                .map(Path::to_owned)
-                .or_else(|| Some(u.home_dir().join("Documents")))
-        })
-        .map(|d| d.join("Rigel"))
-        .unwrap_or_else(|| crate::paths::data_dir().join("collections"))
+    crate::paths::collections_dir()
 }
 
 /// Create a collection named `name` under `parent` from `template`, optionally as
@@ -910,6 +900,15 @@ mod tests {
 
     #[test]
     fn default_parent_is_a_rigel_folder() {
-        assert!(default_parent().ends_with("new-collections"));
+        // The one place for new and imported collections (a throwaway folder in tests).
+        assert_eq!(default_parent(), crate::paths::collections_dir());
+        assert!(default_parent().ends_with("collections"));
+        assert!(
+            !default_parent().starts_with(
+                directories::UserDirs::new()
+                    .and_then(|u| u.document_dir().map(Path::to_owned))
+                    .unwrap_or_else(|| PathBuf::from("/nonexistent"))
+            )
+        );
     }
 }

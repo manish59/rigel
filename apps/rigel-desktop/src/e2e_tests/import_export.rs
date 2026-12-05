@@ -168,3 +168,56 @@ fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// With no collection open every import lands in one place, the collections folder (where
+/// New collection puts them too; `~/Documents/Rigel`, a throwaway folder in tests): the
+/// Import dialog's "Save to" (Change… stays), cURL from the clipboard, a dropped file.
+#[gpui::test]
+fn imports_with_no_collection_go_to_the_collections_folder(cx: &mut TestAppContext) {
+    let base = crate::paths::collections_dir();
+    assert_eq!(base, crate::new_collection::default_parent());
+    let (view, vcx) = super::open_view(cx, |window, cx| {
+        crate::app::AppView::new(window, cx, None, true)
+    });
+    // The welcome screen's Import… button.
+    super::qa_ui::click(vcx, "w-import");
+    wait_until(vcx, "the import dialog", |c| {
+        view.read_with(c, |v, _| v.tools.qa_import().is_some())
+    });
+    let imp = view.read_with(vcx, |v, _| v.tools.qa_import().unwrap());
+    assert_eq!(imp.read_with(vcx, |i, _| i.qa_target()), base);
+    // Change… is still there (`visible` fails the test when it is not drawn).
+    let _ = super::qa_ui::visible(vcx, "imp-target");
+    vcx.simulate_keystrokes("escape");
+    wait_until(vcx, "the dialog to close", |c| {
+        view.read_with(c, |v, _| v.tools.qa_import().is_none())
+    });
+    // cURL from the clipboard (the palette command).
+    vcx.write_to_clipboard(gpui::ClipboardItem::new_string(
+        "curl https://x.test/from-clipboard".to_owned(),
+    ));
+    super::qa_ui::palette(&view, vcx, "Import cURL from clipboard");
+    wait_until(vcx, "the cURL collection to open", |c| {
+        view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
+    });
+    // The opened root is canonical (`/private/var/…` on macOS).
+    let canon = std::fs::canonicalize(&base).unwrap();
+    let first = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    assert!(first.starts_with(&canon), "{}", first.display());
+    // A file dropped on the window.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("round.postman_collection.json");
+    std::fs::write(&file, POSTMAN).unwrap();
+    vcx.update(|w, a| view.update(a, |v, cx| v.import_dropped(&[file], w, cx)));
+    wait_until(vcx, "the dropped collection to open", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws
+                    .as_ref()
+                    .is_some_and(|w| w.index.collection_name == "Round")
+        })
+    });
+    let second = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    assert!(second.starts_with(&canon), "{}", second.display());
+    assert_ne!(first, second);
+}

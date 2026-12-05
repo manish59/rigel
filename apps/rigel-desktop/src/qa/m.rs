@@ -70,6 +70,11 @@ pub fn cases() -> Vec<Case> {
             "Postman environment with a collection open: added to it, never overwritten",
             m1_20
         ),
+        (
+            "M1.21",
+            "No collection open: every import goes to the collections folder",
+            m1_21
+        ),
         ("M2.1", "Export Postman v2.1 and import it back", m2_1),
         ("M2.2", "Export Insomnia v4: round trip", m2_2),
         (
@@ -1375,4 +1380,95 @@ async fn m1_20(q: &mut Qa, cx: &mut AsyncWindowContext) {
         q.shot(cx, "env-picker").await;
         q.key(cx, "escape");
     }
+}
+
+/// The collections folder of this run (`RIGEL_COLLECTIONS_DIR`, set by run.sh to the case
+/// folder) or None, after failing the case, when it is not set: the default is the
+/// user's real `~/Documents/Rigel`, which a QA run never writes to.
+fn qa_collections_dir(q: &mut Qa) -> Option<PathBuf> {
+    let set = std::env::var_os("RIGEL_COLLECTIONS_DIR").map(PathBuf::from);
+    if set.is_none() {
+        q.fail("RIGEL_COLLECTIONS_DIR is not set (run with scripts/qa/run.sh)");
+    }
+    set
+}
+
+async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    let Some(base) = qa_collections_dir(q) else {
+        return;
+    };
+    q.eq(
+        "the collections folder is the one New collection uses",
+        crate::paths::collections_dir(),
+        base.clone(),
+    );
+    // The welcome screen's Import…: "Save to" is the collections folder; Change… stays.
+    if !q.click(cx, "w-import").await {
+        return;
+    }
+    q.wait(cx, "the import dialog", 5, |v, _| {
+        v.tools.qa_import().is_some()
+    })
+    .await;
+    let target = read_imp(q, cx, |i| i.qa_target());
+    q.eq(
+        "Save to is the collections folder",
+        target,
+        Some(base.clone()),
+    );
+    let change = q.shown(cx, "imp-target").await;
+    q.check("Change… is shown", change);
+    q.shot(cx, "dialog").await;
+    // Import a file from the dialog without changing the folder.
+    if pick(q, cx, q.data("import/postman-v21.postman_collection.json"))
+        .await
+        .is_none()
+    {
+        return;
+    }
+    q.click(cx, "imp-go").await;
+    let b2 = base.clone();
+    let ok = q
+        .wait(cx, "the imported collection to open", 30, move |v, _| {
+            v.tools.qa_import().is_none()
+                && v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| under(&w.root, &b2))
+        })
+        .await;
+    q.check("the dialog's import is in the collections folder", ok);
+    let first = q
+        .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
+        .flatten();
+    q.shot(cx, "imported").await;
+    // Close it; a file dropped on the welcome window goes to the same place.
+    q.act(cx, |v, _, cx| v.close_workspace(cx));
+    q.wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
+        .await;
+    let spec = q.data("import/openapi3.yaml");
+    q.act(cx, move |v, w, cx| v.import_dropped(&[spec], w, cx));
+    let b3 = base.clone();
+    let ok = q
+        .wait(cx, "the dropped file to open", 30, move |v, _| {
+            v.opening.is_none() && v.ws.as_ref().is_some_and(|w| under(&w.root, &b3))
+        })
+        .await;
+    q.check(
+        "the dropped file is imported into the collections folder",
+        ok,
+    );
+    let second = q
+        .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
+        .flatten();
+    q.check(
+        "each import gets its own folder",
+        second.is_some() && second != first,
+    );
+    q.check(
+        "nothing was written to the app's data folder",
+        !q.scratch()
+            .parent()
+            .and_then(|t| t.parent())
+            .is_some_and(|case| case.join("data/imports").exists()),
+    );
+    q.shot(cx, "dropped").await;
 }

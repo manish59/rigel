@@ -90,7 +90,7 @@ the manual checklist at the end.
 
 - **Preconditions:** welcome screen
 - **Steps:** Drop `openapi-split/openapi.yaml` on the window; close the collection; drop `bruno-shop/`.
-- **Expected:** Each is imported into the app's data folder and opened; the split spec's body is resolved from `schemas/user.yaml`; the Bruno folder gives 3 requests (not an empty collection).
+- **Expected:** Each is imported into the collections folder (`~/Documents/Rigel`, `RIGEL_COLLECTIONS_DIR` in a QA run) and opened; the split spec's body is resolved from `schemas/user.yaml`; the Bruno folder gives 3 requests (not an empty collection).
 - **Automated:** `--qa=M1.18` (the drop is fed to `import_dropped`, the code the window's drop handler calls)
 - **Screenshots:** `01-dropped-spec.png`, `02-dropped-bruno.png`
 
@@ -109,6 +109,15 @@ the manual checklist at the end.
 - **Expected:** The preview says 1 environment and the button is **Add environment** (to the open collection). The first import adds `environments/qa-staging.toml` to the open collection (no new collection) and the toast says "Added environment “QA staging” to …". The second is saved as `QA staging-2` (`qa-staging-2.toml`), the toast says "“QA staging” already exists, saved as “QA staging-2”", and the first file is unchanged. `local` stays active; the secret is blank on disk; both show in the environment picker.
 - **Automated:** `--qa=M1.20`, `e2e_tests::import_export::postman_environment_joins_the_open_collection`, `import::logic::tests::environments_are_added_without_overwriting`
 - **Screenshots:** `01-preview-1.png`, `02-added-1.png`, `03-preview-2.png`, `04-added-2.png`, `05-env-picker.png`
+
+### M1.21 No collection open: one place for imports
+
+- **Preconditions:** welcome screen (no collection open)
+- **Test data:** `postman-v21.postman_collection.json`, `openapi3.yaml`
+- **Steps:** Click **Import…**; look at "Save to"; Choose file… the Postman collection; **Import**. Close the collection; drop `openapi3.yaml` on the window.
+- **Expected:** "Save to" is the collections folder (`~/Documents/Rigel`, where **New collection** puts collections; `RIGEL_COLLECTIONS_DIR` in a QA run) and **Change…** is there. Both imports are written to their own new folder under it and opened; nothing goes to the app's data folder. cURL from the clipboard goes there too (`e2e_tests`: the QA run does not touch the system clipboard).
+- **Automated:** `--qa=M1.21`, `e2e_tests::import_export::imports_with_no_collection_go_to_the_collections_folder`, `welcome::tests::imports_get_a_fresh_folder_under_the_base`
+- **Screenshots:** `01-dialog.png`, `02-imported.png`, `03-dropped.png`
 
 ## M2 Export
 

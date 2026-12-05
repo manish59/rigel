@@ -67,6 +67,27 @@ pub fn data_dir() -> PathBuf {
     }
 }
 
+/// Where new and imported collections go when no collection says otherwise:
+/// `~/Documents/Rigel` (or the OS equivalent), moved by `RIGEL_COLLECTIONS_DIR`. The New
+/// collection dialog, the Import dialog with no collection open, a file dropped on the
+/// window and the welcome screen's Postman/cURL imports all use it. Test builds use a
+/// throwaway folder.
+pub fn collections_dir() -> PathBuf {
+    if cfg!(test) {
+        return test_root().join("collections");
+    }
+    rigel_workspace::env_dir("RIGEL_COLLECTIONS_DIR")
+        .or_else(|| {
+            directories::UserDirs::new().map(|u| {
+                u.document_dir()
+                    .map(std::path::Path::to_owned)
+                    .unwrap_or_else(|| u.home_dir().join("Documents"))
+                    .join("Rigel")
+            })
+        })
+        .unwrap_or_else(|| data_dir().join("collections"))
+}
+
 /// The trust store of the app (a throwaway one in tests).
 pub fn trust_store() -> Option<TrustStore> {
     if cfg!(test) {

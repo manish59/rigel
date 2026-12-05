@@ -100,7 +100,8 @@ for id in "${CASES[@]}"; do
   code=0
   while :; do
     env RIGEL_CONFIG_DIR="$case_dir/config" RIGEL_CACHE_DIR="$case_dir/cache" \
-      RIGEL_DATA_DIR="$case_dir/data" RIGEL_THEME=light RIGEL_REPORT_DRY_RUN=1 \
+      RIGEL_DATA_DIR="$case_dir/data" RIGEL_COLLECTIONS_DIR="$case_dir/collections" \
+      RIGEL_THEME=light RIGEL_REPORT_DRY_RUN=1 \
       RIGEL_QA_OUT="$OUT" RIGEL_QA_COLLECTION="$coll" RIGEL_QA_BASE_URL="$BASE" \
       RIGEL_QA_TMP="$case_dir/tmp" RIGEL_QA_PHASE="$phase" RIGEL_QA_WINID="$WINID" \
       GIT_CONFIG_GLOBAL="$case_dir/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
