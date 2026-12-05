@@ -41,6 +41,12 @@ features = [
   { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "vars.extract", area = "Request engine", name = "No-code extract rules ([[extract]]: json, header, regex, status to a variable) applied in send, runner and CLI; Set as variable in the response viewer", status = "done", verify = ["unit", "mock"], task = "ui-parity" },
   { id = "vars.secrets", area = "Request engine", name = "Secrets never written to disk", status = "done", verify = ["unit", "review"], task = "lead" },
+  { id = "proj.file", area = "Request engine", name = "Projects (ADR 0030): rigel-project.toml with an id and the selected environment; collections share environments/ and connections/; a collection with no project file is its own project (beta.1 layout unchanged)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
+  { id = "proj.local-overlay", area = "Request engine", name = "Personal values: environments/.local/<env>.toml overlays its environment, git-ignored, never written by a save", status = "done", verify = ["unit"], task = "projects-envs" },
+  { id = "vars.environments-only", area = "Request engine", name = "Variables are run values > data > environment; legacy collection variables are the lowest layer; pm.environment/collectionVariables/globals set run values; --global-var writes run values (deprecated)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
+  { id = "vars.migrate", area = "Request engine", name = "rigel migrate variables [--dry-run]: collection variables into every environment (environment wins), secret values moved in the keychain, the collection becomes a project", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
+  { id = "env.ops", area = "Request engine", name = "Environment operations: copy (keys only / with values / empty; secrets and production never copied), add/rename/delete a key everywhere, missing values; rigel env list/copy/use/check (exit 1 when values are missing)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
+  { id = "env.selected", area = "Request engine", name = "Selected environment persisted in the project file; rigel run/send/export and MCP use it without -e", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
 
   # ---- Authorization
   { id = "auth.basic", area = "Authorization", name = "Basic", status = "done", verify = ["unit", "live", "review"], task = "lead" },
@@ -153,7 +159,7 @@ features = [
   { id = "import.har", area = "Import / export / codegen", name = "Import HAR", status = "done", verify = ["unit"], task = "import-export" },
   { id = "import.insomnia", area = "Import / export / codegen", name = "Import Insomnia", status = "done", verify = ["unit", "review"], task = "import-export" },
   { id = "import.bruno", area = "Import / export / codegen", name = "Import Bruno", status = "done", verify = ["unit", "review"], task = "import-export" },
-  { id = "import.postman-env", area = "Import / export / codegen", name = "Import Postman environments/globals", status = "done", verify = ["unit"], task = "import-export" },
+  { id = "import.postman-env", area = "Import / export / codegen", name = "Import Postman environments/globals; collection variables and globals go into every environment (environment wins, none gives local); a Postman export folder becomes one project with shared environments/ and collections/", status = "done", verify = ["unit"], task = "import-export" },
   { id = "import.wsdl", area = "Import / export / codegen", name = "Import WSDL / RAML / GraphQL schema", status = "done", verify = ["unit"], task = "wave8-spec-imports" },
   { id = "export.postman", area = "Import / export / codegen", name = "Export to Postman v2.1", status = "done", verify = ["unit"], task = "import-export" },
   { id = "export.openapi", area = "Import / export / codegen", name = "Export to OpenAPI", status = "done", verify = ["unit"], task = "wave7-cli" },
@@ -216,7 +222,7 @@ features = [
   { id = "gui.env-color", area = "Desktop GUI", name = "Color-coded environments (prod = red accent bar, confirm before send)", status = "done", verify = ["unit"], task = "wave6-env" },
   { id = "gui.env-diff", area = "Desktop GUI", name = "Environment diff (dev vs prod: missing/different variables)", status = "done", verify = ["unit"], task = "wave6-env" },
   { id = "gui.var-usages", area = "Desktop GUI", name = "Find all usages of a variable across the collection", status = "done", verify = ["unit"], task = "wave6-env" },
-  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service)", status = "done", verify = ["unit"], task = "wave6-secrets" },
+  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service); scoped by project id, falling back to the old path scope and copying a hit over (ADR 0030)", status = "done", verify = ["unit"], task = "wave6-secrets" },
   { id = "gui.history", area = "Desktop GUI", name = "History", status = "done", verify = ["unit"], task = "wave6-runner" },
   { id = "gui.cookies", area = "Desktop GUI", name = "Cookie manager", status = "done", verify = ["unit"], task = "wave7-cookies-compare" },
   { id = "gui.console", area = "Desktop GUI", name = "Console (network + script logs)", status = "done", verify = ["unit"], task = "wave6-runner" },
@@ -704,3 +710,7 @@ note = "Commit 6d08103: desktop review part A (panics, quadratic prettify, folde
 [tasks.run-history-diff]
 model = "opus-5.5"
 note = "docs/tasks/run-history-diff.md: stored responses, run diff, baselines (engine, CLI and desktop)"
+
+[tasks.projects-envs]
+model = "opus-5.5"
+note = "docs/tasks/projects-envs-secrets.md lane 1: project format, environments-only variables, migration, env ops, keychain scope by project id (ADR 0030)"
