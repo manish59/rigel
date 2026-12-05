@@ -65,12 +65,6 @@ pub fn cases() -> Vec<Case> {
             200
         ),
         (
-            "D3.5",
-            "OAuth2 authorization code + PKCE (auth type, browser)",
-            "03-auth/15-oauth2-auth-code.req.toml",
-            200
-        ),
-        (
             "D3.6",
             "OAuth2: token without the write scope (403)",
             "04-errors/05-oauth-insufficient-scope.req.toml",
@@ -151,6 +145,11 @@ pub fn cases() -> Vec<Case> {
             "Session cookie chain: login, me, logout, refused",
             d3_9
         ),
+        (
+            "D3.5",
+            "OAuth2 authorization code + PKCE (auth type, refresh token from 14)",
+            d3_5
+        ),
         ("D1.2", "Every auth type can be picked from the menu", d1_2),
     ]);
     v
@@ -203,6 +202,20 @@ async fn d2_9(q: &mut Qa, cx: &mut AsyncWindowContext) {
     try_auth(q, cx, "apikey-right", &["X-API-Key", "{{api_key}}"], 200).await;
     try_auth(q, cx, "apikey-wrong", &["X-API-Key", "nope"], 401).await;
     try_auth(q, cx, "apikey-missing", &["X-API-Key", ""], 401).await;
+}
+
+/// The auth-code request refreshes with the token the PKCE script (14) saved.
+async fn d3_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    q.open_collection(cx).await;
+    for path in [
+        "03-auth/14-oauth2-pkce-by-script.req.toml",
+        "03-auth/15-oauth2-auth-code.req.toml",
+    ] {
+        q.open(cx, path).await;
+        let o = q.send(cx).await;
+        q.expect_status(&o, 200);
+    }
+    q.shot(cx, "auth-code").await;
 }
 
 async fn d3_8(q: &mut Qa, cx: &mut AsyncWindowContext) {

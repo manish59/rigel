@@ -31,7 +31,7 @@ APP="$TARGET_DIR/$PROFILE/rigel-desktop"
 CLI="$TARGET_DIR/$PROFILE/rigel"
 
 if [[ "${NOBUILD:-}" != 1 ]]; then
-  cargo build -q -p rigel-desktop -p rigel-cli "${BUILD_FLAGS[@]}"
+  cargo build -q -p rigel-desktop -p rigel-cli ${BUILD_FLAGS[@]+"${BUILD_FLAGS[@]}"}
 fi
 
 if [[ "${1:-}" == list ]]; then

@@ -28,12 +28,18 @@ pub fn cases() -> Vec<Case> {
     ]
 }
 
-/// A new tab on `{{base_url}}/echo`, Scripts panel, phase `which` ("script-pre" or
+/// A new tab on `{{base_url}}/echo` (with `?who={{qa_who}}` when the script sets
+/// `qa_who`), Scripts panel, phase `which` ("script-pre" or
 /// "script-post") selected, `code` typed into the editor.
 async fn script_tab(q: &mut Qa, cx: &mut AsyncWindowContext, which: &str, code: &str) {
     q.open_collection(cx).await;
     super::c::new_tab(q, cx).await;
-    q.set_url(cx, "{{base_url}}/echo?who={{qa_who}}").await;
+    let url = if code.contains("qa_who") {
+        "{{base_url}}/echo?who={{qa_who}}"
+    } else {
+        "{{base_url}}/echo"
+    };
+    q.set_url(cx, url).await;
     q.key(cx, "escape");
     q.panel(cx, "scripts").await;
     q.click(cx, which).await;

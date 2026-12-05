@@ -45,7 +45,6 @@ async fn e1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.open_collection(cx).await;
     q.click(cx, "env-switch").await;
     q.shot(cx, "picker").await;
-    q.key(cx, "escape");
     if q.click(cx, "env-edit").await {
         let shown = q.shown(cx, "env-list").await;
         q.check("the environment editor shows its list", shown);
@@ -72,10 +71,10 @@ async fn e2_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
 async fn e2_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.open_collection(cx).await;
     q.open(cx, "01-public/01-health.req.toml").await;
-    let shown = q.shown(cx, "var-chip").await;
+    let shown = q.shown(cx, "var-chip-0").await;
     q.check("the resolved {{base_url}} chip is shown", shown);
     if shown {
-        q.click(cx, "var-chip").await;
+        q.click(cx, "var-chip-0").await;
         q.shot(cx, "var-popover").await;
         q.key(cx, "escape");
     }

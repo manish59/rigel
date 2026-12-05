@@ -107,21 +107,28 @@ async fn b1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
         if parent.is_empty() {
             q.click(cx, "sb-new-folder").await;
         } else {
-            let key = q.reveal_row(cx, &format!("{parent}/x")).await;
-            let _ = key;
             let k = q.row_key(cx, &parent);
             q.context(cx, &k, "New folder", None).await;
         }
-        rename_to(q, cx, name).await;
-        let slug = rigel_model::fs::slugify(name);
-        let rel = if parent.is_empty() {
-            slug.clone()
-        } else {
-            format!("{parent}/{slug}")
-        };
-        let p2 = q.collection().join(&rel);
-        q.wait(cx, &format!("folder {rel}"), 10, move |_, _| p2.is_dir())
+        // The folder keeps its directory; only its display name changes.
+        q.wait(cx, "the rename field", 10, |v, _| v.rename.is_some())
             .await;
+        let rel = q
+            .read(cx, |v, _| v.rename.as_ref().map(|r| r.path.clone()))
+            .flatten()
+            .unwrap_or_default();
+        rename_to(q, cx, name).await;
+        let (r2, n2) = (rel.clone(), name.to_owned());
+        q.wait(cx, &format!("folder {name}"), 10, move |v, _| {
+            v.rows
+                .iter()
+                .any(|r| r.path.as_ref() == r2.as_str() && r.label.as_ref() == n2.as_str())
+        })
+        .await;
+        q.check(
+            format!("{rel} is a folder on disk"),
+            q.collection().join(&rel).is_dir(),
+        );
         parent = rel;
     }
     // A request in the deepest folder.

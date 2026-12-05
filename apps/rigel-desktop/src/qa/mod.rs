@@ -372,6 +372,24 @@ impl Qa {
                 None => break,
             }
         }
+        // A sidebar row cut by the list edge: the wheel does not reach the virtual list
+        // (see `scroll_to_find`), so scroll the list as the wheel would.
+        if area(vis) < 0.95 * area(m.bounds)
+            && let Some(ix) = key
+                .strip_prefix("row-")
+                .and_then(|n| n.parse::<usize>().ok())
+        {
+            self.act(cx, move |v, _, cx| {
+                v.sidebar_scroll
+                    .scroll_to_item(ix, gpui::ScrollStrategy::Center);
+                cx.notify();
+            });
+            sleep(cx, 120).await;
+            if let Some(n) = self.find(cx, key).await {
+                m = n;
+                vis = m.visible.intersect(&win);
+            }
+        }
         if area(vis) < 0.4 * area(m.bounds) || area(vis) < 4.0 {
             self.fail(format!(
                 "UI: element {key:?} is clipped or outside the window ({:?} visible of {:?})",
