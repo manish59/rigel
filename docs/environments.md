@@ -30,7 +30,8 @@ id = "4b0c2a4e-…"           # random; scopes the keychain entries of this proj
 environment = "local"       # used by `rigel run`, `rigel send`, `rigel export` and MCP without -e
 ```
 
-`rigel new`, `rigel import` and a Postman export imported with `--into` create the project
+`rigel new` (the example and the starter templates; `--template empty` stays a bare
+collection), `rigel import` and a Postman export imported with `--into` create the project
 file for you. The `.gitignore` gets `.rigel/` and `environments/.local/`.
 
 A collection folder that has its own `environments/` (or its own `databases/`, `messaging/`,

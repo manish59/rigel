@@ -128,10 +128,9 @@ it.
 **New collection** in the Cmd+K palette, even with another collection open). Give it a name (default "My API") and a location (default
 `~/Documents/Rigel`, created if missing; imports made with no collection open go there
 too). Rigel creates `<location>/<name as a slug>/` holding
-`rigel.toml`, `rigel-project.toml` (the folder is a project, see
-[Projects and environments](../environments.md)), an empty `local` environment and a
-`.gitignore` for local state (`.rigel/`, `environments/.local/`): no sample requests, no
-example data. A folder that already exists and is not empty is refused, so
+only `rigel.toml` and a `.gitignore` for local state (`.rigel/`): no sample requests, no
+environments, no example data. (`rigel new` with the example or a starter template also
+writes `rigel-project.toml`: see [Projects and environments](../environments.md).) A folder that already exists and is not empty is refused, so
 nothing is overwritten. Tick **Initialize git repository** to run `git init` and add a
 `.gitattributes` that keeps `*.toml` files at LF line endings on every OS.
 
