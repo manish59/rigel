@@ -35,7 +35,7 @@ pub struct HubInputs<'a> {
     pub overrides: &'a rigel_script::VarMap,
     /// Collection-level overrides (secrets from the process environment).
     pub collection_overrides: &'a rigel_script::VarMap,
-    /// Global variables.
+    /// Run values (`--global-var`, capture and mock addresses): the highest layer.
     pub globals: &'a rigel_script::VarMap,
     /// Treat the run as production even when the environment's name does not say so.
     pub production: bool,
@@ -70,7 +70,8 @@ fn scopes_of(i: &HubInputs<'_>) -> VariableScopes {
         }
     }
     v.environment.extend(i.overrides.clone());
-    v.globals.extend(i.globals.clone());
+    // Run values (`--global-var`, capture and mock addresses) win, as in the run (ADR 0030).
+    v.local.extend(i.globals.clone());
     v
 }
 
@@ -99,14 +100,16 @@ pub fn build_integrations(
         return None;
     }
     let env_name = i.environment.map(|e| e.name.clone());
+    let (store, scope) =
+        rigel_secrets::store_for(i.store(), &rigel_model::project::context_for(&root));
     Some(rigel_integrations::Integrations::new(
         rigel_integrations::config::Context {
-            scope: rigel_secrets::scope_for_root(&root),
+            scope,
             artifacts_dir: root.join(".rigel").join("artifacts"),
             root,
             vars: scopes_of(i),
             environment: env_name,
-            store: Some(i.store()),
+            store: Some(store),
             production: production_for_writes(i),
             allow_prod_writes: i.allow_prod_writes,
             run_id: run_id.to_owned(),
@@ -130,8 +133,10 @@ pub fn build_hubs_with_vars(
 ) -> (Option<Arc<DbHub>>, Option<Arc<MessageHub>>) {
     let env_name = i.environment.map(|e| e.name.clone());
     let root = rigel_model::portable::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());
-    let db = root
-        .join(rigel_db::config::DATABASES_DIR)
+    // Connections and secrets come from the collection's project (ADR 0030).
+    let ctx = rigel_model::project::context_for(&root);
+    let db = ctx
+        .connection_dir(rigel_db::config::DATABASES_DIR)
         .is_dir()
         .then(|| {
             DbHub::with_store(
@@ -149,11 +154,12 @@ pub fn build_hubs_with_vars(
     if let Some(g) = &i.guard {
         h.set_guard(g.clone());
     }
+    let (store, scope) = rigel_secrets::store_for(i.store(), &ctx);
     h.set_context(HubContext {
         vars,
         env_name,
-        scope: rigel_secrets::scope_for_root(&root),
-        store: Some(i.store()),
+        scope,
+        store: Some(store),
         production: production_of(i),
         allow_prod_publish: i.allow_prod_publish,
     });

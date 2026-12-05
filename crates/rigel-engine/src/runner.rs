@@ -37,7 +37,11 @@ pub struct RunOptions {
     /// Extra environment values that override the environment file
     /// (CLI `--env-var`, resolved secrets).
     pub environment_overrides: VarMap,
+    /// Host-held globals (lowest layer; ADR 0030 keeps them only for older hosts).
     pub globals: VarMap,
+    /// Run values the run starts with (highest layer; CLI `--global-var`, capture and mock
+    /// addresses). Never written to a file.
+    pub run_values: VarMap,
     /// Number of iterations. `0` means one per data row (or 1 without data).
     pub iterations: u32,
     /// Iteration data rows (CSV/JSON). Cycled if `iterations` exceeds them.
@@ -172,6 +176,7 @@ impl Default for RunOptions {
             environment: None,
             environment_overrides: VarMap::new(),
             globals: VarMap::new(),
+            run_values: VarMap::new(),
             iterations: 0,
             data: vec![],
             only: None,
@@ -516,6 +521,8 @@ impl Runner {
             &opts.environment_overrides,
             &opts.collection_overrides,
         );
+        vars.local
+            .extend(opts.run_values.iter().map(|(k, v)| (k.clone(), v.clone())));
 
         let iterations = match (opts.iterations, opts.data.len()) {
             (0, 0) => 1,
