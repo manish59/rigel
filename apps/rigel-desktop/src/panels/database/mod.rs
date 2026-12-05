@@ -13,6 +13,7 @@ mod copy;
 mod edit;
 pub mod model;
 pub mod ops;
+mod qa_hooks;
 mod tab;
 
 pub use self::copy::collection_name;
@@ -3219,8 +3220,7 @@ impl DatabaseView {
                                 .child(format!("Type {name} to confirm")),
                         )
                         .child(
-                            div()
-                                .debug_selector(|| "db-confirm-input".into())
+                            crate::ui::id_div("db-confirm-input")
                                 .rounded(s(radius::S))
                                 .border_1()
                                 .border_color(p.c(p.border))

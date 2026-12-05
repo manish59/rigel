@@ -15,12 +15,14 @@ check that it is visible, then click it or type into it. Live cases skip themsel
   (Apple, Banana, Cherry).
 - Live SQL cases create a `qa_products` table with the same three rows.
 
-> **Connection redesign (2026-12-04):** every case in this file depends on the current
-> connection model: one file per connection in `databases/`, the connection editor, and the
-> Connections window. Re-do the cases after the redesign. Selectors and steps will change.
+> **Connections v2 (ADR 0027, 2026-12-04):** a connection has Default values and per-environment
+> overrides (`[env.<name>]`); the editor has tabs `Default | <each environment> | + environment`;
+> the title-bar environment picks the values. I1.7–I1.9 cover it (also as `--qa` cases in
+> `apps/rigel-desktop/src/qa/i.rs`: `scripts/qa/run.sh I1.7 I1.8 I1.9`) and as gpui tests in
+> `e2e_tests/qa_conn_envs.rs`. Older files (no sections, `environments = [...]`, `{{var}}`)
+> behave as before.
 
-Screenshots will go in `docs/qa/screenshots/I/<id>-<name>.png`. They wait on the `--qa` harness
-from the A–H lane.
+Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.sh`).
 
 | ID | Preconditions | Steps | Expected | Screenshots |
 |---|---|---|---|---|
@@ -30,6 +32,9 @@ from the A–H lane.
 | I1.4 | I1.3 | Right-click, choose Delete, confirm | A dialog asks first; then the file is removed | `I1.4-delete-dialog` |
 | I1.5 | Empty form | Click Save with no name | A field error is shown and nothing is written | `I1.5-name-error` |
 | I1.6 | A recent collection with connections | Click Copy from, pick a connection, click Save | The form is filled without credentials; Save writes the file here | `I1.6-copy-picker` |
+| I1.7 | Trusted collection with `local`, `prod` (red) and `staging` | Open Database, click New, pick SQLite, type a name and a file on Default, click the `prod` tab, type another file, click Save | Tabs Default, local (active first), prod (red dot), staging, + environment; the prod tab shows the production note and greyed inherited values; the typed file is bold with Reset to default; the file has the Default `database` and `[env.prod] database`, no `[env.local]` | `01-default-tab`, `02-prod-tab`, `03-saved` |
+| I1.8 | `orders`: Default file (row `local-row`), `[env.prod]` file (row `prod-row`) | In `local` Run `SELECT name FROM who`; switch the title bar to `prod`; Run again; Run `DELETE FROM who`; click Read-only (Writes allowed); Run the DELETE; type `orders`; Run write | local shows `local-row`, prod shows `prod-row` (same connection name); the first DELETE is refused (production is read-only); the second asks for the typed name, then deletes | `01-local`, `02-prod`, `03-prod-read-only`, `04-confirm`, `05-prod-written` |
+| I1.9 | `orders` with only `[env.local]`; a DB item using it | Switch to `staging`, open the item, click Run | "`orders` isn't set up for staging" under the bar and on the Connection sub-tab with **Add staging values** and **Pick another connection**; nothing connects (never local's file); Add staging values opens the editor on the staging tab | `01-not-set-up`, `02-add-values` |
 | I2.1–I2.6 | Postgres (live) | Click the connection in the tree; browse the schema; click Test; run a SELECT; run a DELETE while read-only; click Mark prod and Writes allowed, then run the DELETE and confirm | Connected; schema shown; "Connection works"; 3 rows; "Refused"; a wrong typed name is refused; the right name runs the write, leaving 2 rows | `I2.1-tree` … `I2.6-confirm` |
 | I2.7 / I3.7 | `*-wrong-password` | Connect | The server's auth error is shown and the password never appears | `I2.7-auth-error` |
 | I2.8 | `pg-down` | Connect | Says it cannot connect to the server | `I2.8-down` |

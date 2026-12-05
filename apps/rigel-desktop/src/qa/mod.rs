@@ -21,6 +21,7 @@ mod e;
 mod f;
 mod g;
 mod h;
+mod i;
 mod mouse;
 pub mod probe;
 
@@ -80,6 +81,7 @@ pub fn cases() -> Vec<Case> {
         f::cases(),
         g::cases(),
         h::cases(),
+        i::cases(),
     ] {
         v.extend(list);
     }

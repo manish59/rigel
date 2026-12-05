@@ -878,8 +878,7 @@ impl AppView {
             )
             .child(crate::panels::preview::preview_button(cx))
             .child(
-                div()
-                    .id("send")
+                crate::qa::idiv("send")
                     .flex()
                     .items_center()
                     .justify_center()
