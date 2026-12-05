@@ -516,3 +516,71 @@ async fn qa_i8_live_dynamo_scan(cx: &mut TestAppContext) {
     );
     assert!(m.starts_with("Refused"), "{m}");
 }
+
+// ---- I10 pm.db in a request's scripts -------------------------------------------------------
+
+fn pm_db_app(cx: &mut TestAppContext, tests: &str) -> super::Shown {
+    let f = rigel_testkit::fixture::Fixture::start();
+    let mut c = sqlite_collection();
+    c.env("local", &[("base", &f.url())]);
+    let rel = c.request("check", "GET", "/status/200", "", tests);
+    let (app, vcx) = open_app(cx, &c.dir);
+    select_env(&app, vcx, "local");
+    let shown = super::send(&app, vcx, &rel);
+    drop(f);
+    shown
+}
+
+/// NEEDS DECISION (docs/qa/results-I-L.md, I10): desktop Send and Runs never set
+/// `SendOptions::db` / `RunOptions::db`, so `pm.db` says "no databases are enabled". The
+/// working hub is in the CLI binary (`rigel-cli/src/e2e_db.rs`). Un-ignore when it moves.
+///
+/// I10.1 pm.db.query with a bound parameter, pm.db.one, and pm.db.exec refused on a
+/// read-only connection, from a request's tests.
+#[gpui::test]
+#[ignore = "needs decision: pm.db is not wired into desktop sends (QA I10)"]
+async fn qa_i10_pm_db_in_tests_passes(cx: &mut TestAppContext) {
+    let shown = pm_db_app(
+        cx,
+        r#"
+pm.test("pm.db.query binds parameters", async () => {
+  const rows = await pm.db.query("shop", "SELECT name FROM products WHERE price > ? ORDER BY id", [5]);
+  pm.expect(rows.map((r) => r.name)).to.eql(["Banana", "Cherry"]);
+});
+pm.test("pm.db.one", async () => {
+  const r = await pm.db.one("shop", "SELECT COUNT(*) AS n FROM products");
+  pm.expect(Number(r.n)).to.equal(3);
+});
+pm.test("read-only refuses writes", async () => {
+  let refused = false;
+  try { await pm.db.exec("shop", "DELETE FROM products"); } catch (e) { refused = true; }
+  pm.expect(refused).to.equal(true);
+});
+"#,
+    );
+    let r = shown.response();
+    assert_eq!(super::test_counts(r), (3, 0), "{:?}", r.tests);
+}
+
+/// I10.2 a wrong expectation and an unknown connection fail with their messages.
+#[gpui::test]
+#[ignore = "needs decision: pm.db is not wired into desktop sends (QA I10)"]
+async fn qa_i10_pm_db_in_tests_fails_correctly(cx: &mut TestAppContext) {
+    let shown = pm_db_app(
+        cx,
+        r#"
+pm.test("wrong count", async () => {
+  const r = await pm.db.one("shop", "SELECT COUNT(*) AS n FROM products");
+  pm.expect(Number(r.n)).to.equal(4);
+});
+pm.test("unknown connection", async () => {
+  await pm.db.query("no-such-conn", "SELECT 1");
+});
+"#,
+    );
+    let r = shown.response();
+    assert_eq!(super::test_counts(r), (0, 2), "{:?}", r.tests);
+    let errs: Vec<String> = r.tests.iter().filter_map(|t| t.error.clone()).collect();
+    assert!(errs.iter().any(|e| e.contains('4') || e.contains("equal")), "{errs:?}");
+    assert!(errs.iter().any(|e| e.contains("no-such-conn")), "{errs:?}");
+}
