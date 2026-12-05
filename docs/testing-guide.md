@@ -180,6 +180,11 @@ pm.environment.set("token", pm.response.json().token);
 pm.collectionVariables.set("order_id", pm.response.json().id);
 ```
 
+Values set by scripts (`pm.environment.set`, `pm.collectionVariables.set`,
+`pm.globals.set`) stay in memory only: for the run in the CLI, and in the desktop app
+while the collection stays open (switching to another collection or quitting ends them). They are never written to
+`environments/*.toml` or any other file, so tokens never end up in git.
+
 Later requests use `{{token}}` and `{{order_id}}` anywhere (URL, headers, body, auth):
 
 ```toml
