@@ -1,0 +1,18 @@
+# Offline: Rigel's mock (`rigel mock --from api.yaml --port 4010`) and the stand-in
+# values it accepts. Selected by default; switch with `rigel env use my-app`.
+name = "local"
+
+# HTTP and SSE: Rigel's mock of api.yaml (`rigel mock --from api.yaml --port 4010`).
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"
+
+# Your WebSocket endpoint.
+[[variables]]
+key = "ws_url"
+value = "ws://localhost:8080/ws"
+
+# Your gRPC server, host:port (plaintext); set `tls = true` in the item for TLS.
+[[variables]]
+key = "grpc_target"
+value = "localhost:50051"

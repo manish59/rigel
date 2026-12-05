@@ -4,18 +4,3 @@ description = """
 Starter: a Server-Sent Events stream (runs offline on Rigel's mock), a WebSocket conversation
 and a gRPC health check (these two need your servers). See README.md.
 """
-
-# HTTP and SSE: Rigel's mock of api.yaml (`rigel mock --from api.yaml --port 4010`).
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"
-
-# Your WebSocket endpoint.
-[[variables]]
-key = "ws_url"
-value = "ws://localhost:8080/ws"
-
-# Your gRPC server, host:port (plaintext); set `tls = true` in the item for TLS.
-[[variables]]
-key = "grpc_target"
-value = "localhost:50051"

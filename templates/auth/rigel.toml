@@ -4,34 +4,3 @@ description = """
 Starter: a static bearer token, an API key, OAuth2 client credentials, and a login whose token
 the next request reuses. Runs offline against Rigel's mock of api.yaml; see README.md.
 """
-
-# The mock (`rigel mock --from api.yaml --port 4010`).
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"
-
-[[variables]]
-key = "username"
-value = "ada"
-
-# Stand-ins the mock accepts. Never put real credentials here: this file is shared through
-# git. Real ones go in the `my-app` environment, which keeps them in the OS keychain.
-[[variables]]
-key = "api_token"
-value = "example-api-token"
-
-[[variables]]
-key = "api_key"
-value = "example-api-key"
-
-[[variables]]
-key = "client_id"
-value = "example-client"
-
-[[variables]]
-key = "client_secret"
-value = "example-client-secret"
-
-[[variables]]
-key = "password"
-value = "example-password"

@@ -4,8 +4,3 @@ description = """
 Starter: check every request and response against the OpenAPI spec in api.yaml
 (`rigel run . --contract api.yaml`), on top of ordinary tests. Runs offline; see README.md.
 """
-
-# The mock (`rigel mock --from api.yaml --port 4010 --validate`).
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"

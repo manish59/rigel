@@ -158,7 +158,8 @@ pub fn create_collection_in(
 }
 
 /// Write a new collection into `root` (created if missing). Refuses a folder
-/// that already holds a `rigel.toml`.
+/// that already holds a `rigel.toml`. Unless `root` is inside a project already, it
+/// becomes one (`rigel-project.toml` with a fresh id, `local` selected; ADR 0030).
 pub fn create_collection(
     root: &Path,
     name: &str,
@@ -167,9 +168,20 @@ pub fn create_collection(
     if root.join(COLLECTION_FILE).exists() {
         return Err(WorkspaceError::AlreadyCollection(root.to_owned()));
     }
+    let in_project = rigel_model::project::find_project(root).is_some();
     if let Template::Starter(id) = template {
-        return create_starter(root, name, id);
+        create_starter(root, name, id)?;
+    } else {
+        create_plain(root, name, template)?;
     }
+    if !in_project {
+        rigel_model::project::create_project(root, name)?;
+    }
+    Ok(())
+}
+
+/// [`create_collection`] for [`Template::Example`] and [`Template::Empty`].
+fn create_plain(root: &Path, name: &str, template: Template) -> Result<(), WorkspaceError> {
     std::fs::create_dir_all(root).map_err(|source| io(root, source))?;
     // Every new collection keeps request files LF, so a Windows checkout with
     // core.autocrlf never shows line-ending-only changes.
@@ -184,16 +196,7 @@ pub fn create_collection(
             format: rigel_model::FORMAT_VERSION,
             description: example
                 .then(|| "Created by `rigel new`. One file per request — commit it to git.".into()),
-            variables: if example {
-                vec![Variable {
-                    key: "base_url".into(),
-                    value: "https://httpbin.org".into(),
-                    enabled: true,
-                    ..Default::default()
-                }]
-            } else {
-                Vec::new()
-            },
+            variables: Vec::new(),
             auth: rigel_model::Auth::None,
             scripts: Scripts::default(),
         },
@@ -209,12 +212,20 @@ pub fn create_collection(
             &Environment {
                 color: Default::default(),
                 name: "local".into(),
-                variables: vec![Variable {
-                    key: "api_token".into(),
-                    secret: true,
-                    enabled: true,
-                    ..Default::default()
-                }],
+                variables: vec![
+                    Variable {
+                        key: "base_url".into(),
+                        value: "https://httpbin.org".into(),
+                        enabled: true,
+                        ..Default::default()
+                    },
+                    Variable {
+                        key: "api_token".into(),
+                        secret: true,
+                        enabled: true,
+                        ..Default::default()
+                    },
+                ],
             },
         )?;
     }
@@ -511,17 +522,29 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, [".gitattributes", ".gitignore", "rigel.toml"]);
+        // A new collection is a project too (ADR 0030): its file and an empty `local`.
         assert_eq!(
-            std::fs::read_to_string(root.join(".gitignore")).unwrap(),
-            GITIGNORE
+            names,
+            [
+                ".gitattributes",
+                ".gitignore",
+                "environments",
+                "rigel-project.toml",
+                "rigel.toml"
+            ]
         );
+        let ignore = std::fs::read_to_string(root.join(".gitignore")).unwrap();
+        assert!(ignore.starts_with(GITIGNORE), "{ignore}");
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert_eq!(c.meta.name, "My API");
         assert!(c.meta.description.is_none());
         assert!(c.meta.variables.is_empty());
         assert!(c.root.items.is_empty());
-        assert!(c.environments.is_empty());
+        assert_eq!(c.environments.len(), 1);
+        assert!(c.environments[0].variables.is_empty());
+        let meta = rigel_model::project::load_project(&root).unwrap();
+        assert_eq!(meta.name, "My API");
+        assert_eq!(meta.environment.as_deref(), Some("local"));
         // The fast loader agrees.
         let fast = crate::load_collection_parallel(&root).unwrap();
         assert!(fast.root.items.is_empty());
@@ -532,7 +555,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         create_collection(dir.path(), "Demo", Template::Example).unwrap();
         let c = rigel_model::fs::load_collection(dir.path()).unwrap();
-        assert_eq!(c.meta.variables.len(), 1);
+        assert!(c.meta.variables.is_empty());
+        let local = c.environment("local").unwrap();
+        assert!(local.variables.iter().any(|v| v.key == "base_url"));
+        assert!(
+            !std::fs::read_to_string(dir.path().join(COLLECTION_FILE))
+                .unwrap()
+                .contains("[[variables]]")
+        );
         assert!(dir.path().join("examples/get.req.toml").exists());
         assert!(dir.path().join("examples/post.req.toml").exists());
         assert!(dir.path().join("environments/local.toml").exists());
@@ -548,6 +578,15 @@ mod tests {
         std::fs::create_dir(parent.join("orders")).unwrap();
         let root = create_collection_in(&parent, "Orders", Template::Empty).unwrap();
         assert!(root.join(COLLECTION_FILE).exists());
+
+        // Inside a project, a new collection joins it and is no project of its own.
+        let project = dir.path().join("proj");
+        rigel_model::project::create_project(&project, "Proj").unwrap();
+        let inner =
+            create_collection_in(&project.join("collections"), "Inner", Template::Empty).unwrap();
+        assert!(!inner.join(rigel_model::project::PROJECT_FILE).exists());
+        let ctx = rigel_model::project::context_for(&inner);
+        assert_eq!(ctx.project_root, project);
     }
 
     #[test]

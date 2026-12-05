@@ -25,3 +25,17 @@ secret = true
 key = "AWS_SECRET_ACCESS_KEY"
 value = ""
 secret = true
+
+[[variables]]
+key = "orders_topic"
+value = "orders"
+
+[[variables]]
+key = "order_events_topic"
+value = "order-events"
+
+# SQS (messaging/jobs.toml): region and queue URL. For LocalStack, use
+# http://localhost:4566/000000000000/jobs and set `endpoint` in messaging/jobs.toml.
+[[variables]]
+key = "aws_region"
+value = "us-east-1"

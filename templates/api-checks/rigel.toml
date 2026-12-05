@@ -4,9 +4,3 @@ description = """
 Starter: the everyday checks on one API (status, headers, JSON fields, response time, a JSON
 Schema, a negative case). Runs offline against Rigel's mock of api.yaml; see README.md.
 """
-
-# The mock (`rigel mock --from api.yaml --port 4010`). Point the collection at your app
-# with the `my-app` environment, or `--env-var base_url=https://...`.
-[[variables]]
-key = "base_url"
-value = "http://127.0.0.1:4010"
