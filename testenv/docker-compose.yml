@@ -43,7 +43,9 @@ services:
     image: rabbitmq:3.13.6
     ports: ["127.0.0.1:15672:5672"]
     mem_limit: 384m
-    environment: { RABBITMQ_DEFAULT_USER: rigel, RABBITMQ_DEFAULT_PASS: rigel }
+    # A fixed cookie: on a fresh volume the generated `.erlang.cookie` can be unreadable
+    # (`eacces`, seen on Docker Desktop for Mac), and the broker exits during boot.
+    environment: { RABBITMQ_DEFAULT_USER: rigel, RABBITMQ_DEFAULT_PASS: rigel, RABBITMQ_ERLANG_COOKIE: rigeltestenvcookie }
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
