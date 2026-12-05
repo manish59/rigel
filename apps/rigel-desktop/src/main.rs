@@ -15,6 +15,7 @@ mod app;
 mod assets;
 mod bench;
 mod bench_scale;
+mod bulk_import;
 mod chrome;
 mod coll_tabs;
 mod demo;
@@ -53,8 +54,8 @@ mod updater;
 mod varpop;
 mod welcome;
 mod widgets;
+mod ws_export;
 mod ws_view;
-mod bulk_import;
 
 use std::path::PathBuf;
 use std::time::Instant;

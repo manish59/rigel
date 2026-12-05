@@ -16,7 +16,10 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dismiss_opening(window, cx) || self.close_bulk_import(cx) {
+        if self.dismiss_opening(window, cx)
+            || self.close_bulk_import(cx)
+            || self.close_export_dialog(cx)
+        {
             return;
         }
         if self.welcome.new_collection.is_some() {
@@ -302,15 +305,13 @@ impl Render for AppView {
             self.render_welcome(cx)
         } else {
             let center = self.render_center(window, cx);
-            let sidebar = self
-                .sidebar_open
-                .then(|| {
-                    if self.ws_mode() {
-                        self.render_ws_sidebar(cx)
-                    } else {
-                        self.render_sidebar(cx).into_any_element()
-                    }
-                });
+            let sidebar = self.sidebar_open.then(|| {
+                if self.ws_mode() {
+                    self.render_ws_sidebar(cx)
+                } else {
+                    self.render_sidebar(cx).into_any_element()
+                }
+            });
             let sidebar_handle = self.sidebar_open.then(|| {
                 crate::qa::idiv("sidebar-handle")
                     .flex_none()
@@ -342,6 +343,7 @@ impl Render for AppView {
         let new_collection = self.render_new_collection(cx);
         let opening = self.render_opening(cx);
         let bulk_import = self.render_bulk_import(cx);
+        let ws_export = self.render_export_dialog(cx);
         let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
@@ -548,6 +550,7 @@ impl Render for AppView {
             .children(new_collection)
             .children(opening)
             .children(bulk_import)
+            .children(ws_export)
             .children(self.render_git_drawer(cx))
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))

@@ -75,6 +75,11 @@ pub fn cases() -> Vec<Case> {
             "No collection open: every import goes to the collections folder",
             m1_21
         ),
+        (
+            "M1.22",
+            "Bulk Postman import: an Export data folder becomes a workspace",
+            super::ws::m1_22
+        ),
         ("M2.1", "Export Postman v2.1 and import it back", m2_1),
         ("M2.2", "Export Insomnia v4: round trip", m2_2),
         (
@@ -93,6 +98,11 @@ pub fn cases() -> Vec<Case> {
             "M2.7",
             "Export Postman environments: secrets blank, round trip",
             m2_7
+        ),
+        (
+            "M2.8",
+            "Export workspace and Export request…: no credentials, bundle imports back",
+            super::ws::m2_8
         ),
         ("M3.1", "Code snippet: every language", m3_1),
         (

@@ -119,6 +119,15 @@ the manual checklist at the end.
 - **Automated:** `--qa=M1.21`, `e2e_tests::import_export::imports_with_no_collection_go_to_the_collections_folder`, `welcome::tests::imports_get_a_fresh_folder_under_the_base`
 - **Screenshots:** `01-dialog.png`, `02-imported.png`, `03-dropped.png`
 
+### M1.22 Bulk Postman import: an Export data folder becomes a workspace
+
+- **Preconditions:** welcome screen (no collection open)
+- **Test data:** `postman-export/` (Postman "Export data": 3 collections, v2.0 and v2.1; environments "Shop local" and "Staging"; globals `tenant`)
+- **Steps:** Click **Import…**; Choose folder… `postman-export`; check the preview; **Import**.
+- **Expected:** A preview lists the 3 collections with their request counts and where each environment goes ("Shop local" to Shop API, "Staging" to every collection, globals into every collection's variables). Import writes one folder per collection (never overwriting: `name-2`) and opens the workspace in Workspace view; the toast says what was done. Zip archives are not read: extract them first. Also `rigel import postman-export --into <dir>`.
+- **Automated:** `--qa=M1.22` (`apps/rigel-desktop/src/qa/ws.rs`), `e2e_tests::workspace_view::bulk_postman_import_opens_a_workspace`, `rigel-cli` `import_paths::postman_export_into_a_workspace`
+- **Screenshots:** `01-preview.png`, `02-workspace.png`
+
 ## M2 Export
 
 Each case opens Export (⇧⌘E), clicks the format card, saves into the case's scratch folder
@@ -167,6 +176,14 @@ Each case opens Export (⇧⌘E), clicks the format card, saves into the case's 
 - **Expected:** One file per environment; secret values are empty; each imports back as a Postman environment.
 - **Automated:** `--qa=M2.7`
 - **Screenshots:** `01-saved.png`
+
+### M2.8 Export workspace and Export request…: no credentials
+
+- **Preconditions:** a workspace of Alpha and Beta; Alpha's "Login" has Basic auth `qa-alice` / `qa-s3cr3t`
+- **Steps:** Click the workspace export button in the sidebar header; Export… into a folder. Right-click "Login" → **Export request…**; pick Postman Collection v2.1; Export….
+- **Expected:** A folder with one export per collection plus `workspace.postman_dump.json`, which the bulk import reads back; the request export is a one-request Postman collection. No file holds the username or the password (every export blanks credentials, keeps `{{variables}}` and warns "secrets are left blank").
+- **Automated:** `--qa=M2.8` (`apps/rigel-desktop/src/qa/ws.rs`), `ws_export::tests`, `e2e_tests::workspace_view::workspace_and_request_exports`
+- **Screenshots:** `01-workspace-dialog.png`, `02-request-menu.png`, `03-request-dialog.png`
 
 ## M3 Code snippets
 

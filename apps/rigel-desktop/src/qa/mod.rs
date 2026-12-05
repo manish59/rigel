@@ -27,6 +27,7 @@ mod mouse;
 mod n;
 mod o;
 pub mod probe;
+mod ws;
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;

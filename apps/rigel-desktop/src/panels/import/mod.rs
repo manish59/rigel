@@ -42,6 +42,8 @@ pub enum ImportEvent {
         /// Every environment of the collection, reloaded.
         envs: Vec<rigel_model::Environment>,
     },
+    /// A Postman export or several files: the bulk import takes over (ADR 0029).
+    Bulk(Vec<PathBuf>),
     /// The user dismissed the dialog.
     Close,
 }
@@ -179,8 +181,15 @@ impl ImportView {
         let clone_dir = self.clone_dir.clone();
         let format = self.format;
         let job = runtime().spawn_blocking(move || {
+            // A Postman export (many collections) goes to the bulk import (ADR 0029).
+            if let Source::File(p) | Source::Dir(p) = &source
+                && format.is_none()
+                && rigel_import::postman_bulk::is_bulk_path(p)
+            {
+                return Ok(Err((p.clone(), true)));
+            }
             match logic::load(&source, &clone_dir)? {
-                Loaded::Rigel(p) => Ok(Err(p)),
+                Loaded::Rigel(p) => Ok(Err((p, false))),
                 Loaded::Text(t) => logic::plan(&t, format).map(Ok),
                 Loaded::Path(p, t) => logic::plan_path(&p, &t, format).map(Ok),
             }
@@ -198,7 +207,11 @@ impl ImportView {
                         this.status = None;
                         this.plan = Some(plan);
                     }
-                    Ok(Err(root)) => {
+                    Ok(Err((root, true))) => {
+                        this.status = None;
+                        cx.emit(ImportEvent::Bulk(vec![root]));
+                    }
+                    Ok(Err((root, false))) => {
                         this.status = Some("Already a Rigel collection: it will be opened".into());
                         this.existing = Some(root);
                     }
@@ -215,6 +228,11 @@ impl ImportView {
     }
 
     fn drop_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        if paths.len() > 1 {
+            // Several files at once: one collection each (ADR 0029).
+            cx.emit(ImportEvent::Bulk(paths.to_vec()));
+            return;
+        }
         if let Some(p) = paths.first() {
             let src = if p.is_dir() {
                 Source::Dir(p.clone())
@@ -229,7 +247,7 @@ impl ImportView {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: !dir,
             directories: dir,
-            multiple: false,
+            multiple: !dir,
             prompt: Some("Import".into()),
         });
         cx.spawn(async move |this, cx| {

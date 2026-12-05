@@ -67,22 +67,33 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             .unwrap_or_default()
     };
     match target {
-        MenuTarget::Root => vec![
-            ("New request".into(), Act::NewRequest(String::new()), false),
-            ("New folder".into(), Act::NewFolder(String::new()), false),
-            ("Run collection…".into(), Act::Run(None), false),
-            ("Settings…".into(), Act::Settings(None), false),
-            (
-                crate::ui::plat("Import…  (Shift+Cmd+I)"),
-                Act::Tool(crate::panels::host::Tool::Import),
-                false,
-            ),
-            (
-                crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
-                Act::Tool(crate::panels::host::Tool::Export),
-                false,
-            ),
-        ],
+        MenuTarget::Root => {
+            let mut v = vec![
+                ("New request".into(), Act::NewRequest(String::new()), false),
+                ("New folder".into(), Act::NewFolder(String::new()), false),
+                ("Run collection…".into(), Act::Run(None), false),
+                ("Settings…".into(), Act::Settings(None), false),
+                (
+                    crate::ui::plat("Import…  (Shift+Cmd+I)"),
+                    Act::Tool(crate::panels::host::Tool::Import),
+                    false,
+                ),
+                (
+                    crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
+                    Act::Tool(crate::panels::host::Tool::Export),
+                    false,
+                ),
+            ];
+            // Every collection of the workspace at once (ADR 0029).
+            if view.in_workspace() {
+                v.push((
+                    "Export workspace…".into(),
+                    Act::Ws(crate::ws_view::WsAct::ExportWorkspace),
+                    false,
+                ));
+            }
+            v
+        }
         MenuTarget::Row {
             path,
             is_folder: true,
@@ -119,6 +130,11 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             ),
             ("Load test…".into(), Act::LoadTest(path.clone()), false),
             ("Show changes".into(), Act::ShowChanges(path.clone()), false),
+            (
+                "Export request…".into(),
+                Act::Ws(crate::ws_view::WsAct::ExportRequest(path.clone())),
+                false,
+            ),
             (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),

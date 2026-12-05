@@ -33,6 +33,7 @@ mod sidebar;
 mod tabs;
 mod traffic;
 mod vcs;
+mod workspace_view;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};

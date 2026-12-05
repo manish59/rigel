@@ -184,7 +184,13 @@ pub fn load(paths: &[PathBuf]) -> Result<BulkSource, ImportError> {
 
 fn load_dir(dir: &Path, src: &mut BulkSource) {
     let mut files = json_files(dir);
-    for sub in ["collection", "collections", "environment", "environments", "globals"] {
+    for sub in [
+        "collection",
+        "collections",
+        "environment",
+        "environments",
+        "globals",
+    ] {
         let d = dir.join(sub);
         if d.is_dir() {
             files.extend(json_files(&d));
@@ -206,7 +212,10 @@ fn json_files(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        })
         .collect();
     v.sort();
     v
@@ -265,9 +274,7 @@ fn is_v1_collection(v: &Value) -> bool {
 
 fn v1_warning(v: &Value, label: &str) -> String {
     let name = v.get("name").and_then(Value::as_str).unwrap_or(label);
-    format!(
-        "{name}: a Postman v1 collection was skipped (export it again as Collection v2.1)"
-    )
+    format!("{name}: a Postman v1 collection was skipped (export it again as Collection v2.1)")
 }
 
 fn add_env_text(text: &str, label: &str, src: &mut BulkSource) {
@@ -511,7 +518,11 @@ mod tests {
     fn export_dir(d: &Path) {
         std::fs::create_dir_all(d.join("collection")).unwrap();
         std::fs::create_dir_all(d.join("environment")).unwrap();
-        std::fs::write(d.join("archive.json"), r#"{"collection":{},"environment":{}}"#).unwrap();
+        std::fs::write(
+            d.join("archive.json"),
+            r#"{"collection":{},"environment":{}}"#,
+        )
+        .unwrap();
         std::fs::write(
             d.join("collection/1.json"),
             coll("Orders", "v2.1.0", "{{orders_url}}/orders"),
@@ -553,7 +564,10 @@ mod tests {
         assert!(!is_bulk_dir(&rigel), "a Rigel collection is never a dump");
         let single = t.path().join("one.postman_collection.json");
         std::fs::write(&single, coll("One", "v2.1.0", "https://x.test")).unwrap();
-        assert!(!is_bulk_path(&single), "one collection is the normal import");
+        assert!(
+            !is_bulk_path(&single),
+            "one collection is the normal import"
+        );
         let dump = t.path().join("dump.json");
         std::fs::write(
             &dump,
@@ -593,12 +607,24 @@ mod tests {
         assert_eq!(by(1).environments, ["Shared"]);
         assert_eq!(p.shared_environments, ["Shared"]);
         for c in &p.collections {
-            assert!(c.collection.meta.variables.iter().any(|v| v.key == "tenant"));
+            assert!(
+                c.collection
+                    .meta
+                    .variables
+                    .iter()
+                    .any(|v| v.key == "tenant")
+            );
         }
         let s = p.summary();
-        assert!(s.iter().any(|l| l == "Environment Orders dev → Orders"), "{s:?}");
+        assert!(
+            s.iter().any(|l| l == "Environment Orders dev → Orders"),
+            "{s:?}"
+        );
         assert!(s.iter().any(|l| l.contains("Shared → copied")), "{s:?}");
-        assert!(s.iter().any(|l| l.starts_with("Globals (1 variable)")), "{s:?}");
+        assert!(
+            s.iter().any(|l| l.starts_with("Globals (1 variable)")),
+            "{s:?}"
+        );
 
         // Written side by side, unique names, never overwriting.
         let into = t.path().join("ws");
@@ -613,7 +639,10 @@ mod tests {
         assert_eq!(back.meta.name, "Orders");
         assert_eq!(back.environments.len(), 2);
         assert!(
-            std::fs::read_dir(into.join("orders")).unwrap().next().is_none(),
+            std::fs::read_dir(into.join("orders"))
+                .unwrap()
+                .next()
+                .is_none(),
             "the existing folder is untouched"
         );
     }
@@ -636,9 +665,17 @@ mod tests {
         .unwrap();
         let src = load(&[dump]).unwrap();
         assert_eq!(src.collections.len(), 1);
-        assert!(src.warnings.iter().any(|w| w.contains("Old") && w.contains("v1")));
+        assert!(
+            src.warnings
+                .iter()
+                .any(|w| w.contains("Old") && w.contains("v1"))
+        );
         assert_eq!(src.globals.len(), 2);
-        assert!(src.globals.iter().all(|g| g.key != "s" || g.value.is_empty()));
+        assert!(
+            src.globals
+                .iter()
+                .all(|g| g.key != "s" || g.value.is_empty())
+        );
         let p = plan(src);
         assert_eq!(p.collections[0].environments, ["Dev"]);
         assert!(p.shared_environments.is_empty());

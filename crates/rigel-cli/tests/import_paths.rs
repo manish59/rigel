@@ -81,7 +81,10 @@ fn postman_export_into_a_workspace() {
         .unwrap();
     assert!(res.status.success(), "{res:?}");
     let out = String::from_utf8_lossy(&res.stdout);
-    assert!(out.contains("Imported 3 collection(s), 6 request(s)"), "{out}");
+    assert!(
+        out.contains("Imported 3 collection(s), 6 request(s)"),
+        "{out}"
+    );
     let shop = rigel_model::fs::load_collection(&into.join("shop-api-2")).unwrap();
     assert_eq!(shop.meta.name, "Shop API");
     let envs: Vec<&str> = shop.environments.iter().map(|e| e.name.as_str()).collect();
@@ -114,4 +117,48 @@ fn postman_export_into_a_workspace() {
         .output()
         .unwrap();
     assert!(!res.status.success());
+}
+
+/// `rigel export` never writes a credential, in any format (ADR 0029).
+#[test]
+fn export_never_writes_credentials() {
+    let t = tempfile::tempdir().unwrap();
+    let c = t.path().join("c");
+    std::fs::create_dir_all(c.join("environments")).unwrap();
+    std::fs::write(c.join("rigel.toml"), "name = \"C\"\nformat = 1\n").unwrap();
+    std::fs::write(
+        c.join("login.req.toml"),
+        "name = \"Login\"\nseq = 1\nmethod = \"POST\"\nurl = \"{{base}}/login\"\n\n[auth]\ntype = \"basic\"\nusername = \"cli-alice\"\npassword = \"cli-s3cr3t\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        c.join("environments/dev.toml"),
+        "name = \"dev\"\n\n[[variables]]\nkey = \"api_token\"\nvalue = \"cli-tok-9\"\n",
+    )
+    .unwrap();
+    for (format, env) in [
+        ("postman", None),
+        ("insomnia", None),
+        ("openapi", None),
+        ("openapi-yaml", None),
+        ("har", None),
+        ("curl", Some("dev")),
+        ("postman-env", Some("dev")),
+    ] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rigel"));
+        cmd.arg("export").arg(&c).arg("--format").arg(format);
+        if let Some(e) = env {
+            cmd.arg("--env").arg(e);
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{format}: {out:?}");
+        let text = String::from_utf8_lossy(&out.stdout);
+        for s in ["cli-alice", "cli-s3cr3t", "cli-tok-9"] {
+            assert!(!text.contains(s), "{format} export holds {s}");
+        }
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("secrets are left blank"),
+            "{format}: the blanked secrets are reported"
+        );
+    }
 }

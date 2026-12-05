@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, deferred, div};
+use gpui::{
+    AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, deferred, div,
+};
 use rigel_import::postman_bulk::{self, BulkPlan};
 
 use crate::app::AppView;
@@ -93,7 +95,7 @@ impl AppView {
     ) {
         let (into, into_is_new) = match &self.wsh.view {
             // Into the open workspace.
-            Some(v) if self.ws_mode() || self.view_toggle_visible() => (v.root.clone(), false),
+            Some(v) if self.in_workspace() => (v.root.clone(), false),
             _ => (new_workspace_dir(&self.bulk_parent()), true),
         };
         let generation = self.wsh.bulk.as_ref().map_or(0, |b| b.generation) + 1;
@@ -113,7 +115,11 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update(cx, |this, cx| {
-                let Some(b) = this.wsh.bulk.as_mut().filter(|b| b.generation == generation)
+                let Some(b) = this
+                    .wsh
+                    .bulk
+                    .as_mut()
+                    .filter(|b| b.generation == generation)
                 else {
                     return;
                 };
@@ -129,25 +135,10 @@ impl AppView {
         cx.notify();
     }
 
-    /// Where a new workspace folder goes: beside the open collection, else Documents.
+    /// Where a new workspace folder goes: the collections folder.
     fn bulk_parent(&self) -> PathBuf {
-        self.ws
-            .as_ref()
-            .filter(|_| !self.ephemeral && !self.is_scratch())
-            .and_then(|w| w.root.parent().map(|p| p.to_owned()))
-            .or_else(|| {
-                directories::UserDirs::new()
-                    .map(|d| d.document_dir().unwrap_or_else(|| d.home_dir()).to_owned())
-            })
-            .unwrap_or_else(std::env::temp_dir)
-    }
-
-    /// The Workspace | Collection toggle shows (the open collection is in a workspace).
-    fn view_toggle_visible(&self) -> bool {
-        match (&self.wsh.view, &self.ws) {
-            (Some(v), Some(w)) => v.member(&w.root).is_some(),
-            _ => false,
-        }
+        // The one place imports go (the collections folder, as the Import dialog).
+        crate::paths::collections_dir()
     }
 
     /// Close the dialog (Esc, Cancel). Returns whether it was open.
@@ -227,7 +218,12 @@ impl AppView {
     }
 
     /// Open `folder` as a workspace in Workspace view.
-    fn bulk_open_workspace(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn bulk_open_workspace(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // An import shows what it made: Workspace view, whatever was chosen before.
         let ws = self
             .settings
@@ -262,137 +258,150 @@ impl AppView {
         } else {
             "the workspace folder"
         };
-        let (title, body, can_import): (String, AnyElement, bool) = match &b.state {
-            BulkState::Reading => (
-                format!("Reading {what}…"),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s(8.))
-                    .child(crate::open_ui::spinner("bulk-spin", 16.0, p.c(p.accent)))
-                    .child(div().text_color(p.c(p.muted)).child("Finding collections and environments"))
-                    .into_any_element(),
-                false,
-            ),
-            BulkState::Failed(e) => (
-                format!("Cannot import {what}"),
-                crate::qa::idiv("bulk-error")
-                    .flex()
-                    .gap(s(8.))
-                    .text_color(p.c(p.err))
-                    .child(icon("triangle-alert", 16.0, p.c(p.err)))
-                    .child(div().flex_1().min_w_0().child(e.clone()))
-                    .into_any_element(),
-                false,
-            ),
-            BulkState::Preview(plan) | BulkState::Writing(plan) => {
-                let lines = preview_lines(plan);
-                let rows = lines.into_iter().take(SHOW_ROWS).enumerate().map(|(i, (name, n, envs))| {
-                    crate::qa::idiv(("bulk-row", i))
+        let (title, body, can_import): (String, AnyElement, bool) =
+            match &b.state {
+                BulkState::Reading => (
+                    format!("Reading {what}…"),
+                    div()
                         .flex()
                         .items_center()
                         .gap(s(8.))
-                        .min_h(s(30.))
-                        .px(s(8.))
-                        .rounded(s(radius::M))
-                        .hover(move |h| h.bg(p.c(p.raised)))
-                        .child(icon("layers", 14.0, p.c(p.accent)))
+                        .child(crate::open_ui::spinner("bulk-spin", 16.0, p.c(p.accent)))
                         .child(
                             div()
+                                .text_color(p.c(p.muted))
+                                .child("Finding collections and environments"),
+                        )
+                        .into_any_element(),
+                    false,
+                ),
+                BulkState::Failed(e) => (
+                    format!("Cannot import {what}"),
+                    crate::qa::idiv("bulk-error")
+                        .flex()
+                        .gap(s(8.))
+                        .text_color(p.c(p.err))
+                        .child(icon("triangle-alert", 16.0, p.c(p.err)))
+                        .child(div().flex_1().min_w_0().child(e.clone()))
+                        .into_any_element(),
+                    false,
+                ),
+                BulkState::Preview(plan) | BulkState::Writing(plan) => {
+                    let lines = preview_lines(plan);
+                    let rows = lines.into_iter().take(SHOW_ROWS).enumerate().map(
+                        |(i, (name, n, envs))| {
+                            crate::qa::idiv(("bulk-row", i))
                                 .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
+                                .items_center()
+                                .gap(s(8.))
+                                .min_h(s(30.))
+                                .px(s(8.))
+                                .rounded(s(radius::M))
+                                .hover(move |h| h.bg(p.c(p.raised)))
+                                .child(icon("layers", 14.0, p.c(p.accent)))
                                 .child(
                                     div()
-                                        .truncate()
-                                        .text_size(s(font::M))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.c(p.text))
-                                        .child(name),
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(s(font::M))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(p.c(p.text))
+                                                .child(name),
+                                        )
+                                        .when(!envs.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .truncate()
+                                                    .text_size(s(font::XS))
+                                                    .text_color(p.c(p.faint))
+                                                    .child(format!(
+                                                        "Environments: {}",
+                                                        envs.join(", ")
+                                                    )),
+                                            )
+                                        }),
                                 )
-                                .when(!envs.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .truncate()
-                                            .text_size(s(font::XS))
-                                            .text_color(p.c(p.faint))
-                                            .child(format!("Environments: {}", envs.join(", "))),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .text_size(s(font::S))
-                                .text_color(p.c(p.muted))
-                                .child(format!("{n} request{}", if n == 1 { "" } else { "s" })),
-                        )
-                });
-                let warnings: Vec<String> = plan
-                    .warnings
-                    .iter()
-                    .cloned()
-                    .chain(plan.collections.iter().flat_map(|c| {
-                        c.warnings
-                            .iter()
-                            .map(move |w| format!("{}: {w}", c.collection.meta.name))
-                    }))
-                    .collect();
-                let more = warnings.len().saturating_sub(SHOW_WARNINGS);
-                let summary = plan.summary();
-                (
-                    format!(
-                        "Import {} collection{} ({} requests)",
-                        plan.collections.len(),
-                        if plan.collections.len() == 1 { "" } else { "s" },
-                        plan.requests()
-                    ),
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(s(8.))
-                        .child(
-                            crate::qa::idiv("bulk-rows")
-                                .flex()
-                                .flex_col()
-                                .max_h(s(240.))
-                                .overflow_y_scroll()
-                                .children(rows),
-                        )
-                        .when(!summary.is_empty(), |d| {
-                            d.child(
-                                div()
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(s(font::S))
+                                        .text_color(p.c(p.muted))
+                                        .child(format!(
+                                            "{n} request{}",
+                                            if n == 1 { "" } else { "s" }
+                                        )),
+                                )
+                        },
+                    );
+                    let warnings: Vec<String> = plan
+                        .warnings
+                        .iter()
+                        .cloned()
+                        .chain(plan.collections.iter().flat_map(|c| {
+                            c.warnings
+                                .iter()
+                                .map(move |w| format!("{}: {w}", c.collection.meta.name))
+                        }))
+                        .collect();
+                    let more = warnings.len().saturating_sub(SHOW_WARNINGS);
+                    let summary = plan.summary();
+                    (
+                        format!(
+                            "Import {} collection{} ({} requests)",
+                            plan.collections.len(),
+                            if plan.collections.len() == 1 { "" } else { "s" },
+                            plan.requests()
+                        ),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(s(8.))
+                            .child(
+                                crate::qa::idiv("bulk-rows")
                                     .flex()
                                     .flex_col()
-                                    .gap(s(2.))
-                                    .text_size(s(font::S))
-                                    .text_color(p.c(p.muted))
-                                    .children(summary.into_iter().map(|l| div().child(l))),
+                                    .max_h(s(240.))
+                                    .overflow_y_scroll()
+                                    .children(rows),
                             )
-                        })
-                        .when(!warnings.is_empty(), |d| {
-                            d.child(
-                                crate::qa::idiv("bulk-warnings")
-                                    .flex()
-                                    .flex_col()
-                                    .gap(s(2.))
-                                    .text_size(s(font::S))
-                                    .text_color(p.c(p.warn))
-                                    .children(
-                                        warnings
-                                            .into_iter()
-                                            .take(SHOW_WARNINGS)
-                                            .map(|w| div().child(format!("Warning: {w}"))),
-                                    )
-                                    .when(more > 0, |d| d.child(format!("…and {more} more"))),
-                            )
-                        })
-                        .into_any_element(),
-                    matches!(b.state, BulkState::Preview(_)),
-                )
-            }
-        };
+                            .when(!summary.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(s(2.))
+                                        .text_size(s(font::S))
+                                        .text_color(p.c(p.muted))
+                                        .children(summary.into_iter().map(|l| div().child(l))),
+                                )
+                            })
+                            .when(!warnings.is_empty(), |d| {
+                                d.child(
+                                    crate::qa::idiv("bulk-warnings")
+                                        .flex()
+                                        .flex_col()
+                                        .gap(s(2.))
+                                        .text_size(s(font::S))
+                                        .text_color(p.c(p.warn))
+                                        .children(
+                                            warnings
+                                                .into_iter()
+                                                .take(SHOW_WARNINGS)
+                                                .map(|w| div().child(format!("Warning: {w}"))),
+                                        )
+                                        .when(more > 0, |d| d.child(format!("…and {more} more"))),
+                                )
+                            })
+                            .into_any_element(),
+                        matches!(b.state, BulkState::Preview(_)),
+                    )
+                }
+            };
         let writing = matches!(b.state, BulkState::Writing(_));
         let card = crate::qa::idiv("bulk-import")
             .flex()
@@ -546,8 +555,14 @@ mod tests {
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().any(|(n, r, _)| n == "Shop API" && *r == 3));
         let msg = done_message(&plan, Path::new("/x/ws"));
-        assert!(msg.starts_with("Imported 3 collections (6 requests) into ws"), "{msg}");
-        assert!(msg.contains("Staging → copied to every collection"), "{msg}");
+        assert!(
+            msg.starts_with("Imported 3 collections (6 requests) into ws"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("Staging → copied to every collection"),
+            "{msg}"
+        );
         assert!(msg.contains("Globals (1 variable)"), "{msg}");
     }
 

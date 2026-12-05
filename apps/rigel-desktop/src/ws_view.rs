@@ -131,6 +131,8 @@ pub enum WsAfter {
     Settings,
     /// The collection runner.
     Run,
+    /// The Export dialog for the collection.
+    Export,
 }
 
 /// A collection node's context-menu action (member index).
@@ -152,6 +154,12 @@ pub enum WsAct {
     Reveal(usize),
     /// Remove it from the workspace view (nothing is deleted).
     Hide(usize),
+    /// Export it (the Export dialog).
+    Export(usize),
+    /// Export every collection of the workspace.
+    ExportWorkspace,
+    /// Export one request of the open collection.
+    ExportRequest(String),
 }
 
 impl WsAct {
@@ -166,6 +174,7 @@ impl WsAct {
             WsAct::Rename(_) => "pencil",
             WsAct::Reveal(_) => "external-link",
             WsAct::Hide(_) => "eye-off",
+            WsAct::Export(_) | WsAct::ExportWorkspace | WsAct::ExportRequest(_) => "upload",
         }
     }
 }
@@ -177,7 +186,7 @@ pub(crate) struct WsFilter {
     /// Normalized query of `matches`.
     query: String,
     /// Matching requests per member root, with the tree they index.
-    matches: HashMap<PathBuf, (Arc<TreeIndex>, Arc<Vec<u32>>)>,
+    matches: HashMap<PathBuf, (Arc<TreeIndex>, Arc<crate::sidebar_index::Matches>)>,
     task: Option<gpui::Task<()>>,
 }
 
@@ -205,6 +214,8 @@ pub struct WsHost {
     drop_tab: Option<PathBuf>,
     /// The bulk-import dialog (`bulk_import.rs`).
     pub(crate) bulk: Option<crate::bulk_import::BulkDialog>,
+    /// The workspace / request export dialog (`ws_export.rs`).
+    pub(crate) export: Option<crate::ws_export::ExportDialog>,
     next_gen: u64,
 }
 
@@ -236,6 +247,16 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
         ("New folder".into(), Act::Ws(WsAct::NewFolder(i)), false),
         ("Run collection…".into(), Act::Ws(WsAct::Run(i)), false),
         ("Settings…".into(), Act::Ws(WsAct::Settings(i)), false),
+        (
+            "Export collection…".into(),
+            Act::Ws(WsAct::Export(i)),
+            false,
+        ),
+        (
+            "Export workspace…".into(),
+            Act::Ws(WsAct::ExportWorkspace),
+            false,
+        ),
         ("Rename".into(), Act::Ws(WsAct::Rename(i)), false),
         (
             "Reveal in file manager".into(),
@@ -269,6 +290,14 @@ impl AppView {
 
     fn ws_pref_view(&self, folder: &Path) -> SidebarView {
         self.ws_pref(folder).map(|w| w.view).unwrap_or_default()
+    }
+
+    /// The open collection belongs to a workspace (the view toggle shows).
+    pub fn in_workspace(&self) -> bool {
+        match (&self.wsh.view, &self.ws) {
+            (Some(v), Some(w)) => v.member(&w.root).is_some(),
+            _ => false,
+        }
     }
 
     /// The remembered state of `folder` (created, newest first).
@@ -436,9 +465,9 @@ impl AppView {
             .view
             .as_ref()
             .is_some_and(|v| v.member(root).is_some());
-        if let Some((folder, found, truncated)) = want.filter(|(_, f, _)| {
-            f.iter().any(|c| c.root == root)
-        }) {
+        if let Some((folder, found, truncated)) =
+            want.filter(|(_, f, _)| f.iter().any(|c| c.root == root))
+        {
             self.ws_set_members(folder, &found, truncated, root);
         } else if !known_member {
             // A collection inside a folder opened as a workspace before (a restart,
@@ -616,8 +645,10 @@ impl AppView {
                 let job = runtime().spawn_blocking(move || load_member(&r2, &cache_dir));
                 let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
                 drop(permit);
-                this.update(cx, |this, cx| this.ws_member_loaded(generation, root, res, cx))
-                    .ok();
+                this.update(cx, |this, cx| {
+                    this.ws_member_loaded(generation, root, res, cx)
+                })
+                .ok();
             })
             .detach();
         }
@@ -660,7 +691,12 @@ impl AppView {
     }
 
     /// After the open collection's session came back: do what was asked for it.
-    pub(crate) fn ws_after_open(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ws_after_open(
+        &mut self,
+        root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some((target, after)) = self.wsh.pending.take() else {
             return;
         };
@@ -681,6 +717,11 @@ impl AppView {
                 cx,
             ),
             WsAfter::Run => self.open_runner(None, window, cx),
+            WsAfter::Export => {
+                if self.tools.open != Some(crate::panels::host::Tool::Export) {
+                    self.toggle_tool(crate::panels::host::Tool::Export, window, cx);
+                }
+            }
         }
     }
 
@@ -762,6 +803,13 @@ impl AppView {
                 }
             }
             WsAct::Hide(i) => self.ws_hide(i, window, cx),
+            WsAct::Export(i) => self.ws_switch_then(i, Some(WsAfter::Export), window, cx),
+            WsAct::ExportWorkspace => {
+                self.open_export_dialog(crate::ws_export::ExportTarget::Workspace, cx)
+            }
+            WsAct::ExportRequest(path) => {
+                self.open_export_dialog(crate::ws_export::ExportTarget::Request(path), cx)
+            }
         }
     }
 
@@ -788,7 +836,11 @@ impl AppView {
         let folder = v.root.clone();
         let is_open = self.ws.as_ref().is_some_and(|w| w.root == root);
         if is_open {
-            let next = if i + 1 < v.members.len() { i + 1 } else { i - 1 };
+            let next = if i + 1 < v.members.len() {
+                i + 1
+            } else {
+                i - 1
+            };
             if self.dirty_count() > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
                 self.toast("Save or discard the unsaved changes first", cx);
                 return;
@@ -1004,7 +1056,7 @@ impl AppView {
                         self.wsh.filter.query == q
                             && m.tree.as_ref().is_some_and(|mt| Arc::ptr_eq(mt, t))
                     })
-                    .filter(|(_, hits)| !hits.is_empty());
+                    .filter(|(_, hits)| !hits.ids.is_empty());
                 if let Some((t, hits)) = hit {
                     items.push(WsItem::Coll(i));
                     items.extend(
@@ -1097,7 +1149,7 @@ impl AppView {
         &mut self,
         generation: u64,
         q: String,
-        matches: HashMap<PathBuf, (Arc<TreeIndex>, Arc<Vec<u32>>)>,
+        matches: HashMap<PathBuf, (Arc<TreeIndex>, Arc<crate::sidebar_index::Matches>)>,
         cx: &mut Context<Self>,
     ) {
         let f = &mut self.wsh.filter;
@@ -1116,7 +1168,10 @@ impl AppView {
     /// The Workspace | Collection switch (`None` outside a workspace).
     pub fn view_toggle(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let v = self.wsh.view.as_ref()?;
-        let in_ws = self.ws.as_ref().is_some_and(|w| v.member(&w.root).is_some());
+        let in_ws = self
+            .ws
+            .as_ref()
+            .is_some_and(|w| v.member(&w.root).is_some());
         if !in_ws {
             return None;
         }
@@ -1145,7 +1200,11 @@ impl AppView {
                             .hover(move |h| h.text_color(p.c(p.text)))
                     }
                 })
-                .child(icon(ic, 12.0, if on { p.c(p.accent) } else { p.c(p.faint) }))
+                .child(icon(
+                    ic,
+                    12.0,
+                    if on { p.c(p.accent) } else { p.c(p.faint) },
+                ))
                 .child(text)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_sidebar_view(view, cx)))
         };
@@ -1166,7 +1225,12 @@ impl AppView {
                             "Workspace {}: all its collections, or only the open one",
                             v.name()
                         )))
-                        .child(seg("sb-view-ws", "Workspace", SidebarView::Workspace, "layers"))
+                        .child(seg(
+                            "sb-view-ws",
+                            "Workspace",
+                            SidebarView::Workspace,
+                            "layers",
+                        ))
                         .child(seg(
                             "sb-view-coll",
                             "Collection",
@@ -1229,9 +1293,11 @@ impl AppView {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ws_answer_large(Some(SidebarView::Collection), cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.ws_answer_large(Some(SidebarView::Collection), cx)
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button(
@@ -1243,9 +1309,11 @@ impl AppView {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ws_answer_large(Some(SidebarView::Workspace), cx)
-                                    })),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.ws_answer_large(Some(SidebarView::Workspace), cx)
+                                        },
+                                    )),
                                 )
                                 .child(
                                     button(
@@ -1257,9 +1325,11 @@ impl AppView {
                                         false,
                                         p,
                                     )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ws_answer_large(None, cx)
-                                    })),
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.ws_answer_large(None, cx)
+                                        }),
+                                    ),
                                 ),
                         ),
                 )
@@ -1311,7 +1381,11 @@ impl AppView {
         .track_scroll(self.sidebar_scroll.clone())
         .size_full();
         let footer = if filtering {
-            format!("{shown} of {} across {}", count(total, "request"), count(colls, "collection"))
+            format!(
+                "{shown} of {} across {}",
+                count(total, "request"),
+                count(colls, "collection")
+            )
         } else {
             format!(
                 "{} · {}{}",
@@ -1363,6 +1437,22 @@ impl AppView {
                             .flex_none()
                             .gap(s(2.))
                             .child(
+                                icon_btn(
+                                    "ws-export",
+                                    "@upload",
+                                    "Export every collection of the workspace",
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.open_export_dialog(
+                                            crate::ws_export::ExportTarget::Workspace,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
+                            .child(
                                 icon_btn("sb-import", "@import", "Import a collection (⇧⌘I)", p)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_tool(
@@ -1379,13 +1469,15 @@ impl AppView {
                                     "Settings of the open collection",
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.toggle_tool(
-                                        crate::panels::host::Tool::Settings,
-                                        window,
-                                        cx,
-                                    )
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
+                                        this.toggle_tool(
+                                            crate::panels::host::Tool::Settings,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
                             )
                             .child(
                                 icon_btn(
@@ -1394,10 +1486,12 @@ impl AppView {
                                     "New request in the open collection (⌘N)",
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    let f = this.default_folder();
-                                    this.show_type_picker(f, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _window, cx| {
+                                        let f = this.default_folder();
+                                        this.show_type_picker(f, cx)
+                                    },
+                                )),
                             )
                             .child(
                                 icon_btn(
@@ -1406,10 +1500,12 @@ impl AppView {
                                     "New folder in the open collection (⇧⌘N)",
                                     p,
                                 )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let f = this.default_folder();
-                                    this.new_folder_in(&f, cx)
-                                })),
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let f = this.default_folder();
+                                        this.new_folder_in(&f, cx)
+                                    },
+                                )),
                             ),
                     ),
             )
@@ -1667,7 +1763,11 @@ impl AppView {
                 }),
             )
             .child(icon(
-                if open { "chevron-down" } else { "chevron-right" },
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
                 13.0,
                 p.c(p.faint),
             ))
@@ -1758,7 +1858,11 @@ impl AppView {
             RowKind::Folder { open, count } => base
                 .on_click(cx.listener(move |this, _, _, cx| this.ws_toggle_folder(i, &path, cx)))
                 .child(icon(
-                    if *open { "chevron-down" } else { "chevron-right" },
+                    if *open {
+                        "chevron-down"
+                    } else {
+                        "chevron-right"
+                    },
                     13.0,
                     p.c(p.faint),
                 ))
@@ -1828,7 +1932,10 @@ fn load_member(root: &Path, cache_dir: &Path) -> Result<(Arc<TreeIndex>, String)
     } else {
         idx
     };
-    Ok((Arc::new(TreeIndex::build(&idx)), idx.collection_name.clone()))
+    Ok((
+        Arc::new(TreeIndex::build(&idx)),
+        idx.collection_name.clone(),
+    ))
 }
 
 /// Set the name in `root/rigel.toml`, keeping every other field.
@@ -1862,7 +1969,10 @@ mod tests {
         .unwrap();
         rename_collection(t.path(), "New name").unwrap();
         let text = std::fs::read_to_string(t.path().join("rigel.toml")).unwrap();
-        assert!(text.contains("New name") && text.contains("keep me"), "{text}");
+        assert!(
+            text.contains("New name") && text.contains("keep me"),
+            "{text}"
+        );
         assert!(rename_collection(&t.path().join("missing"), "x").is_err());
     }
 }

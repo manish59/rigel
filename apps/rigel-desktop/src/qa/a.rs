@@ -31,6 +31,16 @@ pub fn cases() -> Vec<Case> {
         ("A2.3", "Open folder: empty folder says so", a2_3),
         ("A2.4", "Open folder: missing folder shows an error", a2_4),
         (
+            "A2.5",
+            "Workspace view: open all as workspace, switch from a request",
+            super::ws::a2_5
+        ),
+        (
+            "A2.6",
+            "Workspace view: large-workspace banner and the view toggle",
+            super::ws::a2_6
+        ),
+        (
             "A3.1",
             "Collection tabs: open three, switch, drafts survive, close",
             a3_1

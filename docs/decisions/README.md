@@ -36,3 +36,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0026](0026-collection-tabs-in-the-title-bar.md) | Collection tabs in the title bar reuse the one open path; drafts park in the session store, else the prompt | accepted |
 | [0027](0027-connections-default-values-and-environment-overrides.md) | Connections: Default values plus per-environment overrides; one editor and a grid for every kind | accepted |
 | [0028](0028-secret-sources-team-secrets-and-audit.md) | Secret source per environment, age-encrypted team secrets in the repo, local hash-chained audit log with SIEM forwarding, admin policy | proposed |
+| [0029](0029-workspace-view-bulk-import-and-secret-free-exports.md) | Workspace view of a folder of collections, bulk Postman import, exports never carry credentials | accepted |
