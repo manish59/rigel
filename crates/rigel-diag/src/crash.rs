@@ -162,6 +162,22 @@ pub fn pending(dir: &Path) -> Option<(PathBuf, CrashReport)> {
         .find_map(|p| read(&p).filter(|r| !r.handled).map(|r| (p, r)))
 }
 
+/// The newest unhandled report of `app` written by this very build (same version
+/// and commit). After an update, crashes of the old build are not offered again:
+/// they may already be fixed, and the report would name the wrong version.
+pub fn pending_from_this_build(dir: &Path, app: &str) -> Option<(PathBuf, CrashReport)> {
+    list(dir).into_iter().rev().find_map(|p| {
+        read(&p)
+            .filter(|r| {
+                !r.handled
+                    && r.app == app
+                    && r.version == crate::VERSION
+                    && r.commit == crate::COMMIT
+            })
+            .map(|r| (p, r))
+    })
+}
+
 /// Mark a report as reported or dismissed so it is not offered again.
 pub fn mark_handled(path: &Path) -> std::io::Result<()> {
     let mut r = read(path).ok_or_else(|| std::io::Error::other("unreadable crash report"))?;
@@ -250,6 +266,30 @@ mod tests {
         assert_eq!(pending(d.path()).unwrap().0, a);
         mark_handled(&a).unwrap();
         assert!(pending(d.path()).is_none());
+    }
+
+    #[test]
+    fn only_crashes_of_this_build_and_app_are_offered() {
+        let d = tempfile::tempdir().unwrap();
+        let mut old = sample("old build");
+        old.version = "0.0.1-old".into();
+        write(d.path(), &old).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let mut cli = sample("cli");
+        cli.app = "rigel".into();
+        write(d.path(), &cli).unwrap();
+        assert!(pending_from_this_build(d.path(), "rigel-desktop").is_none());
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let mut other_commit = sample("other commit");
+        other_commit.commit = "ffffffffff".into();
+        write(d.path(), &other_commit).unwrap();
+        assert!(pending_from_this_build(d.path(), "rigel-desktop").is_none());
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        write(d.path(), &sample("this build")).unwrap();
+        let (_, r) = pending_from_this_build(d.path(), "rigel-desktop").unwrap();
+        assert_eq!(r.message, "this build");
+        // The old reports are kept for "Report a problem".
+        assert_eq!(list(d.path()).len(), 4);
     }
 
     #[test]

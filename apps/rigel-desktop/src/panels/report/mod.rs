@@ -53,10 +53,13 @@ pub struct ReportHost {
 }
 
 impl ReportHost {
-    /// Look for an unreported crash from an earlier run.
+    /// Look for an unreported crash from an earlier run of this same build.
     pub fn load() -> Self {
         Self {
-            crash: rigel_diag::crash::pending(&rigel_diag::crash_dir(&diag_dir())),
+            crash: rigel_diag::crash::pending_from_this_build(
+                &rigel_diag::crash_dir(&diag_dir()),
+                "rigel-desktop",
+            ),
             ..Default::default()
         }
     }
