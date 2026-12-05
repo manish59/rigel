@@ -57,9 +57,9 @@ shop/                                ← project root (git repo)
 - The title-bar environment picker is the single switch for every collection and connection
   of the project.
 - **Finding the project.** Opening a collection walks up from its folder (bounded, ADR 0025) to
-  the nearest `rigel-project.toml`. With none, the collection folder is its own project: its
-  `environments/` and connection folders are used as today. Every beta.1 collection keeps
-  working with no step.
+  the nearest `rigel-project.toml`. With none, the desktop offers "Create project here" and the
+  CLI says to run `rigel new project`. There is one layout; no compatibility with the beta.1
+  per-collection layout (owner, 2026-12-05: nothing has been released as a full version).
 - The desktop "Workspace" (0029) becomes "Project". Opening a folder of collections offers
   "Make this a project", which writes `rigel-project.toml` and moves nothing until asked.
 - Collections under `collections/` are the default; collections anywhere below the project root
@@ -77,12 +77,9 @@ Lookup is **run values → test data (CSV row) → selected environment**. Nothi
 - **Test data** (was "data"): CSV/JSON rows for data-driven runs. Not shown as variables.
 - **A project always has at least one environment, and one is always selected.** A new project
   starts with `environments/local.toml`. The "No environment" state is gone.
-- **Compatibility.** Legacy `[[variables]]` in `rigel.toml` are still read. In memory they act
-  as defaults below the environment, so old collections run unchanged in the CLI and CI. The
-  desktop offers a one-click migration ("Move collection variables into environments"): every
-  environment gets the keys it lacks, the environment's value wins on conflict, secret values
-  move in the keychain, and `rigel.toml` loses its `[[variables]]`. `rigel migrate
-  variables` does the same from the CLI. Saving never writes `[[variables]]` again.
+- **No compatibility layer.** `[[variables]]` in `rigel.toml` and globals are removed from the
+  model, not kept as a hidden layer; there is no migration command. Beta.1 users re-import
+  or recreate their environments.
 - **Importers** put Postman/Insomnia collection variables and globals into every imported
   environment, environment value wins. With no environment in the import, they create `local`.
 
@@ -151,8 +148,7 @@ patterns in `rigel-project.toml` (`[secrets] patterns = ["ACME-[A-Z0-9]{32}"]`).
 - **After a leak.** When a pushed commit holds a secret, Rigel says to rotate it; rewriting
   history is not enough.
 
-**Keychain scope** becomes the project id. Reads fall back to the old path-hash scope and copy
-the entry over, so existing secrets survive the move.
+**Keychain scope** becomes the project id. No fallback to the old path-hash scope.
 
 ### 5. Git is the user's tool, not Rigel's
 
@@ -170,8 +166,8 @@ uses their own git tool. "Create issue" stays: it is a request in the collection
   the app is built on. Three lookup places instead of five, two of which the user never edits.
 - Shared values are repeated in each environment file. Accepted: what is in `prod.toml` is
   exactly what prod gets, and key sync plus duplicate make the repetition cheap.
-- Breaking for the format after beta.1, softened by reading old layouts and an explicit
-  migration. `CollectionMeta.variables` stays in the model, read-only, until 2.0.
+- Breaking for the beta.1 format, on purpose: no full version has been released, so there is
+  one layout and no compatibility code.
 - Every commit path gains a scan; `rigel-secretscan` becomes a hot path on typing and saving
   and must stay fast (it already skips placeholders and low-entropy text).
 - Lands before beta 2, after the feature freeze (owner decision 2026-12-05).

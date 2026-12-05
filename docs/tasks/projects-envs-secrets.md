@@ -192,3 +192,27 @@ Shared rules for every lane:
 - Project with two collections: one picker switch changes both.
 - Duplicate modes and key sync in the editor model.
 - Missing-values prompt before send and run.
+
+---
+
+## Lane 4 (after lane 3 merges): remove the compatibility code
+
+Owner, 2026-12-05: no full version has been released, so Rigel keeps one layout and no
+compatibility code. Delete, do not hide:
+- `CollectionMeta.variables` (and every struct literal, fixture and test that sets it), the
+  legacy-defaults layer in `initial_scopes`/runner/matrix/codefirst/MCP/hubs, `keeps_legacy_variables`,
+  the save-side fold, `fold_legacy_variables`.
+- `migrate_collection_variables`, `MigrationReport`, `rigel_secrets::move_migrated_secrets`,
+  `rigel migrate variables`, and their tests and docs.
+- `Project::implicit` and the "collection is its own project" path: no `rigel-project.toml` → the
+  CLI fails with "not in a Rigel project; run `rigel new project`", the desktop offers "Create
+  project here". Connections and environments are looked up only at the project root.
+- The keychain path-hash fallback (`FallbackStore` old scope, `legacy_scope`, `scope_for_root`
+  users).
+- The globals scope as a stored concept: `--global-var` is removed (use `--env-var` or run
+  values); `pm.globals` / `pm.collectionVariables` stay only as aliases for imported Postman
+  scripts, writing run values.
+- `examples/` and `testenv/collection/` become projects; the beta.1 golden test
+  (`crates/rigel-cli/tests/compat_beta1.rs`) is deleted.
+- Desktop places lane 3 lists as still reading legacy variables.
+Docs: `docs/environments.md` drops the migration and legacy sections.
