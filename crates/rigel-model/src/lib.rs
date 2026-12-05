@@ -11,6 +11,7 @@ pub mod env;
 pub mod fs;
 pub mod load;
 pub mod portable;
+pub mod project;
 pub mod run_config;
 
 pub use load::LoadProfile;
@@ -1180,7 +1181,11 @@ pub struct CollectionMeta {
     pub format: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Legacy collection variables (ADR 0030): still read, never written by serialization.
+    /// In a run their enabled values are the lowest layer, below the environment. A file that
+    /// still has them keeps them on save ([`fs::save_collection_meta`]) until
+    /// [`project::migrate_collection_variables`] moves them into the environments.
+    #[serde(default, skip_serializing)]
     pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Auth::is_inherit")]
     pub auth: Auth,
