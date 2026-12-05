@@ -1,0 +1,91 @@
+openapi: 3.0.3
+info:
+  title: QA Shop API
+  version: 1.0.0
+  description: Synthetic OpenAPI 3 document for Rigel QA (M1.5, N1, N2).
+servers:
+  - url: http://127.0.0.1:18080
+tags:
+  - name: users
+  - name: orders
+paths:
+  /users:
+    get:
+      tags: [users]
+      operationId: listUsers
+      summary: List users
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: A page of users
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/User" }
+    post:
+      tags: [users]
+      operationId: createUser
+      summary: Create a user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/NewUser" }
+            example: { name: Ada, email: ada@example.test }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+  /users/{id}:
+    get:
+      tags: [users]
+      operationId: getUser
+      summary: Get a user
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: The user
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "404":
+          description: Not found
+  /orders:
+    get:
+      tags: [orders]
+      operationId: listOrders
+      summary: List orders
+      security:
+        - bearer: []
+      responses:
+        "200":
+          description: Orders
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+  schemas:
+    NewUser:
+      type: object
+      required: [name, email]
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+    User:
+      allOf:
+        - $ref: "#/components/schemas/NewUser"
+        - type: object
+          required: [id]
+          properties:
+            id: { type: integer }

@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info:
+  title: Lint target
+  version: "0.1"
+paths:
+  /things/{id}:
+    get:
+      responses:
+        "200":
+          description: ok
+  /things:
+    post:
+      operationId: createThing
+      responses:
+        default:
+          description: whatever

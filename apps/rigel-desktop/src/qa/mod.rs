@@ -22,7 +22,10 @@ mod f;
 mod g;
 mod h;
 mod i;
+mod m;
 mod mouse;
+mod n;
+mod o;
 pub mod probe;
 
 use std::path::{Path, PathBuf};
@@ -82,6 +85,9 @@ pub fn cases() -> Vec<Case> {
         g::cases(),
         h::cases(),
         i::cases(),
+        m::cases(),
+        n::cases(),
+        o::cases(),
     ] {
         v.extend(list);
     }
@@ -170,6 +176,34 @@ impl Qa {
     /// The test API base URL (`http://127.0.0.1:<port>`).
     pub fn base_url(&self) -> String {
         std::env::var("RIGEL_QA_BASE_URL").unwrap_or_default()
+    }
+
+    /// A file or folder of the QA test data (`docs/qa/data/<rel>`; `RIGEL_QA_DATA` overrides
+    /// the folder).
+    pub fn data(&self, rel: &str) -> PathBuf {
+        std::env::var_os("RIGEL_QA_DATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/qa/data"))
+            })
+            .join(rel)
+    }
+
+    /// Open the command palette (⌘K), type `text` and press Enter, as a user runs a
+    /// command that has no shortcut.
+    pub async fn palette(&mut self, cx: &mut AsyncWindowContext, text: &str) -> bool {
+        self.key(cx, "cmd-k");
+        if !self
+            .wait(cx, "the command palette", 5, |v, _| v.palette.is_some())
+            .await
+        {
+            return false;
+        }
+        self.type_text(cx, text);
+        sleep(cx, 250).await;
+        self.key(cx, "enter");
+        sleep(cx, 300).await;
+        true
     }
 
     /// A scratch directory for this case (under the runner's temp root).

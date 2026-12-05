@@ -740,22 +740,27 @@ impl AppView {
         self.tools.sub = Some(cx.subscribe_in(
             &view,
             window,
-            |this: &mut Self, _, ev: &ImportEvent, window, cx| match ev {
-                ImportEvent::Done(root) => {
-                    let root = root.clone();
-                    this.close_tool(cx);
-                    this.open_workspace(root, window, cx);
-                }
-                ImportEvent::Added(paths) => {
-                    let paths = paths.clone();
-                    this.close_tool(cx);
-                    for p in &paths {
-                        this.open_request(p, window, cx);
+            |this: &mut Self, _, ev: &ImportEvent, window, cx| {
+                // The dialog (and the button or field that had focus) goes away: give the
+                // keyboard back to the window, or shortcuts stop until something is clicked.
+                window.focus(&this.focus);
+                match ev {
+                    ImportEvent::Done(root) => {
+                        let root = root.clone();
+                        this.close_tool(cx);
+                        this.open_workspace(root, window, cx);
                     }
-                    this.revalidate(cx);
-                }
-                ImportEvent::Close => {
-                    this.close_tool(cx);
+                    ImportEvent::Added(paths) => {
+                        let paths = paths.clone();
+                        this.close_tool(cx);
+                        for p in &paths {
+                            this.open_request(p, window, cx);
+                        }
+                        this.revalidate(cx);
+                    }
+                    ImportEvent::Close => {
+                        this.close_tool(cx);
+                    }
                 }
             },
         ));
@@ -842,7 +847,8 @@ impl AppView {
                     this.tools.sub = Some(cx.subscribe_in(
                         &view,
                         window,
-                        |this: &mut Self, _, _: &ExportEvent, _, cx| {
+                        |this: &mut Self, _, _: &ExportEvent, window, cx| {
+                            window.focus(&this.focus);
                             this.close_tool(cx);
                         },
                     ));
@@ -882,7 +888,8 @@ impl AppView {
                 this.tools.sub = Some(cx.subscribe_in(
                     &view,
                     window,
-                    |this: &mut Self, _, _: &CodegenEvent, _, cx| {
+                    |this: &mut Self, _, _: &CodegenEvent, window, cx| {
+                        window.focus(&this.focus);
                         this.close_tool(cx);
                     },
                 ));

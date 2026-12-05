@@ -81,6 +81,40 @@ pub fn import(input: &str, format: Option<&str>) -> Result<Imported, ImportError
     chosen.import(input)
 }
 
+/// Import a file or a Bruno collection directory, with `format` or auto-detected.
+///
+/// Formats that refer to other files (OpenAPI `$ref`s, WSDL imports, RAML `!include`s)
+/// are read from `path` so relative references resolve; `text` is the file's contents
+/// (ignored for a directory). The CLI and the desktop share this so both import a path
+/// the same way.
+pub fn import_path(
+    path: &std::path::Path,
+    text: &str,
+    format: Option<&str>,
+) -> Result<Imported, ImportError> {
+    if path.is_dir() {
+        if format.is_some_and(|f| f != "bruno") {
+            return Err(ImportError::Invalid {
+                format: "bruno",
+                message: "a directory can only be imported as a Bruno collection".into(),
+            });
+        }
+        return bruno::import_dir(path);
+    }
+    let id = match format {
+        Some(f) => Some(f),
+        None => ["openapi", "wsdl", "raml"]
+            .into_iter()
+            .find(|id| importers().iter().any(|i| i.id() == *id && i.detect(text))),
+    };
+    match id {
+        Some("openapi") => openapi::OpenApiImporter.import_file(path),
+        Some("wsdl") => wsdl::WsdlImporter.import_file(path),
+        Some("raml") => raml::RamlImporter.import_file(path),
+        _ => import(text, format),
+    }
+}
+
 /// An empty collection skeleton for importers to fill.
 pub fn empty_collection(name: impl Into<String>) -> Collection {
     let name = name.into();

@@ -1,0 +1,22 @@
+meta {
+  name: Create user
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{base_url}}/users
+  body: json
+  auth: inherit
+}
+
+headers {
+  X-Request-Source: qa
+}
+
+body:json {
+  {
+    "name": "Ada",
+    "email": "ada@example.test"
+  }
+}

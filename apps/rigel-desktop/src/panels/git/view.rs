@@ -24,6 +24,52 @@ pub enum GitEvent {
 
 impl gpui::EventEmitter<GitEvent> for GitPanel {}
 
+/// What the `--qa` driver reads from the Git panel. Only `crate::qa` calls these.
+impl GitPanel {
+    /// The commit message field.
+    pub fn qa_message(&self) -> Entity<InputState> {
+        self.message.clone()
+    }
+
+    /// The new-branch name field.
+    pub fn qa_branch_input(&self) -> Entity<InputState> {
+        self.branch.clone()
+    }
+
+    /// The repository state shown.
+    pub fn qa_snapshot(&self) -> Snapshot {
+        self.snap.clone()
+    }
+
+    /// The running operation, if any.
+    pub fn qa_busy(&self) -> Option<&'static str> {
+        self.busy
+    }
+
+    /// The last result: `(is_error, text)`.
+    pub fn qa_notice(&self) -> Option<(bool, String)> {
+        self.notice.clone()
+    }
+
+    /// Forget the last result, so the next operation's notice can be told apart from it.
+    pub fn qa_clear_notice(&mut self) {
+        self.notice = None;
+    }
+
+    /// The incoming or published request diff under the notice.
+    pub fn qa_detail(&self) -> Vec<String> {
+        self.detail
+            .iter()
+            .map(|l| format!("{} {}", l.sign, l.text))
+            .collect()
+    }
+
+    /// Pull found diverged branches (Rebase / Merge shown).
+    pub fn qa_diverged(&self) -> bool {
+        self.diverged
+    }
+}
+
 /// Git panel state.
 pub struct GitPanel {
     root: PathBuf,
@@ -270,8 +316,7 @@ impl GitPanel {
 }
 
 fn btn(id: &'static str, label: &str, p: Palette, primary: bool) -> gpui::Stateful<gpui::Div> {
-    let b = div()
-        .id(id)
+    let b = crate::qa::idiv(id)
         .flex()
         .items_center()
         .justify_center()
@@ -392,8 +437,7 @@ impl Render for GitPanel {
             .map(|(i, b)| {
                 let on = snap.branch.as_deref() == Some(b.as_str());
                 let name = b.clone();
-                div()
-                    .id(("gb", i))
+                crate::qa::idiv(("gb", i))
                     .px(s(8.))
                     .h(s(22.))
                     .flex()
@@ -457,8 +501,7 @@ impl Render for GitPanel {
                 )))
         });
 
-        div()
-            .id("git-panel")
+        crate::qa::idiv("git-panel")
             .flex()
             .flex_col()
             .gap(s(10.))

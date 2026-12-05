@@ -1,0 +1,1 @@
+{"info":{"name":"No schema (undetected)"},"item":[{"name":"Ping","request":{"method":"GET","url":"http://127.0.0.1:18080/health"}},{"name":"Echo","request":{"method":"POST","url":"http://127.0.0.1:18080/echo","body":{"mode":"raw","raw":"hi"}}}]}

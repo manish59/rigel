@@ -1,20 +1,24 @@
 # Desktop QA: functional cases, screenshots, results
 
-This folder holds the functional test cases of the desktop app (suites A–H of
+This folder holds the functional test cases of the desktop app (suites A–P of
 [`feature-inventory.md`](feature-inventory.md)), the test data, the screenshots each case
 takes, and the latest results.
 
 | Path | What |
 |---|---|
-| `cases/<A..H>.md` | One file per suite: every case with its ID, preconditions, test data, steps, expected result and screenshot names, plus a **manual checklist** for what a script cannot do (OS file dialogs, the system browser, the clipboard). |
+| `cases/<A..P>.md` | One file per suite: every case with its ID, preconditions, test data, steps, expected result and screenshot names, plus a **manual checklist** for what a script cannot do (OS file dialogs, the system browser, the clipboard). |
 | `screens/<case-id>/NN-<step>.png` | Window-only screenshots, 1600 px wide, light theme. Not committed (about 90 MB for a full run): `scripts/qa/run.sh all` makes them again. |
-| `results.md` | The last full run: summary and one row per case. |
+| `results.md`, `results-I-L.md`, `results-M-P.md` | The last runs: summary and one row per case. |
+| `data/` | Synthetic fixtures (import formats, specs). `RIGEL_QA_DATA` points the app at it; the runner sets it. |
+| `../../scripts/qa/install-variations.sh` | Suite P1: `install.sh` variations against a fake local release. |
 | `../../scripts/qa/run.sh` | The runner. |
-| `../../apps/rigel-desktop/src/qa/` | The driver (`--qa=<case-id>`) and the cases (`a.rs` … `h.rs`). |
+| `../../apps/rigel-desktop/src/qa/` | The driver (`--qa=<case-id>`) and the cases (`a.rs` … `o.rs`). |
 
 Test data is the API test collection `testenv/api-server/collection` (63 requests against
 `testenv/api-server/server.py`, credentials in its `environments/local.toml`). Cases that
-need other files write them into their own temporary folder.
+need other files write them into their own temporary folder, or copy them from `data/`.
+Git cases (suite O) use a per-case `GIT_CONFIG_GLOBAL` and local bare repositories reached
+by `file://` URLs: no network, no credentials.
 
 ## How a case runs
 

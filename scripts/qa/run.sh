@@ -93,6 +93,9 @@ for id in "${CASES[@]}"; do
   # Trusted, as a user would after "Trust": the collection's scripts run.
   RIGEL_CONFIG_DIR="$case_dir/config" "$CLI" trust "$coll" >/dev/null 2>&1 || true
   curl -fs -X POST "$BASE/reset" >/dev/null 2>&1 || true
+  # Git never reads your ~/.gitconfig (identity, credential helpers, hooks) in a QA run.
+  printf '[user]\n\tname = Rigel QA\n\temail = qa@example.test\n[init]\n\tdefaultBranch = main\n' \
+    >"$case_dir/gitconfig"
   phase=1
   code=0
   while :; do
@@ -100,6 +103,8 @@ for id in "${CASES[@]}"; do
       RIGEL_DATA_DIR="$case_dir/data" RIGEL_THEME=light RIGEL_REPORT_DRY_RUN=1 \
       RIGEL_QA_OUT="$OUT" RIGEL_QA_COLLECTION="$coll" RIGEL_QA_BASE_URL="$BASE" \
       RIGEL_QA_TMP="$case_dir/tmp" RIGEL_QA_PHASE="$phase" RIGEL_QA_WINID="$WINID" \
+      GIT_CONFIG_GLOBAL="$case_dir/gitconfig" GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+      RIGEL_QA_DATA="$ROOT/docs/qa/data" \
       "$APP" --qa="$id" >>"$case_dir/app.log" 2>&1 &
     APP_PID=$!
     waited=0

@@ -350,3 +350,37 @@ fn node_fetch_executes_identically() {
         &script_runner("node", "snippet.js", &[]),
     );
 }
+
+#[test]
+fn ruby_net_http_executes_identically() {
+    if !have("ruby", "--version") {
+        eprintln!("skipping: ruby not installed");
+        return;
+    }
+    run_case(
+        Target::RubyNetHttp,
+        &script_runner("ruby", "snippet.rb", &[]),
+    );
+}
+
+#[test]
+fn java_http_executes_identically() {
+    // `java Main.java` runs a single source file (JDK 11+), no build step.
+    if !have("javac", "-version") {
+        eprintln!("skipping: a JDK is not installed");
+        return;
+    }
+    run_case(Target::JavaHttp, &script_runner("java", "Main.java", &[]));
+}
+
+#[test]
+fn swift_urlsession_executes_identically() {
+    if !have("swift", "--version") {
+        eprintln!("skipping: swift not installed");
+        return;
+    }
+    run_case(
+        Target::SwiftUrlsession,
+        &script_runner("swift", "snippet.swift", &[]),
+    );
+}

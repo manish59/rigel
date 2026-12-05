@@ -19,6 +19,7 @@ use crate::theme::{font, pal, radius, s};
 use crate::ui::pill;
 
 pub mod logic;
+pub mod qa_hooks;
 #[cfg(test)]
 mod tests;
 
@@ -163,6 +164,7 @@ impl ImportView {
             match logic::load(&source, &clone_dir)? {
                 Loaded::Rigel(p) => Ok(Err(p)),
                 Loaded::Text(t) => logic::plan(&t, format).map(Ok),
+                Loaded::Path(p, t) => logic::plan_path(&p, &t, format).map(Ok),
             }
             .map_err(|e: String| e)
         });

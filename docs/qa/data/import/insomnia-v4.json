@@ -1,0 +1,15 @@
+{
+  "_type": "export",
+  "__export_format": 4,
+  "__export_date": "2026-12-01T10:00:00.000Z",
+  "__export_source": "insomnia.desktop.app:v2023.5.8",
+  "resources": [
+    { "_id": "wrk_qa", "_type": "workspace", "parentId": null, "name": "QA Insomnia Workspace" },
+    { "_id": "env_base", "_type": "environment", "parentId": "wrk_qa", "name": "Base Environment", "data": { "base_url": "http://127.0.0.1:18080" } },
+    { "_id": "env_dev", "_type": "environment", "parentId": "env_base", "name": "dev", "data": { "user": "qa" } },
+    { "_id": "fld_users", "_type": "request_group", "parentId": "wrk_qa", "name": "Users" },
+    { "_id": "req_list", "_type": "request", "parentId": "fld_users", "name": "List users", "method": "GET", "url": "{{ _.base_url }}/users", "headers": [{ "name": "Accept", "value": "application/json" }], "parameters": [{ "name": "page", "value": "2" }], "body": {}, "authentication": {} },
+    { "_id": "req_create", "_type": "request", "parentId": "fld_users", "name": "Create user", "method": "POST", "url": "{{ _.base_url }}/users", "headers": [{ "name": "Content-Type", "value": "application/json" }], "body": { "mimeType": "application/json", "text": "{\"name\":\"Ada\"}" }, "authentication": { "type": "bearer", "token": "{{ _.token }}" } },
+    { "_id": "req_health", "_type": "request", "parentId": "wrk_qa", "name": "Health", "method": "GET", "url": "{{ _.base_url }}/health", "headers": [], "body": {}, "authentication": {} }
+  ]
+}

@@ -284,8 +284,7 @@ impl VcsView {
             }),
         };
         let p2 = path.clone();
-        div()
-            .id(("vcs-file", i))
+        crate::qa::idiv(("vcs-file", i))
             .flex()
             .flex_none()
             .items_center()
@@ -836,8 +835,7 @@ impl VcsView {
             .map(|(i, (f, n))| {
                 let on = self.merge_sel.as_deref() == Some(f.as_str());
                 let name = f.clone();
-                div()
-                    .id(("vcs-cfile", i))
+                crate::qa::idiv(("vcs-cfile", i))
                     .w_full()
                     .flex()
                     .flex_none()

@@ -1,0 +1,30 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "QA Legacy API (Swagger 2)", "version": "1.0" },
+  "host": "127.0.0.1:18080",
+  "basePath": "/v1",
+  "schemes": ["http"],
+  "securityDefinitions": { "key": { "type": "apiKey", "in": "header", "name": "X-API-Key" } },
+  "paths": {
+    "/items": {
+      "get": {
+        "operationId": "listItems", "summary": "List items", "tags": ["items"],
+        "parameters": [{ "name": "limit", "in": "query", "type": "integer" }],
+        "responses": { "200": { "description": "ok" } }
+      },
+      "post": {
+        "operationId": "createItem", "summary": "Create an item", "tags": ["items"], "security": [{ "key": [] }],
+        "consumes": ["application/json"],
+        "parameters": [{ "name": "body", "in": "body", "required": true, "schema": { "type": "object", "properties": { "name": { "type": "string", "example": "widget" } } } }],
+        "responses": { "201": { "description": "created" } }
+      }
+    },
+    "/items/{id}": {
+      "delete": {
+        "operationId": "deleteItem", "summary": "Delete an item", "tags": ["items"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "type": "string" }],
+        "responses": { "204": { "description": "gone" } }
+      }
+    }
+  }
+}

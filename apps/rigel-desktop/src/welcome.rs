@@ -185,15 +185,26 @@ impl AppView {
         let Some(path) = paths.first().cloned() else {
             return;
         };
-        if path.is_dir() {
+        // A folder opens as a collection, unless it is a Bruno collection to import.
+        if path.is_dir()
+            && (path.join(rigel_model::fs::COLLECTION_FILE).is_file()
+                || !path.join("bruno.json").is_file())
+        {
             self.open_workspace(path, window, cx);
             return;
         }
         let gen_ = self.begin_busy(&path, window, cx);
         let p2 = path.clone();
         let job = runtime().spawn_blocking(move || {
-            let text = std::fs::read_to_string(&p2).map_err(|e| e.to_string())?;
-            import_into_workspace(&text, None)
+            let text = if p2.is_dir() {
+                String::new()
+            } else {
+                crate::panels::import::logic::read_text_file(&p2)?
+            };
+            // From the path: relative OpenAPI `$ref`s and WSDL imports resolve.
+            let imported =
+                rigel_import::import_path(&p2, &text, None).map_err(|e| e.to_string())?;
+            write_workspace(&imported)
         });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -568,6 +579,11 @@ impl AppView {
 /// Import `text` and write it to a fresh workspace folder. Returns its root.
 fn import_into_workspace(text: &str, format: Option<&str>) -> Result<PathBuf, String> {
     let imported = rigel_import::import(text, format).map_err(|e| e.to_string())?;
+    write_workspace(&imported)
+}
+
+/// Write an imported collection to a fresh workspace folder. Returns its root.
+fn write_workspace(imported: &rigel_import::Imported) -> Result<PathBuf, String> {
     let name = imported.collection.meta.name.clone();
     let base = data_dir().join("imports");
     let slug = rigel_model::fs::slugify(&name);

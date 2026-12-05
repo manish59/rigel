@@ -4,7 +4,7 @@ For a person testing a Rigel release on a real Windows 11 laptop. CI already pro
 the unit and integration tests, a scripted window start and the silent MSI install
 (`docs/decisions/0021-windows-first-class.md`); this pass covers what only a human sees.
 
-Allow about 60 minutes. Tick each box; for anything that fails, take the screenshot named in
+Allow about 90 minutes (sections 1-9 about 60; 10-13 cover features added for beta 1). Tick each box; for anything that fails, take the screenshot named in
 **[shot]**, note the step number, and report it with "Report a problem…" in the app (or a GitHub
 issue). Use Win+Shift+S for screenshots; include the whole Rigel window, not just a crop.
 
@@ -17,7 +17,8 @@ issue). Use Win+Shift+S for screenshots; include the whole Rigel window, not jus
 - [ ] 1.1 Script install: in PowerShell run
   `irm https://raw.githubusercontent.com/manish59/rigel/main/scripts/install.ps1 | iex`.
   It ends with "Done" and no red text. **[shot]** the PowerShell window.
-- [ ] 1.2 Open a **new** terminal: `rigel --version` prints the release version.
+- [ ] 1.2 Open a **new** terminal: `rigel --version` prints the release version. The script
+  installed to `%LOCALAPPDATA%\Programs\Rigel` (no admin prompt).
 - [ ] 1.3 Start menu → "Rigel" exists with the Rigel icon (not a blank icon).
 - [ ] 1.4 Uninstall it again (`… install.ps1))) -Uninstall`, see install-windows.md), then
   install the **MSI** from the releases page by double-clicking it in Downloads.
@@ -106,6 +107,52 @@ issue). Use Win+Shift+S for screenshots; include the whole Rigel window, not jus
   gone, the Start menu entry is gone, `rigel` is no longer found in a new terminal.
 - [ ] 9.2 Your collections and `%APPDATA%\rigel` / `%LOCALAPPDATA%\rigel` are still there
   (by design).
+
+## 10. Paths, accounts and storage
+
+- [ ] 10.1 A Windows user name with a space or a non-ASCII letter (e.g. `Ana María`), or a
+  collection under `C:\Users\<you>\My Projects\API tests`: open, edit, save and send all work.
+- [ ] 10.2 OneDrive "Documents" backup on (common on new laptops): the default collections
+  folder under Documents opens; saving does not leave OneDrive conflict copies.
+- [ ] 10.3 A deep folder tree (path longer than 260 characters, e.g. a collection five
+  folders deep with long names): saving and importing work, or a clear error names the path.
+- [ ] 10.4 Microsoft Defender (or the company antivirus) does not quarantine `rigel.exe` or
+  `rigel-desktop.exe`; note any scan delay at first launch.
+- [ ] 10.5 Display scaling 100 %, 125 %, 150 % and 175 %: dialogs (Import, Export, Code
+  snippet, API design, Version control) fit in the window with their buttons visible.
+  **[shot]** any dialog whose buttons are cut off.
+
+## 11. Import, export and code snippets
+
+- [ ] 11.1 Import (Ctrl+Shift+I) each of: a Postman v2.1 file, an OpenAPI YAML with
+  `$ref`s to other files, a HAR from Edge DevTools, an Insomnia export, a **Bruno folder**
+  (Choose folder…). Each preview shows the right counts; Import opens the new collection.
+- [ ] 11.2 Drag a Postman file from Explorer onto the window: it is imported. Paste a
+  `curl` command copied from Edge DevTools ("Copy as cURL (cmd)" **and** "(bash)") into an
+  open collection: a request is added.
+- [ ] 11.3 Export (Ctrl+Shift+E) as Postman, cURL and Bruno into a folder under Documents;
+  the Save dialog opens there; the files appear in Explorer.
+- [ ] 11.4 Code snippet (Ctrl+Shift+C): pick "cURL (Windows cmd)" and "PowerShell
+  (Invoke-RestMethod)", Copy, paste into cmd.exe / PowerShell and run against the demo: it
+  works. **[shot]** the console.
+
+## 12. API design and version control
+
+- [ ] 12.1 Command palette → "API: edit an OpenAPI spec…": pick a spec, type an error, the
+  Problems count updates; Save writes the file with the line endings it had (open it in
+  Notepad: no mixed CRLF/LF).
+- [ ] 12.2 "API: generate tests from a spec…" writes into `tests\generated`; "API: generate
+  documentation site…" writes `index.html`; "Open in browser" opens it in Edge.
+- [ ] 12.3 Git panel: create a branch, switch back, pull and push work with Git Credential
+  Manager. "Git: merge and resolve conflicts" resolves a conflict with "Use theirs".
+
+## 13. Connections, capture and firewall
+
+- [ ] 13.1 Starting the capture inbox or a mock server the first time: Windows Defender
+  Firewall asks about network access. Rigel still works when you choose **Cancel** (it
+  listens on 127.0.0.1 only). **[shot]** the firewall prompt.
+- [ ] 13.2 Database connection (if you have a Postgres or SQL Server): connect, run a query,
+  the password is in Credential Manager, not in the collection files.
 
 ## Reporting
 

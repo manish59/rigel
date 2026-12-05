@@ -27,6 +27,9 @@ pub enum Source {
 pub enum Loaded {
     /// Text ready for `rigel_import`.
     Text(String),
+    /// A file (its path and text) or a Bruno folder (empty text): imported from disk so
+    /// relative `$ref`s, WSDL imports and RAML `!include`s resolve.
+    Path(PathBuf, String),
     /// Already a Rigel collection on disk: just open it.
     Rigel(PathBuf),
 }
@@ -103,6 +106,26 @@ pub fn plan(text: &str, format: Option<&str>) -> Result<(Collection, Plan), Stri
         .map(str::to_owned)
         .or_else(|| detect_format(text).map(str::to_owned))
         .unwrap_or_default();
+    Ok(plan_of(imported, fmt))
+}
+
+/// Like [`plan`] for a file or a Bruno folder read from disk (see [`Loaded::Path`]).
+pub fn plan_path(
+    path: &Path,
+    text: &str,
+    format: Option<&str>,
+) -> Result<(Collection, Plan), String> {
+    let imported = rigel_import::import_path(path, text, format).map_err(|e| e.to_string())?;
+    let fmt = format
+        .map(str::to_owned)
+        .or_else(|| path.is_dir().then(|| "bruno".to_owned()))
+        .or_else(|| detect_format(text).map(str::to_owned))
+        .unwrap_or_default();
+    Ok(plan_of(imported, fmt))
+}
+
+/// Describe what importing `imported` (detected as `fmt`) will create.
+fn plan_of(imported: rigel_import::Imported, fmt: String) -> (Collection, Plan) {
     let c = imported.collection;
     let mut rows = vec![PlanRow {
         depth: 0,
@@ -120,7 +143,7 @@ pub fn plan(text: &str, format: Option<&str>) -> Result<(Collection, Plan), Stri
         rows,
         warnings: imported.warnings,
     };
-    Ok((c, plan))
+    (c, plan)
 }
 
 fn walk(f: &Folder, depth: usize, rows: &mut Vec<PlanRow>, reqs: &mut usize, dirs: &mut usize) {
@@ -174,11 +197,14 @@ pub fn read_text_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Pick the importable thing inside a folder: a Rigel collection, else the
-/// first top-level file an importer recognizes.
+/// Pick the importable thing inside a folder: a Rigel collection, a Bruno collection,
+/// else the first top-level file an importer recognizes.
 pub fn load_dir(dir: &Path) -> Result<Loaded, String> {
     if dir.join("rigel.toml").is_file() {
         return Ok(Loaded::Rigel(dir.to_owned()));
+    }
+    if dir.join("bruno.json").is_file() {
+        return Ok(Loaded::Path(dir.to_owned(), String::new()));
     }
     let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
@@ -194,7 +220,7 @@ pub fn load_dir(dir: &Path) -> Result<Loaded, String> {
         if let Ok(text) = read_text_file(&p)
             && detect_format(&text).is_some()
         {
-            return Ok(Loaded::Text(text));
+            return Ok(Loaded::Path(p, text));
         }
     }
     Err("No importable file found in that folder".into())
@@ -222,7 +248,8 @@ pub fn load_github(url: &str, dest: &Path) -> Result<Loaded, String> {
     }
     for kind in [CollectionKind::Postman, CollectionKind::OpenApi] {
         if let Some(c) = found.iter().find(|c| c.kind == kind) {
-            return read_text_file(&dest.join(&c.path)).map(Loaded::Text);
+            let p = dest.join(&c.path);
+            return read_text_file(&p).map(|t| Loaded::Path(p, t));
         }
     }
     Err("No Rigel, Postman or OpenAPI collection found in that repository".into())
@@ -232,7 +259,7 @@ pub fn load_github(url: &str, dest: &Path) -> Result<Loaded, String> {
 pub fn load(source: &Source, clone_dir: &Path) -> Result<Loaded, String> {
     match source {
         Source::Text(t) => Ok(Loaded::Text(t.clone())),
-        Source::File(p) => read_text_file(p).map(Loaded::Text),
+        Source::File(p) => read_text_file(p).map(|t| Loaded::Path(p.clone(), t)),
         Source::Dir(p) => load_dir(p),
         Source::Github(u) => load_github(u, &clone_dir.join(crate::welcome::repo_name(u))),
     }
@@ -311,9 +338,75 @@ mod tests {
         assert!(load_dir(t.path()).is_err());
         std::fs::write(t.path().join("notes.txt"), "hello").unwrap();
         std::fs::write(t.path().join("c.json"), POSTMAN).unwrap();
-        assert_eq!(load_dir(t.path()).unwrap(), Loaded::Text(POSTMAN.into()));
+        assert_eq!(
+            load_dir(t.path()).unwrap(),
+            Loaded::Path(t.path().join("c.json"), POSTMAN.into())
+        );
         std::fs::write(t.path().join("rigel.toml"), "").unwrap();
         assert!(matches!(load_dir(t.path()).unwrap(), Loaded::Rigel(_)));
+    }
+
+    /// QA M1.9: a Bruno collection folder (bruno.json + .bru files) used to fail with
+    /// "No importable file found in that folder".
+    #[test]
+    fn bruno_folder_is_imported() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        std::fs::write(
+            d.join("bruno.json"),
+            r#"{"version":"1","name":"Bru","type":"collection"}"#,
+        )
+        .unwrap();
+        std::fs::create_dir(d.join("users")).unwrap();
+        std::fs::write(
+            d.join("users/list.bru"),
+            "meta {\n  name: List\n  type: http\n  seq: 1\n}\n\nget {\n  url: https://x.test/users\n  body: none\n  auth: none\n}\n",
+        )
+        .unwrap();
+        let loaded = load_dir(d).unwrap();
+        let Loaded::Path(p, t2) = &loaded else {
+            panic!("{loaded:?}")
+        };
+        let (_, plan) = plan_path(p, t2, None).unwrap();
+        assert_eq!(plan.format, "bruno");
+        assert_eq!(plan.name, "Bru");
+        assert_eq!((plan.requests, plan.folders), (1, 1));
+    }
+
+    /// QA M1.6: an OpenAPI file with a relative `$ref` lost its request body ("relative
+    /// $ref needs a file path") because the dialog imported the file's text.
+    #[test]
+    fn openapi_file_resolves_relative_refs() {
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path();
+        std::fs::create_dir(d.join("schemas")).unwrap();
+        std::fs::write(
+            d.join("schemas/user.yaml"),
+            "NewUser:\n  type: object\n  properties:\n    name:\n      type: string\n      example: Ada\n",
+        )
+        .unwrap();
+        let spec = d.join("openapi.yaml");
+        std::fs::write(
+            &spec,
+            "openapi: 3.0.3\ninfo: {title: Split, version: '1'}\npaths:\n  /users:\n    post:\n      operationId: createUser\n      requestBody:\n        content:\n          application/json:\n            schema: {$ref: './schemas/user.yaml#/NewUser'}\n      responses: {'201': {description: ok}}\n",
+        )
+        .unwrap();
+        let Loaded::Path(p, text) = load(&Source::File(spec), d).unwrap() else {
+            panic!("a file loads as a path")
+        };
+        let (c, plan) = plan_path(&p, &text, None).unwrap();
+        assert_eq!(plan.format, "openapi");
+        assert!(
+            !plan.warnings.iter().any(|w| w.contains("$ref")),
+            "{:?}",
+            plan.warnings
+        );
+        let req = &c.flatten()[0].1.request;
+        assert!(
+            format!("{:?}", req.body).contains("Ada"),
+            "body from the referenced schema: {:?}",
+            req.body
+        );
     }
 
     #[test]
