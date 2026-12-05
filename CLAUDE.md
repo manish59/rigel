@@ -41,6 +41,10 @@ cargo test --workspace
   clones of large bodies, no blocking I/O on async threads.
 - Keep public APIs documented with a one-line `///` doc comment.
 - Commit messages: imperative mood, `area: summary` (e.g. `auth: add digest`).
+- **Remove old builds** after every fix or task: delete build outputs that are no longer
+  needed (a merged lane's `.claude/worktrees/agent-*/target`, stale `target/debug`,
+  scratch profiles under `target/`, superseded `Rigel.app` copies). Keep the build
+  currently in use, and never touch a worktree or build another live session owns.
 
 ## Layout
 
