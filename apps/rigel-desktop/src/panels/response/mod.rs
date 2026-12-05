@@ -509,8 +509,7 @@ impl Render for ResponseView {
                         } else {
                             name.to_owned()
                         };
-                        div()
-                            .id(name)
+                        crate::qa::idiv(name)
                             .h(s(26.))
                             .px(s(10.))
                             .flex()
@@ -688,8 +687,7 @@ impl ResponseView {
                     .child(info.hint),
             )
             .child(
-                div()
-                    .id("resp-retry")
+                crate::qa::idiv("resp-retry")
                     .mt(s(6.))
                     .px(s(16.))
                     .h(s(30.))
@@ -719,8 +717,7 @@ impl ResponseView {
                     }),
             )
             .child(
-                div()
-                    .id("resp-error-details")
+                crate::qa::idiv("resp-error-details")
                     .mt(s(6.))
                     .flex()
                     .items_center()
@@ -739,8 +736,7 @@ impl ResponseView {
             )
             .when(open, |d| {
                 d.child(
-                    div()
-                        .id("resp-error-raw")
+                    crate::qa::idiv("resp-error-raw")
                         .max_w(px(640.))
                         .max_h(s(160.))
                         .overflow_y_scroll()

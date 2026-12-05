@@ -323,8 +323,7 @@ impl Render for PreviewView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         match self.kind {
-            PreviewKind::Image(_) => div()
-                .id("preview-img")
+            PreviewKind::Image(_) => crate::qa::idiv("preview-img")
                 .size_full()
                 .p(s(12.))
                 .overflow_scroll()
@@ -366,8 +365,7 @@ impl Render for PreviewView {
                             .border_b_1()
                             .border_color(p.c(p.border))
                             .child(
-                                div()
-                                    .id("preview-open")
+                                crate::qa::idiv("preview-open")
                                     .h(s(24.))
                                     .px(s(10.))
                                     .flex()
@@ -392,8 +390,7 @@ impl Render for PreviewView {
                             })),
                     )
                     .child(
-                        div()
-                            .id("preview-html")
+                        crate::qa::idiv("preview-html")
                             .flex_1()
                             .min_h_0()
                             .p(s(12.))

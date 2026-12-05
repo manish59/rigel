@@ -279,8 +279,7 @@ impl AppView {
                 let on = active == Some(i);
                 let failed = self.colls.failed.contains(&c.path);
                 let name = self.coll_label(c);
-                div()
-                    .id(("coll-tab", i))
+                crate::qa::idiv(("coll-tab", i))
                     .flex()
                     .flex_shrink()
                     .items_center()
@@ -320,8 +319,7 @@ impl AppView {
                     .children(failed.then(|| icon("triangle-alert", 12.0, p.c(p.err))))
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(
-                        div()
-                            .id(("coll-close", i))
+                        crate::qa::idiv(("coll-close", i))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -349,8 +347,7 @@ impl AppView {
                 .gap(s(4.))
                 .child(icon("chevron-right", 13.0, p.c(p.faint)))
                 .child(
-                    div()
-                        .id("coll-strip")
+                    crate::qa::idiv("coll-strip")
                         .debug_selector(|| "coll-strip".into())
                         .flex()
                         .flex_shrink()
@@ -455,8 +452,7 @@ impl AppView {
                     }))
             });
         deferred(
-            div()
-                .id("coll-menu")
+            crate::qa::idiv("coll-menu")
                 .absolute()
                 .top(s(32.))
                 .left(s(0.))

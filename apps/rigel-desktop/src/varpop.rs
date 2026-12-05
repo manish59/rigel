@@ -282,8 +282,7 @@ impl AppView {
                 let ok = !defs.is_empty();
                 let on = open.as_deref() == Some(n.as_str());
                 let name = n.clone();
-                div()
-                    .id(("var-chip", i))
+                crate::qa::idiv(("var-chip", i))
                     .flex()
                     .items_center()
                     .gap(s(5.))
@@ -358,8 +357,7 @@ impl AppView {
                         .map(|(ci, c)| {
                             let sel = picked.contains(&c.as_str());
                             let value = c.clone();
-                            div()
-                                .id(("var-pop-choice", ci))
+                            crate::qa::idiv(("var-pop-choice", ci))
                                 .h(s(22.))
                                 .px(s(8.))
                                 .flex()
@@ -381,8 +379,7 @@ impl AppView {
                 })
                 .unwrap_or_default();
             let btn = |id: &'static str, text: &'static str, scope: VarScope| {
-                div()
-                    .id(id)
+                crate::qa::idiv(id)
                     .h(s(26.))
                     .px(s(10.))
                     .flex()

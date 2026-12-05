@@ -151,6 +151,11 @@ impl CollSettingsView {
         }
     }
 
+    /// Titles of the left-hand tabs, in order (the QA driver's screenshots).
+    pub fn tab_titles(&self) -> Vec<&'static str> {
+        self.tabs().into_iter().map(Tab::title).collect()
+    }
+
     fn tabs(&self) -> Vec<Tab> {
         match self.target {
             Target::Collection => vec![
@@ -301,8 +306,7 @@ impl Render for CollSettingsView {
         for (ix, t) in self.tabs().into_iter().enumerate() {
             let on = self.tab == t;
             bar = bar.child(
-                div()
-                    .id(("coll-tab", ix))
+                crate::qa::idiv(("cs-tab", ix))
                     .flex()
                     .items_center()
                     .gap(s(10.))

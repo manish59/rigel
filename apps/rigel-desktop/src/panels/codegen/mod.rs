@@ -147,8 +147,7 @@ impl Render for CodegenView {
         let langs = logic::all_targets().iter().map(|t| {
             let on = t.target == self.target;
             let target = t.target;
-            div()
-                .id(t.id)
+            crate::qa::idiv(t.id)
                 .h(s(26.))
                 .px(s(10.))
                 .flex()
@@ -171,8 +170,7 @@ impl Render for CodegenView {
                 .text_color(p.c(p.err))
                 .child(e.clone()),
         };
-        div()
-            .id("codegen")
+        crate::qa::idiv("codegen")
             .flex()
             .flex_col()
             .gap(s(10.))
@@ -229,8 +227,7 @@ impl Render for CodegenView {
                     .min_h_0()
                     .gap(s(10.))
                     .child(
-                        div()
-                            .id("cg-langs")
+                        crate::qa::idiv("cg-langs")
                             .flex()
                             .flex_col()
                             .flex_none()
@@ -240,8 +237,7 @@ impl Render for CodegenView {
                             .children(langs),
                     )
                     .child(
-                        div()
-                            .id("cg-body")
+                        crate::qa::idiv("cg-body")
                             .flex_1()
                             .min_w_0()
                             .rounded(s(radius::M))

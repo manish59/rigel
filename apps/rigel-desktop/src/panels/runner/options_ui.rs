@@ -276,8 +276,7 @@ impl RunnerView {
         let running = self.state.is_running();
         let rows = self.tests.iter().enumerate().map(|(i, t)| {
             let TestEntry { rel, python, .. } = t.clone();
-            div()
-                .id(("test-file", i))
+            crate::qa::idiv(("test-file", i))
                 .flex()
                 .items_center()
                 .gap(s(8.))
@@ -350,8 +349,7 @@ impl RunnerView {
                     })),
             )
             .child(
-                div()
-                    .id("tests-list")
+                crate::qa::idiv("tests-list")
                     .flex()
                     .flex_col()
                     .max_h(s(180.))

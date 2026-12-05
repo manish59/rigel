@@ -6,6 +6,7 @@
 //! rigel-desktop --bench            run the automated benchmark, print one JSON line
 //! rigel-desktop --bench-scale DIR  scale scenarios on a collection (scripts/bench-scale.sh)
 //! rigel-desktop --smoke-test       open the demo, send one request, exit 0/non-zero (CI)
+//! rigel-desktop --qa=<case-id>     run one QA case with screenshots (docs/qa/README.md)
 //! ```
 
 mod about;
@@ -32,6 +33,7 @@ mod palette;
 mod panels;
 mod paths;
 mod proto_tab;
+mod qa;
 mod render;
 mod request_bar;
 mod scene;
@@ -149,6 +151,13 @@ fn main() {
     let bench_scale = args.iter().any(|a| a == "--bench-scale");
     let scene_arg = args.iter().any(|a| a.starts_with("--scene="));
     let smoke = smoke::Opts::parse(&args);
+    if let Some(case) = args.iter().find_map(|a| a.strip_prefix("--qa=")) {
+        if case == "list" {
+            qa::print_list();
+            return;
+        }
+        qa::set_case(case);
+    }
     let demo_mode = bench
         || smoke.is_some()
         || args.iter().any(|a| a == "--demo" || a == "--demo-deep")
@@ -231,11 +240,15 @@ fn main() {
                     appears_transparent: cfg!(any(target_os = "macos", windows)),
                     traffic_light_position: Some(point(px(16.), px(13.))),
                 }),
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1360.), px(860.)),
-                    cx,
-                ))),
+                window_bounds: Some(WindowBounds::Windowed(if qa::active() {
+                    // QA screenshots: a fixed size at a fixed place.
+                    Bounds::new(
+                        point(px(0.), px(30.)),
+                        size(px(qa::WINDOW.0), px(qa::WINDOW.1)),
+                    )
+                } else {
+                    Bounds::centered(None, size(px(1360.), px(860.)), cx)
+                })),
                 window_min_size: Some(size(px(760.), px(520.))),
                 ..Default::default()
             };
@@ -253,6 +266,12 @@ fn main() {
                     let weak = view.downgrade();
                     window
                         .spawn(cx, async move |cx| scene::run(weak, scene, cx).await)
+                        .detach();
+                }
+                if qa::active() {
+                    let weak = view.downgrade();
+                    window
+                        .spawn(cx, async move |cx| qa::run(weak, cx).await)
                         .detach();
                 }
                 if bench_scale {

@@ -4,6 +4,8 @@
 //! right-side drawer over the main layout, one at a time. The state lives in
 //! one [`Tools`] field on `AppView`; everything else is `impl AppView` here.
 
+mod qa_access;
+
 use std::sync::Arc;
 
 use gpui::prelude::*;

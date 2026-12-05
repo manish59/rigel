@@ -200,8 +200,7 @@ impl SafetyView {
                 )
         });
         Some(
-            div()
-                .id("policy-block")
+            crate::qa::idiv("policy-block")
                 .flex()
                 .flex_col()
                 .flex_none()
@@ -406,8 +405,7 @@ impl SafetyView {
         let envs = self.ctx.envs.clone();
         let chosen = self.policy.explain_env.clone();
         let env_chip = |id: String, label: String, on: bool| {
-            div()
-                .id(SharedString::from(id))
+            crate::qa::idiv(SharedString::from(id))
                 .flex()
                 .items_center()
                 .h(s(24.))

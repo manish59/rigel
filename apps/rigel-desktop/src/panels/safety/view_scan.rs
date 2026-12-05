@@ -196,8 +196,7 @@ impl SafetyView {
                 let (label, rank) = sev(f.severity);
                 let col = [p.err, p.warn, p.muted][rank as usize];
                 rows = rows.child(
-                    div()
-                        .id(("scan-row", i))
+                    crate::qa::idiv(("scan-row", i))
                         .flex()
                         .flex_none()
                         .items_center()

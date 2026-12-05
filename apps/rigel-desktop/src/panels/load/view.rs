@@ -48,8 +48,7 @@ fn form_scroll(
         .size_full()
         .min_h_0()
         .child(
-            div()
-                .id(id)
+            crate::qa::idiv(id)
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&handle)
@@ -109,8 +108,7 @@ fn row(name: &str, child: impl IntoElement, p: Palette) -> Div {
 }
 
 fn select_row(id: &'static str, text: String, open: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .flex_1()
@@ -160,8 +158,7 @@ fn tile(name: &str, value: String, color: Hsla, p: Palette) -> Div {
 }
 
 fn chip(id: &'static str, text: &str, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .px(s(8.))
         .py(s(3.))
         .rounded(s(radius::S))
@@ -324,8 +321,7 @@ impl LoadView {
             ));
             if open {
                 let items = self.profiles.iter().enumerate().map(|(i, (_, pr))| {
-                    div()
-                        .id(("load-prof", i))
+                    crate::qa::idiv(("load-prof", i))
                         .flex_none()
                         .px(s(8.))
                         .h(s(28.))
@@ -355,8 +351,7 @@ impl LoadView {
         ));
         if open {
             let mut items: Vec<AnyElement> = vec![
-                div()
-                    .id("load-t-all")
+                crate::qa::idiv("load-t-all")
                     .flex_none()
                     .px(s(8.))
                     .h(s(28.))
@@ -373,8 +368,7 @@ impl LoadView {
             for (i, t) in self.targets.iter().enumerate() {
                 let path = t.path.clone();
                 items.push(
-                    div()
-                        .id(("load-t", i))
+                    crate::qa::idiv(("load-t", i))
                         .flex_none()
                         .px(s(8.))
                         .h(s(26.))
@@ -417,8 +411,7 @@ impl LoadView {
                 names.extend(self.env_names.iter().cloned().map(Some));
                 let items = names.into_iter().enumerate().map(|(i, n)| {
                     let shown = n.clone().unwrap_or_else(|| "No environment".into());
-                    div()
-                        .id(("load-e", i))
+                    crate::qa::idiv(("load-e", i))
                         .flex_none()
                         .px(s(8.))
                         .h(s(28.))
@@ -628,8 +621,7 @@ impl LoadView {
         items: impl IntoIterator<Item = impl IntoElement>,
         p: Palette,
     ) -> Stateful<Div> {
-        div()
-            .id(id)
+        crate::qa::idiv(id)
             .flex()
             .flex_col()
             .flex_none()
@@ -675,8 +667,7 @@ impl LoadView {
         for (i, e) in self.past.iter().enumerate() {
             let path = e.path.clone();
             col = col.child(
-                div()
-                    .id(("load-past-row", i))
+                crate::qa::idiv(("load-past-row", i))
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -1004,8 +995,7 @@ impl LoadView {
         );
         let hosts = c.hosts.join(", ");
         Some(
-            div()
-                .id("load-confirm")
+            crate::qa::idiv("load-confirm")
                 .absolute()
                 .top_0()
                 .left_0()

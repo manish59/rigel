@@ -141,7 +141,7 @@ pub fn service(
     }
     vars.environment.extend(overrides.clone());
     let env_name = environment.map(|e| e.name.clone());
-    let store: Arc<dyn rigel_secrets::SecretStore> = Arc::new(rigel_secrets::KeychainStore::new());
+    let store = crate::panels::env::secrets::default_store();
     Some(rigel_integrations::Integrations::new(
         rigel_integrations::config::Context {
             scope: rigel_secrets::scope_for_root(&root),
@@ -286,8 +286,7 @@ impl Render for IntegrationsView {
             let on = cur.as_ref().is_some_and(|c| c.rel == it.rel);
             let label_text = it.kind_label();
             let name = it.name.clone();
-            div()
-                .id(("int-row", i))
+            crate::qa::idiv(("int-row", i))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -320,8 +319,7 @@ impl Render for IntegrationsView {
                         .child(name),
                 )
         });
-        let list = div()
-            .id("int-list")
+        let list = crate::qa::idiv("int-list")
             .flex()
             .flex_col()
             .w(s(260.))

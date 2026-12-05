@@ -177,8 +177,7 @@ impl Render for ParamsPanel {
                     .gap(s(8.))
                     .h(s(34.))
                     .child(
-                        div()
-                            .id(("param-on", i))
+                        crate::qa::idiv(("param-on", i))
                             .size(s(16.))
                             .flex_none()
                             .rounded(s(4.))
@@ -204,8 +203,7 @@ impl Render for ParamsPanel {
                     )
             })
             .collect();
-        let add = div()
-            .id("param-add")
+        let add = crate::qa::idiv("param-add")
             .flex()
             .items_center()
             .w(s(130.))

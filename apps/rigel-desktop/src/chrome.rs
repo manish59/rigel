@@ -15,7 +15,7 @@ use crate::ui::{
 
 /// An action in a context menu.
 #[derive(Clone)]
-enum Act {
+pub(crate) enum Act {
     NewRequest(String),
     NewFolder(String),
     Rename(String),
@@ -54,7 +54,7 @@ fn act_icon(act: &Act) -> &'static str {
     }
 }
 
-fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
+pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Act, bool)> {
     let parent = |p: &str| {
         p.rsplit_once('/')
             .map(|(a, _)| a.to_owned())
@@ -226,8 +226,7 @@ impl AppView {
                         .relative()
                         .flex_none()
                         .child(
-                            div()
-                                .id("env-switch")
+                            crate::qa::idiv("env-switch")
                                 .flex()
                                 .items_center()
                                 .max_w(s(220.))
@@ -325,8 +324,7 @@ impl AppView {
         }
         let max = window.is_maximized();
         let btn = |id: &'static str, glyph: &'static str, area: WindowControlArea| {
-            div()
-                .id(id)
+            crate::qa::idiv(id)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -388,8 +386,7 @@ impl AppView {
             )
             .map(|(ix, name)| {
                 let on = ws.active_env == ix;
-                div()
-                    .id(("env", ix.map(|i| i + 1).unwrap_or(0)))
+                crate::qa::idiv(("env", ix.map(|i| i + 1).unwrap_or(0)))
                     .flex()
                     .items_center()
                     .gap(s(8.))
@@ -469,8 +466,7 @@ impl AppView {
                         .children(rows)
                         .child(div().h(px(1.)).my(s(4.)).bg(p.c(p.border)))
                         .child(
-                            div()
-                                .id("env-edit")
+                            crate::qa::idiv("env-edit")
                                 .flex()
                                 .items_center()
                                 .h(s(28.))
@@ -579,8 +575,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_editor(-1, cx))),
                     )
                     .child(
-                        div()
-                            .id("z-reset")
+                        crate::qa::idiv("z-reset")
                             .min_w(s(38.))
                             .text_center()
                             .cursor_pointer()
@@ -604,8 +599,7 @@ impl AppView {
                             .on_click(cx.listener(|this, _, _, cx| this.zoom_ui(-1, cx))),
                     )
                     .child(
-                        div()
-                            .id("ui-reset")
+                        crate::qa::idiv("ui-reset")
                             .min_w(s(38.))
                             .text_center()
                             .cursor_pointer()
@@ -634,8 +628,7 @@ impl AppView {
             p.c(p.accent)
         };
         Some(
-            div()
-                .id("update-indicator")
+            crate::qa::idiv("update-indicator")
                 .flex()
                 .items_center()
                 .gap(s(5.))
@@ -762,7 +755,7 @@ impl AppView {
         )
     }
 
-    fn run_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             Act::NewRequest(f) => self.new_request_in(&f, window, cx),
             Act::NewFolder(f) => self.new_folder_in(&f, cx),

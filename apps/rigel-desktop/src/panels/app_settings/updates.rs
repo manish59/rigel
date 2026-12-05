@@ -15,8 +15,7 @@ use crate::updater::{Phase, Retry, Updater, ago, date, size};
 
 /// A "Managed" chip shown in place of a locked control.
 fn managed_chip(id: &'static str, value: &str, p: Palette) -> AnyElement {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .gap(s(6.))
@@ -587,8 +586,7 @@ impl AppSettingsView {
                     .child(crate::ui::label("Release notes", p)),
             )
             .child(
-                div()
-                    .id("upd-notes")
+                crate::qa::idiv("upd-notes")
                     .max_h(s(240.))
                     .overflow_y_scroll()
                     .px(s(16.))

@@ -191,8 +191,7 @@ impl AppView {
                 ),
             )
             .child(
-                div()
-                    .id("sidebar-body")
+                crate::qa::idiv("sidebar-body")
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -226,8 +225,7 @@ impl AppView {
                                 .text_color(p.c(p.muted))
                                 .child(format!("No requests match \u{201c}{query}\u{201d}"))
                                 .child(
-                                    div()
-                                        .id("sb-clear-filter")
+                                    crate::qa::idiv("sb-clear-filter")
                                         .px(s(10.))
                                         .h(s(24.))
                                         .flex()
@@ -288,8 +286,7 @@ impl AppView {
         };
         let (p1, p2) = (path.clone(), path.clone());
 
-        let base = div()
-            .id(("row", ix))
+        let base = crate::qa::idiv(("row", ix))
             .flex()
             .items_center()
             .h(s(crate::theme::row_h()))

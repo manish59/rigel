@@ -30,8 +30,7 @@ pub fn vscroll(
         .size_full()
         .min_h_0()
         .child(
-            div()
-                .id(id)
+            crate::qa::idiv(id)
                 .size_full()
                 .overflow_y_scroll()
                 .track_scroll(&handle)
@@ -169,8 +168,7 @@ pub fn icon_btn(
 ) -> Stateful<Div> {
     let glyph: SharedString = glyph.into();
     let h = crate::theme::control_h();
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .flex_none()
         .items_center()
@@ -244,8 +242,7 @@ pub fn button(
     } else {
         icon_name
     };
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .flex_none()
         .items_center()
@@ -301,8 +298,7 @@ pub fn segmented(
         .children(items.iter().enumerate().map(|(i, it)| {
             let on = i == selected;
             let cb = on_select.clone();
-            div()
-                .id((id, i))
+            crate::qa::idiv((id, i))
                 .flex()
                 .items_center()
                 .h(s(crate::theme::control_h() - 4.0))
@@ -334,8 +330,7 @@ pub fn tab(
     count: Option<usize>,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .gap(s(6.))
@@ -568,8 +563,7 @@ pub fn menu_item(
 ) -> Stateful<Div> {
     let fg = if danger { p.err } else { p.text };
     let ic = if danger { p.err } else { p.muted };
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .gap(s(8.))
@@ -924,8 +918,7 @@ pub fn settings_row(
 
 /// An on/off switch; chain `.on_click(..)` on the result.
 pub fn switch(id: impl Into<gpui::ElementId>, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex_none()
         .w(s(34.))
         .h(s(20.))
@@ -951,8 +944,7 @@ pub fn switch(id: impl Into<gpui::ElementId>, on: bool, p: Palette) -> Stateful<
 
 /// A subtle "Reset" action shown beside a value that differs from its default.
 pub fn reset_link(id: impl Into<gpui::ElementId>, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex_none()
         .px(s(6.))
         .h(s(22.))
@@ -990,8 +982,7 @@ pub fn select_trigger(
     open: bool,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .gap(s(8.))

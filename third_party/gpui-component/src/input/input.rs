@@ -238,6 +238,10 @@ impl Styled for Input {
     }
 }
 
+/// Rigel patch: when set, every input gets this extra child, keyed `input-<entity id>` (the
+/// desktop QA driver uses it to find fields on screen). Unset in normal runs.
+pub static PROBE: std::sync::OnceLock<fn(String) -> gpui::AnyElement> = std::sync::OnceLock::new();
+
 impl RenderOnce for Input {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         const LINE_HEIGHT: Rems = Rems(1.25);
@@ -273,6 +277,7 @@ impl RenderOnce for Input {
 
         div()
             .id(("input", self.state.entity_id()))
+            .children(PROBE.get().map(|f| f(format!("input-{}", self.state.entity_id()))))
             .flex()
             .key_context(crate::input::CONTEXT)
             .track_focus(&state.focus_handle.clone())

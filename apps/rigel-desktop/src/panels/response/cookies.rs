@@ -42,8 +42,7 @@ pub fn view(headers: &[(String, String)], p: Palette) -> gpui::AnyElement {
             .pt(s(24.))
             .into_any_element();
     }
-    div()
-        .id("resp-cookies")
+    crate::qa::idiv("resp-cookies")
         .flex()
         .flex_col()
         .flex_1()

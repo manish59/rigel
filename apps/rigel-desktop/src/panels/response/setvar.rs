@@ -192,8 +192,7 @@ impl ResponseView {
                         })),
                 )
                 .child(
-                    div()
-                        .id("setvar-keep")
+                    crate::qa::idiv("setvar-keep")
                         .flex()
                         .items_center()
                         .gap(s(8.))

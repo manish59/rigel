@@ -150,8 +150,7 @@ impl AppView {
             "Rigel {v} ({}). About Rigel",
             short_commit(rigel_diag::COMMIT)
         );
-        div()
-            .id("status-version")
+        crate::qa::idiv("status-version")
             .debug_selector(|| "status-version".into())
             .flex_shrink()
             .min_w_0()
@@ -213,8 +212,7 @@ impl AppView {
                     ),
             );
 
-        let version_row = div()
-            .id("about-version")
+        let version_row = crate::qa::idiv("about-version")
             .debug_selector(|| "about-version".into())
             .flex()
             .items_center()
@@ -246,8 +244,7 @@ impl AppView {
                     .gap(s(8.))
                     .child(fact_label("Build", p))
                     .child(
-                        div()
-                            .id("about-commit")
+                        crate::qa::idiv("about-commit")
                             .debug_selector(|| "about-commit".into())
                             .flex_1()
                             .min_w_0()
@@ -367,8 +364,7 @@ impl AppView {
                     .text_color(p.c(p.faint))
                     .child("© Rigel contributors ·")
                     .child(
-                        div()
-                            .id("about-license")
+                        crate::qa::idiv("about-license")
                             .debug_selector(|| "about-license".into())
                             .cursor_pointer()
                             .text_color(p.c(p.accent))
@@ -408,8 +404,7 @@ impl AppView {
 
         Some(
             gpui::deferred(
-                div()
-                    .id("about-overlay")
+                crate::qa::idiv("about-overlay")
                     .absolute()
                     .inset_0()
                     .flex()
@@ -419,8 +414,7 @@ impl AppView {
                     .bg(gpui::black().opacity(0.35))
                     .occlude()
                     .child(
-                        div()
-                            .id("about-dialog")
+                        crate::qa::idiv("about-dialog")
                             .flex()
                             .flex_col()
                             .gap(s(14.))
@@ -465,8 +459,7 @@ impl AppView {
 pub fn welcome_version(p: Palette, cx: &mut Context<AppView>) -> gpui::Div {
     // The wrapper keeps the click target as wide as the text, not the column.
     div().mt(s(2.)).flex().child(
-        div()
-            .id("welcome-version")
+        crate::qa::idiv("welcome-version")
             .debug_selector(|| "welcome-version".into())
             .text_size(s(font::S))
             .text_color(p.c(p.faint))

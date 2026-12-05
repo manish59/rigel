@@ -743,8 +743,7 @@ fn btn(
     primary: bool,
     p: Palette,
 ) -> Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(26.))
@@ -805,8 +804,7 @@ fn cell(input: &Entity<InputState>, on: bool, p: Palette, mono_w: Option<f32>) -
 impl EnvEditor {
     fn sidebar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let item = |id: gpui::ElementId, text: String, on: bool, dot: Option<gpui::Hsla>| {
-            div()
-                .id(id)
+            crate::qa::idiv(id)
                 .flex()
                 .items_center()
                 .gap(s(8.))
@@ -867,8 +865,7 @@ impl EnvEditor {
             )
             .child(label("Environments", p).px(s(10.)).pt(s(10.)).pb(s(4.)))
             .child(
-                div()
-                    .id("env-list")
+                crate::qa::idiv("env-list")
                     .flex()
                     .flex_col()
                     .gap(s(2.))
@@ -920,8 +917,7 @@ impl EnvEditor {
             div().flex().items_center().gap(s(5.)).children(
                 EnvColor::ALL.into_iter().enumerate().map(|(i, c)| {
                     let on = cur_color == Some(c);
-                    div()
-                        .id(("env-color", i))
+                    crate::qa::idiv(("env-color", i))
                         .size(s(14.))
                         .rounded_full()
                         .bg(c.hsla(p))
@@ -1025,8 +1021,7 @@ impl EnvEditor {
                 .map(|(ci, c)| {
                     let sel = picked.iter().any(|v| v == c);
                     let value = c.clone();
-                    div()
-                        .id(("var-choice", i * 1000 + ci))
+                    crate::qa::idiv(("var-choice", i * 1000 + ci))
                         .h(s(22.))
                         .px(s(8.))
                         .flex()
@@ -1051,8 +1046,7 @@ impl EnvEditor {
                 .gap(s(8.))
                 .h(s(34.))
                 .child(
-                    div()
-                        .id(("var-on", i))
+                    crate::qa::idiv(("var-on", i))
                         .size(s(16.))
                         .flex_none()
                         .rounded(s(4.))
@@ -1145,7 +1139,7 @@ impl EnvEditor {
             .flex()
             .flex_col()
             .gap(s(6.))
-            .child(div().id("var-rows").flex().flex_col().children(rows))
+            .child(crate::qa::idiv("var-rows").flex().flex_col().children(rows))
             .child(
                 btn("var-add", "+ Add variable", false, p)
                     .w(s(130.))
@@ -1257,8 +1251,7 @@ impl EnvEditor {
                 .children(u.iter().enumerate().map(|(i, x)| {
                     let path = x.path.clone();
                     let open = x.is_request;
-                    div()
-                        .id(("usage", i))
+                    crate::qa::idiv(("usage", i))
                         .flex()
                         .gap(s(10.))
                         .h(s(24.))
@@ -1305,8 +1298,7 @@ impl EnvEditor {
                 .text_color(p.c(p.muted))
                 .child(label(&format!("Used by {{{{{name}}}}}"), p))
                 .child(
-                    div()
-                        .id("usage-list")
+                    crate::qa::idiv("usage-list")
                         .overflow_y_scroll()
                         .min_h_0()
                         .child(body),
@@ -1412,8 +1404,7 @@ impl Render for EnvEditor {
                             .min_w_0()
                             .child(self.header(p, cx))
                             .child(
-                                div()
-                                    .id("env-main")
+                                crate::qa::idiv("env-main")
                                     .flex()
                                     .flex_col()
                                     .flex_1()

@@ -900,8 +900,7 @@ impl Render for AppSettingsView {
             .bg(p.c(p.raised).opacity(0.5))
             .children(Section::ALL.into_iter().enumerate().map(|(i, sec)| {
                 let on = self.section == sec;
-                div()
-                    .id(("set-nav", i))
+                crate::qa::idiv(("set-nav", i))
                     .flex()
                     .items_center()
                     .gap(s(10.))
@@ -934,8 +933,7 @@ impl Render for AppSettingsView {
             }))
             .child(div().flex_1())
             .child(
-                div()
-                    .id("set-report-problem")
+                crate::qa::idiv("set-report-problem")
                     .flex()
                     .items_center()
                     .gap(s(10.))

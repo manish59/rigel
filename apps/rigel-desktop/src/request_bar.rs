@@ -158,8 +158,7 @@ impl AppView {
             }
             let text = StyledText::new(SharedString::from(url_text.clone())).with_highlights(hl);
             let handle = url_focus.clone();
-            div()
-                .id("url-preview")
+            crate::qa::idiv("url-preview")
                 .h_full()
                 .flex()
                 .items_center()
@@ -177,8 +176,7 @@ impl AppView {
 
         let menu = self.method_open.then(|| {
             let items = METHODS.into_iter().map(|m| {
-                div()
-                    .id(m)
+                crate::qa::idiv(m)
                     .flex()
                     .items_center()
                     .h(s(30.))
@@ -265,8 +263,7 @@ impl AppView {
                             .relative()
                             .flex_none()
                             .child(
-                                div()
-                                    .id("method")
+                                crate::qa::idiv("method")
                                     .flex()
                                     .items_center()
                                     .gap(s(7.))
@@ -313,8 +310,7 @@ impl AppView {
             )
             .child(crate::panels::preview::preview_button(cx))
             .child(
-                div()
-                    .id("send")
+                crate::qa::idiv("send")
                     .flex()
                     .items_center()
                     .justify_center()
@@ -390,8 +386,7 @@ impl AppView {
         let tabs = PANELS.iter().enumerate().map(|(i, def)| {
             let on = i == panel_ix;
             let badge = badges[i].clone();
-            div()
-                .id(def.id)
+            crate::qa::idiv(def.id)
                 .flex()
                 .flex_none()
                 .items_center()
@@ -434,8 +429,7 @@ impl AppView {
             .children(var_bar)
             .child(
                 // Scrolls sideways in a narrow window instead of clipping the last tabs.
-                div()
-                    .id("request-panel-tabs")
+                crate::qa::idiv("request-panel-tabs")
                     .flex()
                     .flex_none()
                     .overflow_x_scroll()
@@ -444,7 +438,12 @@ impl AppView {
                     .border_color(p.c(p.hairline))
                     .children(tabs),
             )
-            .child(div().flex_1().min_h_0().child(panel))
+            .child(
+                crate::qa::idiv("request-panel")
+                    .flex_1()
+                    .min_h_0()
+                    .child(panel),
+            )
             .into_any_element()
     }
 }

@@ -137,3 +137,38 @@ fn escape_cancels_an_inline_rename(cx: &mut TestAppContext) {
     assert!(c.dir.join("a.req.toml").exists());
     assert!(view.read_with(cx, |v, _| v.rows.iter().any(|r| r.label.as_ref() == "A")));
 }
+
+/// The mouse wheel scrolls a long sidebar (QA: rows below the fold are reached by scrolling).
+#[gpui::test]
+fn wheel_scrolls_the_sidebar(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    for r in 0..80 {
+        c.file(
+            &format!("r{r:03}.req.toml"),
+            format!(
+                "name = \"Request {r}\"\nseq = {r}\nmethod = \"GET\"\nurl = \"http://x/{r}\"\n"
+            ),
+        );
+    }
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| v.rows.len() == 80)
+    });
+    let body = cx.debug_bounds("sidebar-body").expect("sidebar drawn");
+    cx.simulate_event(gpui::MouseMoveEvent {
+        position: body.center(),
+        pressed_button: None,
+        modifiers: gpui::Modifiers::none(),
+    });
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: body.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-300.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+    let y = view.read_with(cx, |v, _| {
+        v.sidebar_scroll.0.borrow().base_handle.offset().y
+    });
+    assert!(y < gpui::px(0.), "the list scrolled ({y:?})");
+}
