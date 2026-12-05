@@ -873,7 +873,7 @@ impl Render for CodeEditor {
             crate::model::human_size(self.model.len_bytes() as u64)
         );
 
-        div()
+        crate::qa::idiv(("code-editor", cx.entity_id().as_u64() as usize))
             .flex()
             .flex_col()
             .size_full()

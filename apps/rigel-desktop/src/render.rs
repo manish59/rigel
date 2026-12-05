@@ -53,9 +53,10 @@ impl AppView {
             self.rename = None;
             window.focus(&self.focus);
             cx.notify();
-        } else if self.method_open || self.env_open {
+        } else if self.method_open || self.env_open || self.colls.menu_open {
             self.method_open = false;
             self.env_open = false;
+            self.colls.menu_open = false;
             cx.notify();
         } else if let Some(l) = self.active_live() {
             let resp = l.resp.clone();
@@ -123,8 +124,7 @@ impl AppView {
                 }
             };
             let bounds = self.center_bounds.clone();
-            let splitter = div()
-                .id("split-handle")
+            let splitter = crate::qa::idiv("split-handle")
                 .flex_none()
                 .when(vertical, |d| d.h(s(7.)).w_full().cursor_row_resize())
                 .when(!vertical, |d| d.w(s(7.)).h_full().cursor_col_resize())
@@ -228,8 +228,7 @@ impl AppView {
                         .child(crate::trust::BANNER),
                 )
                 .child(
-                    div()
-                        .id("trust-btn")
+                    crate::qa::idiv("trust-btn")
                         .flex_none()
                         .px(s(10.))
                         .py(s(3.))
@@ -307,8 +306,7 @@ impl Render for AppView {
                 .sidebar_open
                 .then(|| self.render_sidebar(cx).into_any_element());
             let sidebar_handle = self.sidebar_open.then(|| {
-                div()
-                    .id("sidebar-handle")
+                crate::qa::idiv("sidebar-handle")
                     .flex_none()
                     .w(s(5.))
                     .h_full()
@@ -340,8 +338,7 @@ impl Render for AppView {
         let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
-        div()
-            .id("app-root")
+        crate::qa::idiv("app-root")
             .key_context(APP_CTX)
             .track_focus(&self.focus)
             .flex()

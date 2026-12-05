@@ -208,8 +208,7 @@ impl AppView {
             } => {
                 let rows = found.iter().enumerate().map(|(i, f)| {
                     let target = f.root.clone();
-                    div()
-                        .id(("open-choice", i))
+                    crate::qa::idiv(("open-choice", i))
                         .flex()
                         .items_center()
                         .gap(s(10.))
@@ -273,8 +272,7 @@ impl AppView {
                         ),
                     ))
                     .child(
-                        div()
-                            .id("open-choices")
+                        crate::qa::idiv("open-choices")
                             .flex()
                             .flex_col()
                             .max_h(s(300.))
@@ -348,8 +346,7 @@ impl AppView {
         };
         Some(
             deferred(
-                div()
-                    .id("open-overlay")
+                crate::qa::idiv("open-overlay")
                     .absolute()
                     .size_full()
                     .top_0()
@@ -370,8 +367,7 @@ impl AppView {
     /// "Refreshing" in the status bar while a slow background re-scan runs.
     pub fn reval_indicator(&self, p: Palette) -> Option<AnyElement> {
         self.reval_shown.then(|| {
-            div()
-                .id("reval-indicator")
+            crate::qa::idiv("reval-indicator")
                 .flex()
                 .items_center()
                 .gap(s(5.))
@@ -386,8 +382,7 @@ impl AppView {
 }
 
 fn card(p: Palette, id: &'static str) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .flex_col()
         .gap(s(10.))

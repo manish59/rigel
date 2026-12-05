@@ -886,8 +886,7 @@ impl BodyPanel {
             .children(r.files.iter().enumerate().map(|(n, f)| {
                 let size = file_size_label(self.root.as_deref(), f);
                 let missing = size.is_none();
-                div()
-                    .id(("body-file", ix * 1000 + n))
+                crate::qa::idiv(("body-file", ix * 1000 + n))
                     .flex()
                     .items_center()
                     .gap(s(6.))
@@ -1019,8 +1018,7 @@ impl BodyPanel {
                     .on_click(cx.listener(move |this, _, _, cx| this.remove_row(i, cx))),
             );
         line = line.when(!on, |d| d);
-        let mut col = div()
-            .id(("body-row", i))
+        let mut col = crate::qa::idiv(("body-row", i))
             .flex()
             .flex_col()
             .gap(s(4.))
@@ -1139,8 +1137,7 @@ impl BodyPanel {
                     }
                 })
                 .collect();
-            let add = div()
-                .id("body-add")
+            let add = crate::qa::idiv("body-add")
                 .flex()
                 .items_center()
                 .w(s(110.))
@@ -1161,8 +1158,7 @@ impl BodyPanel {
                 } else {
                     "+ Add field"
                 });
-            div()
-                .id("body-rows")
+            crate::qa::idiv("body-rows")
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -1181,8 +1177,7 @@ impl BodyPanel {
                 })
                 .into_any_element()
         };
-        div()
-            .id("body-table")
+        crate::qa::idiv("body-table")
             .flex()
             .flex_col()
             .size_full()
@@ -1204,8 +1199,7 @@ impl BodyPanel {
             .then(|| file_size_label(self.root.as_deref(), &path))
             .flatten();
         let missing = !path.is_empty() && size.is_none();
-        let card = div()
-            .id("body-bin-card")
+        let card = crate::qa::idiv("body-bin-card")
             .flex()
             .items_center()
             .gap(s(8.))
@@ -1407,8 +1401,7 @@ const OUTSIDE_NOTE: &str = "References a file by absolute path: sending needs th
 
 /// A selectable segment.
 fn chip(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(26.))
@@ -1432,8 +1425,7 @@ fn chip(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<
 
 /// Half of a two-way switch.
 fn seg(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex_1()
         .flex()
         .items_center()
@@ -1455,8 +1447,7 @@ fn seg(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<D
 
 /// The row enable checkbox.
 fn check(id: impl Into<ElementId>, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .size(s(16.))
         .flex_none()
         .rounded(s(4.))

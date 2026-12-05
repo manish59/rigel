@@ -191,8 +191,7 @@ impl AppView {
                 ),
             )
             .child(
-                div()
-                    .id("sidebar-body")
+                crate::qa::idiv("sidebar-body")
                     .relative()
                     .flex_1()
                     .min_h_0()
@@ -226,8 +225,7 @@ impl AppView {
                                 .text_color(p.c(p.muted))
                                 .child(format!("No requests match \u{201c}{query}\u{201d}"))
                                 .child(
-                                    div()
-                                        .id("sb-clear-filter")
+                                    crate::qa::idiv("sb-clear-filter")
                                         .px(s(10.))
                                         .h(s(24.))
                                         .flex()
@@ -288,8 +286,7 @@ impl AppView {
         };
         let (p1, p2) = (path.clone(), path.clone());
 
-        let base = div()
-            .id(("row", ix))
+        let base = crate::qa::idiv(("row", ix))
             .flex()
             .items_center()
             .h(s(crate::theme::row_h()))
@@ -517,9 +514,14 @@ impl AppView {
 
     /// Begin inline rename of the row at `path` (needs the row to be visible).
     pub fn start_rename(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.iter().find(|r| r.path == path) else {
+        let Some(ix) = self.rows.iter().position(|r| r.path == path) else {
             return;
         };
+        // A new row lands at the end of its folder, often below the fold: bring the field
+        // into view so the user sees what they are typing.
+        self.sidebar_scroll
+            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
+        let row = &self.rows[ix];
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
         let text = row.label.clone();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(text));

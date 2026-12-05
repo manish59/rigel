@@ -636,8 +636,7 @@ impl AppView {
         let n = list.len();
         let rows = list.into_iter().enumerate().take(12).map(|(i, c)| {
             let on = i == sel;
-            div()
-                .id(("cmd", i))
+            crate::qa::idiv(("cmd", i))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -742,8 +741,7 @@ impl AppView {
                                     ),
                             )
                             .child(
-                                div()
-                                    .id("palette-list")
+                                crate::qa::idiv("palette-list")
                                     .flex()
                                     .flex_col()
                                     .p(s(6.))

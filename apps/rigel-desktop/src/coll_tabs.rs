@@ -284,8 +284,7 @@ impl AppView {
                 let on = active == Some(i);
                 let failed = self.colls.failed.contains(&c.path);
                 let name = self.coll_label(c);
-                div()
-                    .id(("coll-tab", i))
+                crate::qa::idiv(("coll-tab", i))
                     .flex()
                     .flex_shrink()
                     .items_center()
@@ -325,8 +324,7 @@ impl AppView {
                     .children(failed.then(|| icon("triangle-alert", 12.0, p.c(p.err))))
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(
-                        div()
-                            .id(("coll-close", i))
+                        crate::qa::idiv(("coll-close", i))
                             .flex()
                             .flex_none()
                             .items_center()
@@ -354,8 +352,7 @@ impl AppView {
                 .gap(s(4.))
                 .child(icon("chevron-right", 13.0, p.c(p.faint)))
                 .child(
-                    div()
-                        .id("coll-strip")
+                    crate::qa::idiv("coll-strip")
                         .debug_selector(|| "coll-strip".into())
                         .flex()
                         .flex_shrink()
@@ -460,8 +457,7 @@ impl AppView {
                     }))
             });
         deferred(
-            div()
-                .id("coll-menu")
+            crate::qa::idiv("coll-menu")
                 .absolute()
                 .top(s(32.))
                 .left(s(0.))
@@ -785,6 +781,28 @@ mod tests {
             view.read_with(c, |v, _| v.is_scratch() && v.opening.is_none())
         });
         assert_eq!(view.read_with(cx, |v, _| v.coll_active()), Some(0));
+    }
+
+    /// The "+" menu opens on a click at its drawn bounds and Escape closes it (QA A3.2).
+    #[gpui::test]
+    fn escape_closes_the_collection_menu(cx: &mut TestAppContext) {
+        let (view, cx) = app(cx, false);
+        let (a, ra, _) = coll("Alpha");
+        open(&view, cx, &a.dir);
+        ws_is(&view, cx, &ra, "A to open");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let add = cx.debug_bounds("coll-add").expect("+ drawn");
+        cx.simulate_click(add.center(), gpui::Modifiers::none());
+        assert!(
+            view.read_with(cx, |v, _| v.colls.menu_open),
+            "+ opens the menu"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(
+            view.read_with(cx, |v, _| !v.colls.menu_open),
+            "Escape closes the menu"
+        );
     }
 
     /// At the minimum window width with many tabs the strip scrolls; the title-bar

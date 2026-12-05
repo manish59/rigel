@@ -349,8 +349,7 @@ fn row_el(
     let is_more = matches!(r.kind, Kind::More(_));
     let (v1, v2, v3, v4) = (view.clone(), view.clone(), view.clone(), view);
     let chip = |id: &'static str, text: &'static str| {
-        div()
-            .id((id, ix))
+        crate::qa::idiv((id, ix))
             .px(s(6.))
             .h(s(18.))
             .flex()
@@ -363,8 +362,7 @@ fn row_el(
             .hover(move |h| h.text_color(p.c(p.text)))
             .child(text)
     };
-    let mut row = div()
-        .id(("tree-row", ix))
+    let mut row = crate::qa::idiv(("tree-row", ix))
         .group("tree-row")
         .flex()
         .items_center()

@@ -198,8 +198,7 @@ impl ScriptsPanel {
                         ))),
                 )
         });
-        div()
-            .id("vars-tab")
+        crate::qa::idiv("vars-tab")
             .flex()
             .flex_col()
             .flex_1()

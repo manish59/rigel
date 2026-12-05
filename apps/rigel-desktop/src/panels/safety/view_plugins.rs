@@ -297,8 +297,7 @@ impl SafetyView {
             let missing = !pl.missing.is_empty();
             let sel = id.clone();
             list = list.child(
-                div()
-                    .id(SharedString::from(format!("plug-{id}")))
+                crate::qa::idiv(SharedString::from(format!("plug-{id}")))
                     .flex()
                     .flex_none()
                     .items_center()

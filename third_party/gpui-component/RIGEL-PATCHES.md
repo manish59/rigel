@@ -20,3 +20,8 @@ Vendored from crates.io (Apache-2.0) and wired in through `[patch.crates-io]` in
    menu was not used: it needs `lsp_types` (not re-exported), has no Tab accept, no flip
    above the caret, no custom rows (scope badge, masked preview), and does not apply to
    Rigel's own code editor.
+
+4. `src/input/input.rs`: `PROBE`, an optional extra child for every input keyed
+   `input-<entity id>`. Rigel's desktop QA driver (`--qa`, `apps/rigel-desktop/src/qa/`) sets
+   it to an invisible element that records where the field was laid out, so a QA step can
+   click and type into the field the way a user does. Unset (and free) in normal runs.

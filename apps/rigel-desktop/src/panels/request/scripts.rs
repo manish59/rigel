@@ -367,8 +367,7 @@ impl Render for ScriptsPanel {
             }));
 
         let lang_open = self.lang_menu_open;
-        let lang_pill = div()
-            .id("script-lang")
+        let lang_pill = crate::qa::idiv("script-lang")
             .debug_selector(|| "script-lang".into())
             .flex()
             .flex_none()
@@ -517,8 +516,7 @@ impl Render for ScriptsPanel {
             .children(self.popup.as_ref().map(|popup| {
                 let rows = popup.items.iter().enumerate().map(|(i, item)| {
                     let on = i == popup.selected;
-                    div()
-                        .id(("script-sug", i))
+                    crate::qa::idiv(("script-sug", i))
                         .flex()
                         .items_center()
                         .gap(s(10.))
@@ -561,8 +559,7 @@ impl Render for ScriptsPanel {
                 .enumerate()
                 .map(|(i, sn)| {
                     let code = sn.code;
-                    div()
-                        .id(("script-snip", i))
+                    crate::qa::idiv(("script-snip", i))
                         .px(s(8.))
                         .py(s(5.))
                         .rounded(s(6.))
@@ -581,7 +578,7 @@ impl Render for ScriptsPanel {
                 .flex()
                 .flex_col()
                 .gap(s(4.))
-                .child(div().id("script-snippets").flex().flex_col().children(items))
+                .child(crate::qa::idiv("script-snippets").flex().flex_col().children(items))
                 .child(
                     div()
                         .pt(s(6.))

@@ -428,8 +428,7 @@ impl GraphqlView {
                 CompletionKind::Directive => "directive",
                 CompletionKind::Keyword => "keyword",
             };
-            div()
-                .id(("gql-sug", i))
+            crate::qa::idiv(("gql-sug", i))
                 .flex()
                 .items_center()
                 .gap(s(10.))
@@ -515,8 +514,7 @@ impl GraphqlView {
         let list = types.iter().take(80).enumerate().map(|(i, t)| {
             let name = t.name.clone();
             let on = self.selected.as_deref() == Some(t.name.as_str());
-            div()
-                .id(("gql-type", i))
+            crate::qa::idiv(("gql-type", i))
                 .flex()
                 .items_center()
                 .gap(s(6.))
@@ -559,8 +557,7 @@ impl GraphqlView {
                 .get(&target)
                 .is_some_and(|t| !t.name.starts_with("__"))
                 && !r.ty.is_empty();
-            div()
-                .id(("gql-field", i))
+            crate::qa::idiv(("gql-field", i))
                 .flex()
                 .items_center()
                 .gap(s(4.))
@@ -578,8 +575,7 @@ impl GraphqlView {
                 .child(div().when(r.deprecated, |d| d.line_through()).child(r.name))
                 .child(div().text_color(p.c(p.faint)).child(r.args))
                 .child(
-                    div()
-                        .id(("gql-goto", i))
+                    crate::qa::idiv(("gql-goto", i))
                         .text_color(p.c(p.info))
                         .when(can_go, |d| {
                             d.hover(|h| h.underline()).on_click(cx.listener(
@@ -608,8 +604,7 @@ impl GraphqlView {
                 .child(label("Schema", p))
                 .child(Input::new(&self.search))
                 .child(
-                    div()
-                        .id("gql-types")
+                    crate::qa::idiv("gql-types")
                         .flex()
                         .flex_col()
                         .flex_none()
@@ -619,8 +614,7 @@ impl GraphqlView {
                 )
                 .child(label(self.selected.as_deref().unwrap_or("Fields"), p))
                 .child(
-                    div()
-                        .id("gql-fields")
+                    crate::qa::idiv("gql-fields")
                         .flex()
                         .flex_col()
                         .flex_1()

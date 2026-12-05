@@ -392,7 +392,7 @@ impl AppView {
         } else {
             Settings::load(&crate::model::settings_path())
         };
-        if ephemeral {
+        if ephemeral || crate::qa::active() {
             // Demo/bench/screenshot runs may force a theme.
             match std::env::var("RIGEL_THEME").as_deref() {
                 Ok("light") => settings.theme = crate::model::ThemeMode::Light,
@@ -479,7 +479,8 @@ impl AppView {
         let cache_dir = crate::paths::cache_dir();
         let cache = ResponseCache::new(cache_dir.join("responses"), 512 * 1024 * 1024);
         let upd_user = settings.updates.clone();
-        let updater = cx.new(|cx| crate::updater::Updater::new(upd_user, ephemeral, cx));
+        let updater = cx
+            .new(|cx| crate::updater::Updater::new(upd_user, ephemeral || crate::qa::active(), cx));
         subs.push(cx.subscribe(
             &updater,
             |this: &mut Self, _, ev: &crate::updater::UpdaterEvent, cx| match ev {
@@ -1580,6 +1581,7 @@ impl AppView {
             }
         };
         let policy_guard = env.policy;
+        let before = self.scopes();
         let tab = &mut self.tabs[ix];
         let id = tab.id;
         let Some(live) = tab.live.as_mut() else {
@@ -1627,6 +1629,10 @@ impl AppView {
                                 this.toast(note, cx);
                             }
                         }
+                        // Values the scripts set (a login saving its token) carry to the
+                        // next request, as in the runner; quietly, like Postman.
+                        let scripted = crate::panels::extract::script_sets(&before, after);
+                        let _ = this.apply_var_sets(&scripted, cx);
                     }
                 }
                 if let Some(g) = &policy_guard {

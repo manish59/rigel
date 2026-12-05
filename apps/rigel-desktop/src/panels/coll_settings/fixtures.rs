@@ -415,8 +415,7 @@ impl FixturesView {
         }
         let rows = self.items.iter().enumerate().map(|(i, f)| {
             let on = self.selected == Some(i);
-            div()
-                .id(("fx-row", i))
+            crate::qa::idiv(("fx-row", i))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -456,8 +455,7 @@ impl FixturesView {
                         .child(crate::model::human_size(f.size)),
                 )
         });
-        let list = div()
-            .id("fx-list")
+        let list = crate::qa::idiv("fx-list")
             .flex()
             .flex_col()
             .w(s(260.))
@@ -492,8 +490,7 @@ impl FixturesView {
                             .child(info.summary.clone()),
                     )
                     .child(
-                        div()
-                            .id("fx-preview")
+                        crate::qa::idiv("fx-preview")
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()

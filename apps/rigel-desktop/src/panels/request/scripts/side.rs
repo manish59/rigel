@@ -48,8 +48,7 @@ pub fn field(p: Palette, input: &Entity<InputState>) -> Div {
 
 /// A small toggle pill.
 pub fn opt(id: impl Into<gpui::ElementId>, text: &str, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .h(s(26.))
         .px(s(8.))
         .flex()
@@ -400,8 +399,7 @@ impl ScriptsPanel {
         let empty = found.is_empty();
         let list = found.into_iter().enumerate().map(|(i, fd)| {
             let range = fd.range.clone();
-            div()
-                .id(("assert-row", i))
+            crate::qa::idiv(("assert-row", i))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -420,8 +418,7 @@ impl ScriptsPanel {
                         .child(assertions::title(&fd.assertion)),
                 )
                 .child(
-                    div()
-                        .id(("assert-del", i))
+                    crate::qa::idiv(("assert-del", i))
                         .px(s(6.))
                         .cursor_pointer()
                         .text_color(p.c(p.faint))
@@ -459,8 +456,7 @@ impl ScriptsPanel {
             .child(div().h(s(1.)).flex_none().bg(p.c(p.hairline)))
             .child(label("In this script", p))
             .child(
-                div()
-                    .id("assert-list")
+                crate::qa::idiv("assert-list")
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -480,8 +476,7 @@ impl ScriptsPanel {
         let rows = FAKER_CATALOG.iter().enumerate().map(|(i, f)| {
             let snippet = f.snippet(lang);
             let preview = self.helpers.previews.get(i).cloned().unwrap_or_default();
-            div()
-                .id(("faker-row", i))
+            crate::qa::idiv(("faker-row", i))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -540,8 +535,7 @@ impl ScriptsPanel {
                     ),
             )
             .child(
-                div()
-                    .id("faker-list")
+                crate::qa::idiv("faker-list")
                     .flex()
                     .flex_col()
                     .flex_none()
@@ -551,8 +545,7 @@ impl ScriptsPanel {
             .child(field(p, &self.helpers.totp_secret))
             .children(totp.map(|r| {
                 match r {
-                    Ok((code, left)) => div()
-                        .id("totp-code")
+                    Ok((code, left)) => crate::qa::idiv("totp-code")
                         .flex()
                         .flex_none()
                         .items_center()
@@ -587,8 +580,7 @@ impl ScriptsPanel {
             }))
             .child(label("Capture", p))
             .child(
-                div()
-                    .id("auto-capture")
+                crate::qa::idiv("auto-capture")
                     .flex()
                     .flex_none()
                     .items_center()

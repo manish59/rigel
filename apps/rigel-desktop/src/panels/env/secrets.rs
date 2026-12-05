@@ -14,16 +14,17 @@ use rigel_model::Variable;
 pub use rigel_secrets::MemoryStore;
 pub use rigel_secrets::{SecretKey, SecretStore};
 
-/// The process-wide store: the OS keychain (an in-memory store under test).
+/// The process-wide store: the OS keychain (an in-memory store under test and in
+/// `--qa` runs, which must never touch the user's keychain).
 pub fn default_store() -> Arc<dyn SecretStore> {
     static STORE: OnceLock<Arc<dyn SecretStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
-            #[cfg(test)]
-            let store: Arc<dyn SecretStore> = Arc::new(rigel_secrets::MemoryStore::new());
-            #[cfg(not(test))]
-            let store: Arc<dyn SecretStore> = Arc::new(rigel_secrets::KeychainStore::new());
-            store
+            if cfg!(test) || crate::qa::active() {
+                Arc::new(rigel_secrets::MemoryStore::new())
+            } else {
+                Arc::new(rigel_secrets::KeychainStore::new())
+            }
         })
         .clone()
 }

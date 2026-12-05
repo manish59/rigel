@@ -644,8 +644,7 @@ impl Render for VarComplete {
         });
         deferred(
             anchored().position(origin).child(
-                div()
-                    .id("var-complete")
+                crate::qa::idiv("var-complete")
                     .occlude()
                     .w(width)
                     .flex()
@@ -683,8 +682,7 @@ impl VarComplete {
         let Some(open) = self.open.as_ref() else {
             return div().into_any_element();
         };
-        let base = div()
-            .id(("var-complete-row", ix))
+        let base = crate::qa::idiv(("var-complete-row", ix))
             .w_full()
             .h(s(ROW_H))
             .px(s(8.))

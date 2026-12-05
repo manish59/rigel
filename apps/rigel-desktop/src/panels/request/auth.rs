@@ -364,8 +364,7 @@ fn chip(
     on: bool,
     p: Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::qa::idiv(id)
         .flex()
         .items_center()
         .h(s(26.))
@@ -440,8 +439,7 @@ impl Render for AuthPanel {
                     let open = self.advanced_open || advanced.iter().any(|(_, set)| *set);
                     let n = advanced.len();
                     body = body.child(
-                        div()
-                            .id("auth-advanced")
+                        crate::qa::idiv("auth-advanced")
                             .flex()
                             .items_center()
                             .gap(s(6.))
@@ -475,8 +473,7 @@ impl Render for AuthPanel {
             "auth-scroll",
             window,
             cx,
-            div()
-                .id("auth-panel")
+            crate::qa::idiv("auth-panel")
                 .w_full()
                 .flex()
                 .flex_col()
@@ -510,8 +507,7 @@ impl AuthPanel {
     fn render_picker(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let open = self.picker_open;
         let cur = self.kind;
-        let trigger = div()
-            .id("auth-kind-menu")
+        let trigger = crate::qa::idiv("auth-kind-menu")
             .flex()
             .items_center()
             .gap(s(8.))
@@ -645,8 +641,7 @@ impl AuthPanel {
                     .items_center()
                     .gap(s(8.))
                     .child(
-                        div()
-                            .id(("auth-bool", i))
+                        crate::qa::idiv(("auth-bool", i))
                             .size(s(16.))
                             .flex_none()
                             .rounded(s(4.))
@@ -696,8 +691,7 @@ impl AuthPanel {
                 // Every text field is the same box: full column width, 32 px tall.
                 // A secret's reveal toggle sits inside the box so it keeps that width.
                 let reveal = secret.then(|| {
-                    div()
-                        .id(("auth-reveal", i))
+                    crate::qa::idiv(("auth-reveal", i))
                         .flex_none()
                         .size(s(24.))
                         .flex()
@@ -766,8 +760,7 @@ impl AuthPanel {
 
     fn render_oauth(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let fetching = self.token == TokenState::Fetching;
-        let button = div()
-            .id("auth-get-token")
+        let button = crate::qa::idiv("auth-get-token")
             .flex()
             .items_center()
             .h(s(28.))

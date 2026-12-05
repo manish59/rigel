@@ -159,8 +159,7 @@ impl Render for HistoryView {
                     range
                         .filter_map(|ix| match this.rows.get(ix)? {
                             Row::Day(label) => Some(
-                                div()
-                                    .id(("history-day", ix))
+                                crate::qa::idiv(("history-day", ix))
                                     .flex()
                                     .items_center()
                                     .h(s(26.))
@@ -183,8 +182,7 @@ impl Render for HistoryView {
                                 let id = *id;
                                 let color = status.map(|c| p.status(c)).unwrap_or(p.err);
                                 Some(
-                                    div()
-                                        .id(("history-item", ix))
+                                    crate::qa::idiv(("history-item", ix))
                                         .flex()
                                         .items_center()
                                         .gap(s(8.))
