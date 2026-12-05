@@ -303,9 +303,11 @@ async fn b1_6(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .iter()
         .take_while(|l| l.to_lowercase().contains("oauth"))
         .count();
-    let digest = labels.iter().position(|l| l.starts_with("Digest"));
+    let digest = labels
+        .iter()
+        .position(|l| l.contains("Digest (MD5, qop=auth)"));
     q.check(
-        format!("OAuth requests are listed before the fuzzy matches ({labels:?})"),
+        format!("OAuth requests are listed before the fuzzy matches ({exact} exact: {labels:?})"),
         exact > 0
             && named > 0
             && digest.is_some_and(|d| d >= exact)

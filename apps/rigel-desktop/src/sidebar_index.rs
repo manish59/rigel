@@ -96,18 +96,6 @@ pub struct Matches {
     pub exact: usize,
 }
 
-impl Matches {
-    /// Number of matching requests.
-    pub fn len(&self) -> usize {
-        self.ids.len()
-    }
-
-    /// No request matches.
-    pub fn is_empty(&self) -> bool {
-        self.ids.is_empty()
-    }
-}
-
 impl TreeIndex {
     /// Flatten `index` (the root folder itself is not a node).
     pub fn build(index: &WorkspaceIndex) -> Self {
@@ -370,9 +358,9 @@ mod tests {
             ["a[-1]", " b[-1]", "  Pay invoice"]
         );
         // Method and URL match too.
-        assert_eq!(t.filter("delete", None).len(), 1);
-        assert_eq!(t.filter("customers", None).len(), 1);
-        assert!(t.filter("zzz", None).is_empty());
+        assert_eq!(t.filter("delete", None).ids.len(), 1);
+        assert_eq!(t.filter("customers", None).ids.len(), 1);
+        assert!(t.filter("zzz", None).ids.is_empty());
         let none = t.filter("zzz", None);
         assert!(t.rows(&HashSet::new(), Some(&none)).is_empty());
     }
@@ -419,7 +407,7 @@ mod tests {
         let t = TreeIndex::from_root(&root);
         let m = t.filter("oauth", None);
         assert_eq!(m.exact, 2, "OAuth2 by name, PKCE by URL");
-        assert_eq!(m.len(), 4, "Digest and Old auth helper match fuzzily");
+        assert_eq!(m.ids.len(), 4, "Digest and Old auth helper match fuzzily");
         let rows: Vec<String> = t
             .rows(&HashSet::new(), Some(&m))
             .iter()
@@ -446,7 +434,7 @@ mod tests {
         assert_eq!(t.filter("oauth", Some(&o.ids)), m);
         // Only exact matches: one group.
         let b = t.filter("basic", None);
-        assert_eq!((b.exact, b.len()), (1, 1));
+        assert_eq!((b.exact, b.ids.len()), (1, 1));
     }
 
     #[test]
