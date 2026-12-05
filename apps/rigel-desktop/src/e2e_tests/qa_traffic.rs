@@ -27,7 +27,10 @@ fn get(addr: &str, target: &str, host: &str) -> (u16, String) {
         .nth(1)
         .and_then(|c| c.parse().ok())
         .unwrap_or(0);
-    let body = out.split_once("\r\n\r\n").map(|x| x.1.to_owned()).unwrap_or_default();
+    let body = out
+        .split_once("\r\n\r\n")
+        .map(|x| x.1.to_owned())
+        .unwrap_or_default();
     (status, body)
 }
 
@@ -46,13 +49,20 @@ async fn qa_l2_mock_serve_fault_stop(cx: &mut TestAppContext) {
     let (app, vcx) = open_app(cx, &c.dir);
     palette(&app, vcx, "Mock: open servers");
     let m = app.read_with(vcx, |v, _| v.tools.mock.clone());
-    wait_until(vcx, "the routes", |c| m.read_with(c, |m, _| !m.routes().is_empty()));
+    wait_until(vcx, "the routes", |c| {
+        m.read_with(c, |m, _| !m.routes().is_empty())
+    });
     let port = closed_port();
     type_into(vcx, "mock-port", &port.to_string());
     click(vcx, "mock-start");
-    wait_until(vcx, "the mock server", |c| m.read_with(c, |m, _| m.running()));
+    wait_until(vcx, "the mock server", |c| {
+        m.read_with(c, |m, _| m.running())
+    });
     let addr = format!("127.0.0.1:{port}");
-    assert_eq!(get(&addr, "/orders", "localhost"), (200, "[1,2]".to_owned()));
+    assert_eq!(
+        get(&addr, "/orders", "localhost"),
+        (200, "[1,2]".to_owned())
+    );
     wait_until(vcx, "the call in the log", |c| {
         m.read_with(c, |m, _| m.calls().iter().any(|c| c.path == "/orders"))
     });
@@ -97,7 +107,12 @@ async fn qa_l3_proxy_records_and_blocks(cx: &mut TestAppContext) {
     click(vcx, "proxy-start");
     wait_until(vcx, "the proxy", |c| view.read_with(c, |v, _| v.running()));
     let url = format!("{}/status/200", app_under_test.url());
-    let host = url.trim_start_matches("http://").split('/').next().unwrap().to_owned();
+    let host = url
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
     let proxy = format!("127.0.0.1:{port}");
     assert_eq!(get(&proxy, &url, &host).0, 200);
     wait_until(vcx, "the row", |c| {

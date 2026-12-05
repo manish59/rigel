@@ -84,7 +84,12 @@ fn publish_and_receive(
 fn round_trip(cx: &mut TestAppContext, k: Case) {
     let (view, vcx) = open_view(cx, |w, cx| MessagingView::new(0, w, cx));
     start(&view, vcx, &k);
-    assert_eq!(state(&view, vcx), ConnState::Connected, "{:?}", k.source.name());
+    assert_eq!(
+        state(&view, vcx),
+        ConnState::Connected,
+        "{:?}",
+        k.source.name()
+    );
     let marker = format!(
         "{{\"order\":7,\"qa\":\"{}\"}}",
         std::time::SystemTime::now()
@@ -134,7 +139,7 @@ async fn qa_j5_nats_round_trip_local(cx: &mut TestAppContext) {
     );
 }
 
-/// J4.4 / J5.3: a broker that is not running fails with a message, the UI stays usable.
+/// J4.2 / J5.3: a broker that is not running fails with a message, the UI stays usable.
 #[gpui::test]
 async fn qa_j_broker_down_fails_correctly(cx: &mut TestAppContext) {
     let addr = format!("127.0.0.1:{}", closed_port());

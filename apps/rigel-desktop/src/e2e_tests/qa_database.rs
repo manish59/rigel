@@ -49,8 +49,7 @@ fn idle(db: &Entity<DatabaseView>, vcx: &mut VisualTestContext, what: &str) {
     wait_until(vcx, what, |c| {
         db.read_with(c, |v, _| {
             !v.e2e_running()
-                && v
-                    .e2e_status()
+                && v.e2e_status()
                     .is_some_and(|(m, _)| !m.ends_with('…') && !m.starts_with("Running"))
         })
     });
@@ -166,7 +165,10 @@ fn sqlite_collection() -> Collection {
     let file = c.dir.join("shop.sqlite");
     c.file(
         "databases/shop.toml",
-        format!("kind = \"sqlite\"\ndatabase = '{}'\n", file.to_string_lossy()),
+        format!(
+            "kind = \"sqlite\"\ndatabase = '{}'\n",
+            file.to_string_lossy()
+        ),
     );
     c.file(
         "databases/missing.toml",
@@ -208,7 +210,9 @@ fn seed(c: &Collection, _env: Option<&str>, toml: &str, vars: &[(&str, &str)], s
             .await
             .unwrap();
         for s in sql {
-            db.execute(s, &[]).await.unwrap_or_else(|e| panic!("{s}: {e}"));
+            db.execute(s, &[])
+                .await
+                .unwrap_or_else(|e| panic!("{s}: {e}"));
         }
         db.close().await.unwrap();
     });
@@ -267,7 +271,10 @@ async fn qa_i4_sqlite_missing_file_fails_correctly(cx: &mut TestAppContext) {
     let (m, err) = connect(&db, vcx, "missing");
     assert!(err, "{m}");
     assert!(m.starts_with("Cannot connect to missing"), "{m}");
-    assert!(!c.dir.join("no-such.sqlite").exists(), "Connect must not create the file");
+    assert!(
+        !c.dir.join("no-such.sqlite").exists(),
+        "Connect must not create the file"
+    );
 }
 
 /// I4.7: an SQL error shows the database's message and an empty grid.
@@ -385,9 +392,15 @@ async fn qa_i2_i3_live_wrong_password_and_down_fail_correctly(cx: &mut TestAppCo
         let (m, err) = connect(&db, vcx, name);
         assert!(err, "{name}: {m}");
         assert!(m.starts_with(&format!("Cannot connect to {name}")), "{m}");
-        assert!(!m.contains("not-the-password"), "{name} leaks the password: {m}");
+        assert!(
+            !m.contains("not-the-password"),
+            "{name} leaks the password: {m}"
+        );
         if name == "pg-down" {
-            assert!(m.to_lowercase().contains("reach") || m.contains("refused"), "{m}");
+            assert!(
+                m.to_lowercase().contains("reach") || m.contains("refused"),
+                "{m}"
+            );
         } else {
             assert!(
                 m.to_lowercase().contains("password") || m.contains("denied"),
@@ -460,7 +473,10 @@ async fn qa_i7_live_redis_keys_and_commands(cx: &mut TestAppContext) {
     let (m, err) = run(&db, vcx, r#"SELECT {"op":"get","target":"qa:greeting"}"#);
     assert!(!err, "{m}");
     assert!(
-        rows(&db, vcx).iter().flatten().any(|c| c.contains("hello from qa")),
+        rows(&db, vcx)
+            .iter()
+            .flatten()
+            .any(|c| c.contains("hello from qa")),
         "{:?}",
         rows(&db, vcx)
     );
@@ -468,7 +484,8 @@ async fn qa_i7_live_redis_keys_and_commands(cx: &mut TestAppContext) {
     assert!(!err, "{m}");
     let ttl: Vec<String> = rows(&db, vcx).into_iter().flatten().collect();
     assert!(
-        ttl.iter().any(|c| c.chars().filter(char::is_ascii_digit).count() >= 2),
+        ttl.iter()
+            .any(|c| c.chars().filter(char::is_ascii_digit).count() >= 2),
         "TTL shows seconds left: {ttl:?}"
     );
     let (m, _) = run(&db, vcx, r#"UPDATE {"op":"del","target":"qa:greeting"}"#);
@@ -608,6 +625,9 @@ pm.test("unknown connection", async () => {
     let r = shown.response();
     assert_eq!(super::test_counts(r), (0, 2), "{:?}", r.tests);
     let errs: Vec<String> = r.tests.iter().filter_map(|t| t.error.clone()).collect();
-    assert!(errs.iter().any(|e| e.contains('4') || e.contains("equal")), "{errs:?}");
+    assert!(
+        errs.iter().any(|e| e.contains('4') || e.contains("equal")),
+        "{errs:?}"
+    );
     assert!(errs.iter().any(|e| e.contains("no-such-conn")), "{errs:?}");
 }

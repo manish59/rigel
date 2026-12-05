@@ -85,7 +85,11 @@ async fn qa_k1_websocket_send_save_headers(cx: &mut TestAppContext) {
             .iter()
             .any(|l| l.contains("hello rigel"))
     });
-    assert!(lines(&view, vcx, Dir::Sent).iter().any(|l| l.contains("hello rigel")));
+    assert!(
+        lines(&view, vcx, Dir::Sent)
+            .iter()
+            .any(|l| l.contains("hello rigel"))
+    );
 
     click(vcx, "rt-fmt-1");
     send(vcx, "{\"op\":\"ping\",\"n\":1}");
@@ -100,7 +104,10 @@ async fn qa_k1_websocket_send_save_headers(cx: &mut TestAppContext) {
     type_into(vcx, "rt-body", "something else");
     click(vcx, "rt-msg-0");
     let body = view.read_with(vcx, |v, cx| v.e2e_body(cx));
-    assert!(body.contains("\"op\""), "the saved message loads back: {body}");
+    assert!(
+        body.contains("\"op\""),
+        "the saved message loads back: {body}"
+    );
 
     click(vcx, "rt-disconnect");
     wait_until(vcx, "closed", |c| {

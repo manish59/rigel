@@ -76,7 +76,10 @@ async fn qa_j2_live_kafka_produce_consume(cx: &mut TestAppContext) {
     });
     let (dir, body, label) = report.unwrap();
     assert_eq!(dir, Dir::Info, "produce failed: {label} {body}");
-    assert!(format!("{label} {body}").contains("delivered 1"), "{label} {body}");
+    assert!(
+        format!("{label} {body}").contains("delivered 1"),
+        "{label} {body}"
+    );
 
     // Consume from Earliest.
     click(vcx, "kafka-tab-1");

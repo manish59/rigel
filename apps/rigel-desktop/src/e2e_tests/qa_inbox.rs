@@ -19,7 +19,7 @@ pub fn smtp_send(port: u16, to: &str, data: &str) -> u16 {
     s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut w = s;
-    let mut reply = |r: &mut BufReader<TcpStream>| -> u16 {
+    let reply = |r: &mut BufReader<TcpStream>| -> u16 {
         // Multi-line replies: `250-...` continues, `250 ...` ends.
         loop {
             let mut line = String::new();
@@ -91,7 +91,9 @@ fn start(view: &Entity<InboxView>, vcx: &mut VisualTestContext) -> (u16, u16) {
     });
     let status = view.read_with(vcx, |v, _| v.status_text().map(str::to_owned));
     assert!(
-        status.as_deref().is_some_and(|s| s.starts_with("Listening")),
+        status
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Listening")),
         "{status:?}"
     );
     (smtp, http)
@@ -177,8 +179,7 @@ async fn qa_l1_inbox_port_in_use_fails_correctly(cx: &mut TestAppContext) {
     click(vcx, "inbox-start");
     wait_until(vcx, "the start to finish", |c| {
         view.read_with(c, |v, _| {
-            v.status_text()
-                .is_some_and(|s| !s.starts_with("Starting"))
+            v.status_text().is_some_and(|s| !s.starts_with("Starting"))
         })
     });
     assert!(!view.read_with(vcx, |v, _| v.running()));

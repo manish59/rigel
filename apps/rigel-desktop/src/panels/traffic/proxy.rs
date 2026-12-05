@@ -451,9 +451,7 @@ impl ProxyView {
                             .text_color(p.c(p.faint))
                             .child("PORT"),
                     )
-                    .child(
-                        field(&self.port, 72., p).debug_selector(|| "proxy-port".into()),
-                    ),
+                    .child(field(&self.port, 72., p).debug_selector(|| "proxy-port".into())),
             )
             .child(match url {
                 Some(u) => {
@@ -812,7 +810,9 @@ impl ProxyView {
                     .flex()
                     .items_center()
                     .gap(s(8.))
-                    .child(field_flex(&self.rule_host, p).debug_selector(|| "proxy-rule-host".into()))
+                    .child(
+                        field_flex(&self.rule_host, p).debug_selector(|| "proxy-rule-host".into()),
+                    )
                     .children((self.rule_kind != 0).then(|| {
                         field(&self.rule_arg, 110., p).debug_selector(|| "proxy-rule-arg".into())
                     }))

@@ -39,11 +39,8 @@ fn listed(db: &Entity<DatabaseView>, vcx: &mut VisualTestContext, name: &str) ->
 }
 
 fn secret(dir: &std::path::Path, env: Option<&str>, n: &str) -> Option<String> {
-    let key = rigel_secrets::SecretKey::new(
-        crate::panels::database::conn::secret_scope(dir),
-        env,
-        n,
-    );
+    let key =
+        rigel_secrets::SecretKey::new(crate::panels::database::conn::secret_scope(dir), env, n);
     crate::panels::env::secrets::default_store()
         .get(&key)
         .unwrap()
@@ -80,7 +77,10 @@ async fn qa_i1_new_edit_duplicate_delete(cx: &mut TestAppContext) {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("kind = \"postgres\""), "{text}");
     assert!(text.contains("orders"), "{text}");
-    assert!(!text.contains("s3cret-pw-qa"), "the password is on disk: {text}");
+    assert!(
+        !text.contains("s3cret-pw-qa"),
+        "the password is on disk: {text}"
+    );
     let var = secret_var_name("orders-db", "PASSWORD");
     assert_eq!(
         secret(&c.dir, None, &var).as_deref(),
@@ -142,9 +142,11 @@ async fn qa_i1_save_without_name_fails_correctly(cx: &mut TestAppContext) {
         db.read_with(vcx, |v, _| v.e2e_form_error()).is_some(),
         "an empty name shows a field error"
     );
-    assert!(!c.dir.join("databases").exists() || {
-        std::fs::read_dir(c.dir.join("databases")).unwrap().count() == 0
-    });
+    assert!(
+        !c.dir.join("databases").exists() || {
+            std::fs::read_dir(c.dir.join("databases")).unwrap().count() == 0
+        }
+    );
 }
 
 /// I1.6 Copy from another collection: the picker lists the recent collection's
@@ -171,5 +173,8 @@ async fn qa_i1_copy_from_another_collection(cx: &mut TestAppContext) {
     let file = c.dir.join("databases/ledger.toml");
     wait_until(vcx, "the copy saved here", |_| file.exists());
     let text = std::fs::read_to_string(&file).unwrap();
-    assert!(text.contains("db.billing.local") && text.contains("3307"), "{text}");
+    assert!(
+        text.contains("db.billing.local") && text.contains("3307"),
+        "{text}"
+    );
 }
