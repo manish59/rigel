@@ -37,5 +37,5 @@ pm.test("the user we asked for", () => {
 pm.test("orders come as a list", () => pm.expect(body.data.user.orders).to.be.an("array"));
 
 // Pass the id on to the mutation.
-pm.collectionVariables.set("user_id", body.data.user.id);
+pm.environment.set("user_id", body.data.user.id);
 '''

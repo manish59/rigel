@@ -4,7 +4,7 @@ Five requests that run in order and hand data to each other:
 
 | Request | Shows |
 |---|---|
-| `01 Create an item` | POST, then save the new id with `pm.collectionVariables.set` |
+| `01 Create an item` | POST, then save the new id with `pm.environment.set` |
 | `02 Read it back` | `{{item_id}}` in the URL; compare with what was sent |
 | `03 Update it` | PUT and check the new values |
 | `04 Delete it` | DELETE (200 or 204) |

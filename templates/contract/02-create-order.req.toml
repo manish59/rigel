@@ -21,5 +21,5 @@ text = '''
 code = '''
 pm.test("created (201)", () => pm.response.to.have.status(201));
 pm.test("a new order starts pending", () => pm.expect(pm.response.json().status).to.equal("pending"));
-pm.collectionVariables.set("order_id", pm.response.json().id);
+pm.environment.set("order_id", pm.response.json().id);
 '''

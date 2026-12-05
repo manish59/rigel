@@ -18,7 +18,7 @@ text = '''
 code = '''
 pm.test("status is 200", () => pm.response.to.have.status(200));
 const item = pm.response.json();
-pm.test("same id", () => pm.expect(item.id).to.equal(pm.collectionVariables.get("item_id")));
+pm.test("same id", () => pm.expect(item.id).to.equal(pm.environment.get("item_id")));
 pm.test("new values", () => {
   pm.expect(item.name).to.equal("Blue widget XL");
   pm.expect(item.price).to.equal(12);

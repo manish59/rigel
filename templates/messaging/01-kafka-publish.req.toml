@@ -19,7 +19,7 @@ value = '{"type": "order.created", "order_key": "{{order_key}}", "sku": "KB-1", 
 
 [scripts.pre_request]
 code = '''
-pm.collectionVariables.set("order_key", "order-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
+pm.environment.set("order_key", "order-" + Date.now() + "-" + Math.floor(Math.random() * 1e6));
 
 // Say what is missing instead of waiting for a timeout.
 const first = String(pm.variables.get("kafka_brokers") || "").split(",")[0].trim();

@@ -25,6 +25,6 @@ body_contains = "{{job_marker}}"
 [scripts.tests]
 code = '''
 const m = pm.response.json().messages[0];
-pm.test("the job from 04 arrived", () => pm.expect(m.body).to.include(pm.collectionVariables.get("job_marker")));
+pm.test("the job from 04 arrived", () => pm.expect(m.body).to.include(pm.environment.get("job_marker")));
 pm.test("it is a send-receipt job", () => pm.expect(JSON.parse(m.body).type).to.equal("send-receipt"));
 '''

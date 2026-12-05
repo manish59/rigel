@@ -58,6 +58,6 @@ pm.test("the welcome mail has a code", async () => {
     const smtp = pm.variables.get("rigel_smtp_host") + ":" + pm.variables.get("rigel_smtp_port");
     throw new Error(`no welcome mail: connect your app's SMTP to Rigel's capture server at ${smtp} (${e.message || e})`);
   }
-  pm.collectionVariables.set("code", mail.code());
+  pm.environment.set("code", mail.code());
 });
 '''
