@@ -573,6 +573,10 @@ async fn inbox_settings_persist_and_apply_passes(cx: &mut TestAppContext) {
     wait_until(vcx, "the servers to start", |c| {
         view.read_with(c, |v, _| v.running())
     });
+    // Send and protocol tabs ask for the script service on the UI thread (no tokio
+    // context): that must not panic (beta.1 crash "there is no reactor running").
+    let svc = view.read_with(vcx, |v, _| v.service());
+    assert!(svc.is_some(), "the capture service while running");
     // The configured webhook answer is live: 202 instead of the default 200.
     let http = form.http_port.clone();
     let r = http_get(&format!("http://127.0.0.1:{http}/hooks/x")).unwrap();

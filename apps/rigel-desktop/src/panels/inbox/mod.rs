@@ -142,6 +142,9 @@ impl InboxView {
     /// The script-facing handle (`pm.mail` / `pm.webhook` / `pm.sms`) while the
     /// servers are up.
     pub fn service(&self) -> Option<Arc<dyn rigel_script::CaptureService>> {
+        // Called on the UI thread (Send, protocol tabs): the handler keeps a handle to
+        // the shared runtime, so enter it first (without, `Handle::current()` panics).
+        let _rt = crate::exec::runtime().enter();
         self.capture
             .as_ref()
             .map(|c| c.handler(None) as Arc<dyn rigel_script::CaptureService>)
