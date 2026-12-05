@@ -264,6 +264,25 @@ fn multi_file_refs() {
     assert_eq!(get.params[0].value, "5");
 }
 
+/// `import_path` (shared by the CLI and the desktop) reads OpenAPI from the file, so
+/// relative refs resolve, and imports a Bruno folder; a folder with another format is refused.
+#[test]
+fn import_path_resolves_refs_and_reads_folders() {
+    let path = fx("multi/main.yaml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let imp = rigel_import::import_path(&path, &text, None).unwrap();
+    assert!(imp.warnings.is_empty(), "{:?}", imp.warnings);
+    assert_eq!(
+        json_body(&req(&imp.collection, "POST /pets"))["name"],
+        "Rex"
+    );
+
+    let bru = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bruno/shop");
+    let imp = rigel_import::import_path(&bru, "", None).unwrap();
+    assert!(!imp.collection.flatten().is_empty());
+    assert!(rigel_import::import_path(&bru, "", Some("postman")).is_err());
+}
+
 #[test]
 fn relative_refs_without_a_path_warn() {
     let text = std::fs::read_to_string(fx("multi/main.yaml")).unwrap();

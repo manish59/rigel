@@ -1323,42 +1323,16 @@ async fn run_collection_once(
 /// Read `input` (a file, a Bruno directory, or `-` for stdin) and import it.
 /// OpenAPI files are imported from disk so relative `$ref`s resolve.
 fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Imported> {
-    use rigel_import::{Importer, bruno, openapi::OpenApiImporter};
-    if input.is_dir() {
-        if format.is_some_and(|f| f != "bruno") {
-            bail!("a directory can only be imported as a Bruno collection");
-        }
-        return Ok(bruno::import_dir(input)?);
+    if input == Path::new("-") {
+        let text = std::io::read_to_string(std::io::stdin())?;
+        return Ok(rigel_import::import(&text, format)?);
     }
-    let text = if input == Path::new("-") {
-        std::io::read_to_string(std::io::stdin())?
+    let text = if input.is_dir() {
+        String::new()
     } else {
         std::fs::read_to_string(input).with_context(|| format!("reading {}", input.display()))?
     };
-    let is_openapi = match format {
-        Some(f) => f == "openapi",
-        None => OpenApiImporter.detect(&text),
-    };
-    if is_openapi && input != Path::new("-") {
-        return Ok(OpenApiImporter.import_file(input)?);
-    }
-    if input != Path::new("-") {
-        // WSDL and RAML follow local schema/`!include` files next to the input.
-        let id = match format {
-            Some(f) => Some(f),
-            None => ["wsdl", "raml"].into_iter().find(|id| {
-                rigel_import::importers()
-                    .iter()
-                    .any(|i| i.id() == *id && i.detect(&text))
-            }),
-        };
-        match id {
-            Some("wsdl") => return Ok(rigel_import::wsdl::WsdlImporter.import_file(input)?),
-            Some("raml") => return Ok(rigel_import::raml::RamlImporter.import_file(input)?),
-            _ => {}
-        }
-    }
-    Ok(rigel_import::import(&text, format)?)
+    Ok(rigel_import::import_path(input, &text, format)?)
 }
 
 fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<()> {
