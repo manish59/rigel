@@ -19,6 +19,7 @@ mod qa_database;
 mod qa_db_connections;
 mod qa_kafka;
 mod qa_messaging;
+mod qa_protocols;
 mod qa_live;
 mod qa_ui;
 mod runner;

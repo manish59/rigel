@@ -432,7 +432,11 @@ impl GrpcView {
         ));
         if self.source == SchemaSource::Proto {
             col = col
-                .child(boxed(&self.protos, p))
+                .child(
+                    div()
+                        .debug_selector(|| "grpc-protos".into())
+                        .child(boxed(&self.protos, p)),
+                )
                 .child(boxed(&self.includes, p));
         }
         col.child(
@@ -500,8 +504,7 @@ impl GrpcView {
             }
             let on = self.selected == Some(ix);
             list = list.child(
-                div()
-                    .id(("grpc-method", ix))
+                crate::ui::id_div(("grpc-method", ix))
                     .flex()
                     .items_center()
                     .gap(s(8.))
@@ -604,7 +607,13 @@ impl Render for GrpcView {
             .flex_none()
             .border_b_1()
             .border_color(p.c(p.border))
-            .child(div().flex_1().min_w_0().child(boxed(&self.addr, p)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "grpc-addr".into())
+                    .child(boxed(&self.addr, p)),
+            )
             .child(if self.calling {
                 pill("Calling", p.c(p.warn))
             } else if self.loaded.is_some() {
