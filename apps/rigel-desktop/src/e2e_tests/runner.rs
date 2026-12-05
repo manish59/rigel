@@ -169,3 +169,107 @@ async fn runner_folder_selection_passes(cx: &mut TestAppContext) {
     assert_eq!(o.requests, 1);
     assert_eq!(app.last().query, "x=1");
 }
+
+/// Right-click a folder ▸ "Run folder…" opens the runner on it; the Folder dropdown lists
+/// the whole collection and every folder (nested ones deeper); right-click the empty
+/// sidebar ▸ "Run collection…" opens it on the whole collection (QA H1.5).
+#[gpui::test]
+async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
+    use super::qa_ui::{click, right_click, visible};
+    let mut c = Collection::new();
+    c.file("one/folder.toml", "name = \"One\"\n");
+    c.file(
+        "one/001-x.req.toml",
+        "name = \"x\"\nmethod = \"GET\"\nurl = \"http://127.0.0.1:9/x\"\n",
+    );
+    c.file("one/two/folder.toml", "name = \"Two\"\n");
+    c.file(
+        "one/two/001-y.req.toml",
+        "name = \"y\"\nmethod = \"GET\"\nurl = \"http://127.0.0.1:9/y\"\n",
+    );
+    c.request("top", "GET", "/top", "", "");
+    let (view, vcx) = super::open_app(cx, &c.dir);
+    wait_until(vcx, "the tree", |c| {
+        view.read_with(c, |v, _| v.rows.iter().any(|r| r.path.as_ref() == "one"))
+    });
+    let menu_ix = |view: &gpui::Entity<crate::app::AppView>,
+                   vcx: &mut gpui::VisualTestContext,
+                   label: &str| {
+        view.read_with(vcx, |v, _| {
+            let m = v.menu.as_ref().expect("a context menu is open");
+            crate::chrome::menu_items(&m.target, v)
+                .iter()
+                .position(|(n, _, _)| n == label)
+                .unwrap_or_else(|| panic!("no {label} in the menu"))
+        })
+    };
+    let row = view.read_with(vcx, |v, _| {
+        v.rows
+            .iter()
+            .position(|r| r.path.as_ref() == "one")
+            .unwrap()
+    });
+    right_click(vcx, &format!("row-{row}"));
+    let i = menu_ix(&view, vcx, "Run folder…");
+    click(vcx, &format!("ctx-{i}"));
+    let runner = |view: &gpui::Entity<crate::app::AppView>, c: &mut gpui::VisualTestContext| {
+        view.read_with(c, |v, _| v.tools.qa_runner())
+    };
+    wait_until(vcx, "the runner on One", |c| {
+        runner(&view, c)
+            .is_some_and(|r| r.read_with(c, |r, _| r.qa_state().1.as_deref() == Some("one")))
+    });
+    let r = runner(&view, vcx).unwrap();
+    assert_eq!(
+        r.read_with(vcx, |r, _| r.folder_list()),
+        vec![
+            (None, "Whole collection".to_owned(), 0),
+            (Some("one".to_owned()), "One".to_owned(), 1),
+            (Some("one/two".to_owned()), "Two".to_owned(), 2),
+        ]
+    );
+    // The dropdown: open it, every entry drawn, nested entries indented further.
+    click(vcx, "run-folder");
+    assert!(r.read_with(vcx, |r, _| r.folder_menu_open()));
+    for i in 0..3 {
+        visible(vcx, &format!("run-folder-opt-{i}"));
+    }
+    click(vcx, "run-folder-opt-2");
+    assert_eq!(
+        r.read_with(vcx, |r, _| (r.qa_state().1, r.folder_menu_open())),
+        (Some("one/two".to_owned()), false)
+    );
+    click(vcx, "run-folder");
+    click(vcx, "run-folder-opt-0");
+    assert_eq!(r.read_with(vcx, |r, _| r.qa_state().1), None);
+    // Close it; right-click the empty sidebar below the rows: Run collection….
+    // Run, by click: the clicked Run button keeps the keyboard focus through the run (it
+    // was replaced by Stop while running, which dropped the focus: QA H1.5).
+    click(vcx, "run-start");
+    wait_until(vcx, "the run to finish", |c| {
+        r.read_with(c, |r, _| {
+            !matches!(r.qa_state().0, RunPhase::Running | RunPhase::Idle)
+        })
+    });
+    assert!(
+        vcx.update(|w, cx| w.focused(cx).is_some()),
+        "something still has the keyboard focus after the run"
+    );
+    // The keyboard still works after the menu and dropdown clicks: ⌥⌘R closes the runner.
+    vcx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-alt-r"
+    } else {
+        "ctrl-alt-r"
+    });
+    wait_until(vcx, "the runner to close", |c| runner(&view, c).is_none());
+    let body = visible(vcx, "sidebar-body");
+    let at = gpui::point(body.center().x, body.bottom() - gpui::px(20.));
+    vcx.simulate_mouse_down(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+    vcx.simulate_mouse_up(at, gpui::MouseButton::Right, gpui::Modifiers::default());
+    vcx.run_until_parked();
+    let i = menu_ix(&view, vcx, "Run collection…");
+    click(vcx, &format!("ctx-{i}"));
+    wait_until(vcx, "the runner on the whole collection", |c| {
+        runner(&view, c).is_some_and(|r| r.read_with(c, |r, _| r.qa_state().1.is_none()))
+    });
+}

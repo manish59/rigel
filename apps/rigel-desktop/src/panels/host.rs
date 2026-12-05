@@ -388,7 +388,7 @@ impl AppView {
             Tool::Console => self.tools.open = Some(Tool::Console),
             Tool::History => self.open_history(window, cx),
             Tool::Import => self.open_import(window, cx),
-            Tool::Runner | Tool::Export => self.open_with_collection(tool, window, cx),
+            Tool::Runner | Tool::Export => self.open_with_collection(tool, None, window, cx),
             Tool::Runs => self.open_runs(cx),
             Tool::Load => self.open_load(None, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
@@ -804,8 +804,38 @@ impl AppView {
         .detach();
     }
 
-    /// Runner and Export need the whole collection: load it off the UI thread.
-    fn open_with_collection(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sidebar "Run folder…" / "Run collection…": open the runner on `folder` (`None`: the
+    /// whole collection), replacing whatever tool is open.
+    pub fn open_runner(
+        &mut self,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ws.is_none() {
+            self.toast("Open a collection first", cx);
+            return;
+        }
+        if self.tools.loading {
+            return;
+        }
+        self.close_tool(cx);
+        self.git_panel = None;
+        // The menu that asked is gone: keep the keyboard on the window (⌥⌘R, Esc).
+        window.focus(&self.focus);
+        self.open_with_collection(Tool::Runner, folder, window, cx);
+        cx.notify();
+    }
+
+    /// Runner and Export need the whole collection: load it off the UI thread. The runner
+    /// starts on `folder` (`None`: the whole collection).
+    fn open_with_collection(
+        &mut self,
+        tool: Tool,
+        folder: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
             return;
         };
@@ -840,8 +870,11 @@ impl AppView {
                 this.close_tool(cx);
                 if tool == Tool::Runner {
                     let c = Arc::new(c);
-                    this.tools.runner =
-                        Some(cx.new(|_| RunnerView::new(c, root, allow, trust, env_name)));
+                    let view = cx.new(|_| RunnerView::new(c, root, allow, trust, env_name));
+                    if folder.is_some() {
+                        view.update(cx, |v, cx| v.select_path(folder, cx));
+                    }
+                    this.tools.runner = Some(view);
                 } else {
                     let view = cx.new(|_| ExportView::new(c));
                     this.tools.sub = Some(cx.subscribe_in(
