@@ -64,14 +64,14 @@ fn directory_with_other_format_is_rejected() {
     assert!(!res.status.success());
 }
 
-/// `rigel import <postman export> --into <dir>`: one collection folder per collection,
-/// environments attached to the collections that use them, globals copied, nothing
-/// overwritten.
+/// `rigel import <postman export> --into <dir>`: a project (ADR 0030) with one collection
+/// folder per collection under `collections/`, one shared `environments/` folder holding
+/// the collection variables and globals, nothing overwritten.
 #[test]
 fn postman_export_into_a_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let into = dir.path().join("ws");
-    std::fs::create_dir_all(into.join("shop-api")).unwrap();
+    std::fs::create_dir_all(into.join("collections/shop-api")).unwrap();
     let res = Command::new(env!("CARGO_BIN_EXE_rigel"))
         .arg("import")
         .arg(fixture("postman-export"))
@@ -85,26 +85,24 @@ fn postman_export_into_a_workspace() {
         out.contains("Imported 3 collection(s), 6 request(s)"),
         "{out}"
     );
-    let shop = rigel_model::fs::load_collection(&into.join("shop-api-2")).unwrap();
+    assert!(into.join(rigel_model::project::PROJECT_FILE).is_file());
+    let shop = rigel_model::fs::load_collection(&into.join("collections/shop-api-2")).unwrap();
     assert_eq!(shop.meta.name, "Shop API");
+    assert!(shop.meta.variables.is_empty());
     let envs: Vec<&str> = shop.environments.iter().map(|e| e.name.as_str()).collect();
     assert!(
         envs.contains(&"Shop local") && envs.contains(&"Staging"),
         "{envs:?}"
     );
-    assert!(shop.meta.variables.iter().any(|v| v.key == "tenant"));
-    let billing = rigel_model::fs::load_collection(&into.join("billing-api")).unwrap();
-    assert_eq!(
-        billing
-            .environments
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect::<Vec<_>>(),
-        ["Staging"]
-    );
-    assert!(into.join("health-checks/rigel.toml").is_file());
+    for e in &shop.environments {
+        assert!(e.variables.iter().any(|v| v.key == "tenant"), "{}", e.name);
+    }
+    // Every collection of the project sees the same environments.
+    let billing = rigel_model::fs::load_collection(&into.join("collections/billing-api")).unwrap();
+    assert_eq!(billing.environments.len(), shop.environments.len());
+    assert!(into.join("collections/health-checks/rigel.toml").is_file());
     assert!(
-        std::fs::read_dir(into.join("shop-api"))
+        std::fs::read_dir(into.join("collections/shop-api"))
             .unwrap()
             .next()
             .is_none(),

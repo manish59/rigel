@@ -143,7 +143,14 @@ fn insomnia_round_trip() {
     assert_eq!(rows(&back), rows(&c));
     assert_eq!(back.environments.len(), 1);
     assert_eq!(back.environments[0].name, "staging");
-    assert_eq!(back.meta.variables[0].key, "baseUrl");
+    // Collection variables go into the environments on import (ADR 0030).
+    assert!(back.meta.variables.is_empty());
+    assert!(
+        back.environments[0]
+            .variables
+            .iter()
+            .any(|v| v.key == "baseUrl")
+    );
     let tok = back.environments[0]
         .variables
         .iter()
