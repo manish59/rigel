@@ -132,6 +132,50 @@ fn legacy_aliases_survive_clear() {
 }
 
 #[test]
+fn environment_collection_and_globals_write_run_values_and_read_the_normal_lookup() {
+    let mut i = input();
+    i.variables.environment.insert("host".into(), "env".into());
+    i.variables
+        .collection
+        .insert("legacy".into(), "coll".into());
+    i.variables.data.insert("row".into(), "1".into());
+    let out = QuickJsEngine
+        .run(
+            r#"
+            pm.test("get uses the lookup", () => {
+              pm.expect(pm.collectionVariables.get("host")).to.equal("env");
+              pm.expect(pm.environment.get("legacy")).to.equal("coll");
+              pm.expect(pm.globals.get("row")).to.equal("1");
+              pm.expect(pm.environment.has("legacy")).to.equal(true);
+            });
+            pm.collectionVariables.set("token", "t1");
+            pm.globals.set("row", "run");
+            pm.environment.set("gone", "x");
+            pm.environment.unset("gone");
+            pm.test("set wins over data and environment", () => {
+              pm.expect(pm.variables.get("token")).to.equal("t1");
+              pm.expect(pm.environment.get("token")).to.equal("t1");
+              pm.expect(pm.variables.get("row")).to.equal("run");
+              pm.expect(pm.environment.get("gone")).to.equal(undefined);
+            });
+            postman.setGlobalVariable("legacy_api", "l");
+            "#,
+            &i,
+            &Limits::default(),
+        )
+        .unwrap();
+    all_pass(&out);
+    let local = &out.variables.local;
+    assert_eq!(local["token"], "t1");
+    assert_eq!(local["row"], "run");
+    assert_eq!(local["legacy_api"], "l");
+    assert!(!local.contains_key("gone"));
+    // Mirrored, so hosts that diff the named scopes still see the change.
+    assert_eq!(out.variables.collection["token"], "t1");
+    assert_eq!(out.variables.globals["legacy_api"], "l");
+}
+
+#[test]
 fn custom_message_survives_chain() {
     let out = run(r#"
         const j = pm.response.json();

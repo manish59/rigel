@@ -780,30 +780,43 @@ def _replace_in(text):
 
 
 class _Scope:
-    def __init__(self, name, resolving=False, readonly=False):
+    # `run=True` (pm.environment, pm.collection_variables, pm.globals; ADR 0030): get/has use
+    # the normal lookup and set/unset/clear act on run values (`local`), mirrored into the
+    # named scope so hosts still see what the script set.
+    def __init__(self, name, resolving=False, readonly=False, run=False):
         self._name = name
         self._resolving = resolving
         self._readonly = readonly
+        self._run = run
 
     def _d(self):
         return _vars[self._name]
 
     def get(self, key, default=None):
-        v = _resolve(key) if self._resolving else self._d().get(key)
+        v = _resolve(key) if (self._resolving or self._run) else self._d().get(key)
         return default if v is None else v
 
     def set(self, key, value):
         if self._readonly:
             raise TypeError("this scope is read-only")
         self._d()[str(key)] = _s(value)
+        if self._run:
+            _vars["local"][str(key)] = _s(value)
 
     def unset(self, key):
         self._d().pop(key, None)
+        if self._run:
+            _vars["local"].pop(key, None)
 
     def has(self, key):
-        return (_resolve(key) is not None) if self._resolving else key in self._d()
+        if self._resolving or self._run:
+            return _resolve(key) is not None
+        return key in self._d()
 
     def clear(self):
+        if self._run:
+            for k in list(self._d().keys()):
+                _vars["local"].pop(k, None)
         self._d().clear()
 
     def to_object(self):
@@ -2035,10 +2048,10 @@ class _Faker:
 
 class _PM:
     def __init__(self):
-        self.environment = _Scope("environment")
+        self.environment = _Scope("environment", run=True)
         self.environment.name = _info.get("environment_name") or ""
-        self.globals = _Scope("globals")
-        self.collection_variables = _Scope("collection")
+        self.globals = _Scope("globals", run=True)
+        self.collection_variables = _Scope("collection", run=True)
         self.variables = _Scope("local", resolving=True)
         self.iteration_data = _Scope("data", readonly=True)
         self.request = _Request()

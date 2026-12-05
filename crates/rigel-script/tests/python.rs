@@ -61,6 +61,30 @@ fn all_pass(out: &ScriptOutput) {
 }
 
 #[test]
+fn named_scopes_write_run_values_and_read_the_normal_lookup() {
+    let out = run(r#"
+pm.collection_variables.set("token", "t1")
+pm.globals.set("g", "1")
+pm.environment.set("gone", "x")
+pm.environment.unset("gone")
+
+def check():
+    assert pm.collection_variables.get("base") == "http://env"
+    assert pm.environment.get("token") == "t1"
+    assert pm.variables.get("g") == "1"
+    assert pm.environment.get("gone") is None
+    assert pm.globals.has("token")
+
+pm.test("lookup", check)
+"#);
+    all_pass(&out);
+    assert_eq!(out.variables.local["token"], "t1");
+    assert_eq!(out.variables.local["g"], "1");
+    assert!(!out.variables.local.contains_key("gone"));
+    assert_eq!(out.variables.collection["token"], "t1");
+}
+
+#[test]
 fn response_and_variables() {
     let out = run(r#"
 pm.environment.set("token", "abc")
