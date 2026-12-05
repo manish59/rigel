@@ -47,5 +47,5 @@ The HTTP part can run against Rigel's mock (`rigel mock --from api.yaml --port 4
 the database checks still need Postgres:
 
 ```sh
-rigel run . -e local --env-var base_url=http://127.0.0.1:4010
+rigel run . -e mock
 ```

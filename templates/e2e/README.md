@@ -36,7 +36,7 @@ bodies, mail contents and secrets are never written to reports.
 Without Postgres, Kafka or `--capture`, each check fails with what to connect
 (`connect your Postgres (databases/app.toml): ...`, `connect your Kafka: nothing answers on
 localhost:9092`, `run with --capture ...`). The HTTP calls can run against Rigel's mock
-(`rigel mock --from api.yaml --port 4010`, then `rigel run .`) to see the flow first.
+(`rigel mock --from api.yaml --port 4010`, then `rigel run . -e mock`) to see the flow first.
 
 ## Safety
 

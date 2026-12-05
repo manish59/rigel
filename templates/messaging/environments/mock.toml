@@ -1,0 +1,42 @@
+# Rigel's mock of api.yaml for the HTTP calls (`rigel mock --from api.yaml --port 4010`),
+# so the flow runs before your app exists. Other values are the same as local.
+name = "mock"
+
+[[variables]]
+key = "base_url"
+value = "http://127.0.0.1:4010"
+
+[[variables]]
+key = "kafka_brokers"
+value = "localhost:9092"
+
+[[variables]]
+key = "jobs_queue_url"
+value = "http://localhost:4566/000000000000/jobs"
+
+# Secrets for messaging/jobs.toml: no value here. The desktop app asks for them and keeps
+# them in the OS keychain; in CI set RIGEL_SECRET_AWS_ACCESS_KEY_ID and
+# RIGEL_SECRET_AWS_SECRET_ACCESS_KEY (LocalStack accepts any value, such as "test").
+[[variables]]
+key = "AWS_ACCESS_KEY_ID"
+value = ""
+secret = true
+
+[[variables]]
+key = "AWS_SECRET_ACCESS_KEY"
+value = ""
+secret = true
+
+[[variables]]
+key = "orders_topic"
+value = "orders"
+
+[[variables]]
+key = "order_events_topic"
+value = "order-events"
+
+# SQS (messaging/jobs.toml): region and queue URL. For LocalStack, use
+# http://localhost:4566/000000000000/jobs and set `endpoint` in messaging/jobs.toml.
+[[variables]]
+key = "aws_region"
+value = "us-east-1"
