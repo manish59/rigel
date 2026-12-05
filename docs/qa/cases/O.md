@@ -65,10 +65,10 @@ repositories and no credentials are used. The runner gives each case its own
 
 ### O2.2 Compare two revisions
 
-- **Steps:** Tag `v1`, change `01-health`'s URL and commit; Review changes → **Compare**; type `HEAD~1` and `HEAD`, **Compare**; then `v1` and `main`, **Compare**; click Working, Staged, Unstaged.
-- **Expected:** `HEAD~1` is refused with "not a valid git ref name" (the fields take a branch, tag or commit; see needs decision); `v1..main` shows the `url` change; the other views open.
+- **Steps:** Tag `v1`, change `01-health`'s URL and commit; Review changes → **Compare**; type `HEAD~1` and `HEAD`, **Compare**; then `HEAD~1..HEAD`, then `--output=x` in the first field, **Compare** each; then `v1` and `main`, **Compare**; click Working, Staged, Unstaged.
+- **Expected:** `HEAD~1` against `HEAD` shows the `url` change (revision expressions such as `HEAD~1`, `HEAD^`, `main~2`, short SHAs and `HEAD@{1}` are accepted); a range is refused ("is a range") and a value starting with `-` is refused; `v1..main` shows the `url` change; the other views open.
 - **Automated:** `--qa=O2.2`
-- **Screenshots:** `01-expression-refused.png`, `02-compare.png`, `03-working.png`
+- **Screenshots:** `01-expression.png`, `02-refused.png`, `03-compare.png`, `04-working.png`
 
 ### O2.3 Per-field conflict resolver, then continue
 

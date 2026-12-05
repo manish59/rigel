@@ -5,7 +5,7 @@
 use serde::Serialize;
 use toml::Value;
 
-use crate::git::{Repo, validate_ref};
+use crate::git::{Repo, validate_rev};
 use crate::review::kind_of;
 use crate::semantic::{Seg, render_path};
 use crate::{Result, VcsError};
@@ -248,8 +248,8 @@ impl Repo {
             ),
             DiffSource::Unstaged => (Side::Index, Side::Work, Vec::new()),
             DiffSource::Revs { old, new } => {
-                validate_ref("revision", old)?;
-                validate_ref("revision", new)?;
+                validate_rev("revision", old, false)?;
+                validate_rev("revision", new, false)?;
                 (
                     Side::Rev(old.clone()),
                     Side::Rev(new.clone()),

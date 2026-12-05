@@ -23,7 +23,7 @@ pub use discover::{CollectionKind, FoundCollection, discover};
 pub use fielddiff::{DiffSource, FieldChange, FileDiff, field_changes};
 pub use git::{
     ChangeKind, CloneOpts, CollectionStatus, FileChange, PullOpts, PullResult, PushResult, Repo,
-    Status, Strategy, clone, expand_repo_url, init,
+    Status, Strategy, clone, expand_repo_url, init, validate_rev,
 };
 pub use merge::{Conflict, MergeOutcome, Resolution, ResolveOutcome};
 pub use stage::{Hunk, WorkChange};
