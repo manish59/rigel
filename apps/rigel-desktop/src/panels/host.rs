@@ -659,6 +659,12 @@ impl AppView {
         self.tools.open = Some(Tool::Examples);
     }
 
+    /// The open import dialog (tests drive it directly).
+    #[cfg(test)]
+    pub(crate) fn import_view(&self) -> Option<Entity<ImportView>> {
+        self.tools.import.clone()
+    }
+
     fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = self
             .ws
@@ -670,7 +676,18 @@ impl AppView {
                     .map(|d| d.document_dir().unwrap_or_else(|| d.home_dir()).to_owned())
             })
             .unwrap_or_else(std::env::temp_dir);
-        let view = cx.new(|cx| ImportView::new(target, window, cx));
+        // A pasted cURL command joins the open collection (scratch included).
+        let into = self
+            .ws
+            .as_ref()
+            .map(|w| (w.root.clone(), w.index.collection_name.clone()));
+        let view = cx.new(|cx| {
+            let v = ImportView::new(target, window, cx);
+            match into {
+                Some((root, name)) => v.with_open_collection(root, name),
+                None => v,
+            }
+        });
         self.tools.sub = Some(cx.subscribe_in(
             &view,
             window,
@@ -679,6 +696,14 @@ impl AppView {
                     let root = root.clone();
                     this.close_tool(cx);
                     this.open_workspace(root, window, cx);
+                }
+                ImportEvent::Added(paths) => {
+                    let paths = paths.clone();
+                    this.close_tool(cx);
+                    for p in &paths {
+                        this.open_request(p, window, cx);
+                    }
+                    this.revalidate(cx);
                 }
                 ImportEvent::Close => {
                     this.close_tool(cx);

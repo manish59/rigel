@@ -9,6 +9,7 @@
 mod autocomplete;
 mod database;
 mod http;
+mod import_curl;
 mod oauth;
 mod open_folder;
 mod protocols;

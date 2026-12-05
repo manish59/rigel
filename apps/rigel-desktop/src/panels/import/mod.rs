@@ -28,6 +28,9 @@ use logic::{Loaded, Plan, Source};
 pub enum ImportEvent {
     /// A collection was written (or found) at this root: open it.
     Done(PathBuf),
+    /// Pasted cURL requests were added to the open collection at these
+    /// collection-relative paths: open them as tabs.
+    Added(Vec<String>),
     /// The user dismissed the dialog.
     Close,
 }
@@ -39,6 +42,9 @@ pub struct ImportView {
     plan: Option<(Collection, Plan)>,
     existing: Option<PathBuf>,
     target: PathBuf,
+    /// The open collection (root, name): a pasted cURL command is added to it
+    /// instead of becoming a new collection.
+    into: Option<(PathBuf, String)>,
     clone_dir: PathBuf,
     status: Option<String>,
     /// The status line is an error (shown in red with an icon).
@@ -82,6 +88,7 @@ impl ImportView {
             plan: None,
             existing: None,
             target,
+            into: None,
             clone_dir,
             status: None,
             status_err: false,
@@ -90,6 +97,26 @@ impl ImportView {
             generation: 0,
             _sub: sub,
         }
+    }
+
+    /// Add pasted cURL requests to this open collection (root, display name).
+    pub fn with_open_collection(mut self, root: PathBuf, name: String) -> Self {
+        self.into = Some((root, name));
+        self
+    }
+
+    /// The collection a commit adds to: set when a collection is open and the
+    /// input is a cURL command (requests, not a collection of its own).
+    fn adds_to(&self) -> Option<&(PathBuf, String)> {
+        let (_, plan) = self.plan.as_ref()?;
+        (plan.format == "curl").then_some(())?;
+        self.into.as_ref()
+    }
+
+    /// A cURL preview is ready to add to the open collection (tests).
+    #[cfg(test)]
+    pub(crate) fn can_add(&self) -> bool {
+        !self.busy && self.adds_to().is_some()
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
@@ -193,6 +220,39 @@ impl ImportView {
         .detach();
     }
 
+    /// Write the pasted requests into the open collection `root`.
+    fn add_to_open(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let Some((c, _)) = self.plan.as_ref() else {
+            return;
+        };
+        let reqs: Vec<rigel_model::Request> = c
+            .flatten()
+            .into_iter()
+            .map(|(_, r)| r.request.clone())
+            .collect();
+        self.busy = true;
+        self.status_err = false;
+        self.status = Some(format!("Adding {} request(s)…", reqs.len()));
+        cx.notify();
+        let job = runtime().spawn_blocking(move || crate::scratch::write_requests(&root, &reqs));
+        cx.spawn(async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(paths) => cx.emit(ImportEvent::Added(paths)),
+                    Err(e) => {
+                        this.status_err = true;
+                        this.status = Some(format!("Import failed: {e}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn pick_target(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -218,6 +278,10 @@ impl ImportView {
     pub fn commit(&mut self, cx: &mut Context<Self>) {
         if let Some(root) = self.existing.clone() {
             cx.emit(ImportEvent::Done(root));
+            return;
+        }
+        if let Some((root, _)) = self.adds_to().cloned() {
+            self.add_to_open(root, cx);
             return;
         }
         let Some((c, _)) = self.plan.clone() else {
@@ -423,6 +487,7 @@ impl Render for ImportView {
                     .child("OR PASTE"),
             )
             .child(div().flex_1().h(gpui::px(1.)).bg(p.c(p.border)));
+        let adds_to = self.adds_to().map(|(_, n)| n.clone());
         let target = div()
             .flex()
             .items_center()
@@ -433,7 +498,11 @@ impl Render for ImportView {
                     .flex_none()
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
-                    .child("Save to"),
+                    .child(if adds_to.is_some() {
+                        "Add to"
+                    } else {
+                        "Save to"
+                    }),
             )
             .child(
                 div()
@@ -455,21 +524,26 @@ impl Render for ImportView {
                             .truncate()
                             .text_size(s(font::S))
                             .text_color(p.c(p.text))
-                            .child(friendly_path(&self.target)),
+                            .child(match &adds_to {
+                                Some(name) => format!("{name} (open collection)"),
+                                None => friendly_path(&self.target),
+                            }),
                     ),
             )
-            .child(
-                button(
-                    "imp-target",
-                    "Change…",
-                    None,
-                    BtnKind::Ghost,
-                    BtnSize::Lg,
-                    false,
-                    p,
+            .when(adds_to.is_none(), |d| {
+                d.child(
+                    button(
+                        "imp-target",
+                        "Change…",
+                        None,
+                        BtnKind::Ghost,
+                        BtnSize::Lg,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_target(cx))),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.pick_target(cx))),
-            );
+            });
         let footer = div()
             .flex()
             .items_center()
@@ -495,7 +569,11 @@ impl Render for ImportView {
             .child(
                 button(
                     "imp-go",
-                    "Import",
+                    if adds_to.is_some() {
+                        "Add request"
+                    } else {
+                        "Import"
+                    },
                     Some("upload"),
                     BtnKind::Primary,
                     BtnSize::Lg,
