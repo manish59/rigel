@@ -574,8 +574,7 @@ pub fn menu_item(
 ) -> Stateful<Div> {
     let fg = if danger { p.err } else { p.text };
     let ic = if danger { p.err } else { p.muted };
-    div()
-        .id(id)
+    id_div(id)
         .flex()
         .items_center()
         .gap(s(8.))

@@ -2671,8 +2671,7 @@ impl DatabaseView {
         let existing = f.existing_secret;
         let err = f.error.clone();
         let chip = |id: (&'static str, usize), text: &str, on: bool| {
-            div()
-                .id(id)
+            crate::ui::id_div(id)
                 .px(s(10.))
                 .h(s(24.))
                 .flex()
@@ -2768,6 +2767,7 @@ impl DatabaseView {
                 .gap(s(6.))
                 .child(
                     crate::ui::field_box(p)
+                        .debug_selector(move || format!("db-field-{field:?}"))
                         .when(bad, |d| d.border_color(p.c(p.err)))
                         .child(Input::new(input).appearance(false).bordered(false)),
                 );

@@ -50,6 +50,14 @@ pub fn click(cx: &mut VisualTestContext, sel: &str) {
     cx.run_until_parked();
 }
 
+/// Right-click the middle of `sel` (context menus).
+pub fn right_click(cx: &mut VisualTestContext, sel: &str) {
+    let b = visible(cx, sel);
+    cx.simulate_mouse_down(b.center(), gpui::MouseButton::Right, Modifiers::default());
+    cx.simulate_mouse_up(b.center(), gpui::MouseButton::Right, Modifiers::default());
+    cx.run_until_parked();
+}
+
 /// Click into `sel` to focus it, select everything and type `text` over it.
 pub fn type_into(cx: &mut VisualTestContext, sel: &str, text: &str) {
     click(cx, sel);

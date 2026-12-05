@@ -15,6 +15,28 @@ impl DatabaseView {
         self.editor.update(cx, |e, cx| e.set_text(sql, cx));
         self.run(true, cx);
     }
+    /// The recent collections the "Copy from another collection" picker lists.
+    pub(crate) fn e2e_set_recent(cx: &mut gpui::App, recent: &[std::path::PathBuf]) {
+        super::copy::set_recent(cx, recent);
+    }
+    /// The form's field error, if one is shown.
+    pub(crate) fn e2e_form_error(&self) -> Option<String> {
+        self.form
+            .as_ref()
+            .and_then(|f| f.error.as_ref())
+            .map(|e| e.msg.clone())
+    }
+    /// The value of form field `name` (`Host`, `Port`...).
+    pub(crate) fn e2e_form_field(&self, name: &str, cx: &gpui::App) -> String {
+        let Some(f) = &self.form else {
+            return String::new();
+        };
+        f.inputs
+            .iter()
+            .find(|(k, _)| format!("{k:?}") == name)
+            .map(|(_, i)| i.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
     /// The editor's text.
     pub(crate) fn e2e_editor_text(&self, cx: &gpui::App) -> String {
         self.editor.read(cx).text()

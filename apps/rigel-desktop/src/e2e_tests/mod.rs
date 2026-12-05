@@ -16,6 +16,7 @@ mod open_folder;
 mod protocols;
 mod qa_conn_window;
 mod qa_database;
+mod qa_db_connections;
 mod qa_live;
 mod qa_ui;
 mod runner;
