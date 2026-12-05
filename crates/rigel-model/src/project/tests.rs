@@ -356,9 +356,10 @@ fn saving_keeps_unmigrated_variables_and_never_adds_new_ones() {
         "secret values are blanked"
     );
 
-    // A manifest without `[[variables]]` never gets them.
+    // In a project, a manifest without `[[variables]]` never gets them.
     let other = t.path().join("new");
     collection(&other, "");
+    create_project(&other, "New").unwrap();
     let mut meta = load_collection(&other).unwrap().meta;
     meta.variables.push(var("x", "1"));
     save_collection_meta(&other, &meta).unwrap();
@@ -377,7 +378,14 @@ fn saving_a_whole_collection_folds_legacy_variables_into_environments() {
         }],
     );
     c.meta.variables = vec![var("base_url", "http://default"), var("tenant", "acme")];
+    // Outside a project the beta.1 layout is kept.
+    let plain = t.path().join("plain");
+    crate::fs::save_collection(&plain, &c).unwrap();
+    assert_eq!(load_collection(&plain).unwrap().meta.variables.len(), 2);
+    // In a project they go into the environments.
     let root = t.path().join("imported");
+    create_project(&root, "Imported").unwrap();
+    std::fs::remove_file(root.join("environments/local.toml")).unwrap();
     crate::fs::save_collection(&root, &c).unwrap();
     let text = std::fs::read_to_string(root.join(COLLECTION_FILE)).unwrap();
     assert!(!text.contains("variables"), "{text}");
@@ -455,4 +463,49 @@ fn project_meta_round_trips() {
         std::fs::read_to_string(t.path().join(".gitignore")).unwrap(),
         "target/\n.rigel/\nenvironments/.local/\n"
     );
+}
+
+#[test]
+fn saving_meta_with_variables_on_a_migrated_collection_moves_them_into_environments() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    collection(root, "");
+    // Outside a project the beta.1 layout is kept: `[[variables]]` in rigel.toml.
+    let mut meta = load_collection(root).unwrap().meta;
+    meta.variables = vec![var("kept", "1")];
+    save_collection_meta(root, &meta).unwrap();
+    assert!(crate::fs::has_legacy_variables(root));
+    assert!(!root.join("environments").exists());
+    // Migrate, make it a project; from then on variables go into environments.
+    migrate_collection_variables(root, false).unwrap();
+    create_project(root, "P").unwrap();
+    std::fs::remove_file(root.join("environments/local.toml")).unwrap();
+    let mut meta = load_collection(root).unwrap().meta;
+    let mut secret = var("token", "s3cret");
+    secret.secret = true;
+    meta.variables = vec![var("base", "http://x"), secret];
+    // No environment yet: they become `local`, the secret value blanked.
+    save_collection_meta(root, &meta).unwrap();
+    assert!(!crate::fs::has_legacy_variables(root));
+    assert_eq!(
+        env_vars(root, "environments/local.toml"),
+        [
+            ("base".to_owned(), "http://x".to_owned(), false),
+            ("token".to_owned(), String::new(), true)
+        ]
+    );
+    // An environment's own value wins; only missing keys are added.
+    save_environment(
+        root,
+        &Environment {
+            name: "dev".into(),
+            variables: vec![var("base", "http://dev")],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    save_collection_meta(root, &meta).unwrap();
+    let dev = env_vars(root, "environments/dev.toml");
+    assert_eq!(dev[0], ("base".to_owned(), "http://dev".to_owned(), false));
+    assert_eq!(dev.len(), 2);
 }

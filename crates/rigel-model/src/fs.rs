@@ -463,13 +463,47 @@ pub fn slugify(name: &str) -> String {
 
 /// Write `rigel.toml`.
 ///
-/// Collection variables are legacy (ADR 0030) and never added to a file: `[[variables]]` is
-/// written only when the file on disk still has them (a collection not yet migrated), so a
-/// save never drops them. Secret values among them are blanked.
+/// Collection variables are legacy (ADR 0030). `[[variables]]` is written as before for a
+/// collection that is in no project, or whose file still has them (not yet migrated);
+/// secret values among them are blanked. In a project they go into the environments on
+/// disk instead (each gains the keys it lacks; with none, `local` is created), so a save
+/// never drops them.
 pub fn save_collection_meta(root: &Path, meta: &CollectionMeta) -> Result<(), FsError> {
+    let legacy = keeps_legacy_variables(root);
+    write_meta(root, meta, legacy)?;
+    if !legacy && !meta.variables.is_empty() {
+        fold_into_environment_files(root, &meta.variables)?;
+    }
+    Ok(())
+}
+
+/// Add `vars` to the environment files of `root` (keys an environment lacks); with no
+/// environment, write them as `local`.
+fn fold_into_environment_files(root: &Path, vars: &[crate::Variable]) -> Result<(), FsError> {
+    let dir = crate::project::context_for(root).env_dir;
+    let existing = environment_files(&dir)?;
+    if existing.is_empty() {
+        let mut envs = Vec::new();
+        crate::project::fold_variables_into(&mut envs, vars);
+        for env in &envs {
+            save_environment_in(&dir, env)?;
+        }
+        return Ok(());
+    }
+    for (have, path) in existing {
+        let mut one = vec![have];
+        if !crate::project::fold_variables_into(&mut one, vars).is_empty() {
+            save_environment_file(&path, &one[0])?;
+        }
+    }
+    Ok(())
+}
+
+/// Write `rigel.toml`, with `meta.variables` as `[[variables]]` only when `legacy`.
+fn write_meta(root: &Path, meta: &CollectionMeta, legacy: bool) -> Result<(), FsError> {
     let path = root.join(COLLECTION_FILE);
     let mut text = to_toml(&path, meta)?;
-    if !meta.variables.is_empty() && has_legacy_variables(root) {
+    if !meta.variables.is_empty() && legacy {
         #[derive(Serialize)]
         struct Legacy {
             variables: Vec<crate::Variable>,
@@ -488,6 +522,12 @@ pub fn save_collection_meta(root: &Path, meta: &CollectionMeta) -> Result<(), Fs
         text.push_str(&to_toml(&path, &legacy)?);
     }
     write_text(&path, &text)
+}
+
+/// Whether a save keeps `meta.variables` as `[[variables]]` in `rigel.toml`: the collection
+/// is in no project (beta.1 layout, unchanged), or its file still has them.
+pub fn keeps_legacy_variables(root: &Path) -> bool {
+    has_legacy_variables(root) || crate::project::find_project(root).is_none()
 }
 
 /// True when `<root>/rigel.toml` has legacy `[[variables]]`.
@@ -596,8 +636,8 @@ pub fn save_environment_file(path: &Path, env: &Environment) -> Result<(), FsErr
 /// own `environments/`, or its project's shared folder, where an existing environment of the
 /// same name only gains the keys it lacks.
 pub fn save_collection(root: &Path, collection: &Collection) -> Result<(), FsError> {
-    let legacy = has_legacy_variables(root);
-    save_collection_meta(root, &collection.meta)?;
+    let legacy = keeps_legacy_variables(root);
+    write_meta(root, &collection.meta, legacy)?;
     write_gitattributes(root)?;
     let mut envs = collection.environments.clone();
     if !legacy {

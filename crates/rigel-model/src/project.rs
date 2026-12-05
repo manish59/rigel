@@ -153,8 +153,8 @@ pub fn save_project(root: &Path, meta: &ProjectMeta) -> Result<(), FsError> {
 
 /// Make `root` a project: writes `rigel-project.toml` (random id), `environments/local.toml`
 /// when the project has no environment yet, and the `.gitignore` lines. Moves nothing. The
-/// selected environment is `local`, or the first existing one. Fails when `root` already is
-/// a project.
+/// selected environment is `local`, else the first that is not production, else the first. Fails
+/// when `root` already is a project.
 pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
     let path = root.join(PROJECT_FILE);
     if path.exists() {
@@ -177,9 +177,11 @@ pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
         crate::fs::save_environment_in(&env_dir, &local)?;
         envs.push(local);
     }
+    // Never start on production when anything else exists.
     let selected = envs
         .iter()
         .find(|e| e.name == DEFAULT_ENVIRONMENT)
+        .or_else(|| envs.iter().find(|e| !crate::env::is_production_env(e)))
         .unwrap_or(&envs[0])
         .name
         .clone();
@@ -300,7 +302,11 @@ impl ProjectContext {
 }
 
 fn has_own_connections(dir: &Path) -> bool {
-    CONNECTION_FOLDERS.iter().any(|f| dir.join(f).is_dir())
+    // `kafka/` is the folder of older Kafka profiles, still read.
+    CONNECTION_FOLDERS
+        .iter()
+        .chain(&["kafka"])
+        .any(|f| dir.join(f).is_dir())
 }
 
 /// The context of the collection at `collection_root`: its project's environments and
