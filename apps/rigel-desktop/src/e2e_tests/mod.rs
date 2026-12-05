@@ -14,6 +14,7 @@ mod import_curl;
 mod oauth;
 mod open_folder;
 mod protocols;
+mod qa_conn_envs;
 mod qa_conn_window;
 mod qa_database;
 mod qa_db_connections;

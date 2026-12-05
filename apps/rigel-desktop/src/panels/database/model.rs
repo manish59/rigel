@@ -965,6 +965,9 @@ pub struct Form {
     pub environments: Vec<String>,
     /// Editing: credential fields that already have a saved value (left empty, they keep it).
     pub saved_secrets: Vec<Field>,
+    /// Default values of a connection with per-environment values (ADR 0027): required
+    /// fields may stay empty here when environments fill them in.
+    pub relaxed: bool,
 }
 
 /// Hint in an edited connection's credential fields.
@@ -1108,7 +1111,7 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     let mut secrets = Vec::new();
     if has(Field::Host) {
         c.host = opt(&f.host);
-        if c.host.is_none() {
+        if c.host.is_none() && !f.relaxed {
             return Err(FormError::at(Field::Host, "Host is required"));
         }
     }
@@ -1141,7 +1144,7 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     }
     if has(Field::File) {
         c.database = opt(&f.file);
-        if c.database.is_none() {
+        if c.database.is_none() && !f.relaxed {
             return Err(FormError::at(
                 Field::File,
                 "Choose the SQLite file, or create a new one",
@@ -1168,18 +1171,23 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     }
     if has(Field::Url) {
         c.url_var = secret_ref(f, name, Field::Url, &f.url, "URL", &mut secrets)?;
-        if c.url_var.is_none() && !f.saved_secrets.contains(&Field::Url) {
+        if c.url_var.is_none() && !f.saved_secrets.contains(&Field::Url) && !f.relaxed {
             return Err(FormError::at(Field::Url, "Connection URL is required"));
         }
     }
     if has(Field::Region) {
-        let Some(r) = opt(&f.region) else {
-            return Err(FormError::at(
-                Field::Region,
-                "Region is required, like us-east-1",
-            ));
-        };
-        c.options.insert("region".into(), r);
+        match opt(&f.region) {
+            Some(r) => {
+                c.options.insert("region".into(), r);
+            }
+            None if f.relaxed => {}
+            None => {
+                return Err(FormError::at(
+                    Field::Region,
+                    "Region is required, like us-east-1",
+                ));
+            }
+        }
     }
     if has(Field::Endpoint)
         && let Some(e) = opt(&f.endpoint)
@@ -1207,6 +1215,193 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
 
 // ---- per-environment connections -------------------------------------------------------
 
+/// What Save writes for a connection with per-environment values (ADR 0027).
+pub struct SectionsBuilt {
+    /// File stem in `databases/`.
+    pub name: String,
+    /// Default values plus `[env.<name>]` sections. No secret values.
+    pub config: ConnectionConfig,
+    /// Keychain entries: `(environment or None for Default, variable, value)`.
+    pub secrets: Vec<(Option<String>, String, String)>,
+}
+
+impl std::fmt::Debug for SectionsBuilt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names: Vec<(Option<&str>, &str)> = self
+            .secrets
+            .iter()
+            .map(|(e, n, _)| (e.as_deref(), n.as_str()))
+            .collect();
+        f.debug_struct("SectionsBuilt")
+            .field("name", &self.name)
+            .field("config", &self.config)
+            .field("secrets", &names)
+            .finish()
+    }
+}
+
+/// Build a connection from the Default tab (`f`) and its environment tabs: `sections` holds,
+/// per environment, only the fields that environment overrides (credentials as typed).
+/// Without sections this is [`build_config`]. With sections, Default values may leave
+/// required fields empty; each environment's values are validated on their own (messages
+/// start with the environment's name), and only what differs from Default is written to
+/// its `[env.<name>]` table. Typed credentials go to the keychain for that environment
+/// under the same variable name the Default values use.
+pub fn build_with_sections(
+    f: &Form,
+    sections: &[(String, HashMap<Field, String>)],
+) -> Result<SectionsBuilt, FormError> {
+    if sections.is_empty() {
+        let b = build_config(f)?;
+        return Ok(SectionsBuilt {
+            name: b.name,
+            config: b.config,
+            secrets: b.secrets.into_iter().map(|(n, v)| (None, n, v)).collect(),
+        });
+    }
+    let def = build_config(&Form {
+        relaxed: true,
+        ..f.clone()
+    })?;
+    let name = def.name.clone();
+    let mut config = def.config;
+    let mut secrets: Vec<(Option<String>, String, String)> =
+        def.secrets.into_iter().map(|(n, v)| (None, n, v)).collect();
+    let base = toml::Table::try_from(&config).unwrap_or_default();
+    let use_url = f.use_url && offers_url(&f.kind);
+    let fields = fields_for(&f.kind, use_url);
+    for (env, vals) in sections {
+        let val = |x: Field| vals.get(&x).map(|v| v.trim()).filter(|v| !v.is_empty());
+        let mut ef = Form {
+            relaxed: true,
+            user: String::new(),
+            password: String::new(),
+            url: String::new(),
+            saved_secrets: Vec::new(),
+            ..f.clone()
+        };
+        for (x, slot) in [
+            (Field::Host, &mut ef.host),
+            (Field::Port, &mut ef.port),
+            (Field::Database, &mut ef.database),
+            (Field::File, &mut ef.file),
+            (Field::Region, &mut ef.region),
+            (Field::Endpoint, &mut ef.endpoint),
+            (Field::Profile, &mut ef.profile),
+        ] {
+            if let Some(v) = val(x) {
+                *slot = v.to_owned();
+            }
+        }
+        let built = build_config(&ef).map_err(|e| FormError {
+            field: e.field,
+            msg: format!("{env}: {}", e.msg),
+        })?;
+        let mine = toml::Table::try_from(&built.config).unwrap_or_default();
+        let mut sec = toml::Table::new();
+        for k in ["host", "port", "database"] {
+            if let Some(v) = mine.get(k)
+                && base.get(k) != Some(v)
+            {
+                sec.insert(k.into(), v.clone());
+            }
+        }
+        let opts = |t: &toml::Table| t.get("options").and_then(|o| o.as_table()).cloned();
+        if let Some(mo) = opts(&mine) {
+            let bo = opts(&base).unwrap_or_default();
+            let diff: toml::Table = mo
+                .into_iter()
+                .filter(|(k, v)| bo.get(k) != Some(v))
+                .collect();
+            if !diff.is_empty() {
+                sec.insert("options".into(), toml::Value::Table(diff));
+            }
+        }
+        // Credentials typed on this tab: this environment's keychain entries.
+        if fields.contains(&Field::User)
+            && let Some(u) = val(Field::User)
+        {
+            let var = secret_var_name(&name, "USER");
+            secrets.push((Some(env.clone()), var.clone(), u.to_owned()));
+            config.user_var.get_or_insert(var);
+        }
+        for (x, what) in [(Field::Password, "PASSWORD"), (Field::Url, "URL")] {
+            if !fields.contains(&x) {
+                continue;
+            }
+            // Secrets keep their exact text (no trimming), like on the Default tab.
+            let Some(v) = vals.get(&x).filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            if f.existing_secret {
+                if !valid_secret_name(v.trim()) {
+                    return Err(FormError::at(
+                        x,
+                        format!(
+                            "{env}: enter the NAME of a secret variable (like DB_PASSWORD), \
+                             not the secret itself"
+                        ),
+                    ));
+                }
+                sec.insert(format!("{}_var", what.to_lowercase()), v.trim().into());
+            } else {
+                let var = secret_var_name(&name, what);
+                secrets.push((Some(env.clone()), var.clone(), v.clone()));
+                let slot = if x == Field::Password {
+                    &mut config.password_var
+                } else {
+                    &mut config.url_var
+                };
+                slot.get_or_insert(var);
+            }
+        }
+        config.env.insert(env.clone(), sec);
+    }
+    Ok(SectionsBuilt {
+        name,
+        config,
+        secrets,
+    })
+}
+
+/// The form values of `[env.<env>]` of `c` (what the environment tab shows as overridden).
+pub fn section_values(c: &ConnectionConfig, env: &str) -> HashMap<Field, String> {
+    let mut out = HashMap::new();
+    let Some((_, t)) = c.section(env) else {
+        return out;
+    };
+    let text = |v: &toml::Value| match v {
+        toml::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    };
+    if let Some(v) = t.get("host") {
+        out.insert(Field::Host, text(v));
+    }
+    if let Some(v) = t.get("port") {
+        out.insert(Field::Port, text(v));
+    }
+    if let Some(v) = t.get("database") {
+        let f = if c.kind == "sqlite" {
+            Field::File
+        } else {
+            Field::Database
+        };
+        out.insert(f, text(v));
+    }
+    if let Some(o) = t.get("options").and_then(|o| o.as_table()) {
+        for (k, f) in [
+            ("region", Field::Region),
+            ("endpoint", Field::Endpoint),
+            ("profile", Field::Profile),
+        ] {
+            if let Some(v) = o.get(k) {
+                out.insert(f, text(v));
+            }
+        }
+    }
+    out
+}
+
 /// One environment of the collection, as the per-environment table needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnvInfo {
@@ -1216,14 +1411,6 @@ pub struct EnvInfo {
     pub production: bool,
     /// Its non-secret variables, `(key, value)`.
     pub vars: Vec<(String, String)>,
-}
-
-/// Fields entered once per environment: everything but the name.
-pub fn env_fields(kind: &str, use_url: bool) -> Vec<Field> {
-    fields_for(kind, use_url)
-        .into_iter()
-        .filter(|f| *f != Field::Name)
-        .collect()
 }
 
 /// Lower-case slug for variable names: ASCII letters and digits, `_` otherwise.
@@ -1241,34 +1428,6 @@ pub fn slug(s: &str) -> String {
     }
     let t = out.trim_matches('_');
     if t.is_empty() { "db".into() } else { t.into() }
-}
-
-fn field_suffix(kind: &str, f: Field) -> &'static str {
-    match f {
-        Field::Host => "host",
-        Field::Port => "port",
-        Field::Database if kind == "redis" => "db_index",
-        Field::Database => "database",
-        Field::File => "file",
-        Field::User => "user",
-        Field::Region => "region",
-        Field::Endpoint => "endpoint",
-        Field::Profile => "profile",
-        Field::Name | Field::Password | Field::Url => "value",
-    }
-}
-
-/// The environment variable for `field` of connection `conn`: `<conn>_db_<field>`, with
-/// `_2`, `_3`… when another connection already uses that name (`taken`).
-pub fn env_var_name(conn: &str, kind: &str, field: Field, taken: &HashSet<String>) -> String {
-    let base = format!("{}_db_{}", slug(conn), field_suffix(kind, field));
-    let mut name = base.clone();
-    let mut n = 2;
-    while taken.contains(&name) {
-        name = format!("{base}_{n}");
-        n += 1;
-    }
-    name
 }
 
 /// `Some(name)` when `s` is exactly one `{{name}}` reference.
@@ -1309,212 +1468,6 @@ pub fn config_vars(c: &ConnectionConfig) -> Vec<String> {
     out
 }
 
-/// The values typed into one environment's row of the table.
-#[derive(Clone, Default)]
-pub struct EnvValues {
-    /// Environment name.
-    pub env: String,
-    /// Field values (password / URL included, as typed).
-    pub values: HashMap<Field, String>,
-}
-
-/// What Save writes for a per-environment connection.
-pub struct EnvBuilt {
-    /// File stem in `databases/`.
-    pub name: String,
-    /// Config with `{{variables}}` only (and secret names).
-    pub config: ConnectionConfig,
-    /// Non-secret values per environment: `(env, [(variable, value)])`.
-    pub env_vars: Vec<(String, Vec<(String, String)>)>,
-    /// Secrets for the keychain, per environment: `(env, variable, value)`.
-    pub secrets: Vec<(String, String, String)>,
-}
-
-impl std::fmt::Debug for EnvBuilt {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let names: Vec<(&str, &str)> = self
-            .secrets
-            .iter()
-            .map(|(e, n, _)| (e.as_str(), n.as_str()))
-            .collect();
-        f.debug_struct("EnvBuilt")
-            .field("name", &self.name)
-            .field("config", &self.config)
-            .field("env_vars", &self.env_vars)
-            .field("secrets", &names)
-            .finish()
-    }
-}
-
-fn check_name(name: &str) -> Result<(), FormError> {
-    if name.is_empty() {
-        return Err(FormError::at(Field::Name, "Give the connection a name"));
-    }
-    if name.contains(['/', '\\']) || name.starts_with('.') {
-        return Err(FormError::at(
-            Field::Name,
-            "Use a simple name: no slashes, not starting with a dot",
-        ));
-    }
-    Ok(())
-}
-
-/// Validate one environment's value of a non-secret `field`.
-fn check_env_value(kind: &str, env: &str, field: Field, v: &str) -> Result<(), FormError> {
-    let bad = |m: &str| Err(FormError::at(field, format!("{env}: {m}")));
-    let templ = v.contains("{{");
-    match field {
-        Field::Host if v.is_empty() => bad("Host is required"),
-        Field::File if v.is_empty() => bad("Choose the SQLite file"),
-        Field::Region if v.is_empty() => bad("Region is required, like us-east-1"),
-        Field::Port if !v.is_empty() && !templ && !matches!(v.parse::<u16>(), Ok(n) if n > 0) => {
-            bad(&format!("Port `{v}` is not a number from 1 to 65535"))
-        }
-        Field::Database
-            if kind == "redis" && !v.is_empty() && !templ && v.parse::<u32>().is_err() =>
-        {
-            bad("The Redis DB index is a number, like 0")
-        }
-        Field::Endpoint
-            if !v.is_empty()
-                && !templ
-                && !(v.starts_with("http://") || v.starts_with("https://")) =>
-        {
-            bad("The endpoint is a URL, like http://localhost:8000")
-        }
-        _ => Ok(()),
-    }
-}
-
-/// Build a connection whose settings differ per environment. Each field becomes a
-/// `{{<conn>_db_<field>}}` variable (or the variable the shared value already names); each
-/// environment gets its own values, and typed passwords / URLs go to that environment's
-/// keychain entry. `taken` holds variables other connections use, to avoid collisions.
-pub fn build_env_config(
-    f: &Form,
-    rows: &[EnvValues],
-    taken: &HashSet<String>,
-    root: &std::path::Path,
-) -> Result<EnvBuilt, FormError> {
-    let name = f.name.trim();
-    check_name(name)?;
-    if !KINDS.iter().any(|(k, _, _)| *k == f.kind) {
-        return Err(FormError {
-            field: None,
-            msg: format!("Unknown kind `{}`", f.kind),
-        });
-    }
-    if rows.is_empty() {
-        return Err(FormError {
-            field: None,
-            msg: "Add an environment first".into(),
-        });
-    }
-    let use_url = f.use_url && offers_url(&f.kind);
-    let mut c = ConnectionConfig::new(f.kind.clone());
-    let mut taken = taken.clone();
-    let mut env_vars: Vec<(String, Vec<(String, String)>)> =
-        rows.iter().map(|r| (r.env.clone(), Vec::new())).collect();
-    let mut secrets = Vec::new();
-    let shared = |field: Field| -> &str {
-        match field {
-            Field::Host => &f.host,
-            Field::Port => &f.port,
-            Field::Database => &f.database,
-            Field::File => &f.file,
-            Field::User => &f.user,
-            Field::Region => &f.region,
-            Field::Endpoint => &f.endpoint,
-            Field::Profile => &f.profile,
-            Field::Name | Field::Password | Field::Url => "",
-        }
-    };
-    for field in env_fields(&f.kind, use_url) {
-        if matches!(field, Field::Password | Field::Url | Field::User) {
-            let what = match field {
-                Field::Password => "PASSWORD",
-                Field::User => "USER",
-                _ => "URL",
-            };
-            let var = secret_var_name(name, what);
-            let mut any = false;
-            for r in rows {
-                let v = r.values.get(&field).map(String::as_str).unwrap_or("");
-                // A user name is trimmed; passwords and URLs are kept exactly as typed.
-                let v = if field == Field::User { v.trim() } else { v };
-                if v.is_empty() {
-                    if field == Field::Url && !f.saved_secrets.contains(&Field::Url) {
-                        return Err(FormError::at(
-                            field,
-                            format!("{}: Connection URL is required", r.env),
-                        ));
-                    }
-                    continue;
-                }
-                any = true;
-                secrets.push((r.env.clone(), var.clone(), v.to_owned()));
-            }
-            if any {
-                match field {
-                    Field::Password => c.password_var = Some(var),
-                    Field::User => c.user_var = Some(var),
-                    _ => c.url_var = Some(var),
-                }
-            }
-            continue;
-        }
-        let values: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                let v = r.values.get(&field).map(|s| s.trim()).unwrap_or("");
-                if field == Field::File {
-                    sqlite_path(root, v)
-                } else {
-                    v.to_owned()
-                }
-            })
-            .collect();
-        for (r, v) in rows.iter().zip(&values) {
-            check_env_value(&f.kind, &r.env, field, v)?;
-        }
-        if values.iter().all(String::is_empty) {
-            continue;
-        }
-        let var = match whole_ref(shared(field)) {
-            Some(existing) => existing.to_owned(),
-            None => env_var_name(name, &f.kind, field, &taken),
-        };
-        taken.insert(var.clone());
-        let reference = format!("{{{{{var}}}}}");
-        match field {
-            Field::Host => c.host = Some(reference),
-            Field::Port => c.port = Some(PortValue::Text(reference)),
-            Field::Database | Field::File => c.database = Some(reference),
-            Field::User => {}
-            Field::Region => {
-                c.options.insert("region".into(), reference);
-            }
-            Field::Endpoint => {
-                c.options.insert("endpoint".into(), reference);
-            }
-            Field::Profile => {
-                c.options.insert("profile".into(), reference);
-            }
-            Field::Name | Field::Password | Field::Url => {}
-        }
-        for ((_, list), v) in env_vars.iter_mut().zip(values) {
-            list.push((var.clone(), v));
-        }
-    }
-    c.environments = f.environments.clone();
-    Ok(EnvBuilt {
-        name: name.to_owned(),
-        config: c,
-        env_vars,
-        secrets,
-    })
-}
-
 /// Why a connection cannot resolve in `env`: the first `{{variable}}` with no value.
 /// The connection exists, but not in the active environment.
 pub fn other_env_message(name: &str, env: &str, envs: &[String]) -> String {
@@ -1522,6 +1475,11 @@ pub fn other_env_message(name: &str, env: &str, envs: &[String]) -> String {
         "Connection '{name}' is not available in environment '{env}' (exists in {})",
         envs.join(", ")
     )
+}
+
+/// "`orders` isn't set up for staging" (ADR 0027): the connection has no values there.
+pub fn not_set_up_message(name: &str, env: &str) -> String {
+    format!("`{name}` isn't set up for {env}")
 }
 
 /// "N more in other environments" under a filtered connection list.

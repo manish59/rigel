@@ -1,5 +1,7 @@
-//! Connections that differ per environment: the switch, Save (toml, environment files,
-//! keychain per environment), "Test in every environment" and the missing-value message.
+//! Connections with Default values and per-environment tabs (ADR 0027): Save writes only
+//! what differs under `[env.<name>]`, typed credentials go to that environment's keychain
+//! entry, an environment tab shows inherited values greyed and resets overrides, Test uses
+//! the shown tab's values, and a legacy `{{variable}}` value still resolves.
 
 use std::path::Path;
 
@@ -14,7 +16,7 @@ use super::model::Field;
 use super::tests_form::{context, open_form, seeded_file, set_field, set_kind, status, walk};
 use crate::e2e_tests::{open_view, wait_until};
 
-fn write_env(dir: &Path, name: &str, color: Option<&str>, vars: &[(&str, &str)]) {
+pub(super) fn write_env(dir: &Path, name: &str, color: Option<&str>, vars: &[(&str, &str)]) {
     let env = Environment {
         name: name.into(),
         color: color.map(str::to_owned),
@@ -36,125 +38,124 @@ fn envs_loaded(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext, n: usiz
     });
 }
 
-fn toggle_per_env(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext) {
-    vcx.update(|w, cx| view.update(cx, |v, cx| v.toggle_per_env(w, cx)));
+fn tab(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext, env: Option<&str>) {
+    let env = env.map(str::to_owned);
+    vcx.update(|w, cx| view.update(cx, |v, cx| v.form_tab(env, w, cx)));
 }
 
-fn set_env_field(
+fn input_state(
     view: &Entity<DatabaseView>,
     vcx: &mut VisualTestContext,
-    env: &str,
     f: Field,
-    text: &str,
+) -> (String, String) {
+    vcx.update(|_, cx| {
+        let fi = view.read(cx).form.as_ref().unwrap();
+        (
+            fi.inputs[&f].read(cx).value().to_string(),
+            super::tab_hint(fi, f),
+        )
+    })
+}
+
+#[gpui::test]
+async fn tabs_save_default_values_and_only_what_each_environment_overrides(
+    cx: &mut TestAppContext,
 ) {
-    let text = text.to_owned();
-    vcx.update(|w, cx| {
-        let input = view
-            .read(cx)
-            .form
-            .as_ref()
-            .unwrap()
-            .env_rows
-            .iter()
-            .find(|r| r.env == env)
-            .unwrap()
-            .inputs[&f]
-            .clone();
-        input.update(cx, |i, cx| i.set_value(text, w, cx));
-    });
-}
-
-#[gpui::test]
-async fn per_env_switch_needs_an_environment(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    let (view, vcx) = open_view(cx, DatabaseView::new);
-    view.update(vcx, |v, cx| v.set_context(context(dir.path()), cx));
-    open_form(&view, vcx);
-    vcx.run_until_parked();
-    toggle_per_env(&view, vcx);
-    assert!(view.read_with(vcx, |v, _| !v.form.as_ref().unwrap().per_env));
-    let (m, _) = status(&view, vcx);
-    assert!(m.starts_with("Add an environment first"), "{m}");
-}
-
-#[gpui::test]
-async fn per_env_save_writes_variables_env_files_and_keychain(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
-    write_env(dir.path(), "dev", None, &[("api", "http://dev")]);
-    write_env(dir.path(), "prod", Some("red"), &[]);
+    write_env(dir.path(), "local", None, &[]);
+    write_env(dir.path(), "production", Some("red"), &[]);
     let (view, vcx) = open_view(cx, DatabaseView::new);
     view.update(vcx, |v, cx| v.set_context(context(dir.path()), cx));
     open_form(&view, vcx);
     envs_loaded(&view, vcx, 2);
-    set_field(&view, vcx, Field::Name, "pg");
-    set_field(&view, vcx, Field::Host, "127.0.0.1");
-    toggle_per_env(&view, vcx);
-    view.read_with(vcx, |v, cx| {
-        let f = v.form.as_ref().unwrap();
-        assert!(f.per_env);
-        let names: Vec<_> = f
-            .env_rows
-            .iter()
-            .map(|r| (r.env.as_str(), r.production))
-            .collect();
-        assert_eq!(names, [("dev", false), ("prod", true)]);
-        // Prefilled from the shared values.
-        assert_eq!(
-            f.env_rows[0].inputs[&Field::Host].read(cx).value(),
-            "127.0.0.1"
-        );
-    });
-    set_env_field(&view, vcx, "prod", Field::Host, "db.prod.internal");
-    set_env_field(&view, vcx, "dev", Field::Port, "1");
-    set_env_field(&view, vcx, "dev", Field::Password, "dev-secret-pw");
-    set_env_field(&view, vcx, "prod", Field::Password, "prod-secret-pw");
-    view.update(vcx, |v, cx| v.form_save(cx));
-    wait_until(vcx, "saved", |c| {
-        view.read_with(c, |v, _| v.active.as_deref() == Some("pg"))
-    });
+    set_kind(&view, vcx, "postgres");
+    set_field(&view, vcx, Field::Name, "orders");
+    set_field(&view, vcx, Field::Host, "");
+    set_field(&view, vcx, Field::Database, "orders");
+    set_field(&view, vcx, Field::User, "app");
+    set_field(&view, vcx, Field::Password, "default-pw");
 
-    let toml = std::fs::read_to_string(dir.path().join("databases/pg.toml")).unwrap();
-    let cfg = ConnectionConfig::from_toml(&toml).unwrap();
-    assert_eq!(cfg.host.as_deref(), Some("{{pg_db_host}}"), "{toml}");
-    assert_eq!(cfg.password_var.as_deref(), Some("DB_PG_PASSWORD"));
-    let dev = rigel_model::fs::load_environment(&dir.path().join("environments/dev.toml")).unwrap();
-    let get = |e: &Environment, k: &str| {
-        e.variables
-            .iter()
-            .find(|v| v.key == k)
-            .map(|v| v.value.clone())
-    };
-    assert_eq!(get(&dev, "api").as_deref(), Some("http://dev"), "kept");
-    assert_eq!(get(&dev, "pg_db_host").as_deref(), Some("127.0.0.1"));
-    assert_eq!(get(&dev, "pg_db_port").as_deref(), Some("1"));
-    let prod =
-        rigel_model::fs::load_environment(&dir.path().join("environments/prod.toml")).unwrap();
+    tab(&view, vcx, Some("local"));
+    // Inherited values show greyed: empty input, the Default value as placeholder.
     assert_eq!(
-        get(&prod, "pg_db_host").as_deref(),
-        Some("db.prod.internal")
+        input_state(&view, vcx, Field::Port),
+        (String::new(), "5432".into())
     );
-    assert_eq!(prod.color.as_deref(), Some("red"), "kept");
-    for entry in walk(dir.path()) {
-        let text = String::from_utf8_lossy(&std::fs::read(&entry).unwrap_or_default()).into_owned();
+    set_field(&view, vcx, Field::Host, "localhost");
+
+    tab(&view, vcx, Some("production"));
+    assert!(view.read_with(vcx, |v, _| v.form.as_ref().unwrap().tabs.tab_production()));
+    set_field(&view, vcx, Field::Host, "prod-db.internal");
+    set_field(&view, vcx, Field::Port, "6432");
+    set_field(&view, vcx, Field::Password, "prod-pw");
+    // Typing then "Reset to default" forgets the override.
+    set_field(&view, vcx, Field::Database, "other");
+    vcx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            v.commit_form(cx);
+            v.form_reset(Field::Database, w, cx);
+        })
+    });
+    assert_eq!(input_state(&view, vcx, Field::Database).0, "");
+
+    view.update(vcx, |v, cx| v.form_save(cx));
+    let path = dir.path().join("databases/orders.toml");
+    wait_until(vcx, "saved", |_| path.exists());
+    let cfg = rigel_db::load_connection(dir.path(), "orders").unwrap();
+    assert!(cfg.host.is_none(), "Default has no host");
+    assert_eq!(cfg.database.as_deref(), Some("orders"));
+    assert_eq!(cfg.env["local"]["host"].as_str(), Some("localhost"));
+    assert_eq!(
+        cfg.env["production"]["host"].as_str(),
+        Some("prod-db.internal")
+    );
+    assert_eq!(cfg.env["production"]["port"].as_integer(), Some(6432));
+    assert!(!cfg.env["production"].contains_key("database"));
+    assert!(cfg.environments.is_empty(), "no legacy tag");
+    let scope = conn::secret_scope(dir.path());
+    let store = crate::panels::env::secrets::default_store();
+    let get = |env: Option<&str>, n: &str| store.get(&SecretKey::new(&scope, env, n)).unwrap();
+    assert_eq!(
+        get(None, "DB_ORDERS_PASSWORD").as_deref(),
+        Some("default-pw")
+    );
+    assert_eq!(
+        get(Some("production"), "DB_ORDERS_PASSWORD").as_deref(),
+        Some("prod-pw")
+    );
+    for f in walk(dir.path()) {
+        let t = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
         assert!(
-            !text.contains("secret-pw"),
-            "password in {}",
-            entry.display()
+            !t.contains("prod-pw") && !t.contains("default-pw"),
+            "{}",
+            f.display()
         );
     }
-    // Each environment's password is in the (test) keychain under that environment.
-    let store = crate::panels::env::secrets::default_store();
-    let scope = conn::secret_scope(dir.path());
-    for (env, pw) in [("dev", "dev-secret-pw"), ("prod", "prod-secret-pw")] {
-        let got = store
-            .get(&SecretKey::new(&scope, Some(env), "DB_PG_PASSWORD"))
-            .unwrap();
-        assert_eq!(got.as_deref(), Some(pw), "{env}");
-    }
+    // Edit reads the sections back into the tabs.
+    vcx.update(|w, cx| {
+        view.update(cx, |v, cx| {
+            let envs = conn::load_envs(dir.path());
+            v.prefill_edit("orders", cfg.clone(), envs, w, cx);
+        })
+    });
+    tab(&view, vcx, Some("production"));
+    assert_eq!(
+        input_state(&view, vcx, Field::Host).0,
+        "prod-db.internal",
+        "an override shows as a value"
+    );
+    assert!(view.read_with(vcx, |v, _| {
+        v.form
+            .as_ref()
+            .unwrap()
+            .tabs
+            .override_of("production", Field::Host)
+            == Some("prod-db.internal")
+    }));
 }
 
 #[gpui::test]
-async fn test_in_every_environment_marks_each_row(cx: &mut TestAppContext) {
+async fn test_uses_the_shown_tab_and_nothing_is_written(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = seeded_file(dir.path());
     write_env(dir.path(), "local", None, &[]);
@@ -166,36 +167,53 @@ async fn test_in_every_environment_marks_each_row(cx: &mut TestAppContext) {
     set_kind(&view, vcx, "sqlite");
     set_field(&view, vcx, Field::Name, "orders");
     set_field(&view, vcx, Field::File, &file.to_string_lossy());
-    toggle_per_env(&view, vcx);
     let missing = dir.path().join("staging.sqlite");
-    set_env_field(
-        &view,
-        vcx,
-        "staging",
-        Field::File,
-        &missing.to_string_lossy(),
-    );
+    tab(&view, vcx, Some("staging"));
+    set_field(&view, vcx, Field::File, &missing.to_string_lossy());
     view.update(vcx, |v, cx| v.form_test(cx));
-    wait_until(vcx, "all rows tested", |c| {
-        view.read_with(c, |v, _| {
-            v.form
-                .as_ref()
-                .unwrap()
-                .env_rows
-                .iter()
-                .all(|r| r.test.is_some())
-        })
-    });
-    view.read_with(vcx, |v, _| {
-        let rows = &v.form.as_ref().unwrap().env_rows;
-        assert!(matches!(&rows[0].test, Some(Ok(m)) if m.starts_with("connected")));
-        assert!(matches!(&rows[1].test, Some(Err(m)) if m.contains("No file")));
+    wait_until(vcx, "staging tested", |c| {
+        view.read_with(c, |v, _| !v.testing && v.status.is_some())
     });
     let (m, err) = status(&view, vcx);
-    assert!(err && m.contains("1 of 2"), "{m}");
-    // Nothing was written by testing.
+    assert!(err && m.contains("No file"), "{m}");
+    tab(&view, vcx, None);
+    view.update(vcx, |v, cx| v.form_test(cx));
+    wait_until(vcx, "Default tested", |c| {
+        status(&view, c).0.starts_with("Connection works")
+    });
     assert!(!dir.path().join("databases/orders.toml").exists());
     assert!(!missing.exists());
+}
+
+#[gpui::test]
+async fn add_environment_tab_creates_the_environment_on_save(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = seeded_file(dir.path());
+    let (view, vcx) = open_view(cx, DatabaseView::new);
+    view.update(vcx, |v, cx| v.set_context(context(dir.path()), cx));
+    open_form(&view, vcx);
+    set_kind(&view, vcx, "sqlite");
+    set_field(&view, vcx, Field::Name, "orders");
+    set_field(&view, vcx, Field::File, &file.to_string_lossy());
+    vcx.update(|w, cx| view.update(cx, |v, cx| v.form_add_env(w, cx)));
+    let input = view.read_with(vcx, |v, _| {
+        v.form.as_ref().unwrap().new_env.clone().unwrap()
+    });
+    vcx.update(|w, cx| input.update(cx, |i, cx| i.set_value("qa", w, cx)));
+    vcx.update(|w, cx| view.update(cx, |v, cx| v.form_add_env(w, cx)));
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.form.as_ref().unwrap().tabs.tab.clone()),
+        Some("qa".into())
+    );
+    view.update(vcx, |v, cx| v.form_save(cx));
+    let path = dir.path().join("databases/orders.toml");
+    wait_until(vcx, "saved", |_| path.exists());
+    let cfg = rigel_db::load_connection(dir.path(), "orders").unwrap();
+    assert_eq!(cfg.env_sections(), ["qa"]);
+    assert!(
+        conn::load_envs(dir.path()).iter().any(|e| e.name == "qa"),
+        "the environment was created"
+    );
 }
 
 #[test]
@@ -214,4 +232,27 @@ fn missing_value_says_which_variable_in_which_environment() {
         conn::resolve(&ctx, &cfg, false).unwrap().host.as_deref(),
         Some("db")
     );
+}
+
+#[test]
+fn resolve_follows_the_environment_and_never_falls_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = ConnectionConfig::from_toml(
+        "kind = \"postgres\"\nport = 5432\n[env.local]\nhost = \"localhost\"\n\
+         [env.production]\nhost = \"prod-db\"\n",
+    )
+    .unwrap();
+    let mut ctx: DbContext = context(dir.path());
+    assert_eq!(
+        conn::resolve(&ctx, &cfg, false).unwrap().host.as_deref(),
+        Some("localhost")
+    );
+    ctx.env_name = Some("production".into());
+    assert_eq!(
+        conn::resolve(&ctx, &cfg, false).unwrap().host.as_deref(),
+        Some("prod-db")
+    );
+    ctx.env_name = Some("staging".into());
+    let e = conn::resolve(&ctx, &cfg, false).unwrap_err().to_string();
+    assert!(e.contains("isn't set up for staging"), "{e}");
 }

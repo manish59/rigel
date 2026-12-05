@@ -400,18 +400,15 @@ fn refused_no_session(view: &Entity<DatabaseView>, vcx: &mut VisualTestContext) 
     });
 }
 
-/// The form writes no user name or password into any file, and tags the connection with
-/// the active environment by default.
+/// The form writes no user name or password into any file. A new connection has no
+/// environment tag (ADR 0027: it is offered wherever its values are complete).
 #[gpui::test]
 async fn saved_connection_files_hold_no_credentials(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (view, vcx) = open_view(cx, DatabaseView::new);
     view.update(vcx, |v, cx| v.set_context(context(dir.path()), cx));
     open_form(&view, vcx);
-    assert_eq!(
-        view.read_with(vcx, |v, _| v.form.as_ref().unwrap().environments.clone()),
-        ["local"]
-    );
+    assert!(view.read_with(vcx, |v, _| v.form.as_ref().unwrap().environments.is_empty()));
     set_field(&view, vcx, Field::Name, "pg");
     set_field(&view, vcx, Field::Host, "127.0.0.1");
     set_field(&view, vcx, Field::Port, "1");
@@ -423,7 +420,7 @@ async fn saved_connection_files_hold_no_credentials(cx: &mut TestAppContext) {
     });
     let toml = std::fs::read_to_string(dir.path().join("databases/pg.toml")).unwrap();
     assert!(toml.contains("user_var = \"DB_PG_USER\""), "{toml}");
-    assert!(toml.contains("environments = [\"local\"]"), "{toml}");
+    assert!(!toml.contains("environments"), "{toml}");
     assert!(!toml.contains("\nuser ="), "{toml}");
     for f in super::tests_form::walk(dir.path()) {
         let t = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
@@ -433,8 +430,4 @@ async fn saved_connection_files_hold_no_credentials(cx: &mut TestAppContext) {
             f.display()
         );
     }
-    // "All" clears the tag.
-    open_form(&view, vcx);
-    view.update(vcx, |v, cx| v.toggle_form_env(None, cx));
-    assert!(view.read_with(vcx, |v, _| v.form.as_ref().unwrap().environments.is_empty()));
 }

@@ -6,6 +6,7 @@
 pub mod editor;
 #[allow(dead_code)]
 pub mod editor_model;
+pub mod env_tabs;
 #[allow(dead_code)]
 pub mod file_pick;
 pub mod var_complete;
