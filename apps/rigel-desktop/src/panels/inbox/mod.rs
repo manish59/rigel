@@ -186,6 +186,12 @@ impl InboxView {
         cx.notify();
     }
 
+    /// How many rows the list shows (channel chip and search applied).
+    #[cfg(test)]
+    pub fn e2e_rows(&self) -> usize {
+        model::select(&self.items, self.channel, &self.query).len()
+    }
+
     /// The last status line.
     #[allow(dead_code)]
     pub fn status_text(&self) -> Option<&str> {
@@ -317,6 +323,7 @@ impl InboxView {
 
     fn settings_panel(&self, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let row = |label: &str, hint: &str, input: &Entity<InputState>, w: f32| {
+            let sel = format!("inbox-cfg-{label}");
             div()
                 .flex()
                 .items_center()
@@ -330,7 +337,11 @@ impl InboxView {
                         .text_color(p.c(p.text))
                         .child(label.to_owned()),
                 )
-                .child(crate::panels::traffic::field(input, w, p))
+                .child(
+                    div()
+                        .debug_selector(move || sel)
+                        .child(crate::panels::traffic::field(input, w, p)),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -491,8 +502,7 @@ impl InboxView {
         {
             let on = self.channel == ch;
             row = row.child(
-                div()
-                    .id(("inbox-chip", ix))
+                crate::ui::id_div(("inbox-chip", ix))
                     .px(s(8.))
                     .h(s(22.))
                     .flex()
@@ -524,8 +534,10 @@ impl InboxView {
                     .text_color(p.c(p.faint))
                     .child(which.to_owned()),
             )
-            .child(
+            .child({
+                let sel = format!("inbox-port-{which}");
                 div()
+                    .debug_selector(move || sel)
                     .w(s(84.))
                     .h(s(28.))
                     .flex_none()
@@ -533,8 +545,8 @@ impl InboxView {
                     .border_1()
                     .border_color(p.c(p.border))
                     .px(s(4.))
-                    .child(Input::new(input).appearance(false).bordered(false)),
-            )
+                    .child(Input::new(input).appearance(false).bordered(false))
+            })
     }
 
     fn detail(&self, item: &Item, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -569,8 +581,7 @@ impl InboxView {
             for (ix, l) in links.iter().enumerate() {
                 let l2 = l.clone();
                 col = col.child(
-                    div()
-                        .id(("inbox-link", ix))
+                    crate::ui::id_div(("inbox-link", ix))
                         .cursor_pointer()
                         .text_size(s(font::S))
                         .text_color(p.c(p.accent))
@@ -681,6 +692,7 @@ impl Render for InboxView {
                     .border_1()
                     .border_color(p.c(p.border))
                     .bg(p.c(p.panel))
+                    .debug_selector(|| "inbox-search".into())
                     .child(
                         Input::new(&self.search)
                             .appearance(false)
@@ -722,8 +734,7 @@ impl Render for InboxView {
                 let on = self.selected == Some(id);
                 let (title, sub) = model::summary(item);
                 col = col.child(
-                    div()
-                        .id(("inbox-row", ix))
+                    crate::ui::id_div(("inbox-row", ix))
                         .flex()
                         .flex_col()
                         .gap(s(2.))
