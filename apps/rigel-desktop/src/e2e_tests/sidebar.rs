@@ -200,6 +200,56 @@ fn context_menu_near_the_bottom_stays_in_the_window(cx: &mut TestAppContext) {
     assert!(menu.top() < at.y, "the menu moved up");
 }
 
+/// The welcome screen scrolls when its content is taller than the window, so the Recent
+/// list is reachable at 1280x800 (QA A1.6).
+#[gpui::test]
+fn welcome_scrolls_to_the_recent_list(cx: &mut TestAppContext) {
+    let (view, cx) = super::open_view(cx, |window, cx| {
+        crate::app::AppView::new(window, cx, None, true)
+    });
+    view.update(cx, |v, cx| {
+        v.settings.recent = (0..12)
+            .map(|i| std::path::PathBuf::from(format!("/tmp/recent-{i}")))
+            .collect();
+        cx.notify();
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(800.)));
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let page = cx.debug_bounds("welcome-scroll").expect("welcome drawn");
+    let last = view.read_with(cx, |v, _| v.settings.recent.len() - 1);
+    let key: &'static str = format!("recent-{last}").leak();
+    let before = cx.debug_bounds(key).expect("recent row drawn");
+    assert!(
+        before.bottom() > page.bottom(),
+        "the list ends below the fold: {before:?} {page:?}"
+    );
+    cx.simulate_event(gpui::MouseMoveEvent {
+        position: page.center(),
+        pressed_button: None,
+        modifiers: gpui::Modifiers::none(),
+    });
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: page.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    let after = cx.debug_bounds(key).expect("recent row drawn");
+    assert!(
+        after.top() < before.top(),
+        "the page scrolled: {before:?} -> {after:?}"
+    );
+    assert!(
+        after.bottom() <= page.bottom(),
+        "the row is in view: {before:?} -> {after:?} {page:?}"
+    );
+}
+
 /// The mouse wheel scrolls a long sidebar (QA: rows below the fold are reached by scrolling).
 #[gpui::test]
 fn wheel_scrolls_the_sidebar(cx: &mut TestAppContext) {

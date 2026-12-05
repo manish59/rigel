@@ -360,8 +360,11 @@ impl AppView {
                     .flex_col()
                     .flex_none()
                     .gap(s(22.))
-                    .w_full()
-                    .max_w(s(582.))
+                    // A fixed width (capped by the window) rather than `w_full().max_w(..)`:
+                    // the page height is then measured with the cards at their real two per
+                    // row, so the scroll range reaches the Recent list (QA A1.6).
+                    .w(s(582.))
+                    .max_w_full()
                     .mx_auto()
                     .px(s(16.))
                     .child(
