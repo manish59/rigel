@@ -836,7 +836,11 @@ impl Render for ConnPanel {
 }
 
 /// Connect with a connection table (secrets filled in) and close again.
-async fn test_table(kind: String, t: toml::Table, trusted: bool) -> Result<String, String> {
+pub(crate) async fn test_table(
+    kind: String,
+    t: toml::Table,
+    trusted: bool,
+) -> Result<String, String> {
     use super::messaging::model::Form;
     match kind.as_str() {
         "kafka" => {

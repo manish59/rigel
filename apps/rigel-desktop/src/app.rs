@@ -2214,7 +2214,8 @@ struct Loaded {
     trust: crate::trust::WorkspaceTrust,
 }
 
-fn load_envs(root: &Path) -> Vec<Environment> {
+/// The collection's environments (blocking), sorted by name.
+pub(crate) fn load_envs(root: &Path) -> Vec<Environment> {
     let mut out: Vec<Environment> = std::fs::read_dir(root.join(rigel_model::fs::ENV_DIR))
         .into_iter()
         .flatten()

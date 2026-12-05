@@ -3,7 +3,8 @@
 //! new empty collection, written under the temp directory), `welcome-scratch`
 //! (Just start), `request`,
 //! `palette`, `connections-list` / `connections-signin` / `connections-form` (named messaging
-//! connections on a message item)). Not used in normal runs.
+//! connections on a message item), `conn-window` (the Connections window after Test all)).
+//! Not used in normal runs.
 
 use std::time::Duration;
 
@@ -51,6 +52,10 @@ pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowC
     }
     if let Some(step) = scene.strip_prefix("coll-tabs") {
         coll_tabs(&view, step, cx).await;
+        return;
+    }
+    if scene == "conn-window" {
+        conn_window(&view, cx).await;
         return;
     }
     if let Some(step) = scene.strip_prefix("connections-") {
@@ -109,6 +114,55 @@ async fn coll_tabs(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowC
             this.colls.menu_open = true;
             cx.notify();
         }
+    });
+}
+
+/// The Connections window: the demo collection (SQLite, a database on a closed port, a Redis
+/// waiting for sign-in) and a second, untrusted collection under the temp directory; Test all
+/// pressed. Everything is local; nothing touches the keychain.
+async fn conn_window(view: &WeakEntity<AppView>, cx: &mut AsyncWindowContext) {
+    let Ok(Some(root)) = view.update(cx, |this, _| this.ws.as_ref().map(|w| w.root.clone())) else {
+        return;
+    };
+    let write = |dir: &std::path::Path, rel: &str, text: &str| {
+        let p = dir.join(rel);
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, text);
+    };
+    write(
+        &root,
+        "databases/orders.toml",
+        "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = 9\ndatabase = \"orders\"\nuser = \"app\"\n",
+    );
+    write(
+        &root,
+        "messaging/session-redis.toml",
+        "kind = \"redis\"\nenvironments = [\"local\"]\nurl = \"redis://127.0.0.1:6379\"\npassword_var = \"SESSION_REDIS_PASSWORD\"\n",
+    );
+    let other = std::env::temp_dir()
+        .join(format!("rigel-scene-{}", std::process::id()))
+        .join("billing");
+    write(&other, "rigel.toml", "name = \"Billing API\"\n");
+    write(
+        &other,
+        "databases/ledger.toml",
+        "kind = \"mysql\"\nhost = \"ledger.internal\"\ndatabase = \"ledger\"\nuser_var = \"LEDGER_USER\"\npassword_var = \"LEDGER_PASSWORD\"\nenvironments = [\"staging\"]\n",
+    );
+    write(
+        &other,
+        "storage/invoices.toml",
+        "kind = \"minio\"\nendpoint = \"http://127.0.0.1:9000\"\nregion = \"us-east-1\"\n",
+    );
+    let _ = view.update_in(cx, |this, window, cx| {
+        this.set_env(Some(0), cx);
+        this.settings.recent = vec![other];
+        this.toggle_tool(crate::panels::host::Tool::Connections, window, cx);
+    });
+    sleep(600).await;
+    let _ = view.update(cx, |this, cx| {
+        this.tools.conns.update(cx, |w, cx| w.test_all(cx));
     });
 }
 

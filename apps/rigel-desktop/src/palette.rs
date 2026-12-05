@@ -442,6 +442,11 @@ pub const COMMANDS: &[Cmd] = &[
         run: |a, w, cx| a.open_safety(Section::Tokens, w, cx),
     },
     Cmd {
+        title: "Connections: list and test every saved connection",
+        keys: "",
+        run: |a, w, cx| a.toggle_tool(Tool::Connections, w, cx),
+    },
+    Cmd {
         title: "Database: manage connections",
         keys: "secondary-alt-D",
         run: |a, w, cx| a.toggle_tool(Tool::Database, w, cx),

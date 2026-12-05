@@ -153,7 +153,12 @@ impl AppView {
 
     /// Open a strip root: the scratch collection goes through "Just start"
     /// (which marks it as scratch); anything else through `open_workspace`.
-    fn open_collection_root(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_collection_root(
+        &mut self,
+        root: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.colls.switch_gen += 1;
         let gen_ = self.colls.switch_gen;
         if crate::scratch::is_scratch_root(&root) {

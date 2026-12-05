@@ -15,6 +15,7 @@ pub mod model;
 pub mod ops;
 mod tab;
 
+pub use self::copy::collection_name;
 pub use self::copy::set_recent as set_recent_collections;
 pub use self::edit::ConnEdited;
 
