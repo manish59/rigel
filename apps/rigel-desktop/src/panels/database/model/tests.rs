@@ -483,7 +483,14 @@ fn starters_and_friendly_errors() {
     assert!(starter_query("sqlite", None).contains("sqlite_master"));
     assert!(starter_query("postgres", None).contains("information_schema"));
     assert!(starter_query("redis", None).contains("\"scan\""));
-    assert!(starter_query("mongodb", None).is_empty());
+    // Per engine: MongoDB finds, DynamoDB scans; a placeholder target without a schema.
+    let m = starter_query("mongodb", None);
+    assert!(
+        m.contains("\"find\"") && m.contains("your_collection"),
+        "{m}"
+    );
+    let d = starter_query("dynamodb", None);
+    assert!(d.contains("\"scan\"") && d.contains("your_table"), "{d}");
     let s = schema();
     assert!(starter_query("mongodb", Some(&s)).contains("\"find\""));
     for (raw, want) in [

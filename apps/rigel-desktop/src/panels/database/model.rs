@@ -1560,6 +1560,22 @@ pub fn starter_query(kind: &str, schema: Option<&SchemaInfo>) -> String {
             "SELECT {}",
             serde_json::json!({"op": "scan", "args": {"match": "*", "count": 100}})
         ),
+        // Document and key-value stores: the first collection / table when known, else a
+        // statement to fill in (each engine's own operation).
+        "mongodb" => {
+            let target = first.map_or_else(|| "your_collection".to_owned(), |(_, t)| t);
+            format!(
+                "SELECT {}",
+                serde_json::json!({"op": "find", "target": target, "args": {"filter": {}, "limit": 20}})
+            )
+        }
+        "dynamodb" => {
+            let target = first.map_or_else(|| "your_table".to_owned(), |(_, t)| t);
+            format!(
+                "SELECT {}",
+                serde_json::json!({"op": "scan", "target": target, "args": {"limit": 20}})
+            )
+        }
         _ => match first {
             Some((s, t)) => preview_sql(kind, &s, &t),
             None => String::new(),

@@ -1,0 +1,29 @@
+[package]
+name = "rigel-hubs"
+publish = false
+description = "pm.db and pm.messages backends shared by the CLI and the desktop app"
+version.workspace = true
+repository.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-script.workspace = true
+rigel-secrets.workspace = true
+rigel-db.workspace = true
+rigel-db-nosql = { path = "../rigel-db-nosql" }
+rigel-integrations.workspace = true
+rigel-stream.workspace = true
+rigel-messaging.workspace = true
+rigel-queues.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true

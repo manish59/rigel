@@ -313,6 +313,15 @@ async fn qa_i11_live_test_all_services(cx: &mut TestAppContext) {
             .and_then(|(_, t)| t.clone())
             .unwrap_or_else(|| panic!("{n} has no result: {rows:?}"))
     };
+    // `RIGEL_TEST_LIVE_ONLY=pg,mysql,...`: only these services are running (a partial stack);
+    // the others are not checked. Unset: every service.
+    let only: Option<Vec<String>> = std::env::var("RIGEL_TEST_LIVE_ONLY")
+        .ok()
+        .map(|v| v.split(',').map(|x| x.trim().to_owned()).collect());
+    let running = |n: &str| {
+        only.as_ref()
+            .is_none_or(|o| o.iter().any(|x| n == x || n.starts_with(&format!("{x}-"))))
+    };
     for ok in [
         "pg",
         "mysql",
@@ -325,14 +334,20 @@ async fn qa_i11_live_test_all_services(cx: &mut TestAppContext) {
         "mqtt",
         "nats",
         "redis-bus",
-    ] {
+    ]
+    .into_iter()
+    .filter(|n| running(n))
+    {
         assert!(text(ok).starts_with("✓ "), "{ok}: {}", text(ok));
     }
     for bad in [
         "pg-wrong-password",
         "mysql-wrong-password",
         "amqp-wrong-password",
-    ] {
+    ]
+    .into_iter()
+    .filter(|n| running(n))
+    {
         assert!(text(bad).starts_with("✗ "), "{bad}: {}", text(bad));
         assert!(
             !text(bad).contains("not-the-password"),

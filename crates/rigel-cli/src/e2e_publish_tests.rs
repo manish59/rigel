@@ -14,8 +14,8 @@ use tokio::sync::mpsc;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request as WmRequest, Respond, ResponseTemplate};
 
-use crate::e2e_messages::MessageHub;
 use crate::e2e_tests::{RUN_ID, copy_dir};
+use rigel_hubs::MessageHub;
 
 type Seen = Arc<std::sync::Mutex<Vec<Message>>>;
 type OrderMap = Arc<std::sync::Mutex<HashMap<String, Value>>>;
@@ -346,7 +346,7 @@ async fn publish_honours_allow_publish_and_the_policy_deny_list() {
 
 #[tokio::test]
 async fn kafka_publish_requests_are_built_and_encoded_without_a_broker() {
-    use crate::e2e_publish::{Publish, kafka_spec, kafka_value};
+    use rigel_hubs::publish::{Publish, kafka_spec, kafka_value};
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let reg = MockServer::start().await;

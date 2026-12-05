@@ -193,8 +193,7 @@ impl MessageHub {
         let _ = self.guard.set(guard);
     }
 
-    /// Register an in-process publish target reachable as `mem:<name>` (tests).
-    #[cfg(test)]
+    /// Register an in-process publish target reachable as `mem:<name>` (embedders and tests).
     pub fn register_memory_sink(&self, name: &str, sink: mpsc::Sender<Message>) {
         self.sinks
             .lock()
@@ -209,10 +208,10 @@ impl MessageHub {
             .with_context(|| {
                 format!(
                     "source `{source}` must look like `kind:target` ({})",
-                    crate::e2e_publish::KINDS
+                    crate::publish::KINDS
                 )
             })?;
-        let p = crate::e2e_publish::Publish::from_arg(arg);
+        let p = crate::publish::Publish::from_arg(arg);
         if kind == "mem" {
             let sink = self
                 .sinks
@@ -221,11 +220,11 @@ impl MessageHub {
                 .get(target)
                 .cloned()
                 .ok_or_else(|| anyhow!("no in-process sink `{target}`"))?;
-            return crate::e2e_publish::to_sink(&sink, target, &p);
+            return crate::publish::to_sink(&sink, target, &p);
         }
         let (conn, table) = self.settings(kind, profile, arg)?;
         self.check_production(&conn)?;
-        crate::e2e_publish::publish(
+        crate::publish::publish(
             kind,
             target,
             &table,
@@ -237,8 +236,7 @@ impl MessageHub {
         .map_err(|e| anyhow!("{source}: {e:#}"))
     }
 
-    /// Register an in-process source reachable as `mem:<name>` (tests).
-    #[cfg(test)]
+    /// Register an in-process source reachable as `mem:<name>` (embedders and tests).
     pub fn register_memory(&self, name: &str, source: Box<dyn MessageSource>) {
         self.memory
             .lock()
@@ -280,7 +278,8 @@ impl MessageHub {
         open_source(kind, target, &table, &self.root, from).await
     }
 
-    pub(crate) async fn run(&self, arg: Value, remaining: Duration) -> Result<Value> {
+    /// Run one `pm.messages` call (`listen`, `waitFor`, `publish`, ...) within `remaining`.
+    pub async fn run(&self, arg: Value, remaining: Duration) -> Result<Value> {
         let text = |k: &str| arg.get(k).and_then(Value::as_str).unwrap_or("").to_owned();
         let source = text("source");
         if source.is_empty() {

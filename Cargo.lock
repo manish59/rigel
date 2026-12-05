@@ -8753,6 +8753,7 @@ dependencies = [
  "rigel-diag",
  "rigel-engine",
  "rigel-grpc",
+ "rigel-hubs",
  "rigel-import",
  "rigel-integrations",
  "rigel-mcp",
@@ -8860,6 +8861,7 @@ dependencies = [
  "rigel-diag",
  "rigel-engine",
  "rigel-grpc",
+ "rigel-hubs",
  "rigel-import",
  "rigel-integrations",
  "rigel-messaging",
@@ -8967,6 +8969,28 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-reflection",
+]
+
+[[package]]
+name = "rigel-hubs"
+version = "0.9.0-beta.1"
+dependencies = [
+ "anyhow",
+ "rigel-db",
+ "rigel-db-nosql",
+ "rigel-engine",
+ "rigel-integrations",
+ "rigel-messaging",
+ "rigel-model",
+ "rigel-queues",
+ "rigel-script",
+ "rigel-secrets",
+ "rigel-stream",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "wiremock",
 ]
 
 [[package]]

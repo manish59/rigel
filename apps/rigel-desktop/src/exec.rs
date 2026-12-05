@@ -111,6 +111,88 @@ pub struct Env {
     pub netlog_key: Option<String>,
 }
 
+/// `pm.db` and `pm.messages` for one send, item stage or run: the same backends as
+/// `rigel run` (`rigel-hubs`). Nothing opens until a script uses them; [`Hubs::close`]
+/// closes what did. Empty for a restricted collection (SEC-08: its files would choose the
+/// hosts credentials go to). Production follows the shared rule: `pm.db` writes and
+/// `pm.messages.publish` are refused there (a script cannot be asked to confirm).
+#[derive(Default)]
+pub struct Hubs {
+    /// `pm.db` (when the collection has `databases/`).
+    pub db: Option<Arc<rigel_hubs::DbHub>>,
+    /// `pm.messages`.
+    pub messages: Option<Arc<rigel_hubs::MessageHub>>,
+}
+
+impl Hubs {
+    /// The backends for the collection at `root`. Call inside the runtime.
+    pub fn new(
+        root: &std::path::Path,
+        environment: Option<&rigel_model::Environment>,
+        vars: VariableScopes,
+        trust: rigel_engine::Trust,
+        guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
+    ) -> Self {
+        if trust != rigel_engine::Trust::Full
+            || !root.join(rigel_model::fs::COLLECTION_FILE).is_file()
+        {
+            return Self::default();
+        }
+        let empty = empty_collection();
+        let none = rigel_script::VarMap::default();
+        let (db, messages) = rigel_hubs::build_hubs_with_vars(
+            &rigel_hubs::HubInputs {
+                dir: root,
+                collection: &empty,
+                environment,
+                overrides: &none,
+                collection_overrides: &none,
+                globals: &none,
+                production: false,
+                allow_prod_writes: false,
+                allow_prod_publish: false,
+                guard,
+                store: Some(crate::panels::env::secrets::default_store()),
+            },
+            vars,
+        );
+        Self { db, messages }
+    }
+
+    /// The backends of a send in `env`.
+    fn of(env: &Env) -> Self {
+        Self::new(
+            &env.base_dir,
+            env.environment.as_ref(),
+            env.vars.clone(),
+            env.trust,
+            env.guard.clone(),
+        )
+    }
+
+    /// Hand them to the engine.
+    fn apply(&self, opts: &mut SendOptions) {
+        opts.db = self
+            .db
+            .clone()
+            .map(|h| h as Arc<dyn rigel_script::DbService>);
+        opts.messages = self
+            .messages
+            .clone()
+            .map(|h| h as Arc<dyn rigel_script::MessageService>);
+    }
+
+    /// Close every connection a script opened.
+    pub async fn close(&self) {
+        if let Some(h) = &self.db {
+            h.close_all().await;
+        }
+        if let Some(h) = &self.messages {
+            h.close_all().await;
+        }
+    }
+}
+
 /// The shared script engines.
 fn engines() -> &'static Arc<Engines> {
     static E: OnceLock<Arc<Engines>> = OnceLock::new();
@@ -121,7 +203,9 @@ fn engines() -> &'static Arc<Engines> {
 /// on a blocking thread.
 pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, String> {
     let draft = request.clone();
-    let (collection, request, opts) = prepare_send(&env, request);
+    let (collection, request, mut opts) = prepare_send(&env, request);
+    let hubs = Hubs::of(&env);
+    hubs.apply(&mut opts);
     let scope = rigel_engine::netlog::NetScope::new(rigel_engine::netlog::Source::Send);
     let scope = match &env.netlog_key {
         Some(k) => scope.with_request(k.as_str(), Some(draft)),
@@ -138,8 +222,9 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
             &opts,
         ),
     )
-    .await
-    .map_err(|e| e.to_string())?;
+    .await;
+    hubs.close().await;
+    let out = out.map_err(|e| e.to_string())?;
     let mut console = out.result.console;
     let Some(resp) = out.response else {
         return Err(out
@@ -280,8 +365,10 @@ pub async fn run_item_stage(env: Env, request: Request, stage: rigel_engine::Ite
         c.meta.auth = env.inherited_auth.clone();
         Arc::new(c)
     });
-    let opts = send_options(&env);
-    match rigel_engine::send_item_stage(
+    let mut opts = send_options(&env);
+    let hubs = Hubs::of(&env);
+    hubs.apply(&mut opts);
+    let out = rigel_engine::send_item_stage(
         &env.client,
         engines(),
         &collection,
@@ -290,8 +377,9 @@ pub async fn run_item_stage(env: Env, request: Request, stage: rigel_engine::Ite
         &opts,
         stage,
     )
-    .await
-    {
+    .await;
+    hubs.close().await;
+    match out {
         Ok(out) => ItemRun {
             tests: out.result.tests,
             error: out.result.error,
@@ -524,6 +612,83 @@ mod tests {
             read_context(root, Some("a/b/x.req.toml")).collection,
             c.into()
         );
+    }
+
+    #[test]
+    fn hubs_follow_trust_and_production() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join(rigel_model::fs::COLLECTION_FILE),
+            "name = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("databases")).unwrap();
+        std::fs::create_dir_all(root.join("messaging")).unwrap();
+        std::fs::write(
+            root.join("messaging/bus.toml"),
+            "kind = \"redis\"\nurl = \"redis://127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        let env = |name: &str, color: Option<&str>| rigel_model::Environment {
+            name: name.to_owned(),
+            color: color.map(str::to_owned),
+            ..Default::default()
+        };
+        runtime().block_on(async {
+            let vars = VariableScopes::default();
+            // Restricted: nothing (SEC-08).
+            let h = Hubs::new(
+                root,
+                None,
+                vars.clone(),
+                rigel_engine::Trust::Restricted,
+                None,
+            );
+            assert!(h.db.is_none() && h.messages.is_none());
+            // Not a collection: nothing.
+            let h = Hubs::new(
+                &root.join("databases"),
+                None,
+                vars.clone(),
+                rigel_engine::Trust::Full,
+                None,
+            );
+            assert!(h.messages.is_none());
+            let publish = serde_json::json!({
+                "op": "publish", "source": "redis:channel:c", "connection": "bus", "value": "x"
+            });
+            // Production (red): a script's publish is refused, naming production.
+            let red = env("live", Some("red"));
+            let h = Hubs::new(
+                root,
+                Some(&red),
+                vars.clone(),
+                rigel_engine::Trust::Full,
+                None,
+            );
+            assert!(h.db.is_some());
+            let e = h
+                .messages
+                .as_ref()
+                .unwrap()
+                .run(publish.clone(), std::time::Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert!(format!("{e:#}").contains("production"), "{e:#}");
+            // Not production: the publish goes on (and fails to connect to port 1).
+            let dev = env("dev", None);
+            let h = Hubs::new(root, Some(&dev), vars, rigel_engine::Trust::Full, None);
+            let e = h
+                .messages
+                .as_ref()
+                .unwrap()
+                .run(publish, std::time::Duration::from_secs(2))
+                .await
+                .unwrap_err();
+            assert!(!format!("{e:#}").contains("production"), "{e:#}");
+            h.close().await;
+        });
     }
 
     #[test]

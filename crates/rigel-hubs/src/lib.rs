@@ -1,0 +1,161 @@
+//! The `pm.db` and `pm.messages` backends of a run, shared by `rigel run`/`send`/`test` and
+//! the desktop app (sends, the runner, Runs): one engine for code-first and visual tests.
+//!
+//! [`build_hubs`] opens nothing up front: connections open lazily on first use, once per
+//! run, and [`db::DbHub::close_all`] / [`messages::MessageHub::close_all`] close them at the
+//! end. Production rules are the same everywhere: a connection is read-only in a
+//! production environment unless allowed, and publishes there need an explicit flag.
+
+pub mod db;
+pub mod messages;
+pub mod publish;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use rigel_script::VariableScopes;
+
+pub use db::DbHub;
+pub use messages::{HubContext, MessageHub};
+
+/// Whether `env` looks like a production environment by name (`prod`, `production`, ...).
+pub fn env_is_production(env: Option<&str>) -> bool {
+    env.is_some_and(|e| e.to_ascii_lowercase().contains("prod"))
+}
+
+/// What [`build_hubs`] needs to know about the run.
+pub struct HubInputs<'a> {
+    /// Collection directory.
+    pub dir: &'a Path,
+    /// The loaded collection (its variables fill connection placeholders).
+    pub collection: &'a rigel_model::Collection,
+    /// The selected environment.
+    pub environment: Option<&'a rigel_model::Environment>,
+    /// `--var` style overrides.
+    pub overrides: &'a rigel_script::VarMap,
+    /// Collection-level overrides (secrets from the process environment).
+    pub collection_overrides: &'a rigel_script::VarMap,
+    /// Global variables.
+    pub globals: &'a rigel_script::VarMap,
+    /// Treat the run as production even when the environment's name does not say so.
+    pub production: bool,
+    /// Let `pm.db` write in a production run (connections with `allow_writes` only).
+    pub allow_prod_writes: bool,
+    /// Let `pm.messages.publish` publish in a production run.
+    pub allow_prod_publish: bool,
+    /// Policy guard publishes are checked against.
+    pub guard: Option<Arc<dyn rigel_engine::single::SendGuard>>,
+    /// Secret store for named secrets (`None`: the OS keychain).
+    pub store: Option<Arc<dyn rigel_secrets::SecretStore>>,
+}
+
+impl HubInputs<'_> {
+    fn store(&self) -> Arc<dyn rigel_secrets::SecretStore> {
+        self.store
+            .clone()
+            .unwrap_or_else(|| Arc::new(rigel_secrets::KeychainStore::new()))
+    }
+}
+
+/// Variable scopes that fill `{{placeholders}}` in connection files.
+fn scopes_of(i: &HubInputs<'_>) -> VariableScopes {
+    let mut v = VariableScopes::default();
+    for var in i.collection.meta.variables.iter().filter(|x| x.enabled) {
+        v.collection.insert(var.key.clone(), var.value.clone());
+    }
+    v.collection.extend(i.collection_overrides.clone());
+    if let Some(e) = i.environment {
+        for var in e.variables.iter().filter(|x| x.enabled) {
+            v.environment.insert(var.key.clone(), var.value.clone());
+        }
+    }
+    v.environment.extend(i.overrides.clone());
+    v.globals.extend(i.globals.clone());
+    v
+}
+
+/// Whether the run is production for publishes: the flag, or the environment by the shared
+/// rule (`rigel_model::env`: red, or named like production).
+fn production_of(i: &HubInputs<'_>) -> bool {
+    i.production
+        || i.environment
+            .is_some_and(rigel_model::env::is_production_env)
+}
+
+/// Whether the run is production for writes (`pm.db`, `pm.storage`): as for publishes, and
+/// also any environment whose name contains `prod` (the older, stricter rule is kept).
+fn production_for_writes(i: &HubInputs<'_>) -> bool {
+    production_of(i) || env_is_production(i.environment.map(|e| e.name.as_str()))
+}
+
+/// The `pm.storage`, `pm.logs`, `pm.traces` and `pm.browser` backend, when the collection has
+/// `storage/`, `observability/` or a `browser.toml`. Call inside a tokio runtime.
+pub fn build_integrations(
+    i: &HubInputs<'_>,
+    run_id: &str,
+) -> Option<Arc<rigel_integrations::Integrations>> {
+    let root = rigel_model::portable::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());
+    if !rigel_integrations::Integrations::configured(&root) {
+        return None;
+    }
+    let env_name = i.environment.map(|e| e.name.clone());
+    Some(rigel_integrations::Integrations::new(
+        rigel_integrations::config::Context {
+            scope: rigel_secrets::scope_for_root(&root),
+            artifacts_dir: root.join(".rigel").join("artifacts"),
+            root,
+            vars: scopes_of(i),
+            environment: env_name,
+            store: Some(i.store()),
+            production: production_for_writes(i),
+            allow_prod_writes: i.allow_prod_writes,
+            run_id: run_id.to_owned(),
+            guard: i.guard.clone(),
+        },
+    ))
+}
+
+/// The `pm.db` backend (when the collection has a `databases/` folder) and the
+/// `pm.messages` backend (always: items may carry their own connection). Call inside a
+/// tokio runtime.
+pub fn build_hubs(i: &HubInputs<'_>) -> (Option<Arc<DbHub>>, Option<Arc<MessageHub>>) {
+    build_hubs_with_vars(i, scopes_of(i))
+}
+
+/// [`build_hubs`] with the variable scopes already computed (the desktop's send has them;
+/// `collection`, `overrides`, `collection_overrides` and `globals` of `i` are not read).
+pub fn build_hubs_with_vars(
+    i: &HubInputs<'_>,
+    vars: VariableScopes,
+) -> (Option<Arc<DbHub>>, Option<Arc<MessageHub>>) {
+    let env_name = i.environment.map(|e| e.name.clone());
+    let root = rigel_model::portable::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());
+    let db = root
+        .join(rigel_db::config::DATABASES_DIR)
+        .is_dir()
+        .then(|| {
+            DbHub::with_store(
+                root.clone(),
+                vars.clone(),
+                env_name.clone(),
+                production_for_writes(i),
+                i.allow_prod_writes,
+                i.store(),
+            )
+        });
+    // Always available: items can carry their own connection (address, brokers, ...)
+    // without a `messaging/` profile; connections open lazily on first use.
+    let h = MessageHub::new(root.clone());
+    if let Some(g) = &i.guard {
+        h.set_guard(g.clone());
+    }
+    h.set_context(HubContext {
+        vars,
+        env_name,
+        scope: rigel_secrets::scope_for_root(&root),
+        store: Some(i.store()),
+        production: production_of(i),
+        allow_prod_publish: i.allow_prod_publish,
+    });
+    (db, Some(h))
+}

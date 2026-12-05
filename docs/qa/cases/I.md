@@ -55,8 +55,9 @@ Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.s
 | I9.2 | — | Build the SSH tunnel command | Covered by unit test `rigel-db` `tunnel::builds_ssh_command` | — |
 | I9.3 | A real SSH bastion | Connect through the tunnel | Manual | `I9.3-ssh` |
 | I9.4 | Postgres with TLS | Connect with `sslmode=require` | Manual (testenv has no TLS Postgres) | `I9.4-tls` |
-| I10.1 | Request with a `pm.db` test | Send in the desktop app | `pm.db.query`, `pm.db.one` and a refused `pm.db.exec` all pass | — |
-| I10.2 | Same | Send with a wrong expectation and an unknown connection | Both fail with their messages | — |
+| I10.1 | Request with a `pm.db` test | Send in the desktop app (or run it in Runs / the Runner) | `pm.db.query`, `pm.db.one` and a refused `pm.db.exec` all pass: the same `rigel-hubs` backend as `rigel run`; values come from the active environment (ADR 0027); production writes are refused (a script cannot confirm) | gpui test `qa_database::qa_i10_pm_db_in_tests_passes` |
+| I10.2 | Same | Send with a wrong expectation and an unknown connection | Both fail with their messages | gpui test `qa_database::qa_i10_pm_db_in_tests_fails_correctly` |
+| I10.3 | A new MongoDB / DynamoDB / Redis connection | Save it | The editor gets that engine's starter statement (`find` / `scan` / `scan` keys) | unit test `database::model::tests::starters_and_friendly_errors` |
 | I11.1–I11.5 | Shop fixture (`dev`, `prod` red; Billing recent) | Open Connections in `prod`; click Test in cells | A grid: rows = Shop's connections only, columns = environments with the active one first and prod in the production colour; a working cell shows ✓ N ms; a dead server ✗ with the driver message; a missing credential 🔒 Sign in; a cell the connection isn't set up for shows "— not set up" with no Test; an unreadable file spans its row with the parse error | `I11.1-grid`, `I11.3-dead` |
 | I11.6–I11.7 | Same, in `dev` | Click Test all; click Test every environment; add a file; click Refresh | Test all fills the active column only; Test every environment fills the others; the summary counts them; Refresh clears results and re-reads | `I11.6-test-all` |
 | I11.8 | Same | Look for Billing's connections | Not listed (the grid is the open collection only; copy one with "Copy from another collection…" in the New connection form) | — |
