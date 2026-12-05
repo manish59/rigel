@@ -291,6 +291,12 @@ impl KafkaView {
         &self.log
     }
 
+    /// The produce log (sent records and delivery reports).
+    #[cfg(test)]
+    pub fn produced_pane(&self) -> &Entity<LogPane> {
+        &self.produced
+    }
+
     /// Fill the window with sample data (no broker needed), for screenshots.
     pub fn demo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use rigel_stream::kafka::{BrokerInfo, PartitionInfo, PartitionLag, TopicSummary};
@@ -786,7 +792,12 @@ impl KafkaView {
         row = row.child(div().w_full().child(self.conn.clone()));
         if !named {
             row = row
-                .child(div().w(s(220.)).child(boxed(&self.brokers, p)))
+                .child(
+                    div()
+                        .w(s(220.))
+                        .debug_selector(|| "kafka-brokers".into())
+                        .child(boxed(&self.brokers, p)),
+                )
                 .child(toggle(
                     "kafka-tls",
                     "TLS",

@@ -382,8 +382,7 @@ pub fn payload_box<V: 'static>(
         rigel_app_core::editor::Language::Xml => "XML",
         _ => "Text",
     };
-    div()
-        .id(id)
+    crate::ui::id_div(id)
         .flex()
         .flex_col()
         .w_full()
