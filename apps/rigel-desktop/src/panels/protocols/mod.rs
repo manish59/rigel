@@ -26,6 +26,8 @@ pub mod tab;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_conn_envs;
+#[cfg(test)]
 mod tests_connections;
 #[cfg(test)]
 mod tests_grpc;

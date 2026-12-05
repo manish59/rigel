@@ -116,6 +116,8 @@ pub struct MessagingView {
     confirming: bool,
     /// The confirmation was typed: the next publish goes out (once).
     confirmed: bool,
+    /// The confirmation is for a console command that writes, not a publish.
+    confirm_console: bool,
     confirm: Entity<InputState>,
 }
 
@@ -180,6 +182,7 @@ impl MessagingView {
             },
             confirming: false,
             confirmed: false,
+            confirm_console: false,
             confirm: form::input(window, cx, "", ""),
             source: Source::Redis,
             tab: Tab::Publish,
@@ -321,8 +324,13 @@ impl MessagingView {
         }
         self.confirming = true;
         self.status = Some(format!(
-            "Production environment: type {} below to publish",
-            self.scope.env.clone().unwrap_or_default()
+            "Production environment: type {} below to {}",
+            self.scope.env.clone().unwrap_or_default(),
+            if self.confirm_console {
+                "run this write"
+            } else {
+                "publish"
+            }
         ));
         cx.notify();
         false
@@ -338,7 +346,11 @@ impl MessagingView {
         self.confirming = false;
         self.confirmed = true;
         self.status = None;
-        self.publish(cx);
+        if std::mem::take(&mut self.confirm_console) {
+            self.run_console(cx);
+        } else {
+            self.publish(cx);
+        }
     }
 
     fn confirm_box(&mut self, cx: &mut Context<Self>) -> Option<gpui::Div> {
@@ -362,14 +374,18 @@ impl MessagingView {
                         .text_size(s(font::M))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.c(p.err))
-                        .child("Publish to a production environment"),
+                        .child(if self.confirm_console {
+                            "Write to a production environment"
+                        } else {
+                            "Publish to a production environment"
+                        }),
                 )
                 .child(
                     div()
                         .text_size(s(font::S))
                         .text_color(p.c(p.muted))
                         .child(format!(
-                            "This sends a real message in {env}. Type {env} to confirm."
+                            "This changes real data in {env}. Type {env} to confirm."
                         )),
                 )
                 .child(
@@ -431,6 +447,12 @@ impl MessagingView {
     /// The console output pane.
     pub fn console_pane(&self) -> &Entity<LogPane> {
         &self.out
+    }
+
+    /// Turn the console's Allow writes on or off (tests).
+    #[cfg(test)]
+    pub fn set_allow_writes(&mut self, on: bool) {
+        self.allow_writes = on;
     }
 
     /// Set the console line.
@@ -717,6 +739,14 @@ impl MessagingView {
         if let Err(e) = model::guard(&args, self.allow_writes) {
             self.out.update(cx, |l, cx| l.push(Line::error(e), cx));
             return;
+        }
+        // A write in production asks for the typed environment name first, like a publish.
+        if model::guard(&args, false).is_err() {
+            self.confirm_console = !self.confirmed;
+            if !self.production_ok(cx) {
+                return;
+            }
+            self.confirm_console = false;
         }
         let job = runtime().spawn(session::redis_command(f, args));
         cx.spawn(async move |this, cx| {

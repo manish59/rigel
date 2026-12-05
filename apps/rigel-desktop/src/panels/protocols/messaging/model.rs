@@ -227,6 +227,9 @@ pub struct Form {
     pub headers: String,
     /// MQTT QoS 0, 1 or 2.
     pub qos: u8,
+    /// AMQP: declare the watched queue when the broker says it is missing (the
+    /// connection's opt-in `declare = true`; off by default).
+    pub declare: bool,
 }
 
 impl Form {
@@ -246,6 +249,7 @@ impl Form {
             format: PayloadFormat::Text,
             qos: 0,
             headers: String::new(),
+            declare: false,
         }
     }
 
@@ -433,6 +437,10 @@ impl Form {
                 .unwrap_or(default)
         };
         self.tls = t.get("tls").and_then(toml::Value::as_bool).unwrap_or(false);
+        self.declare = t
+            .get("declare")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
         self.insecure = t
             .get("insecure")
             .and_then(toml::Value::as_bool)

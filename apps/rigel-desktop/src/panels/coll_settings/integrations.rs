@@ -148,9 +148,8 @@ pub fn service(
             artifacts_dir: root.join(".rigel").join("artifacts"),
             root,
             vars,
-            production: env_name
-                .as_deref()
-                .is_some_and(|n| n.to_ascii_lowercase().contains("prod")),
+            // The shared rule: named like production, or coloured red.
+            production: environment.is_some_and(rigel_model::env::is_production_env),
             environment: env_name,
             store: Some(store),
             allow_prod_writes: false,
@@ -171,7 +170,9 @@ pub struct IntegrationsView {
     note: Option<(bool, String)>,
     /// The New storage connection form (fields per kind, environments, keychain password).
     storage_form: Entity<ConnPanel>,
-    _form_sub: gpui::Subscription,
+    /// The New / Edit logs and traces connection form (same editor, ADR 0027).
+    obs_form: Entity<ConnPanel>,
+    _form_subs: [gpui::Subscription; 2],
 }
 
 impl IntegrationsView {
@@ -182,33 +183,57 @@ impl IntegrationsView {
                 .multi_line(true)
                 .placeholder("Pick a connection or add one")
         });
-        let storage_form = cx.new(|cx| {
-            let mut c = ConnPanel::new(
-                rigel_model::connection::Family::Storage,
-                rigel_model::connection::STORAGE_KINDS.to_vec(),
-                window,
-                cx,
-            );
-            c.form_only = true;
-            c.set_scope(
-                Scope {
-                    root: Some(root.clone()),
-                    trusted: true,
-                    ..Default::default()
-                },
-                cx,
-            );
-            c
-        });
-        let form_sub = cx.subscribe(&storage_form, |this: &mut Self, _, ev: &ConnEvent, cx| {
+        let form =
+            |family, kinds: Vec<&'static str>, window: &mut Window, cx: &mut Context<Self>| {
+                let root = root.clone();
+                cx.new(|cx| {
+                    let mut c = ConnPanel::new(family, kinds, window, cx);
+                    c.form_only = true;
+                    c.set_scope(
+                        Scope {
+                            root: Some(root),
+                            trusted: true,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    c
+                })
+            };
+        let storage_form = form(
+            rigel_model::connection::Family::Storage,
+            rigel_model::connection::STORAGE_KINDS.to_vec(),
+            window,
+            cx,
+        );
+        let obs_form = form(
+            rigel_model::connection::Family::Observability,
+            vec!["loki", "jaeger"],
+            window,
+            cx,
+        );
+        // Saved from a form: list again and show the file as it is now.
+        let changed = |this: &mut Self,
+                       _: &Entity<ConnPanel>,
+                       ev: &ConnEvent,
+                       window: &mut Window,
+                       cx: &mut Context<Self>| {
             if *ev == ConnEvent::Changed {
                 this.items = list(&this.root);
+                if let Some(cur) = this.current.clone() {
+                    this.open(cur, window, cx);
+                }
                 cx.notify();
             }
-        });
+        };
+        let subs = [
+            cx.subscribe_in(&storage_form, window, changed),
+            cx.subscribe_in(&obs_form, window, changed),
+        ];
         let mut v = Self {
             storage_form,
-            _form_sub: form_sub,
+            obs_form,
+            _form_subs: subs,
             items: list(&root),
             root,
             current: None,
@@ -229,6 +254,30 @@ impl IntegrationsView {
         self.current = Some(item);
         self.confirm_delete = false;
         self.note = None;
+    }
+
+    /// Open a storage or observability connection in the shared editor (Default and
+    /// environment tabs).
+    pub fn edit_in_form(
+        &mut self,
+        kind: FileKind,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let form = match kind {
+            FileKind::Storage => &self.storage_form,
+            FileKind::Observability => &self.obs_form,
+            FileKind::Browser => return,
+        };
+        form.update(cx, |f, cx| f.open_edit(name, None, window, cx));
+        cx.notify();
+    }
+
+    /// The storage and observability forms (tests).
+    #[cfg(test)]
+    pub fn forms(&self) -> (Entity<ConnPanel>, Entity<ConnPanel>) {
+        (self.storage_form.clone(), self.obs_form.clone())
     }
 
     fn add(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -383,6 +432,32 @@ impl Render for IntegrationsView {
                                 cx.notify();
                             })),
                         )
+                        .when(
+                            matches!(item.kind, FileKind::Storage | FileKind::Observability),
+                            |d| {
+                                let (kind, name) = (item.kind, item.name.clone());
+                                d.child(
+                                    button(
+                                        "int-edit-form",
+                                        "Edit environments…",
+                                        None,
+                                        BtnKind::Secondary,
+                                        BtnSize::Lg,
+                                        false,
+                                        p,
+                                    )
+                                    .tooltip(crate::ui::tip(
+                                        "Open the connection editor: Default values and each \
+                                         environment's overrides",
+                                    ))
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.edit_in_form(kind, &name, window, cx);
+                                        },
+                                    )),
+                                )
+                            },
+                        )
                         .child(
                             button(
                                 "int-del",
@@ -435,6 +510,7 @@ impl Render for IntegrationsView {
                     .child("Object storage (S3, MinIO, R2, GCS), log and trace backends (Loki, Elasticsearch, OpenSearch, Jaeger, Tempo) and the browser step. Credentials are named secrets (*_var), never written here."),
             )
             .child(div().flex_none().child(self.storage_form.clone()))
+            .child(div().flex_none().child(self.obs_form.clone()))
             .child(
                 div()
                     .flex()
@@ -457,7 +533,15 @@ impl Render for IntegrationsView {
                             })),
                     )
                     .child(
-                        button("int-add-o", "Add logs / traces", Some("plus"), BtnKind::Secondary, BtnSize::Lg, false, p)
+                        button("int-new-o", "New logs / traces connection", Some("plus"), BtnKind::Secondary, BtnSize::Lg, false, p)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.obs_form
+                                    .update(cx, |f, cx| f.open_form("loki", window, cx));
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        button("int-add-o", "Logs / traces file", Some("plus"), BtnKind::Secondary, BtnSize::Lg, false, p)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.add(FileKind::Observability, window, cx);
                                 cx.notify();

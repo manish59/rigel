@@ -31,11 +31,105 @@ pub fn cases() -> Vec<Case> {
             i1_9
         ),
         (
+            "I1.10",
+            "Storage connection in the shared editor: Default, prod and a new environment",
+            i1_10
+        ),
+        (
             "I11.11",
             "Connections grid: Test a cell, Test all, Test every environment",
             i11_11
         ),
     ]
+}
+
+/// I1.10: a storage connection (Integrations) opens in the same editor as databases:
+/// Default values, a production tab with its override, and values typed on another
+/// environment's tab are saved under `[env.<name>]` only.
+async fn i1_10(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    if setup(q).is_none() {
+        return;
+    }
+    let dir = q.collection().join("storage");
+    let _ = std::fs::create_dir_all(&dir);
+    let file = dir.join("files.toml");
+    if std::fs::write(
+        &file,
+        "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\nregion = \"us-east-1\"\n\
+         bucket = \"uploads\"\nsecret_key_var = \"FILES_SECRET\"\n\n[env.prod]\n\
+         endpoint = \"https://s3.prod.example\"\n",
+    )
+    .is_err()
+    {
+        q.fail("cannot write storage/files.toml");
+        return;
+    }
+    q.open_collection(cx).await;
+    q.click(cx, "sb-settings").await;
+    let ok = q
+        .wait(cx, "the settings sheet", 10, |v, _| {
+            v.tools.qa_coll_settings().is_some()
+        })
+        .await;
+    if !ok {
+        return;
+    }
+    let titles = q
+        .read(cx, |v, cx| {
+            v.tools.qa_coll_settings().map(|s| s.read(cx).tab_titles())
+        })
+        .flatten()
+        .unwrap_or_default();
+    let Some(ix) = titles.iter().position(|t| *t == "Integrations") else {
+        q.fail(format!("no Integrations tab in {titles:?}"));
+        return;
+    };
+    q.click(cx, &format!("cs-tab-{ix}")).await;
+    q.click(cx, "int-edit-form").await;
+    let tabs = q.shown(cx, "conn-env-tab-prod").await && q.shown(cx, "conn-env-tab-add").await;
+    q.check(
+        "the editor has Default, environment and + environment tabs",
+        tabs,
+    );
+    q.shot(cx, "storage-default").await;
+    q.click(cx, "conn-env-tab-prod").await;
+    let prod = q.shown(cx, "conn-env-note").await && q.shown(cx, "conn-reset-Addr").await;
+    q.check("prod shows its override with Reset to default", prod);
+    q.shot(cx, "storage-prod").await;
+    q.click(cx, "conn-env-tab-staging").await;
+    q.fill_nth(cx, "conn-form", 0, "http://minio.staging:9000")
+        .await;
+    q.shot(cx, "storage-staging").await;
+    q.click(cx, "conn-form-save").await;
+    let f2 = file.clone();
+    q.wait(cx, "the staging section saved", 10, move |_, _| {
+        std::fs::read_to_string(&f2).is_ok_and(|t| t.contains("[env.staging]"))
+    })
+    .await;
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let t: toml::Table = text.parse().unwrap_or_default();
+    let section = |env: &str| {
+        rigel_model::connection::env_section(&t, env)
+            .and_then(|s| s.get("endpoint"))
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
+    q.eq(
+        "staging has its own endpoint",
+        section("staging"),
+        Some("http://minio.staging:9000".to_owned()),
+    );
+    q.eq(
+        "prod keeps its endpoint",
+        section("prod"),
+        Some("https://s3.prod.example".to_owned()),
+    );
+    q.check(
+        "Default and the keys the form does not show are kept",
+        text.contains("endpoint = \"http://localhost:9000\"")
+            && text.contains("bucket = \"uploads\"")
+            && text.contains("secret_key_var = \"FILES_SECRET\""),
+    );
 }
 
 /// I11.11: the Connections grid of the open collection: Test in a cell, Test all (the
