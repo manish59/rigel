@@ -53,9 +53,10 @@ impl AppView {
             self.rename = None;
             window.focus(&self.focus);
             cx.notify();
-        } else if self.method_open || self.env_open {
+        } else if self.method_open || self.env_open || self.colls.menu_open {
             self.method_open = false;
             self.env_open = false;
+            self.colls.menu_open = false;
             cx.notify();
         } else if let Some(l) = self.active_live() {
             let resp = l.resp.clone();

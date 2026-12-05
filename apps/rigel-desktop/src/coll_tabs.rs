@@ -778,6 +778,28 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.coll_active()), Some(0));
     }
 
+    /// The "+" menu opens on a click at its drawn bounds and Escape closes it (QA A3.2).
+    #[gpui::test]
+    fn escape_closes_the_collection_menu(cx: &mut TestAppContext) {
+        let (view, cx) = app(cx, false);
+        let (a, ra, _) = coll("Alpha");
+        open(&view, cx, &a.dir);
+        ws_is(&view, cx, &ra, "A to open");
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let add = cx.debug_bounds("coll-add").expect("+ drawn");
+        cx.simulate_click(add.center(), gpui::Modifiers::none());
+        assert!(
+            view.read_with(cx, |v, _| v.colls.menu_open),
+            "+ opens the menu"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(
+            view.read_with(cx, |v, _| !v.colls.menu_open),
+            "Escape closes the menu"
+        );
+    }
+
     /// At the minimum window width with many tabs the strip scrolls; the title-bar
     /// controls stay inside the window.
     #[gpui::test]
