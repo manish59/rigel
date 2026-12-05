@@ -351,6 +351,21 @@ async fn queue_loop(ev: &UnboundedSender<Ev>, stop: &Notify, mut src: Box<dyn Me
     }
 }
 
+/// Whether a broker error says the queue does not exist (AMQP 404 NOT_FOUND).
+pub(crate) fn queue_missing(e: &str) -> bool {
+    e.contains("NOT_FOUND") || e.contains("no queue")
+}
+
+/// The queue "Declare queue if missing" creates: the same as `pm.messages` in a run
+/// (not durable, removed when the last consumer leaves).
+pub(crate) fn declare_if_missing() -> rigel_messaging::amqp::QueueDeclare {
+    rigel_messaging::amqp::QueueDeclare {
+        durable: false,
+        exclusive: false,
+        auto_delete: true,
+    }
+}
+
 async fn subscribe_inner(
     form: Form,
     ev: &UnboundedSender<Ev>,
@@ -390,9 +405,24 @@ async fn subscribe_inner(
         }
         Source::Amqp => {
             let r = form.amqp_request()?;
-            let c = AmqpClient::connect(&r.config()).await.map_err(err)?;
+            let mut c = AmqpClient::connect(&r.config()).await.map_err(err)?;
             // Watching a queue must not consume it: deliveries are never acked.
-            let s = c.consume(&r.peek_spec()).await.map_err(err)?;
+            let spec = r.peek_spec();
+            let s = match c.consume(&spec).await {
+                Ok(s) => s,
+                // Opt-in: create the queue only when the broker says it is missing (the
+                // failed consume closed the channel, so connect again).
+                Err(e) if form.declare && queue_missing(&e.to_string()) => {
+                    c.close().await;
+                    c = AmqpClient::connect(&r.config()).await.map_err(err)?;
+                    let spec = rigel_messaging::amqp::AmqpConsume {
+                        declare: Some(declare_if_missing()),
+                        ..spec
+                    };
+                    c.consume(&spec).await.map_err(err)?
+                }
+                Err(e) => return Err(err(e)),
+            };
             let _ = ev.send(Ev::State(ConnState::Connected));
             receive_loop(ev, stop, || async {
                 s.recv(wait)

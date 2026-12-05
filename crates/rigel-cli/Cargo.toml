@@ -43,6 +43,7 @@ rigel-queues.workspace = true
 rigel-db.workspace = true
 rigel-integrations.workspace = true
 rigel-db-nosql = { path = "../rigel-db-nosql" }
+rigel-hubs = { path = "../rigel-hubs" }
 rigel-plugin.workspace = true
 rigel-update.workspace = true
 toml.workspace = true

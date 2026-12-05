@@ -202,11 +202,14 @@ fn load_checked<T: serde::de::DeserializeOwned>(
     name: &str,
     env: Option<Option<&str>>,
 ) -> Result<(T, Vec<String>), String> {
-    let (info, table) = connection::load(root, family_of(dir), name)?;
+    let (info, raw) = connection::load(root, family_of(dir), name)?;
     if let Some(env) = env {
         info.check_environment(env)?;
     }
-    let warnings = connection::load_warnings(&info, &table);
+    let warnings = connection::load_warnings(&info, &raw);
+    // The values for the environment: its `[env.<env>]` section over the Default values
+    // (ADR 0027); unchecked loads get the Default values.
+    let table = connection::overlay(&raw, env.flatten());
     let cfg = T::deserialize(table).map_err(|e| format!("{}: {e}", info.path.display()))?;
     Ok((cfg, warnings))
 }

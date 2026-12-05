@@ -83,7 +83,7 @@ The screenshot folder is "pending" for every row.
 | I8.1–I8.3 | DynamoDB scan, get, missing table | `qa_i8_live_dynamo_scan` | pass | |
 | I9.1–I9.2 | Paging, export, SSH command | existing unit tests | pass | |
 | I9.3–I9.4 | SSH tunnel, TLS to a real server | manual | manual | |
-| I10.1–I10.2 | `pm.db` in a desktop send | `qa_i10_*` (ignored) | needs decision | decision 1 |
+| I10.1–I10.2 | `pm.db` in a desktop send | `qa_i10_*` | pass | decision 1 done: `rigel-hubs` wired into sends, item stages and Runs |
 | I11.1 | List grouped; Test a working row | `qa_i11_list_and_test_each_row` | fixed | 9420d69 |
 | I11.2–I11.5 | Test each row's failure kinds | `qa_i11_list_and_test_each_row` | pass | |
 | I11.6–I11.7 | Test all, Refresh | `qa_i11_test_all_and_refresh` | pass | |
@@ -103,7 +103,7 @@ The screenshot folder is "pending" for every row.
 | J5.1 | NATS (in-process) | `qa_j5_nats_round_trip_local` | pass | |
 | J5.2 | NATS (live) | `qa_j5_live_nats` | pass | |
 | J6.1 | Cloud queues | — | blocked | no emulators |
-| J7.1 | `pm.messages` in a desktop send | — | needs decision | decision 1 |
+| J7.1 | `pm.messages` in a desktop send | `qa_j7_pm_messages_in_desktop_send_passes` | pass | decision 1 done |
 | J7.2 | `pm.messages` in the CLI | `rigel-cli` `e2e_services` | manual | ports are hard-coded to the main stack |
 | K1.1–K1.5 | WebSocket send, JSON, save, headers | `qa_k1_websocket_send_save_headers` | pass | |
 | K1.6 | WebSocket refused | `qa_k1_websocket_refused_fails_correctly` | pass | |

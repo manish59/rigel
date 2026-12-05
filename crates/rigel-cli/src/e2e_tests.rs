@@ -16,8 +16,8 @@ use tokio::sync::mpsc;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request as WmRequest, Respond, ResponseTemplate};
 
-use crate::e2e_db::DbHub;
-use crate::e2e_messages::MessageHub;
+use rigel_hubs::DbHub;
+use rigel_hubs::MessageHub;
 
 pub(crate) const RUN_ID: &str = "r42";
 const EMAIL: &str = "run-r42+signup@test.local";

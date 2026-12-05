@@ -40,6 +40,7 @@ rigel-capture.workspace = true
 rigel-db.workspace = true
 rigel-integrations.workspace = true
 rigel-db-nosql = { path = "../../crates/rigel-db-nosql" }
+rigel-hubs = { path = "../../crates/rigel-hubs" }
 rigel-realtime.workspace = true
 rigel-grpc.workspace = true
 rigel-stream.workspace = true

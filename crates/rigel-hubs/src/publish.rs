@@ -13,22 +13,29 @@ use rigel_engine::single::SendGuard;
 use rigel_queues::Message;
 use serde_json::{Value, json};
 
-use crate::e2e_messages::{
+use crate::messages::{
     amqp_config, aws, kafka_profile, mqtt_config, nats_config, redis_config, s, secret, sqs_client,
 };
 
 /// Everything a publish call carries, decoded from the script's argument.
-pub(crate) struct Publish {
+pub struct Publish {
+    /// The payload.
     pub value: Value,
+    /// Message key (Kafka, Pub/Sub ordering key, ...).
     pub key: Option<String>,
+    /// Headers / attributes.
     pub headers: Vec<(String, String)>,
+    /// Kafka partition.
     pub partition: Option<i32>,
+    /// Schema Registry schema for the value.
     pub schema: Option<Value>,
+    /// The whole script argument (kind-specific options).
     pub arg: Value,
 }
 
 impl Publish {
-    pub(crate) fn from_arg(arg: &Value) -> Self {
+    /// Decode the script's argument.
+    pub fn from_arg(arg: &Value) -> Self {
         let text = |v: &Value| match v {
             Value::String(x) => x.clone(),
             other => other.to_string(),
@@ -308,11 +315,7 @@ pub(crate) async fn publish(
 }
 
 /// The payload for Kafka: Schema Registry wire format when `schema` is given.
-pub(crate) async fn kafka_value(
-    t: &toml::Table,
-    root: &Path,
-    p: &Publish,
-) -> Result<Option<Vec<u8>>> {
+pub async fn kafka_value(t: &toml::Table, root: &Path, p: &Publish) -> Result<Option<Vec<u8>>> {
     let Some(schema) = &p.schema else {
         return Ok(Some(p.bytes()).filter(|b| !b.is_empty()));
     };
@@ -341,11 +344,7 @@ pub(crate) async fn kafka_value(
 }
 
 /// Build the Kafka produce request (separate so it can be unit tested).
-pub(crate) fn kafka_spec(
-    topic: &str,
-    p: &Publish,
-    value: Option<Vec<u8>>,
-) -> rigel_stream::ProduceSpec {
+pub fn kafka_spec(topic: &str, p: &Publish, value: Option<Vec<u8>>) -> rigel_stream::ProduceSpec {
     rigel_stream::ProduceSpec {
         destination: topic.to_owned(),
         key: p.key.as_ref().map(|k| k.clone().into_bytes()),

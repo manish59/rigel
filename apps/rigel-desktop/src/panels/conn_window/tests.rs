@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rigel_model::connection::Family;
+use rigel_model::connection::{Availability, Family};
 
 use super::list::{self, Folder};
 use super::probe::{self, Outcome, Target};
@@ -32,13 +32,19 @@ fn target(root: &Path, folder: Folder, name: &str, kind: &str, trusted: bool) ->
 }
 
 #[test]
-fn groups_list_every_family_and_keep_broken_files_as_rows() {
+fn grid_lists_every_family_with_a_cell_per_environment() {
     let a = collection(
         "Shop API",
         &[
             (
                 "databases/orders.toml",
-                "kind = \"postgres\"\nhost = \"db.local\"\ndatabase = \"orders\"\nuser_var = \"ORDERS_USER\"\npassword_var = \"ORDERS_PASSWORD\"\nenvironments = [\"dev\"]\n",
+                "kind = \"postgres\"\ndatabase = \"orders\"\nuser_var = \"ORDERS_USER\"\n\
+                 password_var = \"ORDERS_PASSWORD\"\n\n[env.dev]\nhost = \"db.local\"\n\n\
+                 [env.prod]\nhost = \"prod-db\"\nport = 6432\n",
+            ),
+            (
+                "databases/tagged.toml",
+                "kind = \"sqlite\"\ndatabase = \":memory:\"\nenvironments = [\"prod\"]\n",
             ),
             (
                 "databases/broken.toml",
@@ -46,38 +52,37 @@ fn groups_list_every_family_and_keep_broken_files_as_rows() {
             ),
             (
                 "messaging/events.toml",
-                "kind = \"kafka\"\nbrokers = \"b1:9092,b2:9092\"\n",
+                "kind = \"kafka\"\nbrokers = \"b1:9092,b2:9092\"\n\n[env.prod]\nbrokers = \"p1:9092\"\n",
             ),
             (
                 "messaging/cache.toml",
                 "kind = \"redis\"\nurl = \"redis://app:{{pw}}@cache.local:6380/0\"\n",
             ),
+            ("environments/dev.toml", "name = \"dev\"\n"),
+            (
+                "environments/prod.toml",
+                "name = \"prod\"\ncolor = \"red\"\n",
+            ),
+            ("environments/staging.toml", "name = \"staging\"\n"),
         ],
     );
-    let b = collection(
-        "Billing",
-        &[(
-            "storage/uploads.toml",
-            "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\n",
-        )],
-    );
-    let empty = collection("Empty", &[]);
-    let gone = std::env::temp_dir().join("rigel-conn-window-no-such-collection");
-    let groups = list::load(
-        Some((&a, true)),
-        &[a.clone(), b.clone(), empty, gone],
-        &|_| false,
-    );
-    let names: Vec<(&str, bool, bool)> = groups
+    let g = list::load(&a, true, Some("prod"));
+    assert_eq!(g.name, "Shop API");
+    let envs: Vec<(Option<&str>, bool)> = g
+        .envs
         .iter()
-        .map(|g| (g.name.as_str(), g.current, g.trusted))
+        .map(|e| (e.name.as_deref(), e.production))
         .collect();
     assert_eq!(
-        names,
-        [("Shop API", true, true), ("Billing", false, false)],
-        "current first, then recents with connections; duplicates and empty or missing skipped"
+        envs,
+        [
+            (Some("prod"), true),
+            (Some("dev"), false),
+            (Some("staging"), false)
+        ],
+        "the active environment first"
     );
-    let rows: Vec<(&str, &str, &str)> = groups[0]
+    let rows: Vec<(&str, &str, &str)> = g
         .rows
         .iter()
         .map(|r| (r.name.as_str(), r.kind.as_str(), r.endpoint.as_str()))
@@ -86,18 +91,45 @@ fn groups_list_every_family_and_keep_broken_files_as_rows() {
         rows,
         [
             ("broken", "", ""),
-            ("orders", "postgres", "db.local:5432"),
+            ("orders", "postgres", ""),
+            ("tagged", "sqlite", ":memory:"),
             ("cache", "redis", "cache.local:6380"),
             ("events", "kafka", "b1:9092, b2:9092"),
         ]
     );
-    assert!(groups[0].rows[0].problem.is_some());
-    assert_eq!(groups[0].rows[1].environments, ["dev"]);
-    assert_eq!(groups[0].rows[2].folder, Folder::Service(Family::Messaging));
-    assert_eq!(groups[1].rows[0].endpoint, "localhost:9000");
-    // Nothing that names a credential reaches the row.
-    let all = format!("{groups:?}");
+    assert!(g.rows[0].problem.is_some());
+    let avail = |ri: usize| -> Vec<Availability> {
+        g.rows[ri].cells.iter().map(|c| c.availability).collect()
+    };
+    use Availability::*;
+    assert_eq!(
+        avail(1),
+        [Ready, Ready, NotSetUp],
+        "orders: no host in staging"
+    );
+    assert_eq!(avail(2), [Ready, NotListed, NotListed], "legacy tag");
+    assert_eq!(avail(3), [Ready, Ready, Ready]);
+    assert_eq!(g.rows[1].cells[0].endpoint, "prod-db:6432");
+    assert_eq!(g.rows[1].cells[1].endpoint, "db.local:5432");
+    assert_eq!(g.rows[4].cells[0].endpoint, "p1:9092");
+    assert_eq!(g.rows[4].cells[1].endpoint, "", "same as Default");
+    assert_eq!(g.rows[3].folder, Folder::Service(Family::Messaging));
+    // Nothing that names a credential reaches the grid.
+    let all = format!("{g:?}");
     assert!(!all.contains("app:") && !all.contains("{{pw}}"), "{all}");
+    // No environments: one column.
+    let b = collection(
+        "Billing",
+        &[(
+            "storage/uploads.toml",
+            "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\n",
+        )],
+    );
+    let g = list::load(&b, false, None);
+    assert_eq!(g.envs.len(), 1);
+    assert!(g.envs[0].name.is_none() && !g.trusted);
+    assert_eq!(g.rows[0].endpoint, "localhost:9000");
+    assert_eq!(g.rows[0].cells[0].availability, Ready);
 }
 
 #[test]
@@ -123,16 +155,7 @@ fn endpoints_never_show_credentials() {
 }
 
 #[test]
-fn environment_and_testability_rules() {
-    let tags = vec!["dev".to_owned(), "staging".to_owned()];
-    assert_eq!(
-        list::test_env(&tags, Some("staging")).as_deref(),
-        Some("staging")
-    );
-    assert_eq!(list::test_env(&tags, Some("prod")).as_deref(), Some("dev"));
-    assert_eq!(list::test_env(&tags, None).as_deref(), Some("dev"));
-    assert_eq!(list::test_env(&[], Some("dev")).as_deref(), Some("dev"));
-    assert_eq!(list::test_env(&[], None), None);
+fn testability_rules() {
     assert!(list::testable(Folder::Databases, "postgres"));
     assert!(list::testable(Folder::Service(Family::Messaging), "kafka"));
     assert!(!list::testable(Folder::Service(Family::Messaging), "sqs"));

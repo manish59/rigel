@@ -1009,6 +1009,7 @@ impl AppView {
             ws.active_env = ix;
         }
         self.env_open = false;
+        self.follow_env(cx);
         cx.notify();
     }
 

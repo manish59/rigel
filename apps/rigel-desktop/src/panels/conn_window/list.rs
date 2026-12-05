@@ -1,13 +1,14 @@
-//! The Connections window's list: every saved connection (`databases/`, `messaging/`,
-//! `storage/`, `observability/`) of the open collection and the recent ones, grouped by
-//! collection. Blocking file reads; always called off the UI thread. Nothing here reads the
-//! keychain or connects.
+//! The Connections window's grid (ADR 0027): every saved connection (`databases/`,
+//! `messaging/`, `storage/`, `observability/`) of the open collection as rows, its
+//! environments as columns, and for each cell whether the connection is set up there and
+//! where it points. Blocking file reads; always called off the UI thread. Nothing here
+//! reads the keychain or connects.
 
 use std::path::{Path, PathBuf};
 
 use rigel_db::ConnectionConfig;
 use rigel_db::config::PortValue;
-use rigel_model::connection::{self, Family};
+use rigel_model::connection::{self, Availability, Family};
 
 /// The folder a connection lives in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +17,25 @@ pub enum Folder {
     Databases,
     /// `messaging/`, `storage/` or `observability/`.
     Service(Family),
+}
+
+/// An environment column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnvCol {
+    /// Environment name; `None`: the collection has no environments.
+    pub name: Option<String>,
+    /// Red / production-named.
+    pub production: bool,
+}
+
+/// A connection in one environment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    /// Set up there (ready), not listed (legacy tag), or values missing.
+    pub availability: Availability,
+    /// Where it points there (empty when the same as Default or unknown). Never
+    /// credentials.
+    pub endpoint: String,
 }
 
 /// One saved connection, as listed. Holds no credentials.
@@ -27,95 +47,104 @@ pub struct Row {
     pub folder: Folder,
     /// `postgres`, `kafka`, `minio`, ... (empty when the file could not be read).
     pub kind: String,
-    /// Where it connects: `host:port`, brokers, file path. Never user names or passwords.
+    /// Where its Default values point: `host:port`, brokers, file path. Never user names
+    /// or passwords.
     pub endpoint: String,
-    /// Environments it exists in (empty: all).
-    pub environments: Vec<String>,
+    /// One cell per environment column.
+    pub cells: Vec<Cell>,
     /// Why the file could not be read.
     pub problem: Option<String>,
 }
 
-/// The connections of one collection.
-#[derive(Clone, Debug)]
-pub struct Group {
+/// The open collection's connections and environments.
+#[derive(Clone, Debug, Default)]
+pub struct Grid {
     /// Collection root.
     pub root: PathBuf,
     /// Display name (`rigel.toml` name, else the folder name).
     pub name: String,
-    /// The collection open in the window.
-    pub current: bool,
     /// Fully trusted: only then do its connections connect.
     pub trusted: bool,
+    /// The columns: the active environment first, then the others in file order.
+    pub envs: Vec<EnvCol>,
     /// Its connections, databases first, each folder sorted by name.
     pub rows: Vec<Row>,
 }
 
-fn canon(p: &Path) -> PathBuf {
-    rigel_model::portable::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
-}
-
-/// The groups to show: `current` (root and its trust) first, then each of `others` that is
-/// a collection with at least one connection. Duplicates and missing folders are skipped;
-/// `trusted` answers for the other collections.
-pub fn load(
-    current: Option<(&Path, bool)>,
-    others: &[PathBuf],
-    trusted: &dyn Fn(&Path) -> bool,
-) -> Vec<Group> {
-    let mut seen: Vec<PathBuf> = Vec::new();
-    let mut out = Vec::new();
-    if let Some((root, ok)) = current {
-        seen.push(canon(root));
-        out.push(Group {
-            root: root.to_path_buf(),
-            name: crate::panels::database::collection_name(root),
-            current: true,
-            trusted: ok,
-            rows: rows_of(root),
+/// The grid of the collection at `root` (`trusted` as the app knows it), the active
+/// environment `active` first.
+pub fn load(root: &Path, trusted: bool, active: Option<&str>) -> Grid {
+    let mut envs: Vec<EnvCol> = crate::panels::database::conn::load_envs(root)
+        .into_iter()
+        .map(|e| EnvCol {
+            name: Some(e.name),
+            production: e.production,
+        })
+        .collect();
+    if let Some(a) = active
+        && let Some(ix) = envs.iter().position(|e| {
+            e.name
+                .as_deref()
+                .is_some_and(|n| connection::same_env(n, a))
+        })
+    {
+        let e = envs.remove(ix);
+        envs.insert(0, e);
+    }
+    if envs.is_empty() {
+        envs.push(EnvCol {
+            name: None,
+            production: false,
         });
     }
-    for root in others {
-        let c = canon(root);
-        if seen.contains(&c) || !root.join(rigel_model::fs::COLLECTION_FILE).is_file() {
-            continue;
-        }
-        seen.push(c);
-        let rows = rows_of(root);
-        if rows.is_empty() {
-            continue;
-        }
-        out.push(Group {
-            root: root.clone(),
-            name: crate::panels::database::collection_name(root),
-            current: false,
-            trusted: trusted(root),
-            rows,
-        });
+    let rows = rows_of(root, &envs);
+    Grid {
+        root: root.to_path_buf(),
+        name: crate::panels::database::collection_name(root),
+        trusted,
+        envs,
+        rows,
     }
-    out
 }
 
-/// Every connection file of the collection at `root`. A file that cannot be read is listed
-/// with its problem; it never hides the others.
-pub fn rows_of(root: &Path) -> Vec<Row> {
-    let mut out = db_rows(root);
+/// Every connection file of the collection at `root`, with a cell per column of `envs`. A
+/// file that cannot be read is listed with its problem; it never hides the others.
+pub fn rows_of(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
+    let mut out = db_rows(root, envs);
     for family in Family::ALL {
         out.extend(connection::list(root, family).into_iter().map(|c| {
-            let endpoint = if c.error.is_none() {
+            let table = if c.error.is_none() {
                 std::fs::read_to_string(&c.path)
                     .ok()
                     .and_then(|t| t.parse::<toml::Table>().ok())
-                    .map(|t| service_endpoint(&t))
-                    .unwrap_or_default()
             } else {
-                String::new()
+                None
             };
+            let endpoint = table.as_ref().map(service_endpoint).unwrap_or_default();
+            let cells = envs
+                .iter()
+                .map(|e| {
+                    let env = e.name.as_deref();
+                    let there = table
+                        .as_ref()
+                        .map(|t| service_endpoint(&connection::overlay(t, env)))
+                        .unwrap_or_default();
+                    Cell {
+                        availability: c.availability(env),
+                        endpoint: if there == endpoint {
+                            String::new()
+                        } else {
+                            there
+                        },
+                    }
+                })
+                .collect();
             Row {
                 name: c.name,
                 folder: Folder::Service(family),
                 kind: c.kind,
                 endpoint,
-                environments: c.environments,
+                cells,
                 problem: c.error,
             }
         }));
@@ -123,7 +152,7 @@ pub fn rows_of(root: &Path) -> Vec<Row> {
     out
 }
 
-fn db_rows(root: &Path) -> Vec<Row> {
+fn db_rows(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
     let dir = root.join(rigel_db::config::DATABASES_DIR);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .into_iter()
@@ -137,20 +166,44 @@ fn db_rows(root: &Path) -> Vec<Row> {
     names
         .into_iter()
         .map(|name| match rigel_db::load_connection(root, &name) {
-            Ok(c) => Row {
-                endpoint: db_endpoint(&c),
-                kind: c.kind,
-                environments: c.environments,
-                name,
-                folder: Folder::Databases,
-                problem: None,
-            },
+            Ok(c) => {
+                let endpoint = db_endpoint(&c);
+                let cells = envs
+                    .iter()
+                    .map(|e| {
+                        let env = e.name.as_deref();
+                        let there = c.for_env(env).map(|x| db_endpoint(&x)).unwrap_or_default();
+                        Cell {
+                            availability: c.availability(env),
+                            endpoint: if there == endpoint {
+                                String::new()
+                            } else {
+                                there
+                            },
+                        }
+                    })
+                    .collect();
+                Row {
+                    endpoint,
+                    kind: c.kind,
+                    cells,
+                    name,
+                    folder: Folder::Databases,
+                    problem: None,
+                }
+            }
             Err(e) => Row {
                 name,
                 folder: Folder::Databases,
                 kind: String::new(),
                 endpoint: String::new(),
-                environments: Vec::new(),
+                cells: envs
+                    .iter()
+                    .map(|_| Cell {
+                        availability: Availability::NotSetUp,
+                        endpoint: String::new(),
+                    })
+                    .collect(),
                 problem: Some(e.to_string()),
             },
         })
@@ -265,15 +318,6 @@ pub fn kind_label(kind: &str) -> String {
         other => other,
     };
     known.to_owned()
-}
-
-/// The environment a test uses: the active one when the connection exists there, else the
-/// first it is tagged for; untagged connections with no active environment use none.
-pub fn test_env(tags: &[String], active: Option<&str>) -> Option<String> {
-    active
-        .filter(|a| tags.is_empty() || tags.iter().any(|t| t == a))
-        .map(str::to_owned)
-        .or_else(|| tags.first().cloned())
 }
 
 /// Whether the app can test this kind of connection (connect, ping, close).

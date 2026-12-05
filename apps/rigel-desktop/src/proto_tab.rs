@@ -121,6 +121,23 @@ impl AppView {
         }
     }
 
+    /// The title-bar environment changed: every open item tab and the Database window
+    /// re-resolve their connections by name for it (ADR 0027).
+    pub(crate) fn follow_env(&mut self, cx: &mut Context<Self>) {
+        let ctx = self.proto_ctx(cx);
+        let views: Vec<_> = self
+            .tabs
+            .iter()
+            .filter_map(|t| t.live.as_ref()?.proto.as_ref().map(|p| p.view.clone()))
+            .collect();
+        for v in views {
+            v.set_context(&ctx, cx);
+        }
+        if let Some(db) = ctx.db {
+            self.tools.database.update(cx, |v, cx| v.follow_env(db, cx));
+        }
+    }
+
     /// Build the hosted state of tab `id` from `req`.
     pub(crate) fn make_proto(
         &mut self,
@@ -861,8 +878,7 @@ impl AppView {
             )
             .child(crate::panels::preview::preview_button(cx))
             .child(
-                div()
-                    .id("send")
+                crate::qa::idiv("send")
                     .flex()
                     .items_center()
                     .justify_center()

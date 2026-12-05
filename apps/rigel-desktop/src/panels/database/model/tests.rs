@@ -483,7 +483,14 @@ fn starters_and_friendly_errors() {
     assert!(starter_query("sqlite", None).contains("sqlite_master"));
     assert!(starter_query("postgres", None).contains("information_schema"));
     assert!(starter_query("redis", None).contains("\"scan\""));
-    assert!(starter_query("mongodb", None).is_empty());
+    // Per engine: MongoDB finds, DynamoDB scans; a placeholder target without a schema.
+    let m = starter_query("mongodb", None);
+    assert!(
+        m.contains("\"find\"") && m.contains("your_collection"),
+        "{m}"
+    );
+    let d = starter_query("dynamodb", None);
+    assert!(d.contains("\"scan\"") && d.contains("your_table"), "{d}");
     let s = schema();
     assert!(starter_query("mongodb", Some(&s)).contains("\"find\""));
     for (raw, want) in [
@@ -579,30 +586,8 @@ fn history_dedupes_and_caps() {
     assert_eq!(h[0].sql, "q299");
 }
 
-fn row(env: &str, vals: &[(Field, &str)]) -> EnvValues {
-    EnvValues {
-        env: env.into(),
-        values: vals.iter().map(|(f, v)| (*f, (*v).to_owned())).collect(),
-    }
-}
-
 #[test]
-fn env_variable_names_do_not_collide() {
-    let none = HashSet::new();
-    assert_eq!(
-        env_var_name("Orders DB", "postgres", Field::Host, &none),
-        "orders_db_db_host"
-    );
-    assert_eq!(
-        env_var_name("pg", "redis", Field::Database, &none),
-        "pg_db_db_index"
-    );
-    // "orders-db" and "orders_db" slug the same: the second gets a suffix.
-    let taken: HashSet<String> = ["orders_db_db_host".to_owned()].into();
-    assert_eq!(
-        env_var_name("orders_db", "postgres", Field::Host, &taken),
-        "orders_db_db_host_2"
-    );
+fn variable_references_are_found() {
     assert_eq!(slug("--"), "db");
     assert_eq!(whole_ref(" {{ db_host }} "), Some("db_host"));
     assert_eq!(whole_ref("{{a}}:{{b}}"), None);
@@ -613,83 +598,84 @@ fn env_variable_names_do_not_collide() {
     assert_eq!(config_vars(&c), vec!["h", "p"]);
 }
 
+fn vals(v: &[(Field, &str)]) -> HashMap<Field, String> {
+    v.iter().map(|(f, x)| (*f, (*x).to_owned())).collect()
+}
+
+/// ADR 0027: Default values plus only what each environment overrides; credentials typed
+/// on an environment tab go to that environment's keychain entry.
 #[test]
-fn per_env_config_writes_variables_values_and_secrets() {
+fn sections_hold_only_what_differs() {
     let f = Form {
         kind: "postgres".into(),
-        name: "pg".into(),
-        host: "{{api_db_host}}".into(), // an existing variable is reused
+        name: "orders".into(),
+        host: String::new(), // Default has no host: each environment sets one
+        port: "5432".into(),
+        database: "orders".into(),
+        user: "app".into(),
+        password: "default-pw".into(),
         ..Form::default()
     };
-    let rows = [
-        row(
-            "dev",
-            &[
-                (Field::Host, "localhost"),
-                (Field::Port, "5432"),
-                (Field::User, "dev"),
-                (Field::Password, "devpw"),
-            ],
-        ),
-        row(
-            "prod",
-            &[
-                (Field::Host, "db.prod"),
+    // No sections: exactly the old rules (a host is required).
+    let e = build_with_sections(&f, &[]).unwrap_err();
+    assert_eq!(e.field, Some(Field::Host));
+    let sections = vec![
+        ("dev".to_owned(), vals(&[(Field::Host, "localhost")])),
+        (
+            "prod".to_owned(),
+            vals(&[
+                (Field::Host, "prod-db.internal"),
                 (Field::Port, "6432"),
-                (Field::User, ""),
-                (Field::Password, "prodpw"),
-            ],
+                (Field::Password, "prod-pw"),
+                // Same as Default: not written.
+                (Field::Database, "orders"),
+            ]),
         ),
+        ("staging".to_owned(), HashMap::new()),
     ];
-    let taken: HashSet<String> = ["pg_db_port".to_owned()].into();
-    let b = build_env_config(&f, &rows, &taken, std::path::Path::new("/c")).unwrap();
-    assert_eq!(b.config.host.as_deref(), Some("{{api_db_host}}"));
-    assert_eq!(
-        b.config.port,
-        Some(PortValue::Text("{{pg_db_port_2}}".into()))
-    );
-    // User names are per-environment keychain entries, never environment files.
-    assert!(b.config.user.is_none());
-    assert_eq!(b.config.user_var.as_deref(), Some("DB_PG_USER"));
-    assert!(b.config.database.is_none(), "empty everywhere: not used");
-    assert_eq!(b.config.password_var.as_deref(), Some("DB_PG_PASSWORD"));
-    let toml = b.config.to_toml().unwrap();
-    assert!(
-        !toml.contains("devpw") && !toml.contains("prodpw"),
-        "{toml}"
-    );
-    assert!(!format!("{b:?}").contains("devpw"), "{b:?}");
-    assert_eq!(b.env_vars[0].0, "dev");
-    assert!(
-        b.env_vars[0]
-            .1
-            .contains(&("api_db_host".into(), "localhost".into()))
-    );
-    assert!(
-        b.env_vars[1]
-            .1
-            .contains(&("pg_db_port_2".into(), "6432".into()))
-    );
-    assert!(
-        b.env_vars
-            .iter()
-            .all(|(_, vars)| vars.iter().all(|(k, _)| k != "pg_db_user"))
-    );
+    let b = build_with_sections(&f, &sections).unwrap();
+    let c = &b.config;
+    assert!(c.host.is_none());
+    assert_eq!(c.port, Some(PortValue::Num(5432)));
+    assert_eq!(c.password_var.as_deref(), Some("DB_ORDERS_PASSWORD"));
+    assert_eq!(c.env["dev"]["host"].as_str(), Some("localhost"));
+    assert_eq!(c.env["dev"].len(), 1);
+    assert_eq!(c.env["prod"]["host"].as_str(), Some("prod-db.internal"));
+    assert_eq!(c.env["prod"]["port"].as_integer(), Some(6432));
+    assert!(!c.env["prod"].contains_key("database"));
+    assert!(c.env["staging"].is_empty());
     assert_eq!(
         b.secrets,
         vec![
-            ("dev".into(), "DB_PG_USER".into(), "dev".into()),
-            ("dev".into(), "DB_PG_PASSWORD".into(), "devpw".into()),
-            ("prod".into(), "DB_PG_PASSWORD".into(), "prodpw".into()),
+            (None, "DB_ORDERS_USER".into(), "app".into()),
+            (None, "DB_ORDERS_PASSWORD".into(), "default-pw".into()),
+            (
+                Some("prod".into()),
+                "DB_ORDERS_PASSWORD".into(),
+                "prod-pw".into()
+            ),
         ]
     );
-    // Each environment is validated and named in the message.
-    let bad = [row("dev", &[(Field::Host, "")])];
-    let e = build_env_config(&f, &bad, &taken, std::path::Path::new("/c")).unwrap_err();
-    assert_eq!(e.field, Some(Field::Host));
-    assert!(e.msg.starts_with("dev:"), "{}", e.msg);
-    let e = build_env_config(&f, &[], &taken, std::path::Path::new("/c")).unwrap_err();
-    assert!(e.msg.contains("Add an environment first"));
+    let text = c.to_toml().unwrap();
+    assert!(
+        !text.contains("prod-pw") && !text.contains("default-pw"),
+        "{text}"
+    );
+    assert!(!format!("{b:?}").contains("prod-pw"));
+    // The file round-trips and resolves per environment.
+    let back = ConnectionConfig::from_toml(&text).unwrap();
+    assert_eq!(&back, c);
+    assert!(back.available_in(Some("dev")) && back.available_in(Some("prod")));
+    assert!(!back.available_in(Some("staging")), "no host in staging");
+    // An environment's own values are validated and named.
+    let bad = vec![("prod".to_owned(), vals(&[(Field::Port, "http")]))];
+    let e = build_with_sections(&f, &bad).unwrap_err();
+    assert_eq!(e.field, Some(Field::Port));
+    assert!(e.msg.starts_with("prod: "), "{}", e.msg);
+    // Prefill reads a section back as form values.
+    let v = section_values(c, "PROD");
+    assert_eq!(v[&Field::Host], "prod-db.internal");
+    assert_eq!(v[&Field::Port], "6432");
 }
 
 #[test]

@@ -89,3 +89,63 @@ fn a_password_in_the_url_is_a_warning_that_never_prints_it() {
     );
     assert!(!out.contains("hunter2-literal"), "{out}");
 }
+
+/// ADR 0027: Default values plus per-environment sections. `dev` has a URL, `production`
+/// has none, so the connection is not set up there.
+const SECTIONS: &str = "kind = \"amqp\"\npassword_var = \"ORDERS_RABBIT_PASSWORD\"\n\n[env.dev]\nurl = \"amqp://app@127.0.0.1:1\"\n";
+
+#[test]
+fn a_connection_without_values_for_the_environment_is_not_set_up() {
+    let dir = collection(SECTIONS);
+    let out = run(dir.path(), &["-e", "production"]);
+    assert!(
+        out.contains("connection `orders-rabbit` isn't set up for production"),
+        "{out}"
+    );
+    // dev resolves its section (and then fails to reach port 1, not before).
+    let out = run(dir.path(), &["-e", "dev"]);
+    assert!(!out.contains("isn't set up"), "{out}");
+}
+
+#[test]
+fn rigel_db_names_the_connection_and_environment_it_is_not_set_up_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, "rigel.toml", "name = \"Db\"\nformat = 1\n");
+    write(root, "environments/dev.toml", "name = \"dev\"\n");
+    write(root, "environments/staging.toml", "name = \"staging\"\n");
+    let db = root.join("dev.db");
+    std::fs::File::create(&db).unwrap();
+    write(
+        root,
+        "databases/orders.toml",
+        &format!(
+            "kind = \"sqlite\"\n\n[env.dev]\ndatabase = {:?}\n",
+            db.display().to_string()
+        ),
+    );
+    let q = |env: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rigel"))
+            .args(["db", "query", "--trust"])
+            .arg(root)
+            .args(["orders", "-e", env, "--sql", "SELECT 1 AS one"])
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        )
+    };
+    let (ok, out) = q("staging");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("connection `orders` isn't set up for staging"),
+        "{out}"
+    );
+    let (ok, out) = q("dev");
+    assert!(ok, "{out}");
+}

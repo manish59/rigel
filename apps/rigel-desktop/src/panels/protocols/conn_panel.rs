@@ -14,10 +14,13 @@ use gpui_component::input::{Input, InputState};
 use rigel_model::connection::Family;
 use rigel_secrets::SecretStore;
 
-use super::connections::{self, Draft, Entry, OpenError, Scope};
+use std::collections::HashMap;
+
+use super::connections::{self, Draft, Entry, EnvDraft, Fld, OpenError, Scope};
 use super::form;
 use crate::exec::runtime;
 use crate::theme::{Palette, font, pal, radius, s};
+use crate::widgets::env_tabs::{self, EnvTab, EnvTabs};
 
 /// Something the hosting view should react to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,11 +40,42 @@ struct FormState {
     sasl: usize,
     tls: bool,
     allow_writes: bool,
-    envs: Vec<String>,
+    /// Legacy `environments = [..]` tag of an edited file (kept as is).
     chosen: Vec<String>,
     error: Option<String>,
     testing: bool,
     test: Option<(String, bool)>,
+    /// Values of every tab: Default and each environment (ADR 0027).
+    tabs: EnvTabs<Fld>,
+    /// "+ environment" name input, while adding one.
+    new_env: Option<Entity<InputState>>,
+    /// AMQP: declare the queue when it is missing.
+    declare: bool,
+    /// Editing this existing file (its contents), not creating one.
+    editing: Option<(String, toml::Table)>,
+}
+
+impl FormState {
+    fn inputs(&self) -> HashMap<Fld, Entity<InputState>> {
+        HashMap::from([
+            (Fld::Addr, self.addr.clone()),
+            (Fld::User, self.user.clone()),
+            (Fld::Password, self.password.clone()),
+            (Fld::Extra, self.extra.clone()),
+        ])
+    }
+}
+
+/// Placeholder of `k` on the Default tab for `kind`.
+fn hint(kind: &str, k: Fld) -> String {
+    let l = connections::form_labels(kind);
+    match k {
+        Fld::Addr => l[0],
+        Fld::User => l[1],
+        Fld::Password => "Stored in the OS keychain",
+        Fld::Extra => l[3],
+    }
+    .to_owned()
 }
 
 /// Kafka SASL choices (caption, saved key).
@@ -179,7 +213,11 @@ impl ConnPanel {
                 std::fs::read_to_string(file)
                     .ok()
                     .and_then(|t| t.parse::<toml::Table>().ok())
-                    .map(|t| connections::missing_secrets(&self.scope, self.store.as_ref(), &t))
+                    .map(|t| {
+                        // The secrets the active environment's values name.
+                        let t = rigel_model::connection::overlay(&t, self.scope.env.as_deref());
+                        connections::missing_secrets(&self.scope, self.store.as_ref(), &t)
+                    })
                     .unwrap_or_default()
             }
             _ => Vec::new(),
@@ -251,16 +289,20 @@ impl ConnPanel {
         self.form.is_some()
     }
 
-    /// Open the New connection form on `kind` (Environments default to the active one).
+    /// Open the New connection form on `kind`: tabs Default and each environment.
     pub fn open_form(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let labels = connections::form_labels(kind);
         let envs = self
             .scope
             .root
             .as_deref()
-            .map(connections::env_names)
+            .map(connections::env_tabs)
             .unwrap_or_default();
-        let chosen = self.scope.env.iter().cloned().collect();
+        let tabs = EnvTabs::new(
+            envs.into_iter()
+                .map(|(name, production)| EnvTab { name, production })
+                .collect(),
+        );
         self.form = Some(FormState {
             kind,
             name: form::input(window, cx, "orders-rabbit", ""),
@@ -271,13 +313,162 @@ impl ConnPanel {
             sasl: 0,
             tls: false,
             allow_writes: false,
-            envs,
-            chosen,
+            chosen: Vec::new(),
             error: None,
             testing: false,
             test: None,
+            tabs,
+            new_env: None,
+            declare: false,
+            editing: None,
         });
         cx.notify();
+    }
+
+    /// Edit the saved connection `name` on the tab of `env` (`None`: Default), e.g. "Add
+    /// <env> values" for a connection not set up there.
+    pub fn open_edit(
+        &mut self,
+        name: &str,
+        env: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.scope.root.clone() else {
+            return;
+        };
+        let (info, t) = match rigel_model::connection::load(&root, self.family, name) {
+            Ok(x) => x,
+            Err(e) => {
+                self.note = Some((e, true));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(kind) = connections::form_kinds(self.family)
+            .iter()
+            .map(|(_, k)| *k)
+            .find(|k| *k == info.kind)
+        else {
+            self.note = Some((
+                format!(
+                    "`{name}` is a {} connection: edit its file directly",
+                    info.kind
+                ),
+                true,
+            ));
+            cx.notify();
+            return;
+        };
+        self.open_form(kind, window, cx);
+        let Some(f) = &mut self.form else {
+            return;
+        };
+        let put = |m: &mut HashMap<Fld, String>, vals: [String; 3]| {
+            for (k, v) in [Fld::Addr, Fld::User, Fld::Extra].into_iter().zip(vals) {
+                if !v.is_empty() {
+                    m.insert(k, v);
+                }
+            }
+        };
+        put(&mut f.tabs.defaults, connections::fields_of(kind, &t));
+        for env in rigel_model::connection::env_sections(&t).unwrap_or_default() {
+            if let (Some(key), Some(sec)) = (
+                f.tabs.add_env(&env),
+                rigel_model::connection::env_section(&t, &env),
+            ) {
+                let mut m = HashMap::new();
+                put(&mut m, connections::fields_of(kind, sec));
+                f.tabs.overrides.insert(key, m);
+            }
+        }
+        let flag = |k: &str| t.get(k).and_then(toml::Value::as_bool).unwrap_or(false);
+        f.tls = flag("tls");
+        f.allow_writes = flag("allow_writes");
+        f.declare = flag("declare");
+        let sasl = t
+            .get("sasl_mechanism")
+            .and_then(toml::Value::as_str)
+            .unwrap_or("");
+        f.sasl = SASL.iter().position(|x| x.1 == sasl).unwrap_or(0);
+        f.chosen = info.environments.clone();
+        form::set_text(&f.name, name, window, cx);
+        f.editing = Some((name.to_owned(), t));
+        let inputs = f.inputs();
+        f.tabs.tab = None;
+        f.tabs.load(&inputs, &|k| hint(kind, k), window, cx);
+        if let Some(env) = env {
+            let key = f.tabs.add_env(&env);
+            f.tabs.switch(key, &inputs, &|k| hint(kind, k), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Show another tab of the form (`None`: Default).
+    pub fn form_tab(&mut self, to: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.form {
+            let (inputs, kind) = (f.inputs(), f.kind);
+            f.tabs.switch(to, &inputs, &|k| hint(kind, k), window, cx);
+            f.new_env = None;
+        }
+        cx.notify();
+    }
+
+    /// "+ environment": first ask for the name, then add the tab and show it.
+    pub fn form_add_env(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.form else {
+            return;
+        };
+        match &f.new_env {
+            None => {
+                f.new_env = Some(form::input(
+                    window,
+                    cx,
+                    "Environment name, e.g. staging",
+                    "",
+                ))
+            }
+            Some(input) => {
+                let name = form::text(input, cx);
+                match f.tabs.add_env(&name) {
+                    Some(key) => {
+                        f.new_env = None;
+                        self.form_tab(Some(key), window, cx);
+                    }
+                    None => f.error = Some("Enter an environment name".into()),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Reset to default" for `k` on the shown environment tab.
+    fn form_reset(&mut self, k: Fld, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &mut self.form {
+            let input = f.inputs().remove(&k);
+            f.tabs.reset(k, input.as_ref(), window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The form's input for `k` (tests and QA).
+    #[cfg(test)]
+    pub fn form_input(&self, k: Fld) -> Option<Entity<InputState>> {
+        self.form.as_ref().map(|f| f.inputs()[&k].clone())
+    }
+
+    /// The form's Name input and the "+ environment" name input (tests and QA).
+    #[cfg(test)]
+    pub fn form_name_inputs(&self) -> Option<(Entity<InputState>, Option<Entity<InputState>>)> {
+        self.form
+            .as_ref()
+            .map(|f| (f.name.clone(), f.new_env.clone()))
+    }
+
+    /// The form's shown tab (`None`: Default; outer `None`: no form). Tests and QA.
+    #[cfg(test)]
+    pub fn form_tab_shown(&self) -> Option<Option<String>> {
+        self.form.as_ref().map(|f| f.tabs.tab.clone())
     }
 
     fn set_form_kind(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -285,11 +476,8 @@ impl ConnPanel {
             f.kind = kind;
             f.error = None;
             f.test = None;
-            let l = connections::form_labels(kind);
-            for (e, hint) in [(&f.addr, l[0]), (&f.user, l[1]), (&f.extra, l[3])] {
-                let hint = hint.to_owned();
-                e.update(cx, |st, cx| st.set_placeholder(hint, window, cx));
-            }
+            let inputs = f.inputs();
+            f.tabs.load(&inputs, &|k| hint(kind, k), window, cx);
         }
         cx.notify();
     }
@@ -302,17 +490,37 @@ impl ConnPanel {
 
     fn draft(&self, cx: &gpui::App) -> Option<Draft> {
         let f = self.form.as_ref()?;
+        // What the inputs hold belongs to the shown tab.
+        let mut tabs = f.tabs.clone();
+        tabs.commit(&f.inputs(), cx);
+        let sections = tabs
+            .section_names()
+            .into_iter()
+            .map(|env| {
+                let get = |k| tabs.override_of(&env, k).unwrap_or_default().to_owned();
+                EnvDraft {
+                    addr: get(Fld::Addr),
+                    user: get(Fld::User),
+                    password: get(Fld::Password),
+                    extra: get(Fld::Extra),
+                    env,
+                }
+            })
+            .collect();
         Some(Draft {
             kind: f.kind.to_owned(),
             name: form::text(&f.name, cx),
-            addr: form::text(&f.addr, cx),
-            user: form::text(&f.user, cx),
-            password: form::text(&f.password, cx),
-            extra: form::text(&f.extra, cx),
+            addr: tabs.default_of(Fld::Addr),
+            user: tabs.default_of(Fld::User),
+            password: tabs.default_of(Fld::Password),
+            extra: tabs.default_of(Fld::Extra),
             sasl: SASL[f.sasl].1.to_owned(),
             tls: f.tls,
             allow_writes: f.allow_writes,
             environments: f.chosen.clone(),
+            sections,
+            declare: f.declare,
+            original: f.editing.as_ref().map(|(_, t)| t.clone()),
         })
     }
 
@@ -328,7 +536,10 @@ impl ConnPanel {
             ] {
                 form::set_text(e, v, window, cx);
             }
+            f.tabs.tab = None;
+            f.tabs.commit(&f.inputs(), cx);
             f.chosen = d.environments.clone();
+            f.declare = d.declare;
             f.tls = d.tls;
             f.sasl = SASL.iter().position(|s| s.1 == d.sasl).unwrap_or(0);
         }
@@ -340,7 +551,7 @@ impl ConnPanel {
         let (Some(d), Some(root)) = (self.draft(cx), self.scope.root.clone()) else {
             return;
         };
-        if let Err(e) = connections::build(self.family, &d) {
+        if let Err(e) = connections::build_all(self.family, &d) {
             if let Some(f) = &mut self.form {
                 f.error = Some(e);
             }
@@ -384,10 +595,33 @@ impl ConnPanel {
 
     /// Test connection: connect with what is typed (nothing is saved), off the UI thread.
     pub fn test_form(&mut self, cx: &mut Context<Self>) {
-        let Some(d) = self.draft(cx) else {
+        let Some(mut d) = self.draft(cx) else {
             return;
         };
-        let built = connections::build(self.family, &d);
+        // Test the shown tab's values: an environment tab is Default plus its overrides.
+        let shown = self.form.as_ref().and_then(|f| f.tabs.tab.clone());
+        if let Some(env) = &shown
+            && let Some(e) = d.sections.iter().find(|e| e.env == *env).cloned()
+        {
+            let pick = |own: String, def: &mut String| {
+                if !own.trim().is_empty() {
+                    *def = own;
+                }
+            };
+            pick(e.addr, &mut d.addr);
+            pick(e.user, &mut d.user);
+            pick(e.password, &mut d.password);
+            pick(e.extra, &mut d.extra);
+        }
+        d.sections.clear();
+        // Editing: keep the file's named secrets so the stored ones are used.
+        let built = connections::build_all(self.family, &d)
+            .map(|(t, _)| (rigel_model::connection::overlay(&t, shown.as_deref()), ()));
+        let mut lookup_scope = self.scope.clone();
+        if shown.is_some() {
+            lookup_scope.env = shown.clone();
+        }
+        let store = self.store.clone();
         let Some(f) = &mut self.form else {
             return;
         };
@@ -403,10 +637,15 @@ impl ConnPanel {
         connections::interpolate(&mut table, &self.scope.scopes);
         let (pw, user) = (d.password.clone(), d.user.clone());
         connections::fill_secrets(&mut table, &|n| {
-            if n.ends_with("ACCESS_KEY") {
-                Some(user.clone())
+            let typed = if n.ends_with("ACCESS_KEY") {
+                user.clone()
             } else {
-                Some(pw.clone())
+                pw.clone()
+            };
+            if typed.is_empty() {
+                connections::lookup(&lookup_scope, store.as_ref(), n)
+            } else {
+                Some(typed)
             }
         });
         f.testing = true;
@@ -440,8 +679,7 @@ impl ConnPanel {
         on: bool,
         p: Palette,
     ) -> gpui::Stateful<gpui::Div> {
-        div()
-            .id(id)
+        crate::ui::id_div(id)
             .px(s(10.))
             .h(s(24.))
             .flex()
@@ -495,8 +733,7 @@ impl ConnPanel {
         }
         let kind = self.default_kind;
         row = row.child(
-            div()
-                .id("conn-new")
+            crate::ui::id_div("conn-new")
                 .px(s(10.))
                 .h(s(24.))
                 .flex()
@@ -523,18 +760,26 @@ impl ConnPanel {
     fn summary(&self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::Div> {
         let name = self.selected.clone()?;
         let root = self.scope.root.as_deref()?;
+        let env = self.scope.env.clone();
         let info = rigel_model::connection::load(root, self.family, &name);
+        let not_set_up = info.as_ref().is_ok_and(|(i, _)| {
+            i.availability(env.as_deref()) == rigel_model::connection::Availability::NotSetUp
+        });
         let line = match &info {
             Ok((i, t)) => {
+                // The values the active environment uses (Default plus its section).
+                let t = rigel_model::connection::overlay(t, env.as_deref());
                 let addr = ["url", "brokers", "endpoint", "host"]
                     .iter()
                     .find_map(|k| t.get(*k).and_then(toml::Value::as_str))
                     .map(rigel_queues::redis_client::redact_url)
                     .unwrap_or_default();
-                let envs = if i.environments.is_empty() {
-                    "all environments".to_owned()
-                } else {
+                let envs = if !i.environments.is_empty() {
                     i.environments.join(", ")
+                } else if let Some(e) = &env {
+                    format!("values for {e}")
+                } else {
+                    "Default values".to_owned()
                 };
                 format!(
                     "{} · {addr} · {envs} · {}/{name}.toml",
@@ -551,7 +796,65 @@ impl ConnPanel {
                 .text_color(p.c(p.faint))
                 .child(line),
         );
-        if let Some(title) = self.sign_in_title() {
+        if not_set_up {
+            let env = env.clone().unwrap_or_default();
+            let (n2, e2) = (name.clone(), env.clone());
+            col = col.child(
+                crate::ui::id_div("conn-missing")
+                    .ml(s(96.))
+                    .p(s(10.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.warn))
+                    .flex()
+                    .flex_col()
+                    .gap(s(6.))
+                    .child(
+                        div()
+                            .text_size(s(font::M))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(crate::panels::database::model::not_set_up_message(
+                                &name, &env,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child(format!(
+                                "It has no address for {env}, so nothing is sent: Rigel never \
+                                 falls back to another environment's values."
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(s(8.))
+                            .child(
+                                form::button(
+                                    "conn-add-env-values",
+                                    &format!("Add {env} values"),
+                                    true,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    move |t, _, w, cx| {
+                                        t.open_edit(&n2, Some(e2.clone()), w, cx);
+                                    },
+                                )),
+                            )
+                            .child(
+                                form::button(
+                                    "conn-pick-other",
+                                    "Pick another connection",
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(|t, _, _, cx| t.select(None, cx))),
+                            ),
+                    ),
+            );
+        } else if let Some(title) = self.sign_in_title() {
             let var = self.missing.first().cloned().unwrap_or_default();
             col = col.child(
                 div()
@@ -630,8 +933,31 @@ impl ConnPanel {
             );
         }
         let labels = connections::form_labels(f.kind);
-        let mut col = div()
-            .id("conn-form")
+        let env_tab = f.tabs.tab.clone();
+        let on_env = env_tab.is_some();
+        let lbl = |text: &str, k: Fld, cx: &mut Context<Self>| {
+            let overridden = env_tab
+                .as_deref()
+                .is_some_and(|e| f.tabs.override_of(e, k).is_some())
+                || (on_env && !form::text(&f.inputs()[&k], cx).trim().is_empty());
+            env_tabs::label(
+                text,
+                overridden,
+                format!("conn-reset-{k:?}"),
+                p,
+                cx,
+                move |t: &mut Self, w, cx| t.form_reset(k, w, cx),
+            )
+        };
+        let frow = |label: gpui::AnyElement, body: gpui::AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(s(10.))
+                .child(label)
+                .child(body)
+        };
+        let mut col = crate::ui::id_div("conn-form")
             .flex()
             .flex_col()
             .gap(s(10.))
@@ -651,15 +977,20 @@ impl ConnPanel {
                             .flex_1()
                             .text_size(s(font::L))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("New connection"),
+                            .child(match &f.editing {
+                                Some((n, _)) => format!("Edit {n}"),
+                                None => "New connection".to_owned(),
+                            }),
                     )
                     .child(
                         form::button(
                             "conn-form-test",
-                            if f.testing {
-                                "Testing…"
+                            &if f.testing {
+                                "Testing…".to_owned()
+                            } else if let Some(e) = &env_tab {
+                                format!("Test in {e}")
                             } else {
-                                "Test connection"
+                                "Test connection".to_owned()
                             },
                             false,
                             p,
@@ -692,14 +1023,74 @@ impl ConnPanel {
                     .child(m.clone()),
             );
         }
-        col = col
-            .child(row("Kind", kinds.into_any_element()))
-            .child(row("Name", input(&f.name)))
-            .child(row(
-                labels[0].split(" (").next().unwrap_or(labels[0]),
-                input(&f.addr),
+        let complete = |env: Option<&str>| !f.tabs.value_in(env, Fld::Addr).trim().is_empty();
+        col = col.child(env_tabs::strip(
+            "conn-env",
+            &f.tabs,
+            self.scope.env.as_deref(),
+            &complete,
+            p,
+            cx,
+            |t: &mut Self, to, w, cx| t.form_tab(to, w, cx),
+            |t: &mut Self, w, cx| t.form_add_env(w, cx),
+        ));
+        if let Some(input) = &f.new_env {
+            col = col.child(row(
+                "New environment",
+                div()
+                    .flex()
+                    .flex_1()
+                    .gap(s(6.))
+                    .child(
+                        crate::ui::field_box(p)
+                            .debug_selector(|| "conn-new-env-name".into())
+                            .child(Input::new(input).appearance(false).bordered(false)),
+                    )
+                    .child(
+                        form::button("conn-new-env-add", "Add", true, p)
+                            .on_click(cx.listener(|t, _, w, cx| t.form_add_env(w, cx))),
+                    )
+                    .into_any_element(),
             ));
-        if f.kind == "kafka" {
+        }
+        if let Some(env) = &env_tab {
+            let prod = f.tabs.tab_production();
+            col = col.child(
+                crate::ui::id_div("conn-env-note")
+                    .p(s(8.))
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(if prod {
+                        p.c(p.err).opacity(0.5)
+                    } else {
+                        p.c(p.border)
+                    })
+                    .text_size(s(font::S))
+                    .text_color(if prod { p.c(p.err) } else { p.c(p.muted) })
+                    .child(if prod {
+                        format!(
+                            "{env} is production: publishes, writes and deletes there ask you to                              type its name first. Greyed values come from Default; type to                              override."
+                        )
+                    } else {
+                        format!(
+                            "Values in {env}: greyed ones come from Default; type to override.                              A password typed here is stored for {env} only."
+                        )
+                    }),
+            );
+        }
+        if !on_env {
+            if f.editing.is_none() {
+                col = col.child(row("Kind", kinds.into_any_element()));
+            }
+            col = col.child(row("Name", input(&f.name)));
+        }
+        let addr_label = lbl(
+            labels[0].split(" (").next().unwrap_or(labels[0]),
+            Fld::Addr,
+            cx,
+        );
+        col = col.child(frow(addr_label, input(&f.addr)));
+        if f.kind == "kafka" && !on_env {
             let mut sasl = div().flex().gap(s(4.));
             for (ix, (caption, _)) in SASL.iter().enumerate() {
                 sasl = sasl.child(
@@ -717,40 +1108,17 @@ impl ConnPanel {
         }
         let creds = f.kind != "kafka" || f.sasl != 0;
         if creds {
+            let (lu, lp) = (
+                lbl(labels[1], Fld::User, cx),
+                lbl(labels[2], Fld::Password, cx),
+            );
             col = col
-                .child(row(labels[1], input(&f.user)))
-                .child(row(labels[2], input(&f.password)));
+                .child(frow(lu, input(&f.user)))
+                .child(frow(lp, input(&f.password)));
         }
         if !labels[3].is_empty() {
-            col = col.child(row(labels[3], input(&f.extra)));
-        }
-        let mut envs = div().flex().flex_wrap().gap(s(4.)).child(
-            Self::chip("conn-form-env-all", "All", f.chosen.is_empty(), p).on_click(cx.listener(
-                |t, _, _, cx| {
-                    if let Some(f) = &mut t.form {
-                        f.chosen.clear();
-                    }
-                    cx.notify();
-                },
-            )),
-        );
-        for (ix, e) in f.envs.iter().enumerate() {
-            let on = f.chosen.contains(e);
-            let e = e.clone();
-            envs = envs.child(
-                Self::chip(("conn-form-env", ix), &e.clone(), on, p).on_click(cx.listener(
-                    move |t, _, _, cx| {
-                        if let Some(f) = &mut t.form {
-                            if let Some(i) = f.chosen.iter().position(|x| *x == e) {
-                                f.chosen.remove(i);
-                            } else {
-                                f.chosen.push(e.clone());
-                            }
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
+            let le = lbl(labels[3], Fld::Extra, cx);
+            col = col.child(frow(le, input(&f.extra)));
         }
         let is_storage = self.family == Family::Storage;
         let switch_row = |id: &'static str, on: bool, caption: &str| {
@@ -766,6 +1134,22 @@ impl ConnPanel {
                         .child(caption.to_owned()),
                 )
         };
+        let declare = (f.kind == "amqp").then(|| {
+            div().ml(s(12.)).child(
+                switch_row("conn-form-declare", f.declare, "Declare queue if missing")
+                    .id("conn-form-declare-row")
+                    .tooltip(crate::ui::tip(
+                        "Create the queue when a consume finds it missing (off: a missing queue is \
+                     an error, nothing is created on the broker)",
+                    ))
+                    .on_click(cx.listener(|t, _, _, cx| {
+                        if let Some(f) = &mut t.form {
+                            f.declare = !f.declare;
+                        }
+                        cx.notify();
+                    })),
+            )
+        });
         let switch = if is_storage {
             div().ml(s(12.)).child(
                 switch_row(
@@ -793,15 +1177,38 @@ impl ConnPanel {
                     })),
             )
         };
-        col = col.child(row("Environments", envs.child(switch).into_any_element()));
+        if !on_env {
+            col = col.child(row(
+                "Options",
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(s(4.))
+                    .child(switch)
+                    .children(declare)
+                    .into_any_element(),
+            ));
+        }
+        if !f.chosen.is_empty() {
+            col = col.child(
+                crate::ui::id_div("conn-legacy-tag")
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child(format!(
+                        "Older format: only offered in {} (environments = [...]); kept as is.",
+                        f.chosen.join(", ")
+                    )),
+            );
+        }
         col = col.child(
             div()
                 .text_size(s(font::XS))
                 .text_color(p.c(p.faint))
                 .child(format!(
-                    "Saved as {}/<name>.toml, safe to commit: passwords go to the OS keychain for \
-                     the chosen environments, the file only names them. Values may use \
-                     {{{{variables}}}}; teammates sign in with their own credentials.",
+                    "Saved as {}/<name>.toml, safe to commit: Default values at the top, each \
+                     environment's differences under [env.<name>]. Passwords go to the OS \
+                     keychain per environment, the file only names them; teammates sign in \
+                     with their own.",
                     self.family.dir()
                 )),
         );

@@ -28,5 +28,5 @@ Screenshots will go in `docs/qa/screenshots/J/` (pending the `--qa` harness).
 | J5.1 | In-process NATS (always runs) | Subscribe, then publish | The message arrives | `J5.1-nats` |
 | J5.2 | NATS (live) | Same as J5.1 | Same as J5.1 | — |
 | J6.1 | SQS, Pub/Sub or Service Bus | Receive N messages, then release them | Blocked: no emulators in testenv (zero budget) | — |
-| J7.1 | Request with `pm.messages.waitFor` | Send in the desktop app | Needs decision: `pm.messages` is not wired into desktop sends | — |
+| J7.1 | Request with `pm.messages.listen`, `publish`, `waitFor` (NATS) | Send in the desktop app (or Runs / the Runner) | Passes: the same `rigel-hubs` backend as `rigel run`, values from the active environment; in a production environment a script's publish is refused, naming production | gpui test `qa_database::qa_j7_pm_messages_in_desktop_send_passes`; unit test `exec::tests::hubs_follow_trust_and_production` |
 | J7.2 | CLI | `rigel run` with `pm.messages` | Covered by `rigel-cli/tests/e2e_services.rs`. Not re-run here because its ports are hard-coded to the main testenv stack | — |

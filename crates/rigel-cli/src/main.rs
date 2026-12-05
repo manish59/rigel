@@ -29,9 +29,7 @@ mod cmd_trust;
 mod cmd_update;
 mod cmd_ws;
 mod e2e_db;
-mod e2e_messages;
 mod e2e_protocols;
-mod e2e_publish;
 #[cfg(test)]
 mod e2e_publish_tests;
 #[cfg(test)]

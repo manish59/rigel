@@ -34,21 +34,6 @@ pub fn secret_scope(root: &Path) -> String {
     rigel_secrets::scope_for_root(&root)
 }
 
-/// Names of the collection's environments (`environments/*.toml`), sorted.
-pub fn env_names(root: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(root.join("environments"))
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
-        .filter_map(|e| rigel_model::fs::load_environment(&e.path()).ok())
-        .map(|e| e.name)
-        .collect();
-    v.sort();
-    v.dedup();
-    v
-}
-
 /// Look a named secret up: variables, keychain (environment, then collection level), then
 /// `RIGEL_SECRET_<NAME>`, the same order a run uses.
 pub fn lookup(scope: &Scope, store: &dyn SecretStore, name: &str) -> Option<String> {
@@ -221,11 +206,26 @@ pub fn resolve(
     info.check_environment(scope.env.as_deref())
         .map_err(OpenError::Other)?;
     let warnings = connection::load_warnings(&info, &table);
+    // The values for the active environment: Default plus its `[env.<name>]` section
+    // (ADR 0027); never another environment's.
+    let raw = table;
+    let mut table = connection::overlay(&raw, scope.env.as_deref());
+    // Production: a connection with sections is read-only there unless that environment's
+    // own section allows writes (the same rule as databases).
+    if scope.production && connection::env_sections(&raw).is_ok_and(|v| !v.is_empty()) {
+        let own = scope
+            .env
+            .as_deref()
+            .and_then(|e| connection::env_section(&raw, e))
+            .and_then(|s| s.get("allow_writes"))
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
+        table.insert("allow_writes".into(), toml::Value::Boolean(own));
+    }
     let missing = missing_secrets(scope, store, &table);
     if !missing.is_empty() {
         return Err(OpenError::SignIn(missing));
     }
-    let mut table = table;
     interpolate(&mut table, &scope.scopes);
     fill_secrets(&mut table, &|n| lookup(scope, store, n));
     Ok(Resolved {
@@ -312,8 +312,199 @@ pub struct Draft {
     pub tls: bool,
     /// Storage: allow writes.
     pub allow_writes: bool,
-    /// Environments it exists in (empty: all).
+    /// Environments it exists in (empty: all). Legacy tag; new connections use `sections`.
     pub environments: Vec<String>,
+    /// Per-environment values (ADR 0027): only what differs from Default.
+    pub sections: Vec<EnvDraft>,
+    /// AMQP: declare the queue when it is missing (`declare = true`; off by default).
+    pub declare: bool,
+    /// Editing an existing file: its contents. Keys the form does not show, and named
+    /// secrets left blank, are kept from it.
+    pub original: Option<toml::Table>,
+}
+
+/// A field of the connection form that can differ per environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fld {
+    /// Address / URL / brokers / endpoint.
+    Addr,
+    /// User (or access key id).
+    User,
+    /// Password, token or secret key.
+    Password,
+    /// Extra field (vhost, client id, region).
+    Extra,
+}
+
+/// The collection's environments with their production flag (name or red colour), sorted.
+pub fn env_tabs(root: &Path) -> Vec<(String, bool)> {
+    let mut v: Vec<(String, bool)> = std::fs::read_dir(root.join("environments"))
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
+        .filter_map(|e| rigel_model::fs::load_environment(&e.path()).ok())
+        .map(|e| {
+            let prod = rigel_model::env::is_production_env(&e);
+            (e.name, prod)
+        })
+        .collect();
+    v.sort();
+    v.dedup_by(|a, b| a.0 == b.0);
+    v
+}
+
+/// The form fields a connection table shows for `kind` (address, user, extra); secrets are
+/// never read back.
+pub fn fields_of(kind: &str, t: &toml::Table) -> [String; 3] {
+    let st = |k: &str| {
+        t.get(k)
+            .and_then(toml::Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    match kind {
+        "amqp" => [st("url"), st("username"), st("vhost")],
+        "redis" => [st("url"), st("username"), String::new()],
+        "mqtt" => {
+            let host = st("host");
+            let addr = match t.get("port").and_then(toml::Value::as_integer) {
+                Some(p) if !host.is_empty() => format!("{host}:{p}"),
+                _ => host,
+            };
+            [addr, st("username"), st("client_id")]
+        }
+        "nats" => {
+            let servers = t
+                .get("servers")
+                .and_then(toml::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(toml::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default();
+            [servers, st("username"), String::new()]
+        }
+        "kafka" => [st("brokers"), st("sasl_username"), String::new()],
+        "s3" | "minio" | "r2" | "gcs" => {
+            // A `{{variable}}` access key is not a secret: it shows in the field.
+            let key = st("access_key");
+            let key = if connection::is_reference(&key) {
+                key
+            } else {
+                String::new()
+            };
+            [st("endpoint"), key, st("region")]
+        }
+        _ => [st("url"), st("user"), String::new()],
+    }
+}
+
+/// Keys the New/Edit connection form writes; anything else in an edited file is kept.
+const MANAGED: &[&str] = &[
+    "kind",
+    "url",
+    "username",
+    "password",
+    "vhost",
+    "declare",
+    "host",
+    "port",
+    "client_id",
+    "servers",
+    "token",
+    "brokers",
+    "sasl_mechanism",
+    "sasl_username",
+    "sasl_password",
+    "endpoint",
+    "region",
+    "access_key",
+    "secret_key",
+    "allow_writes",
+    "user",
+    "tls",
+    "env",
+];
+
+/// Credential keys the form fills from its password / user fields.
+const SECRET_KEYS: &[&str] = &[
+    "password",
+    "token",
+    "sasl_password",
+    "access_key",
+    "secret_key",
+];
+
+/// Keep from `old` what the form does not manage: unknown keys, the legacy `environments`
+/// tag, and named secrets (`*_var`) whose field was left blank. Applies to Default and to
+/// each `[env.<name>]` section.
+fn keep_unmanaged(new: &mut toml::Table, old: &toml::Table) {
+    fn keep(new: &mut toml::Table, old: &toml::Table, default: Option<&toml::Table>) {
+        for (k, v) in old {
+            let base = k.strip_suffix("_var");
+            let managed =
+                MANAGED.contains(&k.as_str()) || base.is_some_and(|b| MANAGED.contains(&b));
+            let secret_ref = SECRET_KEYS.contains(&k.as_str())
+                && v.as_str().is_some_and(connection::is_reference);
+            let take = if let Some(b) = base {
+                !new.contains_key(k)
+                    && !new.contains_key(b)
+                    && default.is_none_or(|d| d.get(k) != Some(v))
+            } else if secret_ref {
+                // `password = "{{PW}}"` left blank in the form: keep the reference.
+                !new.contains_key(k)
+                    && !new.contains_key(&format!("{k}_var"))
+                    && default.is_none_or(|d| d.get(k) != Some(v))
+            } else {
+                !managed && !new.contains_key(k)
+            };
+            if take {
+                new.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    keep(new, old, None);
+    let default = new.clone();
+    for env in connection::env_sections(old).unwrap_or_default() {
+        let Some(sec) = connection::env_section(old, &env) else {
+            continue;
+        };
+        connection::add_section(new, &env);
+        let mut mine = connection::env_section(new, &env)
+            .cloned()
+            .unwrap_or_default();
+        keep(&mut mine, sec, Some(&default));
+        for (k, v) in mine {
+            connection::set_override(new, &env, &k, v);
+        }
+    }
+}
+
+/// One environment's values in the form; an empty field inherits Default's.
+#[derive(Clone, Default)]
+pub struct EnvDraft {
+    /// Environment name.
+    pub env: String,
+    /// Address / URL / brokers / endpoint.
+    pub addr: String,
+    /// User (or access key id for storage).
+    pub user: String,
+    /// Password, token or secret key (keychain, for this environment).
+    pub password: String,
+    /// Extra field (vhost, client id, region).
+    pub extra: String,
+}
+
+impl std::fmt::Debug for EnvDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvDraft")
+            .field("env", &self.env)
+            .field("addr", &connection::redact_url(&self.addr))
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for Draft {
@@ -332,18 +523,28 @@ impl std::fmt::Debug for Draft {
                 },
             )
             .field("environments", &self.environments)
+            .field("sections", &self.sections)
             .finish_non_exhaustive()
     }
 }
 
 /// The file a draft becomes and the secrets to store (`(name, value)`), or the problem.
 pub fn build(family: Family, d: &Draft) -> Result<(toml::Table, Vec<(String, String)>), String> {
+    build_one(family, d, false)
+}
+
+/// [`build`]; `relaxed`: an empty address is allowed (each environment may set its own).
+fn build_one(
+    family: Family,
+    d: &Draft,
+    relaxed: bool,
+) -> Result<(toml::Table, Vec<(String, String)>), String> {
     let name = d.name.trim();
     if !connection::valid_name(name) {
         return Err("Enter a name (letters, digits, - and _)".into());
     }
     let addr = d.addr.trim();
-    if addr.is_empty() {
+    if addr.is_empty() && !relaxed {
         return Err(format!(
             "Enter the {}",
             form_labels(&d.kind)[0].to_lowercase()
@@ -380,7 +581,7 @@ pub fn build(family: Family, d: &Draft) -> Result<(toml::Table, Vec<(String, Str
     match d.kind.as_str() {
         "amqp" | "redis" => {
             let scheme = if d.kind == "amqp" { "amqp" } else { "redis" };
-            let url = if addr.contains("://") {
+            let url = if addr.contains("://") || addr.is_empty() {
                 addr.to_owned()
             } else {
                 format!("{scheme}://{addr}")
@@ -390,6 +591,9 @@ pub fn build(family: Family, d: &Draft) -> Result<(toml::Table, Vec<(String, Str
             secret(&mut t, "password", "password", &d.password);
             if d.kind == "amqp" {
                 set(&mut t, "vhost", &d.extra);
+                if d.declare {
+                    t.insert("declare".into(), toml::Value::Boolean(true));
+                }
             }
         }
         "mqtt" => {
@@ -415,7 +619,9 @@ pub fn build(family: Family, d: &Draft) -> Result<(toml::Table, Vec<(String, Str
                 .filter(|s| !s.is_empty())
                 .map(|s| toml::Value::String(s.to_owned()))
                 .collect();
-            t.insert("servers".into(), toml::Value::Array(servers));
+            if !servers.is_empty() {
+                t.insert("servers".into(), toml::Value::Array(servers));
+            }
             set(&mut t, "username", &d.user);
             if d.user.trim().is_empty() {
                 secret(&mut t, "token", "token", &d.password);
@@ -455,6 +661,92 @@ pub fn build(family: Family, d: &Draft) -> Result<(toml::Table, Vec<(String, Str
     Ok((t, secrets))
 }
 
+/// A secret to store: `(environment, name, value)`; `None`: every environment that does
+/// not have its own.
+pub type EnvSecret = (Option<String>, String, String);
+
+/// The file a draft with per-environment values becomes (Default values at the top,
+/// `[env.<name>]` holding only what differs) and the secrets to store, each for its
+/// environment. Without sections this is [`build`] with the secrets for every environment.
+pub fn build_all(family: Family, d: &Draft) -> Result<(toml::Table, Vec<EnvSecret>), String> {
+    if d.sections.is_empty() {
+        let (mut t, secrets) = build_one(family, d, d.original.is_some())?;
+        if let Some(o) = &d.original {
+            keep_unmanaged(&mut t, o);
+            if !t.contains_key("env") && !has_address(&t) {
+                return Err(format!(
+                    "Enter the {}",
+                    form_labels(&d.kind)[0].to_lowercase()
+                ));
+            }
+            connection::check_save(&t)?;
+        }
+        return Ok((t, secrets.into_iter().map(|(n, v)| (None, n, v)).collect()));
+    }
+    if d.addr.trim().is_empty() && d.sections.iter().all(|e| e.addr.trim().is_empty()) {
+        return Err(format!(
+            "Enter the {} (on Default, or on an environment's tab)",
+            form_labels(&d.kind)[0].to_lowercase()
+        ));
+    }
+    let (mut t, secrets) = build_one(family, d, true)?;
+    let mut out: Vec<EnvSecret> = secrets
+        .iter()
+        .map(|(n, v)| (None, n.clone(), v.clone()))
+        .collect();
+    for e in &d.sections {
+        let env = e.env.trim();
+        if !connection::valid_name(env) {
+            return Err(format!("`{env}` is not a valid environment name"));
+        }
+        let pick = |own: &str, def: &str| {
+            if own.trim().is_empty() {
+                def.to_owned()
+            } else {
+                own.to_owned()
+            }
+        };
+        let mine = Draft {
+            addr: pick(&e.addr, &d.addr),
+            user: pick(&e.user, &d.user),
+            password: pick(&e.password, &d.password),
+            extra: pick(&e.extra, &d.extra),
+            environments: Vec::new(),
+            sections: Vec::new(),
+            original: None,
+            ..d.clone()
+        };
+        let (te, se) = build_one(family, &mine, true).map_err(|m| format!("{env}: {m}"))?;
+        let mut section = toml::Table::new();
+        for (k, v) in &te {
+            if k != "kind" && t.get(k) != Some(v) {
+                section.insert(k.clone(), v.clone());
+            }
+        }
+        // Every secret this environment uses, its own or Default's typed one, goes to the
+        // keychain for it: what the tab showed is what that environment gets.
+        for (n, v) in se {
+            out.push((Some(env.to_owned()), n, v));
+        }
+        connection::add_section(&mut t, env);
+        for (k, v) in section {
+            connection::set_override(&mut t, env, &k, v);
+        }
+    }
+    if let Some(o) = &d.original {
+        keep_unmanaged(&mut t, o);
+    }
+    connection::check_save(&t)?;
+    Ok((t, out))
+}
+
+/// Whether a connection table has an address of any kind.
+fn has_address(t: &toml::Table) -> bool {
+    ["url", "host", "servers", "brokers", "endpoint"]
+        .iter()
+        .any(|k| t.contains_key(*k))
+}
+
 /// Write the draft: secrets to the keychain for each of its environments (the active one
 /// when it is untagged), then the file. Blocking. On failure nothing stays half-written.
 pub fn save(
@@ -464,23 +756,31 @@ pub fn save(
     active_env: Option<&str>,
     store: &dyn SecretStore,
 ) -> Result<PathBuf, String> {
-    let (t, secrets) = build(family, d)?;
+    let (t, secrets) = build_all(family, d)?;
     let name = d.name.trim();
-    if root
-        .join(family.dir())
-        .join(format!("{name}.toml"))
-        .exists()
+    let create = d.original.is_none();
+    if create
+        && root
+            .join(family.dir())
+            .join(format!("{name}.toml"))
+            .exists()
     {
         return Err(format!("A connection named `{name}` already exists"));
     }
-    let envs: Vec<Option<&str>> = if d.environments.is_empty() {
+    // Default's secrets: for the tagged environments, else the active one (each teammate
+    // signs in per environment); a section's secrets for its own environment.
+    let default_envs: Vec<Option<&str>> = if d.environments.is_empty() {
         vec![active_env]
     } else {
         d.environments.iter().map(|e| Some(e.as_str())).collect()
     };
     let scope = secret_scope(root);
     let mut written = Vec::new();
-    for (var, value) in &secrets {
+    for (env, var, value) in &secrets {
+        let envs: Vec<Option<&str>> = match env {
+            Some(e) => vec![Some(e.as_str())],
+            None => default_envs.clone(),
+        };
         for env in &envs {
             let key = SecretKey::new(&scope, *env, var);
             if let Err(e) = store.set(&key, value) {
@@ -492,7 +792,7 @@ pub fn save(
             written.push(key);
         }
     }
-    match connection::save(root, family, name, &t, true) {
+    match connection::save(root, family, name, &t, create) {
         Ok(p) => Ok(p),
         Err(e) => {
             for k in &written {

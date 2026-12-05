@@ -575,14 +575,11 @@ fn pm_db_app(cx: &mut TestAppContext, tests: &str) -> super::Shown {
     shown
 }
 
-/// NEEDS DECISION (docs/qa/results-I-L.md, I10): desktop Send and Runs never set
-/// `SendOptions::db` / `RunOptions::db`, so `pm.db` says "no databases are enabled". The
-/// working hub is in the CLI binary (`rigel-cli/src/e2e_db.rs`). Un-ignore when it moves.
+/// Desktop Send and Runs use the same `pm.db` backend as `rigel run` (`rigel-hubs`).
 ///
 /// I10.1 pm.db.query with a bound parameter, pm.db.one, and pm.db.exec refused on a
 /// read-only connection, from a request's tests.
 #[gpui::test]
-#[ignore = "needs decision: pm.db is not wired into desktop sends (QA I10)"]
 async fn qa_i10_pm_db_in_tests_passes(cx: &mut TestAppContext) {
     let shown = pm_db_app(
         cx,
@@ -608,7 +605,6 @@ pm.test("read-only refuses writes", async () => {
 
 /// I10.2 a wrong expectation and an unknown connection fail with their messages.
 #[gpui::test]
-#[ignore = "needs decision: pm.db is not wired into desktop sends (QA I10)"]
 async fn qa_i10_pm_db_in_tests_fails_correctly(cx: &mut TestAppContext) {
     let shown = pm_db_app(
         cx,
@@ -630,4 +626,46 @@ pm.test("unknown connection", async () => {
         "{errs:?}"
     );
     assert!(errs.iter().any(|e| e.contains("no-such-conn")), "{errs:?}");
+}
+
+// ---- J7 pm.messages in a desktop send ------------------------------------------------------
+
+const NATS_JS: &str = r#"
+pm.test("publish and wait", async () => {
+  await pm.messages.listen("nats:orders.>");
+  await pm.messages.publish({ source: "nats:orders.new", value: { id: 7 } });
+  const m = await pm.messages.waitFor(
+    { source: "nats:orders.>", match: { json: { path: "$.id", value: 7 } } },
+    { timeout: 3000 }
+  );
+  pm.expect(m.json.id).to.equal(7);
+});
+"#;
+
+fn pm_messages_app(cx: &mut TestAppContext, env: &str, tests: &str) -> super::Shown {
+    let f = rigel_testkit::fixture::Fixture::start();
+    let nats = rigel_testkit::nats::FakeNats::start();
+    let mut c = Collection::new();
+    c.file("rigel.toml", "name = \"QA messages\"\nformat = 1\n");
+    c.file(
+        "messaging/nats.toml",
+        format!("kind = \"nats\"\nurl = \"nats://{}\"\n", nats.addr()),
+    );
+    crate::trust::WorkspaceTrust::trust_created(&c.dir);
+    c.env(env, &[("base", &f.url())]);
+    let rel = c.request("check", "GET", "/status/200", "", tests);
+    let (app, vcx) = open_app(cx, &c.dir);
+    select_env(&app, vcx, env);
+    let shown = super::send(&app, vcx, &rel);
+    drop((f, nats));
+    shown
+}
+
+/// J7.1 `pm.messages` in a request's tests, sent from the desktop: the same backend as
+/// `rigel run` (listen, publish, waitFor on NATS).
+#[gpui::test]
+async fn qa_j7_pm_messages_in_desktop_send_passes(cx: &mut TestAppContext) {
+    let shown = pm_messages_app(cx, "local", NATS_JS);
+    let r = shown.response();
+    assert_eq!(super::test_counts(r), (1, 0), "{:?}", r.tests);
 }

@@ -15,12 +15,14 @@ check that it is visible, then click it or type into it. Live cases skip themsel
   (Apple, Banana, Cherry).
 - Live SQL cases create a `qa_products` table with the same three rows.
 
-> **Connection redesign (2026-12-04):** every case in this file depends on the current
-> connection model: one file per connection in `databases/`, the connection editor, and the
-> Connections window. Re-do the cases after the redesign. Selectors and steps will change.
+> **Connections v2 (ADR 0027, 2026-12-04):** a connection has Default values and per-environment
+> overrides (`[env.<name>]`); the editor has tabs `Default | <each environment> | + environment`;
+> the title-bar environment picks the values. I1.7–I1.13 cover it (I1.7–I1.10 also as `--qa` cases in
+> `apps/rigel-desktop/src/qa/i.rs`: `scripts/qa/run.sh I1.7 I1.8 I1.9 I1.10`) and as gpui tests in
+> `e2e_tests/qa_conn_envs.rs`. Older files (no sections, `environments = [...]`, `{{var}}`)
+> behave as before.
 
-Screenshots will go in `docs/qa/screenshots/I/<id>-<name>.png`. They wait on the `--qa` harness
-from the A–H lane.
+Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.sh`).
 
 | ID | Preconditions | Steps | Expected | Screenshots |
 |---|---|---|---|---|
@@ -30,6 +32,13 @@ from the A–H lane.
 | I1.4 | I1.3 | Right-click, choose Delete, confirm | A dialog asks first; then the file is removed | `I1.4-delete-dialog` |
 | I1.5 | Empty form | Click Save with no name | A field error is shown and nothing is written | `I1.5-name-error` |
 | I1.6 | A recent collection with connections | Click Copy from, pick a connection, click Save | The form is filled without credentials; Save writes the file here | `I1.6-copy-picker` |
+| I1.7 | Trusted collection with `local`, `prod` (red) and `staging` | Open Database, click New, pick SQLite, type a name and a file on Default, click the `prod` tab, type another file, click Save | Tabs Default, local (active first), prod (red dot), staging, + environment; the prod tab shows the production note and greyed inherited values; the typed file is bold with Reset to default; the file has the Default `database` and `[env.prod] database`, no `[env.local]` | `01-default-tab`, `02-prod-tab`, `03-saved` |
+| I1.8 | `orders`: Default file (row `local-row`), `[env.prod]` file (row `prod-row`) | In `local` Run `SELECT name FROM who`; switch the title bar to `prod`; Run again; Run `DELETE FROM who`; click Read-only (Writes allowed); Run the DELETE; type `orders`; Run write | local shows `local-row`, prod shows `prod-row` (same connection name); the first DELETE is refused (production is read-only); the second asks for the typed name, then deletes | `01-local`, `02-prod`, `03-prod-read-only`, `04-confirm`, `05-prod-written` |
+| I1.9 | `orders` with only `[env.local]`; a DB item using it | Switch to `staging`, open the item, click Run | "`orders` isn't set up for staging" under the bar and on the Connection sub-tab with **Add staging values** and **Pick another connection**; nothing connects (never local's file); Add staging values opens the editor on the staging tab | `01-not-set-up`, `02-add-values` |
+| I1.10 | `storage/files.toml`: minio, Default endpoint + `bucket` + `secret_key_var`, `[env.prod] endpoint` | Collection settings → Integrations, click **Edit environments…**, click `prod`, click `staging`, type an endpoint, Save | The same editor as databases (tabs, production note, prod's endpoint bold with Reset to default); the file gains `[env.staging] endpoint`, keeps prod's, Default's and the keys the form does not show | `01-storage-default`, `02-storage-prod`, `03-storage-staging` |
+| I1.11 | Messaging connection (AMQP) | `+ New connection` in a messaging tab: Default URL and password, `prod` tab URL and password, + environment `staging`, switch on **Declare queue if missing**, Save | `messaging/<name>.toml` has Default `url`, `declare = true`, `[env.prod] url`, an empty `[env.staging]`; the keychain has the password for the active environment, prod's own for prod, Default's for staging; nothing secret in the file | gpui test `tests_conn_envs::editor_tabs_save_sections_and_test_uses_the_shown_tab` |
+| I1.12 | Messaging connection with only `[env.dev]` | Switch to `prod`, pick it | "`orders` isn't set up for prod" with **Add prod values** (opens the editor on the prod tab) and **Pick another connection**; never dev's URL | gpui test `tests_conn_envs::not_set_up_offers_add_values_and_pick_another` |
+| I1.13 | Redis console, `prod`, Allow writes on | Run `SET k v` | Asks for `prod` typed first (writes in production always confirm, for every kind) | gpui test `tests_conn_envs::production_console_writes_ask_for_the_environment_name` |
 | I2.1–I2.6 | Postgres (live) | Click the connection in the tree; browse the schema; click Test; run a SELECT; run a DELETE while read-only; click Mark prod and Writes allowed, then run the DELETE and confirm | Connected; schema shown; "Connection works"; 3 rows; "Refused"; a wrong typed name is refused; the right name runs the write, leaving 2 rows | `I2.1-tree` … `I2.6-confirm` |
 | I2.7 / I3.7 | `*-wrong-password` | Connect | The server's auth error is shown and the password never appears | `I2.7-auth-error` |
 | I2.8 | `pg-down` | Connect | Says it cannot connect to the server | `I2.8-down` |
@@ -46,10 +55,12 @@ from the A–H lane.
 | I9.2 | — | Build the SSH tunnel command | Covered by unit test `rigel-db` `tunnel::builds_ssh_command` | — |
 | I9.3 | A real SSH bastion | Connect through the tunnel | Manual | `I9.3-ssh` |
 | I9.4 | Postgres with TLS | Connect with `sslmode=require` | Manual (testenv has no TLS Postgres) | `I9.4-tls` |
-| I10.1 | Request with a `pm.db` test | Send in the desktop app | `pm.db.query`, `pm.db.one` and a refused `pm.db.exec` all pass | — |
-| I10.2 | Same | Send with a wrong expectation and an unknown connection | Both fail with their messages | — |
-| I11.1–I11.5 | Shop (open) and Billing (recent) fixtures | Open Connections; click Test on each row | Grouped by collection; working row OK; dead server fails; a missing credential is named; a bad file shows its parse error | `I11.1-list`, `I11.3-dead` |
-| I11.6–I11.7 | Same | Click Test all; add a file; click Refresh | Summary counts every row; Refresh re-reads (the new file appears) | `I11.6-test-all` |
-| I11.8 | Same | Click Open collection on a Billing row | The app switches to Billing and the window closes | — |
+| I10.1 | Request with a `pm.db` test | Send in the desktop app (or run it in Runs / the Runner) | `pm.db.query`, `pm.db.one` and a refused `pm.db.exec` all pass: the same `rigel-hubs` backend as `rigel run`; values come from the active environment (ADR 0027); production writes are refused (a script cannot confirm) | gpui test `qa_database::qa_i10_pm_db_in_tests_passes` |
+| I10.2 | Same | Send with a wrong expectation and an unknown connection | Both fail with their messages | gpui test `qa_database::qa_i10_pm_db_in_tests_fails_correctly` |
+| I10.3 | A new MongoDB / DynamoDB / Redis connection | Save it | The editor gets that engine's starter statement (`find` / `scan` / `scan` keys) | unit test `database::model::tests::starters_and_friendly_errors` |
+| I11.1–I11.5 | Shop fixture (`dev`, `prod` red; Billing recent) | Open Connections in `prod`; click Test in cells | A grid: rows = Shop's connections only, columns = environments with the active one first and prod in the production colour; a working cell shows ✓ N ms; a dead server ✗ with the driver message; a missing credential 🔒 Sign in; a cell the connection isn't set up for shows "— not set up" with no Test; an unreadable file spans its row with the parse error | `I11.1-grid`, `I11.3-dead` |
+| I11.6–I11.7 | Same, in `dev` | Click Test all; click Test every environment; add a file; click Refresh | Test all fills the active column only; Test every environment fills the others; the summary counts them; Refresh clears results and re-reads | `I11.6-test-all` |
+| I11.8 | Same | Look for Billing's connections | Not listed (the grid is the open collection only; copy one with "Copy from another collection…" in the New connection form) | — |
 | I11.9 | A collection with no connections | Open Connections | The empty state is shown | `I11.9-empty` |
-| I11.10 | Full testenv (live) | Click Test all | Every database and broker connects; the wrong-password and down rows fail with the driver message | `I11.10-live` |
+| I11.10 | Full testenv (live), environment `qa` | Click Test all | Every database and broker connects; the wrong-password and down rows fail with the driver message | `I11.10-live` |
+| I11.11 | QA collection + `prod` (red), `staging`, `orders` (Default + `[env.prod]`), `staging-only` | `--qa`: open Connections; Test orders in prod; Test all; Test every environment | Columns local (Active), prod, staging; ✓ in the prod cell; "— not set up" cells have no Test; every set-up cell has a result | `01-grid` … `04-test-every` |

@@ -239,6 +239,7 @@ pub struct Located {
 const CONNECTION_KEYS: &[&str] = &[
     "kind",
     "environments",
+    "env",
     "allow_publish",
     "group",
     "profile",
@@ -313,7 +314,15 @@ impl KafkaProfile {
     }
 
     /// Loads `path`: a messaging connection file, or an older `*.kafka.toml` profile.
+    /// A connection with `[env.*]` sections gives its Default values; see [`Self::load_in`].
     pub fn load(path: &Path) -> Result<Self> {
+        Self::load_in(path, None)
+    }
+
+    /// Loads `path` for environment `env`: a messaging connection's `[env.<env>]` section
+    /// over its Default values (ADR 0027). Refused when the connection is not offered in
+    /// `env` (legacy tag, or its values there are incomplete).
+    pub fn load_in(path: &Path, env: Option<&str>) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let legacy = path
@@ -325,6 +334,20 @@ impl KafkaProfile {
         let t: toml::Table = text
             .parse()
             .with_context(|| format!("{}: invalid TOML", path.display()))?;
+        if t.contains_key(rigel_model::connection::ENV_TABLE) {
+            use rigel_model::connection::{ConnectionInfo, Family};
+            let name = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let info = ConnectionInfo::from_table(&name, Family::Messaging, path.into(), &t)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
+            if env.is_some() {
+                info.check_environment(env)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+        }
+        let t = rigel_model::connection::overlay(&t, env);
         Self::from_table(&t).with_context(|| path.display().to_string())
     }
 
@@ -364,15 +387,25 @@ impl KafkaProfile {
     /// Finds a profile by path, or by name (see [`Self::locate`]); also returns the
     /// deprecation warning when it came from the old folder.
     pub fn resolve_noting(name_or_path: &str, dir: &Path) -> Result<(Self, Option<String>)> {
+        Self::resolve_noting_in(name_or_path, dir, None)
+    }
+
+    /// [`Self::resolve_noting`] for environment `env` (see [`Self::load_in`]).
+    pub fn resolve_noting_in(
+        name_or_path: &str,
+        dir: &Path,
+        env: Option<&str>,
+    ) -> Result<(Self, Option<String>)> {
         let direct = Path::new(name_or_path);
         if direct.is_file() {
-            return Ok((Self::load(direct)?, None));
+            return Ok((Self::load_in(direct, env)?, None));
         }
         match Self::locate(name_or_path, dir) {
             Some(l) => {
                 let warning = l.legacy.then(|| Self::legacy_warning(&l.path));
-                Ok((Self::load(&l.path)?, warning))
+                Ok((Self::load_in(&l.path, env)?, warning))
             }
+
             None => bail!(
                 "no Kafka connection `{name_or_path}` (looked for the path, {} and {})",
                 dir.join(CONNECTIONS_DIR)

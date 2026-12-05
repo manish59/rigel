@@ -221,7 +221,7 @@ impl DatabaseView {
             Some(rigel_db::config::PortValue::Text(t)) => t.clone(),
             None => String::new(),
         };
-        let values = [
+        let mut values = [
             (Field::Name, name.clone()),
             (Field::Host, cfg.host.clone().unwrap_or_default()),
             (Field::Port, port),
@@ -250,12 +250,6 @@ impl DatabaseView {
         ];
         let here: Vec<String> = p.here_envs.iter().map(|e| e.name.clone()).collect();
         let environments = pick_envs(&cfg.environments, &here, self.env_name());
-        let vars = model::config_vars(cfg);
-        let per_env = !p.here_envs.is_empty()
-            && vars.iter().any(|v| {
-                let o = source_var(v);
-                src.envs.iter().any(|e| e.vars.iter().any(|(k, _)| *k == o))
-            });
         let Some(fi) = &mut self.form else {
             return;
         };
@@ -267,50 +261,68 @@ impl DatabaseView {
         fi.environments = environments;
         fi.base = Some(base_config(cfg));
         fi.copied_from = Some(src.collection.clone());
-        if fi.per_env {
-            fi.per_env = false;
-            fi.env_rows.clear();
+        // Default values and the source's per-environment sections (ADR 0027); never
+        // credentials.
+        let mut tabs: crate::widgets::env_tabs::EnvTabs<Field> =
+            crate::widgets::env_tabs::EnvTabs::new(
+                p.here_envs
+                    .iter()
+                    .map(|e| crate::widgets::env_tabs::EnvTab {
+                        name: e.name.clone(),
+                        production: e.production,
+                    })
+                    .collect(),
+            );
+        for (f, v) in &values {
+            tabs.defaults.insert(*f, v.clone());
         }
+        // A legacy `{{variable}}` value becomes per-environment values: the source's
+        // environment of the same name (plain variables only: secrets are never read).
+        let mut legacy = Vec::new();
+        for (f, v) in values.iter_mut() {
+            let Some(var) = model::whole_ref(v).map(str::to_owned) else {
+                continue;
+            };
+            let o = source_var(&var);
+            for here in &p.here_envs {
+                let found = src
+                    .envs
+                    .iter()
+                    .find(|e| rigel_model::connection::same_env(&e.name, &here.name))
+                    .and_then(|e| e.vars.iter().find(|(k, _)| *k == o))
+                    .map(|(_, val)| val.clone());
+                if let Some(val) = found {
+                    legacy.push((here.name.clone(), *f, val));
+                }
+            }
+            v.clear();
+            tabs.defaults.insert(*f, String::new());
+        }
+        for (env, f, val) in legacy {
+            if let Some(key) = tabs.add_env(&env) {
+                tabs.overrides.entry(key).or_default().insert(f, val);
+            }
+        }
+        // Only environments this collection has (like the legacy tag).
+        for env in cfg.env.keys().filter(|e| {
+            p.here_envs
+                .iter()
+                .any(|h| rigel_model::connection::same_env(&h.name, e))
+        }) {
+            if let Some(key) = tabs.add_env(env) {
+                tabs.overrides
+                    .entry(key)
+                    .or_default()
+                    .extend(model::section_values(cfg, env));
+            }
+        }
+        fi.tabs = tabs;
         for (f, v) in values {
             if let Some(i) = fi.input(f).cloned() {
                 i.update(cx, |i, cx| i.set_value(v, window, cx));
             }
         }
         self.sync_form_hints(window, cx);
-        if per_env {
-            self.toggle_per_env(window, cx);
-            // Values of the referenced variables, from the source's environment of the same
-            // name (plain variables only: secrets are never read).
-            if let Some(fi) = &self.form {
-                let shared: Vec<(Field, String)> = fi
-                    .inputs
-                    .iter()
-                    .filter_map(|(f, i)| {
-                        model::whole_ref(&i.read(cx).value()).map(|v| (*f, v.to_owned()))
-                    })
-                    .collect();
-                for row in &fi.env_rows {
-                    let se = src.envs.iter().find(|e| e.name == row.env);
-                    for (f, var) in &shared {
-                        let Some(input) = row.inputs.get(f) else {
-                            continue;
-                        };
-                        let o = source_var(var);
-                        // The source's value; none there: empty, for the user to fill in
-                        // (never `{{var}}` as its own value).
-                        let val = se
-                            .and_then(|e| e.vars.iter().find(|(k, _)| *k == o))
-                            .map(|(_, v)| v.clone())
-                            .or_else(|| {
-                                let cur = input.read(cx).value().to_string();
-                                (model::whole_ref(&cur) != Some(var.as_str())).then_some(cur)
-                            })
-                            .unwrap_or_default();
-                        input.update(cx, |i, cx| i.set_value(val, window, cx));
-                    }
-                }
-            }
-        }
         self.set_status(
             format!(
                 "Copied {} from {}. Enter the credentials for this collection, then Save",

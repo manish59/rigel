@@ -164,6 +164,30 @@ pub fn write_env_values(
     Ok(())
 }
 
+/// Create `environments/<name>.toml` (blocking) when the collection has no environment of
+/// that name: a tab added with "+ environment" in a connection editor.
+pub fn create_env(root: &Path, name: &str) -> Result<(), String> {
+    let dir = root.join(rigel_model::fs::ENV_DIR);
+    let exists = std::fs::read_dir(&dir).is_ok_and(|rd| {
+        rd.filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+            .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
+            .any(|e| rigel_model::connection::same_env(&e.name, name))
+    });
+    if exists {
+        return Ok(());
+    }
+    let env = rigel_model::Environment {
+        name: name.to_owned(),
+        color: None,
+        variables: Vec::new(),
+    };
+    rigel_model::fs::save_environment(root, &env)
+        .map(|_| ())
+        .map_err(|e| format!("Cannot create environment {name}: {e}"))
+}
+
 /// Secret variables (user, password, URL) with no value for the active environment
 /// (blocking: reads the keychain). Empty when the connection can resolve its credentials.
 pub fn missing_credentials(ctx: &DbContext, config: &ConnectionConfig) -> Vec<String> {
@@ -194,6 +218,18 @@ pub fn resolve(
     config: &ConnectionConfig,
     allow_writes: bool,
 ) -> DbResult<rigel_db::ConnectionSpec> {
+    // Not set up in this environment: say so (never another environment's values).
+    if config.availability(ctx.env_name.as_deref()) != rigel_db::config::Availability::Ready {
+        return config.resolve(&ResolveContext {
+            vars: &ctx.scopes,
+            store: None,
+            scope: "",
+            environment: ctx.env_name.as_deref(),
+        });
+    }
+    // The values of the active environment (its `[env.*]` section over Default).
+    let config = &config.for_env(ctx.env_name.as_deref())?;
+
     if let Some(v) = model::config_vars(config)
         .into_iter()
         .find(|v| ctx.scopes.resolve(v).is_none())

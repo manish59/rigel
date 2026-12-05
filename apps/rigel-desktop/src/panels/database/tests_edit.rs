@@ -114,7 +114,7 @@ async fn edit_prefills_from_the_file_and_saves_back(cx: &mut TestAppContext) {
         let f = v.form.as_ref().unwrap();
         assert_eq!(f.kind, "postgres");
         assert_eq!(f.environments, ["dev"]);
-        assert!(!f.per_env && !f.existing_secret);
+        assert!(f.tabs.tab.is_none() && !f.existing_secret);
         for x in [Field::User, Field::Password] {
             assert_eq!(super::edit::form_hint(f, x, false), super::model::KEEP_HINT);
         }
@@ -123,8 +123,7 @@ async fn edit_prefills_from_the_file_and_saves_back(cx: &mut TestAppContext) {
             super::model::KEEP_HINT
         );
     });
-    // Two environments now, a new host; credentials left empty.
-    view.update(vcx, |v, cx| v.toggle_form_env(Some("staging"), cx));
+    // A new host; credentials left empty. The legacy tag is kept as written.
     set_field(&view, vcx, Field::Host, "db.internal");
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
@@ -132,7 +131,7 @@ async fn edit_prefills_from_the_file_and_saves_back(cx: &mut TestAppContext) {
     });
     let cfg = rigel_db::load_connection(d.path(), "pg").unwrap();
     assert_eq!(cfg.host.as_deref(), Some("db.internal"));
-    assert_eq!(cfg.environments, ["dev", "staging"]);
+    assert_eq!(cfg.environments, ["dev"]);
     assert_eq!(cfg.user_var.as_deref(), Some("DB_PG_USER"));
     assert_eq!(cfg.password_var.as_deref(), Some("DB_PG_PASSWORD"));
     assert_eq!(cfg.max_rows, 500);
@@ -156,9 +155,10 @@ async fn edit_prefills_from_the_file_and_saves_back(cx: &mut TestAppContext) {
     });
 }
 
-/// Per-environment values come back from the environment files; Save keeps them.
+/// A legacy connection whose host is a `{{variable}}` set per environment file: Edit shows
+/// the reference on the Default tab; Save keeps it and the environment files untouched.
 #[gpui::test]
-async fn edit_reads_per_environment_values(cx: &mut TestAppContext) {
+async fn edit_keeps_legacy_per_environment_variables(cx: &mut TestAppContext) {
     let cfg = "kind = \"postgres\"\nhost = \"{{orders_db_host}}\"\n\
                password_var = \"DB_ORDERS_PASSWORD\"\n";
     let d = collection(&[("orders", cfg)], &[]);
@@ -168,27 +168,11 @@ async fn edit_reads_per_environment_values(cx: &mut TestAppContext) {
     view.update(vcx, |v, cx| v.set_context(context(d.path()), cx));
     loaded(&view, vcx);
     open_edit(&view, vcx, "orders");
-    let rows = vcx.update(|_, cx| {
-        let f = view.read(cx).form.as_ref().unwrap();
-        assert!(f.per_env, "the table is on");
-        f.env_rows
-            .iter()
-            .map(|r| {
-                (
-                    r.env.clone(),
-                    r.inputs[&Field::Host].read(cx).value().to_string(),
-                    r.inputs[&Field::Password].read(cx).value().to_string(),
-                )
-            })
-            .collect::<Vec<_>>()
+    assert_eq!(field(&view, vcx, Field::Host), "{{orders_db_host}}");
+    view.read_with(vcx, |v, _| {
+        let f = v.form.as_ref().unwrap();
+        assert!(f.tabs.section_names().is_empty(), "no sections invented");
     });
-    assert_eq!(
-        rows,
-        [
-            ("dev".into(), "dev.db".into(), String::new()),
-            ("staging".into(), "stage.db".into(), String::new())
-        ]
-    );
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
         status(&view, c)
@@ -198,6 +182,7 @@ async fn edit_reads_per_environment_values(cx: &mut TestAppContext) {
     let cfg = rigel_db::load_connection(d.path(), "orders").unwrap();
     assert_eq!(cfg.host.as_deref(), Some("{{orders_db_host}}"));
     assert_eq!(cfg.password_var.as_deref(), Some("DB_ORDERS_PASSWORD"));
+    assert!(cfg.env.is_empty());
     let dev = rigel_model::fs::load_environment(&d.path().join("environments/dev.toml")).unwrap();
     assert!(
         dev.variables
@@ -504,18 +489,19 @@ async fn braces_in_the_host_field_complete_variables(cx: &mut TestAppContext) {
 }
 
 /// "Copy from another collection…": connections of recent collections (this one and
-/// missing roots skipped); picking one copies the settings and the environment values it
-/// references, never credentials; tags keep only environments that exist here; a name in
-/// use becomes `<name>-2`.
+/// missing roots skipped); picking one copies the Default values and the sections of the
+/// environments this collection has, never credentials; tags keep only environments that
+/// exist here; a name in use becomes `<name>-2`.
 #[gpui::test]
 async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
     let src = collection(
         &[(
             "orders",
-            "kind = \"postgres\"\nhost = \"{{orders_db_host}}\"\nport = 5432\n\
+            "kind = \"postgres\"\nport = 5432\n\
              database = \"shop\"\nuser_var = \"DB_ORDERS_USER\"\n\
              password_var = \"DB_ORDERS_PASSWORD\"\nenvironments = [\"dev\", \"prod\"]\n\
-             max_rows = 500\n\n[options]\napplication_name = \"rigel\"\n",
+             max_rows = 500\n\n[options]\napplication_name = \"rigel\"\n\n\
+             [env.dev]\nhost = \"dev.shop\"\n\n[env.prod]\nhost = \"prod.shop\"\n",
         )],
         &[],
     );
@@ -524,8 +510,8 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
         "name = \"Shop\"\nformat = 1\n",
     )
     .unwrap();
-    env_file(src.path(), "dev", &[("orders_db_host", "dev.shop")]);
-    env_file(src.path(), "prod", &[("orders_db_host", "prod.shop")]);
+    env_file(src.path(), "dev", &[]);
+    env_file(src.path(), "prod", &[]);
     set_secret(src.path(), None, "DB_ORDERS_USER", "src-user");
     let here = collection(
         &[("orders", "kind = \"sqlite\"\ndatabase = \":memory:\"\n")],
@@ -569,8 +555,8 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
     assert_eq!(field(&view, vcx, Field::Database), "shop");
     assert_eq!(field(&view, vcx, Field::User), "");
     assert_eq!(field(&view, vcx, Field::Password), "");
-    let rows = vcx.update(|_, cx| {
-        let f = view.read(cx).form.as_ref().unwrap();
+    view.read_with(vcx, |v, _| {
+        let f = v.form.as_ref().unwrap();
         assert_eq!(f.kind, "postgres");
         assert_eq!(f.environments, ["dev"], "prod does not exist here");
         assert_eq!(f.copied_from.as_deref(), Some("Shop"));
@@ -578,38 +564,26 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
             super::edit::form_hint(f, Field::Password, false),
             super::copy::COPY_HINT
         );
-        assert!(f.per_env);
-        f.env_rows
-            .iter()
-            .map(|r| {
-                (
-                    r.env.clone(),
-                    r.inputs[&Field::Host].read(cx).value().to_string(),
-                    r.inputs[&Field::User].read(cx).value().to_string(),
-                )
-            })
-            .collect::<Vec<_>>()
+        assert_eq!(f.tabs.section_names(), ["dev"], "prod does not exist here");
+        assert_eq!(f.tabs.override_of("dev", Field::Host), Some("dev.shop"));
     });
-    assert_eq!(
-        rows,
-        [
-            ("dev".into(), "dev.shop".into(), String::new()),
-            ("staging".into(), String::new(), String::new())
-        ]
-    );
     // Nothing connected while reading.
     assert!(view.read_with(vcx, |v, _| v.sessions.values().all(|s| s.db.is_none())));
     // Fill the environment the source has no value for, then save.
-    let staging_host = view.read_with(vcx, |v, _| {
-        v.form.as_ref().unwrap().env_rows[1].inputs[&Field::Host].clone()
+    vcx.update(|w, cx| view.update(cx, |v, cx| v.form_tab(Some("staging".into()), w, cx)));
+    let host = view.read_with(vcx, |v, _| {
+        v.form.as_ref().unwrap().inputs[&Field::Host].clone()
     });
-    vcx.update(|w, cx| staging_host.update(cx, |i, cx| i.set_value("stage.here", w, cx)));
+    vcx.update(|w, cx| host.update(cx, |i, cx| i.set_value("stage.here", w, cx)));
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
         c.update(|_, _| here.path().join("databases/orders-2.toml").exists())
     });
     let cfg = rigel_db::load_connection(here.path(), "orders-2").unwrap();
-    assert_eq!(cfg.host.as_deref(), Some("{{orders_2_db_host}}"));
+    assert!(cfg.host.is_none());
+    assert_eq!(cfg.env["dev"]["host"].as_str(), Some("dev.shop"));
+    assert_eq!(cfg.env["staging"]["host"].as_str(), Some("stage.here"));
+    assert!(!cfg.env.contains_key("prod"));
     assert_eq!(cfg.max_rows, 500);
     assert_eq!(
         cfg.options.get("application_name").map(String::as_str),
@@ -617,13 +591,6 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
     );
     assert!(cfg.user_var.is_none() && cfg.password_var.is_none());
     assert!(secret(here.path(), None, "DB_ORDERS_2_USER").is_none());
-    let dev =
-        rigel_model::fs::load_environment(&here.path().join("environments/dev.toml")).unwrap();
-    assert!(
-        dev.variables
-            .iter()
-            .any(|v| v.key == "orders_2_db_host" && v.value == "dev.shop")
-    );
     // The existing connection is untouched.
     assert_eq!(
         rigel_db::load_connection(here.path(), "orders")
