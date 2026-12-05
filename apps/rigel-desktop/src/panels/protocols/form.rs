@@ -67,9 +67,21 @@ pub fn boxed(e: &Entity<InputState>, p: Palette) -> gpui::Div {
         .child(Input::new(e).appearance(false).bordered(false))
 }
 
+/// In test builds, tag a labelled control `field-<caption>` so tests can find it.
+fn test_sel(d: gpui::Div, caption: &str) -> gpui::Div {
+    #[cfg(test)]
+    let d = {
+        let sel = format!("field-{caption}");
+        d.debug_selector(move || sel)
+    };
+    #[cfg(not(test))]
+    let _ = caption;
+    d
+}
+
 /// A labelled field: small caption above the control.
 pub fn field(caption: &str, control: impl IntoElement, p: Palette) -> gpui::Div {
-    div()
+    test_sel(div(), caption)
         .flex()
         .flex_col()
         .gap(s(3.))
@@ -91,7 +103,7 @@ pub const CTRL_H: f32 = 34.0;
 /// `w` wide (`None`: an equal share of the row). Cells of one row share
 /// their caption and control baselines whatever the control is.
 pub fn cell(caption: &str, w: Option<f32>, control: impl IntoElement, p: Palette) -> gpui::Div {
-    let c = div()
+    let c = test_sel(div(), caption)
         .flex()
         .flex_col()
         .gap(s(4.))
@@ -159,8 +171,7 @@ pub fn button(
     } else {
         (p.c(p.raised), p.c(p.text))
     };
-    div()
-        .id(id)
+    crate::ui::id_div(id)
         .flex()
         .items_center()
         .justify_center()
@@ -211,8 +222,7 @@ pub fn seg_sized<V: 'static>(
     for (ix, name) in items.iter().enumerate() {
         let sel = ix == active;
         row = row.child(
-            div()
-                .id((SharedString::from(id), ix))
+            crate::ui::id_div((SharedString::from(id), ix))
                 .px(s(if h > 24.0 { 11. } else { 9. }))
                 .h(s(h))
                 .flex()
@@ -240,8 +250,7 @@ pub fn toggle<V: 'static>(
     cx: &mut Context<V>,
     flip: fn(&mut V, &mut Context<V>),
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
+    crate::ui::id_div(id)
         .flex()
         .items_center()
         .gap(s(6.))
@@ -373,8 +382,7 @@ pub fn payload_box<V: 'static>(
         rigel_app_core::editor::Language::Xml => "XML",
         _ => "Text",
     };
-    div()
-        .id(id)
+    crate::ui::id_div(id)
         .flex()
         .flex_col()
         .w_full()

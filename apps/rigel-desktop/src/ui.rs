@@ -12,6 +12,14 @@ use gpui::{
 
 use crate::theme::{Palette, font, radius, s};
 
+/// `div().id(id)` that tests also find by the same id (`VisualTestContext::debug_bounds`);
+/// the selector is a no-op outside test builds.
+pub fn id_div(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    let id: gpui::ElementId = id.into();
+    let sel = id.clone();
+    div().id(id).debug_selector(move || sel.to_string())
+}
+
 /// A vertically scrolling area with a visible scrollbar. `content` should not
 /// size itself to the full height (it grows, the area scrolls).
 pub fn vscroll(
@@ -169,8 +177,7 @@ pub fn icon_btn(
 ) -> Stateful<Div> {
     let glyph: SharedString = glyph.into();
     let h = crate::theme::control_h();
-    div()
-        .id(id)
+    id_div(id)
         .flex()
         .flex_none()
         .items_center()
@@ -244,8 +251,7 @@ pub fn button(
     } else {
         icon_name
     };
-    div()
-        .id(id)
+    id_div(id)
         .flex()
         .flex_none()
         .items_center()
@@ -301,8 +307,7 @@ pub fn segmented(
         .children(items.iter().enumerate().map(|(i, it)| {
             let on = i == selected;
             let cb = on_select.clone();
-            div()
-                .id((id, i))
+            id_div((id, i))
                 .flex()
                 .items_center()
                 .h(s(crate::theme::control_h() - 4.0))
@@ -334,8 +339,7 @@ pub fn tab(
     count: Option<usize>,
     p: Palette,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
+    id_div(id)
         .flex()
         .items_center()
         .gap(s(6.))
@@ -568,8 +572,7 @@ pub fn menu_item(
 ) -> Stateful<Div> {
     let fg = if danger { p.err } else { p.text };
     let ic = if danger { p.err } else { p.muted };
-    div()
-        .id(id)
+    id_div(id)
         .flex()
         .items_center()
         .gap(s(8.))
@@ -924,8 +927,7 @@ pub fn settings_row(
 
 /// An on/off switch; chain `.on_click(..)` on the result.
 pub fn switch(id: impl Into<gpui::ElementId>, on: bool, p: Palette) -> Stateful<Div> {
-    div()
-        .id(id)
+    id_div(id)
         .flex_none()
         .w(s(34.))
         .h(s(20.))

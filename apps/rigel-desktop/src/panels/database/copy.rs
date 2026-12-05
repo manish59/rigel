@@ -355,8 +355,7 @@ impl DatabaseView {
         }
         for (ix, it) in pk.items.iter().enumerate() {
             list = list.child(
-                div()
-                    .id(("db-copy-item", ix))
+                crate::ui::id_div(("db-copy-item", ix))
                     .flex()
                     .flex_col()
                     .px(s(8.))

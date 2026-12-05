@@ -158,6 +158,12 @@ impl RealtimeView {
         &self.log
     }
 
+    /// The message editor's text.
+    #[cfg(test)]
+    pub fn e2e_body(&self, cx: &gpui::App) -> String {
+        self.body.read(cx).text()
+    }
+
     /// Choose the protocol.
     pub fn set_kind(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.kind = kind;
@@ -629,7 +635,12 @@ impl RealtimeView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
                     )
-                    .child(div().w(s(110.)).child(boxed(&self.save_msg_name, p)))
+                    .child(
+                        div()
+                            .w(s(110.))
+                            .debug_selector(|| "rt-save-msg-name".into())
+                            .child(boxed(&self.save_msg_name, p)),
+                    )
                     .child(
                         button("rt-save-msg", "Save message", false, p)
                             .on_click(cx.listener(|this, _, _, cx| this.save_message(cx))),
@@ -658,8 +669,7 @@ impl RealtimeView {
                     .gap(s(6.))
                     .h(s(24.))
                     .child(
-                        div()
-                            .id(("rt-msg", ix))
+                        crate::ui::id_div(("rt-msg", ix))
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
@@ -816,7 +826,13 @@ impl Render for RealtimeView {
                 cx,
                 |this: &mut Self, ix, cx| this.set_kind(Kind::ALL[ix], cx),
             ))
-            .child(div().flex_1().min_w_0().child(boxed(&self.url, p)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .debug_selector(|| "rt-url".into())
+                    .child(boxed(&self.url, p)),
+            )
             .child(if connected {
                 button("rt-disconnect", "Disconnect", false, p)
                     .on_click(cx.listener(|this, _, _, cx| this.disconnect(cx)))

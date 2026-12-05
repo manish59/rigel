@@ -667,6 +667,23 @@ impl DatabaseView {
                     then = then.or_else(|| s.pending.take());
                     s.pending = None;
                 }
+                // Prod or writes toggled while this was opening: the connection carries the
+                // old settings, so drop it and open again with the current ones.
+                let env_prod = this.ctx.as_ref().is_some_and(|c| c.production);
+                let stale = this
+                    .sessions
+                    .get(&name)
+                    .is_some_and(|s| (s.allow_writes, env_prod || s.mark_prod) != (aw, prod));
+                if stale {
+                    if let Ok(Ok((db, _))) = res {
+                        runtime().spawn(async move {
+                            let _ = db.close().await;
+                        });
+                    }
+                    this.connect(&name, then, cx);
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok((db, schema))) => {
                         if let Some(s) = this.sessions.get_mut(&name) {
@@ -1889,8 +1906,7 @@ impl DatabaseView {
                 .px(s(10.))
                 .border_color(p.c(p.border));
         }
-        div()
-            .id(id)
+        crate::ui::id_div(id)
             .flex()
             .items_center()
             .justify_center()
@@ -2060,8 +2076,10 @@ impl DatabaseView {
             RowKind::Column | RowKind::Index => p.c(p.muted),
             _ => p.c(p.text),
         };
+        let sel = r.label.clone();
         let mut row = div()
             .id(("db-tree-row", ix))
+            .debug_selector(move || format!("db-tree-{sel}"))
             .flex()
             .items_center()
             .gap(s(5.))
@@ -2253,7 +2271,13 @@ impl DatabaseView {
             .border_b_1()
             .border_color(p.c(p.border))
             .child(toolbar)
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .debug_selector(|| "db-editor".into())
+                    .child(self.editor.clone()),
+            )
             .child(chips)
             .into_any_element()
     }
@@ -2664,8 +2688,7 @@ impl DatabaseView {
         let existing = f.existing_secret;
         let err = f.error.clone();
         let chip = |id: (&'static str, usize), text: &str, on: bool| {
-            div()
-                .id(id)
+            crate::ui::id_div(id)
                 .px(s(10.))
                 .h(s(24.))
                 .flex()
@@ -2761,6 +2784,7 @@ impl DatabaseView {
                 .gap(s(6.))
                 .child(
                     crate::ui::field_box(p)
+                        .debug_selector(move || format!("db-field-{field:?}"))
                         .when(bad, |d| d.border_color(p.c(p.err)))
                         .child(Input::new(input).appearance(false).bordered(false)),
                 );
@@ -3256,6 +3280,7 @@ impl DatabaseView {
                         )
                         .child(
                             div()
+                                .debug_selector(|| "db-confirm-input".into())
                                 .rounded(s(radius::S))
                                 .border_1()
                                 .border_color(p.c(p.border))

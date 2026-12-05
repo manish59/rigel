@@ -441,6 +441,11 @@ impl ConnWindow {
         &self.groups
     }
 
+    /// The summary line of the bar.
+    pub fn e2e_summary(&self) -> String {
+        self.summary()
+    }
+
     /// Still reading the list.
     pub fn loading(&self) -> bool {
         self.loading
