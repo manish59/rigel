@@ -5,6 +5,8 @@
 //! or any ancestor directory is listed.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use directories::ProjectDirs;
@@ -23,6 +25,13 @@ pub struct TrustEntry {
     /// Date trusted (`YYYY-MM-DD`, UTC).
     pub date: String,
 }
+
+/// Serialises read-modify-write of trust files in this process: two windows (or threads)
+/// trusting at once must not drop each other's entry.
+static WRITE: Mutex<()> = Mutex::new(());
+
+/// Makes each temporary file name unique, so concurrent saves never write the same file.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Default, Serialize, Deserialize)]
 struct TrustFile {
@@ -78,7 +87,11 @@ impl TrustStore {
             what: "trust store",
             message: e.to_string(),
         })?;
-        let tmp = self.file.with_extension("toml.tmp");
+        let tmp = self.file.with_extension(format!(
+            "toml.{}-{}.tmp",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         std::fs::write(&tmp, text).map_err(io)?;
         std::fs::rename(&tmp, &self.file).map_err(io)
     }
@@ -96,6 +109,7 @@ impl TrustStore {
     /// Trust `root` (idempotent). Records the git `origin` URL when found.
     pub fn trust(&self, root: &Path) -> Result<(), WorkspaceError> {
         let root = canonical(root);
+        let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = self.load();
         if f.trusted.iter().any(|e| e.path == root) {
             return Ok(());
@@ -112,6 +126,7 @@ impl TrustStore {
     /// itself (an ancestor may still make it trusted).
     pub fn revoke(&self, root: &Path) -> Result<bool, WorkspaceError> {
         let root = canonical(root);
+        let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
         let mut f = self.load();
         let before = f.trusted.len();
         f.trusted.retain(|e| e.path != root);
@@ -171,6 +186,31 @@ fn today() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression (QA I11): parallel `trust` calls on one store shared a temp file name and
+    /// raced read-modify-write, so a collection trusted a moment earlier became restricted.
+    #[test]
+    fn concurrent_trust_keeps_every_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TrustStore::at(dir.path().join("trusted.toml"));
+        let roots: Vec<PathBuf> = (0..24)
+            .map(|i| {
+                let r = dir.path().join(format!("c{i}"));
+                std::fs::create_dir_all(&r).unwrap();
+                r
+            })
+            .collect();
+        std::thread::scope(|s| {
+            for r in &roots {
+                let store = store.clone();
+                s.spawn(move || store.trust(r).unwrap());
+            }
+        });
+        for r in &roots {
+            assert!(store.is_trusted(r), "{} lost", r.display());
+        }
+        assert_eq!(store.list().len(), roots.len());
+    }
 
     #[test]
     fn trust_persists_and_covers_descendants() {
