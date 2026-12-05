@@ -34,7 +34,8 @@ pub fn label(pairs: &[(String, String)]) -> String {
 /// Run `dir` once per combination of `--var` values; results are grouped per combination.
 pub async fn run(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> Result<Outcome> {
     let collection = rigel_model::fs::load_collection(dir)?;
-    let env = match &args.environment {
+    let selected = crate::cmd_env::selected(dir, args.environment.as_deref());
+    let env = match &selected {
         Some(sel) if !Path::new(sel).is_file() => collection.environment(sel).cloned(),
         Some(sel) => rigel_model::fs::load_environment(Path::new(sel)).ok(),
         None => None,

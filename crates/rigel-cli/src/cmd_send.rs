@@ -634,8 +634,21 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         Some(d) => load_collection(d)?,
         None => rigel_engine::codefirst::empty_collection(),
     };
-    let mut environment = match &args.env {
-        Some(sel) => Some(pick_env(&collection, sel)?),
+    // `--env`, else the environment selected in the collection's project (ADR 0030).
+    let selected = match &built.collection_dir {
+        Some(d) => crate::cmd_env::selected(d, args.env.as_deref()),
+        None => args.env.clone(),
+    };
+    let mut environment = match &selected {
+        Some(sel) => {
+            let e = pick_env(&collection, sel)?;
+            match &built.collection_dir {
+                Some(d) if !std::path::Path::new(sel).is_file() => {
+                    Some(crate::cmd_env::with_overlay(d, e)?)
+                }
+                _ => Some(e),
+            }
+        }
         None => None,
     };
     if let Some(e) = environment.as_mut() {

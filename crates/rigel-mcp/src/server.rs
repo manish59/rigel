@@ -560,20 +560,39 @@ struct Scopes {
     redactor: Redactor,
 }
 
+/// The environment a tool call uses: the one it names, else the one selected in the
+/// collection's project (ADR 0030).
+fn env_for(root: &Path, named: Option<&str>) -> Option<String> {
+    named.map(str::to_owned).or_else(|| {
+        rigel_model::project::context_for(root)
+            .selected_environment()
+            .map(str::to_owned)
+    })
+}
+
 fn build_scopes(
+    root: &Path,
     c: &Collection,
     env_name: Option<&str>,
     agent_vars: &BTreeMap<String, String>,
 ) -> Result<Scopes, String> {
     let env = match env_name {
         None => None,
-        Some(n) => Some(c.environment(n).cloned().ok_or_else(|| {
-            let names: Vec<_> = c.environments.iter().map(|e| e.name.as_str()).collect();
-            format!(
-                "no environment named {n:?} (available: {})",
-                names.join(", ")
+        Some(n) => {
+            let e = c.environment(n).ok_or_else(|| {
+                let names: Vec<_> = c.environments.iter().map(|e| e.name.as_str()).collect();
+                format!(
+                    "no environment named {n:?} (available: {})",
+                    names.join(", ")
+                )
+            })?;
+            // Personal values (`environments/.local/`) overlay the shared file.
+            Some(
+                rigel_model::project::context_for(root)
+                    .with_overlay(e)
+                    .map_err(|e| e.to_string())?,
             )
-        })?),
+        }
     };
     let mut redactor = Redactor::new();
     let mut env_overrides = VarMap::new();
@@ -1112,7 +1131,7 @@ impl RigelMcp {
         let r = async {
             let root = self.resolve_root(a.collection.as_deref())?;
             let c = self.load(&root).await?;
-            call.redactor = build_scopes(&c, None, &BTreeMap::new())?.redactor;
+            call.redactor = build_scopes(&root, &c, None, &BTreeMap::new())?.redactor;
             Ok(tree(&c.root))
         }
         .await;
@@ -1135,7 +1154,7 @@ impl RigelMcp {
         let r = async {
             let root = self.resolve_root(a.collection.as_deref())?;
             let c = self.load(&root).await?;
-            let scopes = build_scopes(&c, a.env.as_deref(), &BTreeMap::new())?;
+            let scopes = build_scopes(&root, &c, env_for(&root, a.env.as_deref()).as_deref(), &BTreeMap::new())?;
             call.redactor = scopes.redactor;
             let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
             let auth = Collection::effective_auth(&anc, &item.request);
@@ -1172,7 +1191,7 @@ impl RigelMcp {
         let r = async {
             let root = self.resolve_root(a.collection.as_deref())?;
             let c = self.load(&root).await?;
-            call.redactor = build_scopes(&c, None, &BTreeMap::new())?.redactor;
+            call.redactor = build_scopes(&root, &c, None, &BTreeMap::new())?.redactor;
             let envs: Vec<Value> = c
                 .environments
                 .iter()
@@ -1425,7 +1444,12 @@ impl RigelMcp {
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let mut scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let mut scopes = build_scopes(
+            &root,
+            &c,
+            env_for(&root, a.env.as_deref()).as_deref(),
+            &agent_vars,
+        )?;
         let _resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
@@ -1654,7 +1678,12 @@ impl RigelMcp {
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
         check_agent_vars(&agent_vars)?;
-        let mut scopes = build_scopes(&c, a.env.as_deref(), &agent_vars)?;
+        let mut scopes = build_scopes(
+            &root,
+            &c,
+            env_for(&root, a.env.as_deref()).as_deref(),
+            &agent_vars,
+        )?;
         let resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;

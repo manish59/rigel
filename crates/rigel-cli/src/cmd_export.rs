@@ -42,9 +42,22 @@ pub struct ExportArgs {
     pub env: Option<String>,
 }
 
-pub fn run(args: ExportArgs, json: bool) -> Result<()> {
-    let collection = rigel_model::fs::load_collection(&args.collection)
+pub fn run(mut args: ExportArgs, json: bool) -> Result<()> {
+    let mut collection = rigel_model::fs::load_collection(&args.collection)
         .with_context(|| format!("loading {}", args.collection.display()))?;
+    // Without `-e`, the project's selected environment (ADR 0030).
+    if args.env.is_none() {
+        args.env = rigel_model::project::context_for(&args.collection)
+            .selected_environment()
+            .map(str::to_owned);
+    }
+    // Other tools keep variables on the collection: a collection with legacy variables
+    // exports them; otherwise the selected environment's are exported there.
+    if collection.meta.variables.is_empty()
+        && let Some(env) = args.env.as_deref().and_then(|n| collection.environment(n))
+    {
+        collection.meta.variables = env.variables.clone();
+    }
     // Never a credential in an export (ADR 0029): blanked, `{{variables}}` kept.
     let (collection, blanked) = export::sanitize::collection_without_secrets(&collection);
     let (text, mut warnings) = match args.format {
