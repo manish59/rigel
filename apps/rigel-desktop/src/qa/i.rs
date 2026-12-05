@@ -30,7 +30,109 @@ pub fn cases() -> Vec<Case> {
             "Not set up for the environment: message, Add values, Pick another",
             i1_9
         ),
+        (
+            "I11.11",
+            "Connections grid: Test a cell, Test all, Test every environment",
+            i11_11
+        ),
     ]
+}
+
+/// I11.11: the Connections grid of the open collection: Test in a cell, Test all (the
+/// active environment's column), Test every environment; a cell the connection isn't set
+/// up for shows "— not set up".
+async fn i11_11(q: &mut Qa, cx: &mut AsyncWindowContext) {
+    let Some((local, prod)) = setup(q) else {
+        return;
+    };
+    write_orders(q, &local, &prod);
+    let dir = q.collection().join("databases");
+    if std::fs::write(
+        dir.join("staging-only.toml"),
+        "kind = \"postgres\"\n\n[env.staging]\nhost = \"stage-db\"\n",
+    )
+    .is_err()
+    {
+        q.fail("cannot write databases/staging-only.toml");
+        return;
+    }
+    q.open_collection(cx).await;
+    q.act(cx, |v, w, cx| v.toggle_tool(Tool::Connections, w, cx));
+    let ok = q
+        .wait(cx, "the grid", 10, |v, cx| {
+            v.tools.open == Some(Tool::Connections) && !v.tools.conns.read(cx).loading()
+        })
+        .await;
+    if !ok {
+        return;
+    }
+    let find = |q: &mut Qa, cx: &mut AsyncWindowContext, name: &str, env: &str| {
+        let (n, e) = (name.to_owned(), env.to_owned());
+        q.read(cx, move |v, cx| {
+            let w = v.tools.conns.read(cx);
+            w.find(&n).zip(w.env_col(&e))
+        })
+        .flatten()
+    };
+    let cols = q
+        .read(cx, |v, cx| {
+            v.tools
+                .conns
+                .read(cx)
+                .grid()
+                .envs
+                .iter()
+                .map(|e| e.name.clone().unwrap_or_default())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    q.eq(
+        "columns, the active environment first",
+        cols,
+        vec!["local".to_owned(), "prod".to_owned(), "staging".to_owned()],
+    );
+    q.shot(cx, "grid").await;
+    let Some((ri, ci)) = find(q, cx, "orders", "prod") else {
+        q.fail("orders/prod is not in the grid");
+        return;
+    };
+    q.click(cx, &format!("conn-test-{ri}-{ci}")).await;
+    q.wait(cx, "the cell's result", 15, move |v, cx| {
+        v.tools
+            .conns
+            .read(cx)
+            .outcome(ri, ci)
+            .is_some_and(|o| !matches!(o, crate::panels::conn_window::probe::Outcome::Running))
+    })
+    .await;
+    let text = q
+        .read(cx, move |v, cx| {
+            v.tools.conns.read(cx).outcome(ri, ci).map(|o| o.text())
+        })
+        .flatten()
+        .unwrap_or_default();
+    q.contains("orders connects in prod", &text, "✓ Connected in");
+    q.shot(cx, "cell-tested").await;
+    if let Some((r2, c2)) = find(q, cx, "staging-only", "local") {
+        let drawn = q.shown(cx, &format!("conn-cell-{r2}-{c2}")).await;
+        q.check("the not-set-up cell is drawn", drawn);
+        let test = q.shown(cx, &format!("conn-test-{r2}-{c2}")).await;
+        q.check("a not-set-up cell has no Test", !test);
+    }
+    q.click(cx, "conn-test-all").await;
+    q.wait(cx, "Test all", 30, |v, cx| !v.tools.conns.read(cx).busy())
+        .await;
+    q.shot(cx, "test-all").await;
+    q.click(cx, "conn-test-every").await;
+    q.wait(cx, "Test every environment", 30, |v, cx| {
+        !v.tools.conns.read(cx).busy()
+    })
+    .await;
+    let summary = q
+        .read(cx, |v, cx| v.tools.conns.read(cx).summary_text())
+        .unwrap_or_default();
+    q.note(summary);
+    q.shot(cx, "test-every").await;
 }
 
 /// A SQLite file in `dir` with table `who` holding one row, `label`.

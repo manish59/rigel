@@ -53,8 +53,9 @@ Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.s
 | I9.4 | Postgres with TLS | Connect with `sslmode=require` | Manual (testenv has no TLS Postgres) | `I9.4-tls` |
 | I10.1 | Request with a `pm.db` test | Send in the desktop app | `pm.db.query`, `pm.db.one` and a refused `pm.db.exec` all pass | — |
 | I10.2 | Same | Send with a wrong expectation and an unknown connection | Both fail with their messages | — |
-| I11.1–I11.5 | Shop (open) and Billing (recent) fixtures | Open Connections; click Test on each row | Grouped by collection; working row OK; dead server fails; a missing credential is named; a bad file shows its parse error | `I11.1-list`, `I11.3-dead` |
-| I11.6–I11.7 | Same | Click Test all; add a file; click Refresh | Summary counts every row; Refresh re-reads (the new file appears) | `I11.6-test-all` |
-| I11.8 | Same | Click Open collection on a Billing row | The app switches to Billing and the window closes | — |
+| I11.1–I11.5 | Shop fixture (`dev`, `prod` red; Billing recent) | Open Connections in `prod`; click Test in cells | A grid: rows = Shop's connections only, columns = environments with the active one first and prod in the production colour; a working cell shows ✓ N ms; a dead server ✗ with the driver message; a missing credential 🔒 Sign in; a cell the connection isn't set up for shows "— not set up" with no Test; an unreadable file spans its row with the parse error | `I11.1-grid`, `I11.3-dead` |
+| I11.6–I11.7 | Same, in `dev` | Click Test all; click Test every environment; add a file; click Refresh | Test all fills the active column only; Test every environment fills the others; the summary counts them; Refresh clears results and re-reads | `I11.6-test-all` |
+| I11.8 | Same | Look for Billing's connections | Not listed (the grid is the open collection only; copy one with "Copy from another collection…" in the New connection form) | — |
 | I11.9 | A collection with no connections | Open Connections | The empty state is shown | `I11.9-empty` |
-| I11.10 | Full testenv (live) | Click Test all | Every database and broker connects; the wrong-password and down rows fail with the driver message | `I11.10-live` |
+| I11.10 | Full testenv (live), environment `qa` | Click Test all | Every database and broker connects; the wrong-password and down rows fail with the driver message | `I11.10-live` |
+| I11.11 | QA collection + `prod` (red), `staging`, `orders` (Default + `[env.prod]`), `staging-only` | `--qa`: open Connections; Test orders in prod; Test all; Test every environment | Columns local (Active), prod, staging; ✓ in the prod cell; "— not set up" cells have no Test; every set-up cell has a result | `01-grid` … `04-test-every` |
