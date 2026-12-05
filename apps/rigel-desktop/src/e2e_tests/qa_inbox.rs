@@ -148,10 +148,10 @@ async fn qa_l1_inbox_receive_filter_clear_stop(cx: &mut TestAppContext) {
 
     click(vcx, "inbox-stop");
     assert!(!view.read_with(vcx, |v, _| v.running()));
-    assert!(
-        TcpStream::connect(("127.0.0.1", smtp)).is_err(),
-        "Stop closes the SMTP port"
-    );
+    // Stop aborts the server task; the listener closes when the runtime drops it.
+    wait_until(vcx, "Stop to close the SMTP port", |_| {
+        TcpStream::connect(("127.0.0.1", smtp)).is_err()
+    });
 }
 
 /// L1.8 Fault simulation: a recipient matching the reject pattern gets 550, others 250.
