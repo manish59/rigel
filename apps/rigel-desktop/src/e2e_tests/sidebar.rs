@@ -250,6 +250,40 @@ fn welcome_scrolls_to_the_recent_list(cx: &mut TestAppContext) {
     );
 }
 
+/// Typing `oauth` into the filter (⇧⌘F, then keys) lists the requests that contain it
+/// before those that only match letter by letter (QA B1.6).
+#[gpui::test]
+fn filter_lists_substring_matches_first(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    c.request("Digest (MD5, qop=auth)", "GET", "/digest", "", "");
+    c.request("Basic", "GET", "/basic", "", "");
+    c.request("OAuth2 client credentials", "POST", "/token", "", "");
+    c.request("OAuth2 password", "POST", "/token", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| v.rows.len() == 4)
+    });
+    cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-shift-f"
+    } else {
+        "ctrl-shift-f"
+    });
+    cx.simulate_input("OAuth");
+    cx.run_until_parked();
+    wait_until(cx, "the filter result", |c| {
+        view.read_with(c, |v, _| !v.filter_pending() && v.rows.len() == 3)
+    });
+    assert_eq!(
+        shown(&view, cx),
+        [
+            "OAuth2 client credentials",
+            "OAuth2 password",
+            "Digest (MD5, qop=auth)"
+        ]
+    );
+}
+
 /// The mouse wheel scrolls a long sidebar (QA: rows below the fold are reached by scrolling).
 #[gpui::test]
 fn wheel_scrolls_the_sidebar(cx: &mut TestAppContext) {
