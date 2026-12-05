@@ -1,0 +1,9 @@
+{
+  "id": "22222222-bbbb-4bbb-8bbb-000000000001",
+  "name": "Shop local",
+  "values": [
+    { "key": "shop_url", "value": "http://127.0.0.1:9/shop", "enabled": true },
+    { "key": "shop_token", "value": "not-imported", "type": "secret", "enabled": true }
+  ],
+  "_postman_variable_scope": "environment"
+}

@@ -185,6 +185,11 @@ impl AppView {
         let Some(path) = paths.first().cloned() else {
             return;
         };
+        // Several files, or a Postman export folder: the bulk import (ADR 0029).
+        if paths.len() > 1 || (path.is_dir() && rigel_import::postman_bulk::is_bulk_dir(&path)) {
+            self.open_bulk_import(paths.to_vec(), window, cx);
+            return;
+        }
         // A folder opens as a collection, unless it is a Bruno collection to import.
         if path.is_dir()
             && (path.join(rigel_model::fs::COLLECTION_FILE).is_file()
@@ -201,10 +206,13 @@ impl AppView {
             } else {
                 crate::panels::import::logic::read_text_file(&p2)?
             };
+            if rigel_import::postman_bulk::is_dump(&text) {
+                return Ok(None); // a Postman data dump: the bulk import
+            }
             // From the path: relative OpenAPI `$ref`s and WSDL imports resolve.
             let imported =
                 rigel_import::import_path(&p2, &text, None).map_err(|e| e.to_string())?;
-            write_workspace(&imported)
+            write_workspace(&imported).map(Some)
         });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -213,7 +221,11 @@ impl AppView {
                     return; // cancelled
                 }
                 match res {
-                    Ok(root) => this.open_workspace(root, window, cx),
+                    Ok(Some(root)) => this.open_workspace(root, window, cx),
+                    Ok(None) => {
+                        this.dismiss_opening(window, cx);
+                        this.open_bulk_import(vec![path], window, cx);
+                    }
                     Err(e) => this.open_failed(
                         path,
                         format!("Cannot import the dropped file: {e}"),

@@ -34,6 +34,8 @@ pub(crate) enum Act {
     ShowChanges(String),
     /// Open the runner on a folder (`None`: the whole collection).
     Run(Option<String>),
+    /// A workspace-view collection action (`ws_view.rs`).
+    Ws(crate::ws_view::WsAct),
 }
 
 /// Icon for a context-menu action.
@@ -54,6 +56,7 @@ fn act_icon(act: &Act) -> &'static str {
         Act::LoadTest(_) => "zap",
         Act::Run(_) => "play",
         Act::ShowChanges(_) => "git-branch",
+        Act::Ws(a) => a.icon(),
     }
 }
 
@@ -64,22 +67,33 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             .unwrap_or_default()
     };
     match target {
-        MenuTarget::Root => vec![
-            ("New request".into(), Act::NewRequest(String::new()), false),
-            ("New folder".into(), Act::NewFolder(String::new()), false),
-            ("Run collection…".into(), Act::Run(None), false),
-            ("Settings…".into(), Act::Settings(None), false),
-            (
-                crate::ui::plat("Import…  (Shift+Cmd+I)"),
-                Act::Tool(crate::panels::host::Tool::Import),
-                false,
-            ),
-            (
-                crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
-                Act::Tool(crate::panels::host::Tool::Export),
-                false,
-            ),
-        ],
+        MenuTarget::Root => {
+            let mut v = vec![
+                ("New request".into(), Act::NewRequest(String::new()), false),
+                ("New folder".into(), Act::NewFolder(String::new()), false),
+                ("Run collection…".into(), Act::Run(None), false),
+                ("Settings…".into(), Act::Settings(None), false),
+                (
+                    crate::ui::plat("Import…  (Shift+Cmd+I)"),
+                    Act::Tool(crate::panels::host::Tool::Import),
+                    false,
+                ),
+                (
+                    crate::ui::plat("Export collection…  (Shift+Cmd+E)"),
+                    Act::Tool(crate::panels::host::Tool::Export),
+                    false,
+                ),
+            ];
+            // Every collection of the workspace at once (ADR 0029).
+            if view.in_workspace() {
+                v.push((
+                    "Export workspace…".into(),
+                    Act::Ws(crate::ws_view::WsAct::ExportWorkspace),
+                    false,
+                ));
+            }
+            v
+        }
         MenuTarget::Row {
             path,
             is_folder: true,
@@ -117,12 +131,18 @@ pub(crate) fn menu_items(target: &MenuTarget, view: &AppView) -> Vec<(String, Ac
             ("Load test…".into(), Act::LoadTest(path.clone()), false),
             ("Show changes".into(), Act::ShowChanges(path.clone()), false),
             (
+                "Export request…".into(),
+                Act::Ws(crate::ws_view::WsAct::ExportRequest(path.clone())),
+                false,
+            ),
+            (
                 "Reveal in file manager".into(),
                 Act::Reveal(path.clone()),
                 false,
             ),
             ("Delete…".into(), Act::Delete(path.clone(), false), true),
         ],
+        MenuTarget::Coll(i) => crate::ws_view::coll_menu_items(*i, view),
         MenuTarget::Tab(id) => {
             let pinned = view
                 .tabs
@@ -788,6 +808,7 @@ impl AppView {
                 let t = folder.map_or(Target::Collection, Target::Folder);
                 self.open_coll_settings(t, window, cx)
             }
+            Act::Ws(a) => self.run_ws_act(a, window, cx),
             Act::TogglePin(id) => {
                 if let Some(ix) = self.tabs.iter().position(|t| t.id == id) {
                     self.toggle_pin(ix, cx);

@@ -127,6 +127,14 @@ pub fn export(c: &Collection, format: Format) -> Output {
 /// Like [`export`]; `env` names the environment that resolves `{{variables}}`
 /// where the format supports it (cURL).
 pub fn export_with(c: &Collection, format: Format, env: Option<&str>) -> Output {
+    // Never a credential in an export (ADR 0029): blanked, `{{variables}}` kept.
+    let (clean, blanked) = rigel_import::export::sanitize::collection_without_secrets(c);
+    let mut out = export_clean(&clean, format, env);
+    out.warnings.extend(blanked);
+    out
+}
+
+fn export_clean(c: &Collection, format: Format, env: Option<&str>) -> Output {
     let mut files = Vec::new();
     let (text, warnings) = match format {
         Format::Postman => {

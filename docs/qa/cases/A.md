@@ -77,6 +77,24 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=A2.2` (`apps/rigel-desktop/src/qa/a.rs`)
 - **Screenshots:** `01-chooser.png`, `02-picked.png`
 
+## A2.5 Workspace view: open all as workspace, switch from a request
+
+- **Preconditions:** First run (no collection)
+- **Test data:** a folder holding 3 copies of the test collection
+- **Steps:** Open the parent folder; click **Open all 3 as workspace**; collapse the first collection, expand the second, click one of its requests (opening its folder first).
+- **Expected:** One sidebar with the 3 collections as nodes and the Workspace | Collection toggle; the request opens in the second collection without a prompt, the view stays Workspace, both collections have a title-bar tab, the environment picker lists the second collection's environments.
+- **Automated:** `--qa=A2.5` (`apps/rigel-desktop/src/qa/ws.rs`)
+- **Screenshots:** `01-workspace.png`, `02-collapsed.png`, `03-expanded.png`, `04-switched.png`
+
+## A2.6 Workspace view: large-workspace banner and the view toggle
+
+- **Preconditions:** First run (no collection)
+- **Test data:** a folder holding 16 one-request collections
+- **Steps:** Open it as a workspace; click **Keep workspace view**; click **Collection** in the toggle; click **Workspace**.
+- **Expected:** The banner "This workspace is large. Switch to Collection view for a focused sidebar?" with Switch, Keep workspace view and Don't ask again; Keep hides it and keeps the view; the toggle switches views and the banner is not shown again.
+- **Automated:** `--qa=A2.6` (`apps/rigel-desktop/src/qa/ws.rs`)
+- **Screenshots:** `01-banner.png`, `02-collection-view.png`, `03-toggle.png`
+
 ## A2.3 Open folder: empty folder says so
 
 - **Preconditions:** First run (no collection)

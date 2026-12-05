@@ -45,7 +45,9 @@ pub struct ExportArgs {
 pub fn run(args: ExportArgs, json: bool) -> Result<()> {
     let collection = rigel_model::fs::load_collection(&args.collection)
         .with_context(|| format!("loading {}", args.collection.display()))?;
-    let (text, warnings) = match args.format {
+    // Never a credential in an export (ADR 0029): blanked, `{{variables}}` kept.
+    let (collection, blanked) = export::sanitize::collection_without_secrets(&collection);
+    let (text, mut warnings) = match args.format {
         Format::Postman => {
             let e = export::postman_with_warnings(&collection);
             (e.text, e.warnings)
@@ -79,8 +81,9 @@ pub fn run(args: ExportArgs, json: bool) -> Result<()> {
             let Some(dir) = &args.output else {
                 bail!("--output <directory> is required with --format bruno");
             };
-            let e = export::write_bruno(&collection, dir)
+            let mut e = export::write_bruno(&collection, dir)
                 .with_context(|| format!("writing {}", dir.display()))?;
+            e.warnings.extend(blanked);
             if json {
                 crate::json_out::emit(
                     "export",
@@ -107,6 +110,7 @@ pub fn run(args: ExportArgs, json: bool) -> Result<()> {
             (e.text, e.warnings)
         }
     };
+    warnings.extend(blanked);
     if json {
         let content = args.output.is_none().then_some(text.as_str());
         if let Some(path) = &args.output {

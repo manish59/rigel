@@ -80,7 +80,7 @@ impl AppView {
             self.rows.len(),
             cx.processor(move |this, range: std::ops::Range<usize>, _w, cx| {
                 range
-                    .map(|ix| this.sidebar_row(ix, &active_src, cx))
+                    .map(|ix| this.sidebar_row(ix, &active_src, 0, cx))
                     .collect::<Vec<_>>()
             }),
         )
@@ -167,6 +167,8 @@ impl AppView {
                             ),
                     ),
             )
+            // Workspace | Collection, when the collection belongs to a workspace.
+            .children(self.view_toggle(cx))
             .child(
                 div().px(s(10.)).pb(s(6.)).child(
                     div()
@@ -262,10 +264,19 @@ impl AppView {
             )
     }
 
-    fn sidebar_row(&self, ix: usize, active_src: &str, cx: &mut Context<Self>) -> AnyElement {
+    /// Row `ix` of the open collection, `indent` levels deeper than its depth (the
+    /// workspace view nests it under its collection node).
+    pub(crate) fn sidebar_row(
+        &self,
+        ix: usize,
+        active_src: &str,
+        indent: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let p = pal(cx);
         let row = &self.rows[ix];
-        let pad = s(6. + row.depth as f32 * 14.);
+        let depth = row.depth + indent;
+        let pad = s(6. + depth as f32 * 14.);
         let path = row.path.to_string();
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
         let renaming = self
@@ -299,7 +310,7 @@ impl AppView {
             .border_1()
             .border_color(gpui::Hsla::transparent_black())
             .relative()
-            .children((0..row.depth).map(|d| {
+            .children((0..depth).map(|d| {
                 div()
                     .absolute()
                     .top_0()
@@ -520,7 +531,7 @@ impl AppView {
         // A new row lands at the end of its folder, often below the fold: bring the field
         // into view so the user sees what they are typing.
         self.sidebar_scroll
-            .scroll_to_item(ix, gpui::ScrollStrategy::Top);
+            .scroll_to_item(self.sidebar_list_ix(ix), gpui::ScrollStrategy::Top);
         let row = &self.rows[ix];
         let is_folder = matches!(row.kind, RowKind::Folder { .. });
         let text = row.label.clone();

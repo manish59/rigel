@@ -79,6 +79,37 @@ pub struct Settings {
     pub updates: rigel_update::UserSettings,
     /// Collections open as title-bar tabs, in strip order (see `coll_tabs.rs`).
     pub open_collections: Vec<OpenCollection>,
+    /// Folders opened as a workspace of collections, newest first (`ws_view.rs`).
+    pub workspaces: Vec<WorkspacePref>,
+    /// Offer Collection view when a workspace is large ("Don't ask again" clears it).
+    pub ask_large_workspace: bool,
+}
+
+/// How the sidebar shows a workspace of collections.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SidebarView {
+    /// Every collection of the workspace, each a top-level node.
+    #[default]
+    Workspace,
+    /// Only the open collection (the view before workspaces existed).
+    Collection,
+}
+
+/// What is remembered about one workspace folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspacePref {
+    /// The workspace folder (canonical spelling).
+    pub path: PathBuf,
+    /// Sidebar view chosen for it.
+    pub view: SidebarView,
+    /// The large-workspace prompt was answered for it.
+    pub large_answered: bool,
+    /// Collections removed from its sidebar (their files stay).
+    pub hidden: Vec<PathBuf>,
+    /// The collection that was active last.
+    pub last_active: Option<PathBuf>,
 }
 
 /// A collection tab in the title bar: its root and the name it showed last.
@@ -105,6 +136,8 @@ impl Default for Settings {
             active_collection: 0,
             updates: rigel_update::UserSettings::default(),
             open_collections: Vec::new(),
+            workspaces: Vec::new(),
+            ask_large_workspace: true,
         }
     }
 }
@@ -119,6 +152,7 @@ impl Settings {
         self.split_ratio = fin(self.split_ratio, 0.45).clamp(0.2, 0.8);
         self.recent.truncate(10);
         self.open_collections.truncate(64);
+        self.workspaces.truncate(32);
     }
 
     /// Zoom the editor font by `steps` (`0` resets).

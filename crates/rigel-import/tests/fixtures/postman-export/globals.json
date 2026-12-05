@@ -1,0 +1,8 @@
+{
+  "id": "33333333-cccc-4ccc-8ccc-000000000001",
+  "name": "Globals",
+  "values": [
+    { "key": "tenant", "value": "acme", "enabled": true }
+  ],
+  "_postman_variable_scope": "globals"
+}

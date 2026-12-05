@@ -16,6 +16,11 @@ pub fn cases() -> Vec<Case> {
         ("B1.4", "Sidebar: duplicate and delete", b1_4),
         ("B1.5", "Sidebar: drag to reorder and into a folder", b1_5),
         ("B1.6", "Sidebar: filter", b1_6),
+        (
+            "B1.7",
+            "Workspace view: the filter searches every collection",
+            super::ws::b1_7
+        ),
         ("B2.1", "Tabs: open, pin, reorder, close others", b2_1),
         ("B2.2", "Tabs: unsaved marker, save, save as", b2_2),
         ("B2.3", "Tabs: closing an unsaved tab asks first", b2_3),

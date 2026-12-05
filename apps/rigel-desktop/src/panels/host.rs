@@ -760,6 +760,11 @@ impl AppView {
                         }
                         this.revalidate(cx);
                     }
+                    ImportEvent::Bulk(paths) => {
+                        let paths = paths.clone();
+                        this.close_tool(cx);
+                        this.open_bulk_import(paths, window, cx);
+                    }
                     ImportEvent::Close => {
                         this.close_tool(cx);
                     }

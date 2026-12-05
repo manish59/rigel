@@ -7,6 +7,7 @@ pub mod har;
 pub mod insomnia;
 pub mod openapi;
 pub mod postman;
+pub mod sanitize;
 
 pub use bruno::{BrunoExport, BrunoFile, bruno_files, write_bruno};
 pub use curl::{curl, curl_with_warnings};

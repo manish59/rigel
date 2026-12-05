@@ -59,6 +59,15 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=B1.6` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-filtered.png`, `02-no-match.png`
 
+## B1.7 Workspace view: the filter searches every collection
+
+- **Preconditions:** First run; a workspace of Alpha and Beta (both have "Ping", Beta has "List orders"), opened with **Open all as workspace**
+- **Test data:** -
+- **Steps:** Type `orders` in the filter; type `ping`; clear.
+- **Expected:** `orders` shows only Beta with "List orders" (Beta is not the open collection); `ping` shows both collections; clearing restores the tree.
+- **Automated:** `--qa=B1.7` (`apps/rigel-desktop/src/qa/ws.rs`)
+- **Screenshots:** `01-filtered.png`
+
 ## B2.1 Tabs: open, pin, reorder, close others
 
 - **Preconditions:** Collection open, env `local`

@@ -1,0 +1,8 @@
+{
+  "id": "22222222-bbbb-4bbb-8bbb-000000000002",
+  "name": "Staging",
+  "values": [
+    { "key": "region", "value": "eu-west-1", "enabled": true }
+  ],
+  "_postman_variable_scope": "environment"
+}
