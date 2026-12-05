@@ -1,6 +1,6 @@
 # 0023: Reusable messaging, storage and observability connections
 
-Date: 2026-12-04. Status: accepted. Follows [0022](0022-reusable-connections.md) (databases).
+Date: 2026-12-04. Status: accepted. Follows [0022](0022-reusable-connections.md) (databases). Its user-experience parts are superseded by [0027](0027-connections-default-values-and-environment-overrides.md).
 
 ## Context
 

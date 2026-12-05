@@ -9329,6 +9329,7 @@ dependencies = [
  "protox",
  "rdkafka",
  "reqwest 0.13.5",
+ "rigel-model",
  "serde",
  "serde_json",
  "serde_json_path",

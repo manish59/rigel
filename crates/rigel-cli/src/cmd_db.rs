@@ -127,7 +127,7 @@ fn list(collection: &Path, json: bool) -> Result<bool> {
             .map(|(n, c)| {
                 json!({
                     "name": n, "kind": c.kind, "host": c.host, "database": c.database,
-                    "allow_writes": c.allow_writes,
+                    "allow_writes": c.allow_writes, "env": c.env_sections(),
                 })
             })
             .collect();
@@ -171,20 +171,14 @@ async fn open(
         );
     }
     let collection = load_collection(&c.collection)?;
-    let mut config = load_connection(&c.collection, &c.connection)?;
-    config.allow_writes |= allow_writes;
-    if let Some(t) = c.timeout_ms {
-        config.timeout_ms = t;
-    }
-    if let Some(m) = c.max_rows {
-        config.max_rows = m;
-    }
+    let file = load_connection(&c.collection, &c.connection)?;
 
     let mut vars = VariableScopes::default();
     for v in collection.meta.variables.iter().filter(|v| v.enabled) {
         vars.collection.insert(v.key.clone(), v.value.clone());
     }
     let mut env_name = None;
+    let mut env_production = false;
     if let Some(sel) = &c.environment {
         let env = if Path::new(sel).is_file() {
             load_environment(Path::new(sel))?
@@ -195,6 +189,7 @@ async fn open(
                 .with_context(|| format!("no environment named {sel:?}"))?
         };
         env_name = Some(env.name.clone());
+        env_production = rigel_model::env::is_production_env(&env);
         for v in env.variables.iter().filter(|v| v.enabled) {
             vars.environment.insert(v.key.clone(), v.value.clone());
         }
@@ -215,8 +210,20 @@ async fn open(
         scope: &scope,
         environment: env_name.as_deref(),
     };
-    if let Some(why) = config.environment_problem(&c.connection, env_name.as_deref()) {
+    if let Some(why) = file.environment_problem(&c.connection, env_name.as_deref()) {
         bail!("{why}");
+    }
+    // ADR 0027: a connection with per-environment values follows its environment's safety
+    // (production: read-only unless that environment's own values allow writes, and every
+    // write asks). Files without sections keep the `--production` flag only, as before.
+    let production = c.production || (!file.env.is_empty() && env_production);
+    let mut config = file.effective(env_name.as_deref(), production)?;
+    config.allow_writes |= allow_writes;
+    if let Some(t) = c.timeout_ms {
+        config.timeout_ms = t;
+    }
+    if let Some(m) = c.max_rows {
+        config.max_rows = m;
     }
     let spec = config.resolve(&ctx)?;
     let hook: Option<ConfirmHook> = confirm.then(|| {
@@ -225,7 +232,7 @@ async fn open(
     });
     let policy = WritePolicy {
         allow_writes: spec.allow_writes,
-        env_is_production: c.production,
+        env_is_production: production,
         confirm: hook,
     };
     let mut registry =

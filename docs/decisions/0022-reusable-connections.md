@@ -1,6 +1,6 @@
 # 0022: Reusable named connections: in the collection, without credentials
 
-Date: 2026-12-04. Status: accepted (databases done; messaging, storage and observability follow).
+Date: 2026-12-04. Status: accepted (databases done; messaging, storage and observability follow). Its user-experience parts (tags, per-environment variables, lists) are superseded by [0027](0027-connections-default-values-and-environment-overrides.md).
 
 ## Context
 

@@ -1,9 +1,12 @@
 //! Named service connections: `messaging/<name>.toml`, `storage/<name>.toml` and
 //! `observability/<name>.toml` in a collection.
 //!
-//! A connection is created once, under one name, and is shared through git. It may be tagged
-//! with the environments it exists in (`environments = ["dev", "prod"]`; absent means every
-//! environment); values that differ per environment are `{{variables}}`. Files never hold
+//! A connection is created once, under one name, and is shared through git. Its top-level
+//! keys are the Default values; an `[env.<name>]` table overrides only what differs in that
+//! environment (usually the host). An environment whose values leave a required field empty
+//! does not offer the connection (ADR 0027). The older ways keep working: an
+//! `environments = ["dev", "prod"]` tag (exists only there) and `{{variables}}` set per
+//! environment. Files never hold
 //! credentials: a `*_var` key names a secret (variables, OS keychain per collection and
 //! environment, then `RIGEL_SECRET_<NAME>`), or a value is a `{{variable}}` or an external
 //! reference (`vault://...`).
@@ -118,6 +121,12 @@ pub struct ConnectionInfo {
     pub kind: String,
     /// Environments it exists in; empty: all.
     pub environments: Vec<String>,
+    /// Environments with an `[env.<name>]` section, in file order (ADR 0027).
+    pub env_sections: Vec<String>,
+    /// Required fields the Default values leave empty (empty: complete).
+    pub default_missing: Vec<String>,
+    /// Sections (of `env_sections`) whose values still leave a required field empty.
+    pub incomplete: Vec<String>,
     /// Path of the file.
     pub path: PathBuf,
     /// Why the file could not be read, if it could not.
@@ -125,15 +134,76 @@ pub struct ConnectionInfo {
 }
 
 impl ConnectionInfo {
-    /// Whether the connection exists in `env`. Untagged connections exist everywhere; with no
-    /// active environment (`None`) every connection is usable, as for databases (ADR 0022).
+    /// A listing without per-environment sections (programmatic use and tests).
+    pub fn new(
+        name: impl Into<String>,
+        family: Family,
+        kind: impl Into<String>,
+        environments: Vec<String>,
+        path: PathBuf,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            family,
+            kind: kind.into(),
+            environments,
+            env_sections: Vec::new(),
+            default_missing: Vec::new(),
+            incomplete: Vec::new(),
+            path,
+            error: None,
+        }
+    }
+
+    /// The listing of `t` (a parsed file): kind, tag, sections and which ones are incomplete.
+    pub fn from_table(
+        name: &str,
+        family: Family,
+        path: PathBuf,
+        t: &toml::Table,
+    ) -> Result<Self, String> {
+        let (kind, environments) = meta_of(family, name, t)?;
+        let sections = env_sections(t)?;
+        let (default_missing, incomplete) = if sections.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            let incomplete = sections
+                .iter()
+                .filter(|e| !missing_required(&kind, &overlay(t, Some(e))).is_empty())
+                .cloned()
+                .collect();
+            (missing_required(&kind, &overlay(t, None)), incomplete)
+        };
+        Ok(Self {
+            name: name.to_owned(),
+            family,
+            kind,
+            environments,
+            env_sections: sections,
+            default_missing,
+            incomplete,
+            path,
+            error: None,
+        })
+    }
+
+    /// Whether the connection is offered in `env` ([`Availability::Ready`]).
     pub fn available_in(&self, env: Option<&str>) -> bool {
-        self.environments.is_empty()
-            || env.is_none_or(|e| {
-                self.environments
-                    .iter()
-                    .any(|x| x.trim().eq_ignore_ascii_case(e.trim()))
-            })
+        self.availability(env) == Availability::Ready
+    }
+
+    /// Where the connection stands in `env`. The legacy tag first (untagged: everywhere; no
+    /// active environment: allowed, ADR 0022); then, only for a file with `[env.*]`
+    /// sections, whether its values for `env` (that section over the Default values) fill
+    /// every required field. Files without sections are ready everywhere, as before ADR 0027.
+    pub fn availability(&self, env: Option<&str>) -> Availability {
+        availability_of(
+            &self.environments,
+            &self.env_sections,
+            &self.default_missing,
+            &self.incomplete,
+            env,
+        )
     }
 
     /// Tagged, and every environment it is tagged for is production
@@ -149,16 +219,12 @@ impl ConnectionInfo {
     /// `Ok` when the connection may be used in `env`, else an error naming it and its
     /// environments.
     pub fn check_environment(&self, env: Option<&str>) -> Result<(), String> {
-        if self.available_in(env) {
-            return Ok(());
+        match self.availability(env) {
+            Availability::Ready => Ok(()),
+            // Same wording as database connections (rigel-db `environment_problem`).
+            Availability::NotListed => Err(not_listed_message(&self.name, env, &self.environments)),
+            Availability::NotSetUp => Err(not_set_up_message(&self.name, env)),
         }
-        // Same wording as database connections (rigel-db `environment_problem`).
-        Err(format!(
-            "connection `{}` is not available in environment '{}' (it exists in {})",
-            self.name,
-            env.unwrap_or_default(),
-            self.environments.join(", ")
-        ))
     }
 }
 
@@ -224,20 +290,256 @@ pub fn set_environments(t: &mut toml::Table, envs: &[String]) {
     }
 }
 
+// ---------------------------------------------------------------- per-environment values
+
+/// Table of per-environment overrides: `[env.<name>]` (ADR 0027).
+pub const ENV_TABLE: &str = "env";
+
+/// Whether a connection is offered in an environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    /// Offered: its values for the environment are complete.
+    Ready,
+    /// The legacy `environments = [..]` tag leaves this environment out.
+    NotListed,
+    /// The file has `[env.*]` sections and this environment's values leave a required field
+    /// empty ("isn't set up for <env>").
+    NotSetUp,
+}
+
+/// Environment names compare trimmed and case-insensitively.
+pub fn same_env(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// The availability rule shared by every family and by databases (see
+/// [`ConnectionInfo::availability`]).
+pub fn availability_of(
+    tagged: &[String],
+    sections: &[String],
+    default_missing: &[String],
+    incomplete: &[String],
+    env: Option<&str>,
+) -> Availability {
+    let listed = tagged.is_empty() || env.is_none_or(|e| tagged.iter().any(|x| same_env(x, e)));
+    if !listed {
+        return Availability::NotListed;
+    }
+    if sections.is_empty() {
+        return Availability::Ready;
+    }
+    let incomplete = match env.and_then(|e| sections.iter().find(|s| same_env(s, e))) {
+        Some(sec) => incomplete.iter().any(|x| x == sec),
+        None => !default_missing.is_empty(),
+    };
+    if incomplete {
+        Availability::NotSetUp
+    } else {
+        Availability::Ready
+    }
+}
+
+/// Names of the `[env.<name>]` sections of `t`, in file order.
+pub fn env_sections(t: &toml::Table) -> Result<Vec<String>, String> {
+    match t.get(ENV_TABLE) {
+        None => Ok(vec![]),
+        Some(toml::Value::Table(envs)) => envs
+            .iter()
+            .map(|(k, v)| {
+                if v.is_table() {
+                    Ok(k.clone())
+                } else {
+                    Err(format!(
+                        "`env.{k}` must be a table of values for environment {k}, like \
+                         [env.{k}] host = \"...\""
+                    ))
+                }
+            })
+            .collect(),
+        Some(_) => Err("`env` must hold one table per environment, like [env.dev]".into()),
+    }
+}
+
+/// The `[env.<env>]` section of `t`, if any (names compared as in [`same_env`]).
+pub fn env_section<'a>(t: &'a toml::Table, env: &str) -> Option<&'a toml::Table> {
+    t.get(ENV_TABLE)?
+        .as_table()?
+        .iter()
+        .find(|(k, _)| same_env(k, env))
+        .and_then(|(_, v)| v.as_table())
+}
+
+fn merge(into: &mut toml::Table, over: &toml::Table) {
+    for (k, v) in over {
+        match (into.get_mut(k), v) {
+            (Some(toml::Value::Table(a)), toml::Value::Table(b)) => merge(a, b),
+            _ => {
+                into.insert(k.clone(), v.clone());
+            }
+        }
+    }
+}
+
+/// The values a connection has in `env`: its Default (top-level) values with the
+/// `[env.<env>]` section laid over them (nested tables merge key by key). The `env` table
+/// itself is dropped, so the result reads like a file written before ADR 0027. A file
+/// without sections comes back unchanged, whatever `env` is.
+pub fn overlay(t: &toml::Table, env: Option<&str>) -> toml::Table {
+    let mut out = t.clone();
+    if out.remove(ENV_TABLE).is_none() {
+        return out;
+    }
+    if let Some(sec) = env.and_then(|e| env_section(t, e)) {
+        merge(&mut out, sec);
+    }
+    out
+}
+
+/// Required fields of `kind`: each group lists alternatives, one of which must be set.
+/// Kinds without a rule need nothing.
+pub fn required_fields(kind: &str) -> &'static [&'static [&'static str]] {
+    match kind {
+        "postgres" | "mysql" | "mssql" | "mongodb" => &[&["host", "url_var"]],
+        "sqlite" => &[&["database"]],
+        "dynamodb" => &[&["options.region", "options.endpoint", "options.profile"]],
+        "redis" => &[&["host", "url", "url_var"]],
+        "amqp" => &[&["url", "host", "url_var"]],
+        "kafka" => &[&["brokers"]],
+        "mqtt" => &[&["host", "url"]],
+        "nats" => &[&["url", "servers"]],
+        "sqs" | "sns" => &[&["region", "endpoint"]],
+        "pubsub" => &[&["project", "project_id"]],
+        "servicebus" => &[&["namespace", "url", "connection_string_var"]],
+        "s3" | "minio" | "r2" | "gcs" => &[&["endpoint", "region"]],
+        "loki" | "elasticsearch" | "opensearch" | "jaeger" | "tempo" => &[&["url"]],
+        _ => &[],
+    }
+}
+
+/// A dotted key of `t` holds a non-empty value.
+fn has_value(t: &toml::Table, dotted: &str) -> bool {
+    let mut cur = t;
+    let mut parts = dotted.split('.').peekable();
+    while let Some(p) = parts.next() {
+        let Some(v) = cur.get(p) else {
+            return false;
+        };
+        if parts.peek().is_none() {
+            return match v {
+                toml::Value::String(s) => !s.trim().is_empty(),
+                toml::Value::Array(a) => !a.is_empty(),
+                _ => true,
+            };
+        }
+        match v.as_table() {
+            Some(sub) => cur = sub,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// Required fields of `kind` that the effective values `t` leave empty (the first
+/// alternative of each unmet group).
+pub fn missing_required(kind: &str, t: &toml::Table) -> Vec<String> {
+    required_fields(kind)
+        .iter()
+        .filter(|alts| !alts.iter().any(|k| has_value(t, k)))
+        .map(|alts| alts[0].to_owned())
+        .collect()
+}
+
+/// "connection `x` is not available in environment 'prod' (it exists in dev, staging)":
+/// the legacy tag leaves `env` out.
+pub fn not_listed_message(name: &str, env: Option<&str>, listed: &[String]) -> String {
+    format!(
+        "connection `{name}` is not available in environment '{}' (it exists in {})",
+        env.unwrap_or_default(),
+        listed.join(", ")
+    )
+}
+
+/// "connection `orders` isn't set up for prod": its values for the environment are
+/// incomplete. There is never a silent fallback to another environment's values.
+pub fn not_set_up_message(name: &str, env: Option<&str>) -> String {
+    match env {
+        Some(e) => format!(
+            "connection `{name}` isn't set up for {e}: add {e} values to it (Connections, \
+             or [env.{e}] in its file), or pick another connection"
+        ),
+        None => format!(
+            "connection `{name}` isn't set up without an environment: its Default values \
+             are incomplete. Pick an environment it is set up for, or fill in its Default \
+             values"
+        ),
+    }
+}
+
+/// The override of `key` in `[env.<env>]`, if that section sets it.
+pub fn override_of<'a>(t: &'a toml::Table, env: &str, key: &str) -> Option<&'a toml::Value> {
+    env_section(t, env)?.get(key)
+}
+
+fn section_mut<'a>(t: &'a mut toml::Table, env: &str) -> Option<&'a mut toml::Table> {
+    let envs = t
+        .entry(ENV_TABLE)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if !envs.is_table() {
+        *envs = toml::Value::Table(toml::Table::new());
+    }
+    let envs = envs.as_table_mut()?;
+    let name = envs
+        .keys()
+        .find(|k| same_env(k, env))
+        .cloned()
+        .unwrap_or_else(|| env.trim().to_owned());
+    envs.entry(name)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+}
+
+/// Set `[env.<env>] key = value` (the section is created when missing).
+pub fn set_override(t: &mut toml::Table, env: &str, key: &str, value: toml::Value) {
+    if let Some(sec) = section_mut(t, env) {
+        sec.insert(key.to_owned(), value);
+    }
+}
+
+/// "Reset to default": drop `key` from `[env.<env>]`. The section itself stays.
+pub fn reset_override(t: &mut toml::Table, env: &str, key: &str) {
+    if let Some(envs) = t.get_mut(ENV_TABLE).and_then(toml::Value::as_table_mut)
+        && let Some(sec) = envs
+            .iter_mut()
+            .find(|(k, _)| same_env(k, env))
+            .and_then(|(_, v)| v.as_table_mut())
+    {
+        sec.remove(key);
+    }
+}
+
+/// Add an empty `[env.<env>]` section ("+ environment").
+pub fn add_section(t: &mut toml::Table, env: &str) {
+    let _ = section_mut(t, env);
+}
+
+/// Remove the `[env.<env>]` section (and `env` when no section is left).
+pub fn remove_section(t: &mut toml::Table, env: &str) {
+    if let Some(envs) = t.get_mut(ENV_TABLE).and_then(toml::Value::as_table_mut) {
+        envs.retain(|k, _| !same_env(k, env));
+        if envs.is_empty() {
+            t.remove(ENV_TABLE);
+        }
+    }
+}
+
 fn info(family: Family, name: &str, path: PathBuf, text: Result<String, String>) -> ConnectionInfo {
     let parsed = text.and_then(|t| t.parse::<toml::Table>().map_err(|e| e.to_string()));
-    let meta = parsed.and_then(|t| meta_of(family, name, &t));
-    let (kind, environments, error) = match meta {
-        Ok((k, e)) => (k, e, None),
-        Err(e) => (String::new(), vec![], Some(e)),
-    };
-    ConnectionInfo {
-        name: name.to_owned(),
-        family,
-        kind,
-        environments,
-        path,
-        error,
+    match parsed.and_then(|t| ConnectionInfo::from_table(name, family, path.clone(), &t)) {
+        Ok(i) => i,
+        Err(e) => ConnectionInfo {
+            error: Some(e),
+            ..ConnectionInfo::new(name, family, "", vec![], path)
+        },
     }
 }
 
@@ -283,19 +585,23 @@ pub fn load(
     let t: toml::Table = text
         .parse()
         .map_err(|e| format!("{}: invalid TOML: {e}", path.display()))?;
-    let (kind, environments) =
-        meta_of(family, name, &t).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((
-        ConnectionInfo {
-            name: name.to_owned(),
-            family,
-            kind,
-            environments,
-            path,
-            error: None,
-        },
-        t,
-    ))
+    let info = ConnectionInfo::from_table(name, family, path.clone(), &t)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((info, t))
+}
+
+/// Read `<root>/<family>/<name>.toml` for use in `env`: refused when the connection is not
+/// offered there (legacy tag, or not set up), else its values for `env` ([`overlay`]).
+pub fn load_in(
+    root: &Path,
+    family: Family,
+    name: &str,
+    env: Option<&str>,
+) -> Result<(ConnectionInfo, toml::Table), String> {
+    let (info, t) = load(root, family, name)?;
+    info.check_environment(env)?;
+    let eff = overlay(&t, env);
+    Ok((info, eff))
 }
 
 /// What a picker shows: connections of one of `kinds` available in `env`, and how many more
@@ -554,14 +860,13 @@ mod tests {
 
     #[test]
     fn environment_tags_filter_and_explain() {
-        let c = ConnectionInfo {
-            name: "orders-rabbit".into(),
-            family: Family::Messaging,
-            kind: "amqp".into(),
-            environments: vec!["dev".into(), "staging".into()],
-            path: PathBuf::from("messaging/orders-rabbit.toml"),
-            error: None,
-        };
+        let c = ConnectionInfo::new(
+            "orders-rabbit",
+            Family::Messaging,
+            "amqp",
+            vec!["dev".into(), "staging".into()],
+            PathBuf::from("messaging/orders-rabbit.toml"),
+        );
         assert!(c.available_in(Some("dev")));
         assert!(c.available_in(Some("DEV")));
         assert!(!c.available_in(Some("prod")));
@@ -580,13 +885,14 @@ mod tests {
 
     #[test]
     fn visible_filters_by_kind_and_environment() {
-        let mk = |name: &str, kind: &str, envs: &[&str]| ConnectionInfo {
-            name: name.into(),
-            family: Family::Messaging,
-            kind: kind.into(),
-            environments: envs.iter().map(|s| (*s).to_owned()).collect(),
-            path: PathBuf::new(),
-            error: None,
+        let mk = |name: &str, kind: &str, envs: &[&str]| {
+            ConnectionInfo::new(
+                name,
+                Family::Messaging,
+                kind,
+                envs.iter().map(|s| (*s).to_owned()).collect(),
+                PathBuf::new(),
+            )
         };
         let all = vec![
             mk("amqp", "amqp", &[]),
@@ -748,6 +1054,158 @@ X-Trace = "1"
         assert!(save(dir.path(), Family::Messaging, "a/b", &t, true).is_err());
         set_environments(&mut t, &[]);
         assert!(!t.contains_key("environments"));
+    }
+
+    const ORDERS: &str = r#"
+kind = "amqp"
+vhost = "orders"
+password_var = "ORDERS_PASSWORD"
+[tls]
+enabled = true
+[env.dev]
+url = "amqp://app@localhost:5672"
+[env.prod]
+url = "amqp://app@prod-mq.internal:5671"
+[env.prod.tls]
+ca = "certs/prod.pem"
+[env.staging]
+vhost = "orders-staging"
+"#;
+
+    #[test]
+    fn overlay_lays_an_environment_over_the_defaults() {
+        let t = table(ORDERS);
+        assert_eq!(env_sections(&t).unwrap(), ["dev", "prod", "staging"]);
+        let prod = overlay(&t, Some("PROD"));
+        assert!(!prod.contains_key(ENV_TABLE));
+        assert_eq!(
+            prod["url"].as_str(),
+            Some("amqp://app@prod-mq.internal:5671")
+        );
+        assert_eq!(prod["vhost"].as_str(), Some("orders"));
+        // Nested tables merge key by key.
+        assert_eq!(prod["tls"]["enabled"].as_bool(), Some(true));
+        assert_eq!(prod["tls"]["ca"].as_str(), Some("certs/prod.pem"));
+        // Default only: no url.
+        let d = overlay(&t, None);
+        assert!(!d.contains_key("url") && !d.contains_key(ENV_TABLE));
+        // An environment without a section gets the Default values.
+        assert_eq!(overlay(&t, Some("qa")), d);
+    }
+
+    #[test]
+    fn files_without_sections_are_unchanged_everywhere() {
+        let t = table("url = \"redis://h:6379\"\nenvironments = [\"dev\"]\n");
+        for env in [None, Some("dev"), Some("prod")] {
+            assert_eq!(overlay(&t, env), t);
+        }
+        let i = ConnectionInfo::from_table("redis", Family::Messaging, PathBuf::new(), &t).unwrap();
+        assert!(i.env_sections.is_empty());
+        assert_eq!(i.availability(Some("dev")), Availability::Ready);
+        assert_eq!(i.availability(Some("prod")), Availability::NotListed);
+        assert_eq!(i.availability(None), Availability::Ready);
+        // No sections and no required field: still offered (legacy files never disappear).
+        let bare = table("kind = \"amqp\"\n");
+        let i = ConnectionInfo::from_table("x", Family::Messaging, PathBuf::new(), &bare).unwrap();
+        assert!(i.available_in(Some("anything")));
+    }
+
+    #[test]
+    fn missing_required_field_means_not_set_up() {
+        let t = table(ORDERS);
+        let i =
+            ConnectionInfo::from_table("orders", Family::Messaging, PathBuf::new(), &t).unwrap();
+        assert_eq!(i.default_missing, ["url"]);
+        assert_eq!(i.incomplete, ["staging"]);
+        assert!(i.available_in(Some("dev")) && i.available_in(Some("Prod")));
+        assert_eq!(i.availability(Some("staging")), Availability::NotSetUp);
+        assert_eq!(i.availability(Some("qa")), Availability::NotSetUp);
+        assert_eq!(i.availability(None), Availability::NotSetUp);
+        let e = i.check_environment(Some("qa")).unwrap_err();
+        assert!(
+            e.starts_with("connection `orders` isn't set up for qa"),
+            "{e}"
+        );
+        assert!(e.contains("add qa values"), "{e}");
+        // A complete Default makes every environment ready.
+        let mut t2 = t.clone();
+        t2.insert("url".into(), "amqp://app@shared:5672".into());
+        let i =
+            ConnectionInfo::from_table("orders", Family::Messaging, PathBuf::new(), &t2).unwrap();
+        assert!(i.available_in(Some("staging")) && i.available_in(Some("qa")));
+        assert!(i.available_in(None));
+    }
+
+    #[test]
+    fn legacy_tag_and_sections_combine() {
+        let mut t = table(ORDERS);
+        set_environments(&mut t, &["dev".into(), "prod".into()]);
+        let i =
+            ConnectionInfo::from_table("orders", Family::Messaging, PathBuf::new(), &t).unwrap();
+        assert_eq!(i.availability(Some("staging")), Availability::NotListed);
+        assert!(
+            i.check_environment(Some("staging"))
+                .unwrap_err()
+                .contains("it exists in dev, prod")
+        );
+        assert!(i.available_in(Some("dev")));
+    }
+
+    #[test]
+    fn legacy_variables_still_count_as_values() {
+        // `{{orders_host}}` per environment file: the field is set, so it is offered; the
+        // variable resolves at connect time as before.
+        let t = table("kind = \"kafka\"\nbrokers = \"{{kafka_brokers}}\"\n[env.prod]\n");
+        let i =
+            ConnectionInfo::from_table("events", Family::Messaging, PathBuf::new(), &t).unwrap();
+        assert!(i.available_in(Some("prod")) && i.available_in(Some("dev")));
+    }
+
+    #[test]
+    fn override_editing() {
+        let mut t = table("kind = \"kafka\"\nbrokers = \"localhost:9092\"\n");
+        add_section(&mut t, "prod");
+        assert_eq!(env_sections(&t).unwrap(), ["prod"]);
+        set_override(&mut t, "PROD", "brokers", "prod:9092".into());
+        assert_eq!(
+            override_of(&t, "prod", "brokers").and_then(|v| v.as_str()),
+            Some("prod:9092")
+        );
+        assert_eq!(
+            overlay(&t, Some("prod"))["brokers"].as_str(),
+            Some("prod:9092")
+        );
+        reset_override(&mut t, "prod", "brokers");
+        assert!(override_of(&t, "prod", "brokers").is_none());
+        assert_eq!(env_sections(&t).unwrap(), ["prod"]);
+        assert_eq!(
+            overlay(&t, Some("prod"))["brokers"].as_str(),
+            Some("localhost:9092")
+        );
+        remove_section(&mut t, "prod");
+        assert!(!t.contains_key(ENV_TABLE));
+        // Round trip through a file.
+        let dir = tempfile::tempdir().unwrap();
+        set_override(&mut t, "dev", "brokers", "dev:9092".into());
+        save(dir.path(), Family::Messaging, "events", &t, true).unwrap();
+        let (info, back) = load(dir.path(), Family::Messaging, "events").unwrap();
+        assert_eq!(back, t);
+        assert_eq!(info.env_sections, ["dev"]);
+        let (_, eff) = load_in(dir.path(), Family::Messaging, "events", Some("dev")).unwrap();
+        assert_eq!(eff["brokers"].as_str(), Some("dev:9092"));
+    }
+
+    #[test]
+    fn secrets_in_sections_are_refused_and_bad_sections_are_errors() {
+        let t = table("kind = \"amqp\"\nurl = \"amqp://h\"\n[env.prod]\npassword = \"x\"\n");
+        let f = scan(&t);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].field, "env.prod.password");
+        assert!(check_save(&t).is_err());
+        let bad = table("kind = \"amqp\"\nenv = \"prod\"\n");
+        assert!(ConnectionInfo::from_table("x", Family::Messaging, PathBuf::new(), &bad).is_err());
+        let bad = table("kind = \"amqp\"\n[env]\nprod = 1\n");
+        assert!(ConnectionInfo::from_table("x", Family::Messaging, PathBuf::new(), &bad).is_err());
     }
 
     #[test]

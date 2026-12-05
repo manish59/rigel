@@ -391,9 +391,7 @@ fn message_json(m: &Message) -> Value {
 /// `kind` takes the source's (the older layout), one with another kind is refused. Literal
 /// secrets are refused; the warnings (a password in a URL, `*_env` keys) come back.
 pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Conn, Vec<String>)> {
-    use rigel_model::connection::{
-        ConnectionInfo, Family, environments_of, is_reference, valid_name,
-    };
+    use rigel_model::connection::{ConnectionInfo, Family, is_reference, valid_name};
     if !valid_name(name) {
         bail!("invalid messaging connection name `{name}`");
     }
@@ -407,15 +405,22 @@ pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Co
     let table: toml::Table = text
         .parse()
         .with_context(|| format!("{}: invalid TOML", path.display()))?;
-    for k in SECRET_KEYS {
-        if table
-            .get(*k)
-            .is_some_and(|v| v.as_str().is_none_or(|s| !is_reference(s)))
-        {
-            bail!(
-                "{}: `{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the OS keychain or RIGEL_SECRET_<NAME>)",
-                path.display()
-            );
+    let sections = table
+        .get(rigel_model::connection::ENV_TABLE)
+        .and_then(toml::Value::as_table)
+        .into_iter()
+        .flat_map(|e| e.iter())
+        .filter_map(|(n, v)| Some((format!("env.{n}."), v.as_table()?)));
+    for (at, t) in std::iter::once((String::new(), &table)).chain(sections) {
+        for k in SECRET_KEYS {
+            if t.get(*k)
+                .is_some_and(|v| v.as_str().is_none_or(|s| !is_reference(s)))
+            {
+                bail!(
+                    "{}: `{at}{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the OS keychain or RIGEL_SECRET_<NAME>)",
+                    path.display()
+                );
+            }
         }
     }
     let file_kind = match table.get("kind") {
@@ -431,15 +436,9 @@ pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Co
             path.display()
         );
     }
-    let environments = environments_of(&table).map_err(|e| anyhow!("{}: {e}", path.display()))?;
-    let info = ConnectionInfo {
-        name: name.to_owned(),
-        family: Family::Messaging,
-        kind: file_kind,
-        environments,
-        path,
-        error: None,
-    };
+    let mut info = ConnectionInfo::from_table(name, Family::Messaging, path.clone(), &table)
+        .map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    info.kind = file_kind;
     let mut warnings = rigel_model::connection::load_warnings(&info, &table);
     for k in table.keys().filter(|k| k.ends_with("_env")) {
         warnings.push(format!(
@@ -544,14 +543,13 @@ pub(crate) fn connection_for(
         {
             (
                 Conn {
-                    info: rigel_model::connection::ConnectionInfo {
-                        name: name.to_owned(),
-                        family: rigel_model::connection::Family::Messaging,
-                        kind: kind.to_owned(),
-                        environments: vec![],
-                        path: PathBuf::new(),
-                        error: None,
-                    },
+                    info: rigel_model::connection::ConnectionInfo::new(
+                        name,
+                        rigel_model::connection::Family::Messaging,
+                        kind,
+                        vec![],
+                        PathBuf::new(),
+                    ),
                     table: toml::Table::new(),
                 },
                 vec![],
@@ -562,6 +560,9 @@ pub(crate) fn connection_for(
     conn.info
         .check_environment(env)
         .map_err(|e| anyhow!("{e}"))?;
+    // The values for this environment: its `[env.<env>]` section over the Default ones.
+    conn.table = rigel_model::connection::overlay(&conn.table, env);
+
     if let Some(m) = inline {
         apply_inline(kind, m, &mut conn.table);
     }

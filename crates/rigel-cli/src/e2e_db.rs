@@ -112,6 +112,10 @@ impl DbHub {
         if let Some(why) = config.environment_problem(name, self.env_name.as_deref()) {
             return Err(why);
         }
+        // Production: read-only unless the environment's own values allow writes (ADR 0027).
+        let config = config
+            .effective(self.env_name.as_deref(), self.production)
+            .map_err(|e| format!("database connection `{name}`: {e}"))?;
         let spec = config
             .resolve(&ctx)
             .map_err(|e| format!("database connection `{name}`: {e}"))?;
