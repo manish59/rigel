@@ -232,6 +232,33 @@ async fn qa_i4_sqlite_engine_script(cx: &mut TestAppContext) {
     );
 }
 
+/// I4.8 (regression): Mark prod then Writes allowed in quick succession. The reconnect
+/// for the first toggle was still opening, so the second was skipped and the read-only
+/// connection stayed live under a "Writes allowed" button: the confirmed write was
+/// refused with "this connection is read-only". Now the stale connection is reopened.
+#[gpui::test]
+async fn qa_i4_quick_prod_and_writes_toggles_reconnect(cx: &mut TestAppContext) {
+    let c = sqlite_collection();
+    let (_app, db, vcx) = db_window(cx, &c, None);
+    connect(&db, vcx, "shop");
+    db.update(vcx, |v, cx| v.e2e_toggle_prod_then_writes(cx));
+    wait_until(vcx, "the reconnect", |c| {
+        db.read_with(c, |v, _| {
+            v.e2e_status()
+                .is_some_and(|(m, _)| m.starts_with("Connected to"))
+        })
+    });
+    let (m, _) = run(&db, vcx, "DELETE FROM products WHERE id = 3");
+    assert_eq!(m, "confirm");
+    type_into(vcx, "db-confirm-input", "shop");
+    click(vcx, "db-confirm-run");
+    idle(&db, vcx, "the confirmed write");
+    let (m, err) = status(&db, vcx);
+    assert!(!err, "{m}");
+    run(&db, vcx, "SELECT id FROM products");
+    assert_eq!(rows(&db, vcx).len(), 2);
+}
+
 /// I4.6: a file that does not exist is an error naming the file, never created.
 #[gpui::test]
 async fn qa_i4_sqlite_missing_file_fails_correctly(cx: &mut TestAppContext) {

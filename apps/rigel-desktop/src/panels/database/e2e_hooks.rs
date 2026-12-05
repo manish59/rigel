@@ -15,6 +15,11 @@ impl DatabaseView {
         self.editor.update(cx, |e, cx| e.set_text(sql, cx));
         self.run(true, cx);
     }
+    /// Click Mark prod, then Writes allowed, before the first reconnect finishes.
+    pub(crate) fn e2e_toggle_prod_then_writes(&mut self, cx: &mut Context<Self>) {
+        self.toggle_prod(cx);
+        self.toggle_writes(cx);
+    }
     /// The recent collections the "Copy from another collection" picker lists.
     pub(crate) fn e2e_set_recent(cx: &mut gpui::App, recent: &[std::path::PathBuf]) {
         super::copy::set_recent(cx, recent);

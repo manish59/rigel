@@ -667,6 +667,23 @@ impl DatabaseView {
                     then = then.or_else(|| s.pending.take());
                     s.pending = None;
                 }
+                // Prod or writes toggled while this was opening: the connection carries the
+                // old settings, so drop it and open again with the current ones.
+                let env_prod = this.ctx.as_ref().is_some_and(|c| c.production);
+                let stale = this
+                    .sessions
+                    .get(&name)
+                    .is_some_and(|s| (s.allow_writes, env_prod || s.mark_prod) != (aw, prod));
+                if stale {
+                    if let Ok(Ok((db, _))) = res {
+                        runtime().spawn(async move {
+                            let _ = db.close().await;
+                        });
+                    }
+                    this.connect(&name, then, cx);
+                    cx.notify();
+                    return;
+                }
                 match res {
                     Ok(Ok((db, schema))) => {
                         if let Some(s) = this.sessions.get_mut(&name) {
