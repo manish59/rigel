@@ -38,7 +38,9 @@ pub fn visible(cx: &mut VisualTestContext, sel: &str) -> Bounds<Pixels> {
     b
 }
 
-/// Whether `sel` is drawn at all.
+/// Whether `sel` has been drawn in this window. gpui 0.2.2 never clears its selector map
+/// between frames, so `false` is reliable only for a control that was never drawn; to
+/// check that something disappeared, assert on the view's state instead.
 pub fn shown(cx: &mut VisualTestContext, sel: &str) -> bool {
     bounds(cx, sel).is_some()
 }

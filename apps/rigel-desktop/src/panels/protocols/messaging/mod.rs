@@ -777,8 +777,7 @@ impl MessagingView {
         for (ix, src) in Source::ALL.into_iter().enumerate() {
             let on = src == self.source;
             row = row.child(
-                div()
-                    .id(("msg-source", ix))
+                crate::ui::id_div(("msg-source", ix))
                     .px(s(9.))
                     .h(s(24.))
                     .flex()
