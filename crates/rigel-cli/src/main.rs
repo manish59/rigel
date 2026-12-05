@@ -1386,12 +1386,39 @@ fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<
     Ok(())
 }
 
+/// `rigel run … | head`: the reader closed the pipe. Exit quietly like other command-line
+/// tools (status 141 = 128 + SIGPIPE) instead of panicking in `println!` and writing a
+/// crash report.
+fn quiet_broken_pipe() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if is_broken_pipe(&panic_message(info)) {
+            std::process::exit(141);
+        }
+        prev(info);
+    }));
+}
+
+fn panic_message(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let p = info.payload();
+    p.downcast_ref::<&str>()
+        .map(|s| (*s).to_owned())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_default()
+}
+
+/// The panic `println!` raises when stdout's reader has gone away.
+fn is_broken_pipe(msg: &str) -> bool {
+    msg.starts_with("failed printing to std") && msg.contains("Broken pipe")
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     // Crash reports stay local until the user runs `rigel bug-report`.
     if let Some(dir) = rigel_diag::default_dir() {
         rigel_diag::crash::install(rigel_diag::crash_dir(&dir), "rigel");
     }
+    quiet_broken_pipe();
     let (argv, json) = json_out::take_json_flag(std::env::args_os().collect());
     let cli = match Cli::try_parse_from(argv) {
         Ok(c) => c,
@@ -1507,5 +1534,21 @@ fn command_name(c: &Command) -> &'static str {
         Command::Git(_) => "git",
         Command::Update(_) => "update",
         Command::BugReport(_) => "bug-report",
+    }
+}
+
+#[cfg(test)]
+mod broken_pipe_tests {
+    use super::is_broken_pipe;
+
+    #[test]
+    fn only_stdout_broken_pipe_is_quiet() {
+        assert!(is_broken_pipe(
+            "failed printing to stdout: Broken pipe (os error 32)"
+        ));
+        assert!(!is_broken_pipe(
+            "failed printing to stdout: Permission denied"
+        ));
+        assert!(!is_broken_pipe("index out of bounds: Broken pipe"));
     }
 }
