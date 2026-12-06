@@ -1175,11 +1175,11 @@ mod connection_tests {
 
     const ORDERS: &str = "kind = \"amqp\"\nenvironments = [\"dev\", \"staging\"]\nurl = \"amqp://app@{{rabbit_host}}:5672\"\npassword_var = \"ORDERS_RABBIT_PASSWORD\"\n";
 
-    /// Every messaging file of testenv/collection still loads as the connection named after
+    /// Every messaging file of testenv/collection/connections still loads as the connection named after
     /// its kind, untagged, with no literal secret.
     #[test]
     fn testenv_messaging_files_load_unchanged() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testenv/collection");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testenv/collection/connections");
         let mut n = 0;
         for c in rigel_model::connection::list(&root, rigel_model::connection::Family::Messaging) {
             let (conn, warnings) = load_connection(&root, &c.kind, &c.name).unwrap();
