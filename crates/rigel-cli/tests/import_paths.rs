@@ -133,6 +133,7 @@ fn export_never_writes_credentials() {
         "name = \"dev\"\n\n[[variables]]\nkey = \"api_token\"\nvalue = \"cli-tok-9\"\n",
     )
     .unwrap();
+    rigel_model::project::create_project(&c, "C").unwrap();
     for (format, env) in [
         ("postman", None),
         ("insomnia", None),

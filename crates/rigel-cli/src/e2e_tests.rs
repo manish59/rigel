@@ -438,7 +438,7 @@ async fn db_writes_obey_read_only_and_production() {
 
     // A connection without `allow_writes` is read-only.
     std::fs::write(
-        root.join("databases/ro.toml"),
+        root.join("connections/databases/ro.toml"),
         format!(
             "kind = \"sqlite\"\ndatabase = '{}'\n",
             dir.path().join("app.db").display()
@@ -598,6 +598,7 @@ async fn messages_wait_matches_times_out_and_keeps_the_buffer() {
 async fn message_sources_and_profiles_fail_clearly() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
+    rigel_model::project::create_project(&root, "msgs").unwrap();
     let msgs = MessageHub::new(root.clone());
     let run = |arg: Value| {
         let msgs = msgs.clone();
@@ -619,9 +620,9 @@ async fn message_sources_and_profiles_fail_clearly() {
         .await
         .unwrap_err();
     assert!(e.contains("no in-process source"), "{e}");
-    std::fs::create_dir_all(root.join("messaging")).unwrap();
+    std::fs::create_dir_all(root.join("connections/messaging")).unwrap();
     std::fs::write(
-        root.join("messaging/mqtt.toml"),
+        root.join("connections/messaging/mqtt.toml"),
         "host = \"h\"\npassword = \"hunter2\"\n",
     )
     .unwrap();
@@ -631,7 +632,7 @@ async fn message_sources_and_profiles_fail_clearly() {
     assert!(e.contains("secrets are never stored"), "{e}");
     assert!(!e.contains("hunter2"));
     std::fs::write(
-        root.join("messaging/mqtt.toml"),
+        root.join("connections/messaging/mqtt.toml"),
         "host = \"h\"\npassword_env = \"RIGEL_E2E_UNSET_VAR\"\n",
     )
     .unwrap();

@@ -11,7 +11,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 async fn import_and_send(input: &str, server: &MockServer) -> Vec<(Option<String>, String)> {
     let imported = rigel_import::import(input, None).expect("import");
     let dir = tempfile::tempdir().unwrap();
-    rigel_model::fs::save_collection(dir.path(), &imported.collection).unwrap();
+    rigel_model::project::save_collection_in_project(dir.path(), &imported.collection).unwrap();
     let collection = rigel_model::fs::load_collection(dir.path()).unwrap();
 
     let summary = Runner::default()

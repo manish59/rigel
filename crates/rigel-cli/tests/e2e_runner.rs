@@ -495,7 +495,9 @@ fn export_environment_writes_final_variables_with_secrets_blanked() {
     let c = Coll::new();
     c.file("environments/stage.toml", "name = \"stage\"\n[[variables]]\nkey = \"api_secret\"\nvalue = \"hunter2\"\nsecret = true\n[[variables]]\nkey = \"plain\"\nvalue = \"one\"\n");
     c.req("sets", &request("GET", "/echo", "", "pm.environment.set('produced', 'by-run');\npm.environment.set('plain', 'two');\npm.test('ok', () => {});"));
+    // The target is a project: the environment lands in its environments/ (ADR 0030).
     let out = tempfile::tempdir().unwrap();
+    rigel_model::project::create_project(out.path(), "out").unwrap();
     let run = c.run_at(
         &app.url(),
         &[
