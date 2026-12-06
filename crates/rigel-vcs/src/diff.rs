@@ -5,6 +5,7 @@ use std::path::{Component, Path};
 
 use rigel_model::Collection;
 use rigel_model::fs::{COLLECTION_FILE, load_collection};
+use rigel_model::project::PROJECT_FILE;
 
 use crate::git::Repo;
 
@@ -90,7 +91,8 @@ fn safe_relative(p: &str) -> bool {
             .all(|c| matches!(c, Component::Normal(_)))
 }
 
-/// Export the collection TOML files of `rev` into `dest`; returns collection roots.
+/// Export the collection TOML files and project manifests of `rev` into `dest`; returns
+/// collection roots.
 fn export(
     repo: &Repo,
     rev: &str,
@@ -114,14 +116,18 @@ fn export(
             }
         })
         .collect();
+    // Project manifests too: a collection loads only inside its project (ADR 0030).
+    let project_suffix = format!("/{PROJECT_FILE}");
     let wanted: Vec<String> = paths
         .into_iter()
         .filter(|p| {
-            roots.iter().any(|r| {
-                r.is_empty()
-                    || p.strip_prefix(r.as_str())
-                        .is_some_and(|s| s.starts_with('/'))
-            })
+            p == PROJECT_FILE
+                || p.ends_with(&project_suffix)
+                || roots.iter().any(|r| {
+                    r.is_empty()
+                        || p.strip_prefix(r.as_str())
+                            .is_some_and(|s| s.starts_with('/'))
+                })
         })
         .collect();
     let entries: Vec<(String, String)> = wanted
