@@ -124,7 +124,7 @@ async fn openapi_braced_params_and_dirs() {
 
     // A Rigel collection directory.
     let coll = tempfile::tempdir().unwrap();
-    rigel_model::fs::save_collection(coll.path(), &src.collection).unwrap();
+    rigel_model::project::save_collection_in_project(coll.path(), &src.collection).unwrap();
     let src = load(coll.path()).unwrap();
     assert_eq!(src.kind, Kind::Collection);
     assert_eq!(src.collection.flatten().len(), 1);
