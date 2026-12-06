@@ -83,7 +83,7 @@ live tests of a service that is not running fail with a connection error, the ot
 | `05-logs` | Loki | the request pushes a log line like an app would; `pm.logs.expectLine` and `expectNoErrors` |
 | `06-traces` | Jaeger | with `--correlate` the request carries a `traceparent`; the test exports a span with that trace id over OTLP (standing in for the app) and finds it with `pm.traces.expectSpan({traceId: "current"})` |
 
-Connection files are in `databases/`, `messaging/`, `storage/` and `observability/`; ports and the
+Connection files are in `connections/databases/`, `connections/messaging/`, `connections/storage/` and `connections/observability/`; ports and the
 throwaway passwords are variables of `environments/testenv.toml`. Connections are read-only (the
 default); `seed` writes with `rigel db query --allow-writes`. Run it yourself:
 

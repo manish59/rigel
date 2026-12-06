@@ -38,8 +38,7 @@ fn v21_collection_level() {
     let c = &imp.collection;
     assert_eq!(c.meta.name, "Shop API");
     assert_eq!(c.meta.description.as_deref(), Some("Demo shop collection"));
-    let vars: Vec<_> = c
-        .meta
+    let vars: Vec<_> = imp
         .variables
         .iter()
         .map(|v| (v.key.as_str(), v.value.as_str(), v.enabled))

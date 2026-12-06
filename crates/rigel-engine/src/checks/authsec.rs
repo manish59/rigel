@@ -71,7 +71,7 @@ impl VariantKind {
 /// Settings for [`run_auth_tests`].
 #[derive(Debug, Clone)]
 pub struct AuthTestOptions {
-    /// How to send (user A's environment, globals, limits, guard, ...). Scripts are never run.
+    /// How to send (user A's environment, run values, limits, guard, ...). Scripts are never run.
     pub base: SendOptions,
     /// User B, for the IDOR variant. Without it the variant is skipped.
     pub other: Option<Environment>,
@@ -426,11 +426,9 @@ pub async fn run_auth_tests(
     let mut base = opts.base.clone();
     base.run_scripts = false;
     let scopes = initial_scopes(
-        collection,
         base.environment.as_ref(),
-        &base.globals,
         &base.environment_overrides,
-        &base.collection_overrides,
+        &base.run_values,
     );
 
     let mut results = Vec::new();

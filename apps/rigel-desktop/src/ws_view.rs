@@ -484,7 +484,6 @@ impl AppView {
                 .or_else(|| {
                     self.ws
                         .as_ref()
-                        .filter(|w| !w.project.is_implicit())
                         .map(|w| w.project.project_root.clone())
                         .filter(|p| p != root)
                 });

@@ -47,7 +47,7 @@ pub const API: &[ApiItem] = &[
     it("pm.collectionVariables.set", "pm.collectionVariables.set(\"\", \"\")", "Set a collection variable"),
     it("pm.collectionVariables.unset", "pm.collectionVariables.unset(\"\")", "Remove a collection variable"),
     it("pm.collectionVariables.has", "pm.collectionVariables.has(\"\")", "Whether the variable exists"),
-    it("pm.collectionVariables.clear", "pm.collectionVariables.clear()", "Remove all collection variables"),
+    it("pm.collectionVariables.clear", "pm.collectionVariables.clear()", "Clear the values set through this alias (run values)"),
     it("pm.collectionVariables.toObject", "pm.collectionVariables.toObject()", "All variables as an object"),
     it("pm.variables.get", "pm.variables.get(\"\")", "Resolve a variable across scopes"),
     it("pm.variables.set", "pm.variables.set(\"\", \"\")", "Set a local (run-only) variable"),

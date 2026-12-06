@@ -37,10 +37,10 @@ pub fn check_name(existing: &[&str], current: Option<&str>, new: &str) -> Result
     Ok(n.to_owned())
 }
 
-fn env_file(root: &Path, name: &str) -> std::path::PathBuf {
-    rigel_model::project::context_for(root)
+fn env_file(root: &Path, name: &str) -> Result<std::path::PathBuf> {
+    Ok(rigel_model::project::context_for(root)?
         .env_dir
-        .join(format!("{}.toml", fs::slugify(name)))
+        .join(format!("{}.toml", fs::slugify(name))))
 }
 
 /// Write one environment file; secret values go to the store.
@@ -63,7 +63,7 @@ pub fn delete_env(
     scope: &str,
     env: &Environment,
 ) -> Result<()> {
-    let path = env_file(root, &env.name);
+    let path = env_file(root, &env.name)?;
     match std::fs::remove_file(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -82,8 +82,10 @@ pub fn rename_env(
 ) -> Result<()> {
     secrets::move_env_secrets(store, scope, old, &env.name, &env.variables)?;
     fs::save_environment(root, env)?;
-    if fs::slugify(old) != fs::slugify(&env.name) {
-        let _ = std::fs::remove_file(env_file(root, old));
+    if fs::slugify(old) != fs::slugify(&env.name)
+        && let Ok(p) = env_file(root, old)
+    {
+        let _ = std::fs::remove_file(p);
     }
     Ok(())
 }

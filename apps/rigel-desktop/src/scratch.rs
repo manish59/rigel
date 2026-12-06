@@ -1,8 +1,8 @@
 //! "Just start": a blank request with no folder to choose.
 //!
 //! Scratch mode opens an empty, app-owned collection in the app data directory
-//! (`<data dir>/scratch`, never inside a user folder) so environments, globals
-//! and Send work exactly as in a collection. Scratch requests stay unsaved tabs:
+//! (`<data dir>/scratch-project/collections/scratch`, a project of its own, never inside a
+//! user folder) so environments and Send work exactly as in a collection. Scratch requests stay unsaved tabs:
 //! they live in the session restore store and come back next launch. Save
 //! (⌘S) moves them into a new collection (the "New collection" dialog) or an
 //! existing one; nothing is written to a user folder before that.
@@ -23,9 +23,16 @@ use crate::ui::{BtnKind, BtnSize, button, kbd, mod_key};
 /// Name of the scratch collection (sidebar title, window title).
 pub const SCRATCH_NAME: &str = "Scratch";
 
-/// Where the scratch collection lives (app data, not a user folder).
+/// The scratch project (app data, not a user folder): its environments and connections.
+fn scratch_project() -> PathBuf {
+    crate::paths::data_dir().join("scratch-project")
+}
+
+/// Where the scratch collection lives: `collections/scratch` of the scratch project.
 pub fn scratch_root() -> PathBuf {
-    crate::paths::data_dir().join("scratch")
+    scratch_project()
+        .join(rigel_model::project::COLLECTIONS_DIR)
+        .join(scaffold::collection_dir_name(SCRATCH_NAME))
 }
 
 fn canonical_root() -> &'static OnceLock<PathBuf> {
@@ -43,9 +50,10 @@ pub fn is_scratch_root(root: &Path) -> bool {
 pub fn ensure_scratch() -> Result<PathBuf, String> {
     let root = scratch_root();
     if !root.join(rigel_model::fs::COLLECTION_FILE).exists() {
-        match scaffold::create_collection(&root, SCRATCH_NAME, Template::Empty) {
+        // The scratch project with the collection in it (ADR 0030).
+        match scaffold::create_collection(&scratch_project(), SCRATCH_NAME, Template::Empty) {
             // Created concurrently: fine.
-            Ok(()) | Err(rigel_workspace::WorkspaceError::AlreadyCollection(_)) => {}
+            Ok(_) | Err(rigel_workspace::WorkspaceError::AlreadyCollection(_)) => {}
             Err(e) => return Err(e.to_string()),
         }
     }
@@ -496,7 +504,9 @@ pub(crate) mod tests {
         );
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert_eq!(c.meta.name, SCRATCH_NAME);
-        assert!(c.meta.variables.is_empty() && c.environments.is_empty());
+        // The scratch project starts with an empty `local` environment.
+        assert_eq!(c.environments.len(), 1);
+        assert!(c.environments[0].variables.is_empty());
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
     }
 

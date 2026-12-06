@@ -9,7 +9,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::{Context, Window};
-use rigel_model::{Extract, ExtractScope, Request, Variable};
+use rigel_model::{Extract, Request, Variable};
 use rigel_script::VariableScopes;
 
 use crate::app::AppView;
@@ -17,26 +17,19 @@ use crate::app::AppView;
 /// One variable to set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VarSet {
-    /// Scope to write.
-    pub scope: ExtractScope,
     /// Variable name.
     pub name: String,
     /// New value.
     pub value: String,
 }
 
-/// The values `rules` produced, read from the scopes after the send.
+/// The values `rules` produced, read from the scopes after the send (the engine writes
+/// them to the environment scope of the run).
 pub fn sets_from(rules: &[Extract], after: &VariableScopes) -> Vec<VarSet> {
     rules
         .iter()
         .filter_map(|r| {
-            let map = match r.scope {
-                ExtractScope::Environment => &after.environment,
-                ExtractScope::Collection => &after.collection,
-                ExtractScope::Global => &after.globals,
-            };
-            map.get(&r.name).map(|v| VarSet {
-                scope: r.scope,
+            after.environment.get(&r.name).map(|v| VarSet {
                 name: r.name.clone(),
                 value: v.clone(),
             })
@@ -46,50 +39,27 @@ pub fn sets_from(rules: &[Extract], after: &VariableScopes) -> Vec<VarSet> {
 
 /// What the request's scripts changed with `pm.environment.set`, `pm.globals.set`,
 /// `pm.collectionVariables.set` or `pm.variables.set` (all run values since ADR 0030):
-/// every run, environment or global value that differs from `before` (the scopes the send
-/// started with), and collection values the app already had. Collection keys new to `after`
-/// are skipped (the send adds the collection file's own variables there), and so are secret
-/// references (`after` holds their resolved value).
+/// every run or environment value that differs from `before` (the scopes the send started
+/// with). Secret references are skipped (`after` holds their resolved value).
 pub fn script_sets(before: &VariableScopes, after: &VariableScopes) -> Vec<VarSet> {
     let mut out = Vec::new();
-    let mut diff = |scope: ExtractScope,
-                    b: &rigel_script::VarMap,
-                    a: &rigel_script::VarMap,
-                    only_known: bool| {
+    let mut diff = |b: &rigel_script::VarMap, a: &rigel_script::VarMap| {
         for (k, v) in a {
             let old = b.get(k);
-            if old == Some(v) || (only_known && old.is_none()) {
+            if old == Some(v) {
                 continue;
             }
             if old.is_some_and(|o| rigel_model::is_reference(o)) {
                 continue;
             }
             out.push(VarSet {
-                scope,
                 name: k.clone(),
                 value: v.clone(),
             });
         }
     };
-    diff(
-        ExtractScope::Environment,
-        &before.local,
-        &after.local,
-        false,
-    );
-    diff(
-        ExtractScope::Environment,
-        &before.environment,
-        &after.environment,
-        false,
-    );
-    diff(ExtractScope::Global, &before.globals, &after.globals, false);
-    diff(
-        ExtractScope::Collection,
-        &before.collection,
-        &after.collection,
-        true,
-    );
+    diff(&before.local, &after.local);
+    diff(&before.environment, &after.environment);
     out
 }
 
@@ -108,8 +78,7 @@ pub fn upsert(list: &mut Vec<Variable>, name: &str, value: &str) {
     });
 }
 
-/// Write `sets` into the run values, whatever scope a rule names (there are no
-/// collection variables or globals to write any more; ADR 0030).
+/// Write `sets` into the run values (ADR 0030).
 pub fn apply(sets: &[VarSet], run: &mut Vec<Variable>) {
     for s in sets {
         upsert(run, &s.name, &s.value);
@@ -181,7 +150,6 @@ impl AppView {
     ) {
         let note = self.apply_var_sets(
             &[VarSet {
-                scope: ev.scope,
                 name: ev.name.clone(),
                 value: ev.value.clone(),
             }],
@@ -260,25 +228,19 @@ mod tests {
         before
             .environment
             .insert("vault".into(), "vault://kv/app#token".into());
-        before.collection.insert("page".into(), "1".into());
         let mut after = before.clone();
         after.local.insert("token".into(), "T".into());
         after.environment.insert("item_id".into(), "42".into());
         after.environment.insert("vault".into(), "s3cr3t".into());
-        after.globals.insert("g".into(), "1".into());
-        after.collection.insert("page".into(), "2".into());
-        after.collection.insert("from_file".into(), "v".into());
-        let got: Vec<(ExtractScope, String, String)> = script_sets(&before, &after)
+        let got: Vec<(String, String)> = script_sets(&before, &after)
             .into_iter()
-            .map(|s| (s.scope, s.name, s.value))
+            .map(|s| (s.name, s.value))
             .collect();
         assert_eq!(
             got,
             vec![
-                (ExtractScope::Environment, "token".into(), "T".into()),
-                (ExtractScope::Environment, "item_id".into(), "42".into()),
-                (ExtractScope::Global, "g".into(), "1".into()),
-                (ExtractScope::Collection, "page".into(), "2".into()),
+                ("token".into(), "T".into()),
+                ("item_id".into(), "42".into()),
             ]
         );
     }
@@ -296,51 +258,45 @@ mod tests {
     }
 
     #[test]
-    fn sets_come_from_the_scopes_the_rules_name() {
+    fn sets_come_from_the_run_scopes() {
         let rules = vec![
             Extract {
                 name: "token".into(),
                 from: ExtractFrom::Json,
                 path: "t".into(),
-                scope: ExtractScope::Environment,
             },
             Extract {
                 name: "rid".into(),
                 from: ExtractFrom::Header,
                 path: "x".into(),
-                scope: ExtractScope::Global,
             },
             Extract {
                 name: "none".into(),
                 from: ExtractFrom::Status,
                 path: String::new(),
-                scope: ExtractScope::Collection,
             },
         ];
         let mut after = VariableScopes::default();
         after.environment.insert("token".into(), "T".into());
-        after.globals.insert("rid".into(), "R".into());
+        after.environment.insert("rid".into(), "R".into());
         let sets = sets_from(&rules, &after);
         assert_eq!(sets.len(), 2);
         assert_eq!(sets[0].value, "T");
-        assert_eq!(sets[1].scope, ExtractScope::Global);
+        assert_eq!(sets[1].name, "rid");
     }
 
     #[test]
-    fn apply_writes_run_values_whatever_the_scope() {
+    fn apply_writes_run_values() {
         let sets = vec![
             VarSet {
-                scope: ExtractScope::Environment,
                 name: "token".into(),
                 value: "new".into(),
             },
             VarSet {
-                scope: ExtractScope::Collection,
                 name: "c".into(),
                 value: "1".into(),
             },
             VarSet {
-                scope: ExtractScope::Global,
                 name: "g".into(),
                 value: "2".into(),
             },
@@ -360,7 +316,6 @@ mod tests {
             name: "t".into(),
             from: ExtractFrom::Json,
             path: p.into(),
-            scope: ExtractScope::Environment,
         };
         let mut rules = vec![mk("a")];
         upsert_rule(&mut rules, mk("b"));

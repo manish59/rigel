@@ -27,7 +27,6 @@ fn write_collection(root: &Path) {
             name: "E2E".into(),
             format: 1,
             description: None,
-            variables: vec![Variable { description: Default::default(), key: "api".into(), value: "{{base}}/api".into(), secret: false, enabled: true, ..Default::default() }],
             auth: Auth::Bearer { token: "{{token}}".into() },
             scripts: Scripts {
                 pre_request: js("pm.collectionVariables.set('calls', Number(pm.collectionVariables.get('calls') || 0) + 1);"),
@@ -113,7 +112,7 @@ async fn runs_collection_end_to_end() {
             .await;
     }
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(dir.path());
     let collection = rigel_model::fs::load_collection(dir.path()).unwrap();
 
@@ -122,14 +121,20 @@ async fn runs_collection_end_to_end() {
         environment: Some(Environment {
             color: Default::default(),
             name: "test".into(),
-            variables: vec![Variable {
-                description: Default::default(),
-                key: "base".into(),
-                value: server.uri(),
-                secret: false,
-                enabled: true,
-                ..Default::default()
-            }],
+            variables: vec![
+                Variable {
+                    key: "base".into(),
+                    value: server.uri(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                Variable {
+                    key: "api".into(),
+                    value: "{{base}}/api".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
         }),
         data: vec![row("ada"), row("grace")],
         base_dir: dir.path().to_owned(),
@@ -155,7 +160,9 @@ async fn runs_collection_end_to_end() {
     assert_eq!(me.folders, vec!["Users"]);
     assert_eq!(me.status, Some(200));
     assert!(me.url.ends_with("/api/me?verbose=1"));
-    assert_eq!(summary.variables.collection["calls"], "6"); // collection pre-request runs for all 3 requests × 2 iterations
+    // `pm.collectionVariables.set` writes a run value; the collection pre-request runs for
+    // all 3 requests × 2 iterations.
+    assert_eq!(summary.variables.local["calls"], "6");
     assert_eq!(summary.variables.environment["token"], "tok-grace");
 
     let failing = summary
@@ -175,7 +182,7 @@ async fn set_next_request_and_transport_errors() {
         .mount(&server)
         .await;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let root = dir.path();
     save_collection_meta(
         root,
@@ -185,7 +192,6 @@ async fn set_next_request_and_transport_errors() {
             name: "Flow".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -217,4 +223,20 @@ async fn set_next_request_and_transport_errors() {
     assert_eq!(names, ["A", "C"]);
     assert!(summary.results[1].error.is_some());
     assert_eq!(summary.stats.requests_failed, 1);
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

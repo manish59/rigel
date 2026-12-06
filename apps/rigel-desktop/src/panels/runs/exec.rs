@@ -102,8 +102,9 @@ pub fn execute(
     }
     // No environment in the config: the project's selected one, as the CLI does.
     if opts.environment.is_none() {
-        let ctx = rigel_model::project::context_for(&job.root);
-        let chosen = ctx.selected_environment().map(str::to_owned);
+        let chosen = rigel_model::project::context_for(&job.root)
+            .ok()
+            .and_then(|ctx| ctx.selected_environment().map(str::to_owned));
         let ix =
             crate::panels::env::grid::pick_selected(&collection.environments, chosen.as_deref());
         opts.environment = ix.and_then(|i| collection.environments.get(i)).cloned();
@@ -137,7 +138,6 @@ pub fn execute(
         .clone();
     let integrations = crate::panels::coll_settings::integrations::service(
         &job.root,
-        &collection,
         opts.environment.as_ref(),
         &opts.environment_overrides,
         &run_id,
@@ -178,7 +178,6 @@ pub fn execute(
         .environment
         .iter()
         .flat_map(|e| e.variables.iter())
-        .chain(collection.meta.variables.iter())
         .filter(|v| v.secret && !v.value.is_empty())
         .map(|v| v.value.clone())
         .chain(filled)

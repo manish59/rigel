@@ -94,8 +94,8 @@ pub fn delete_connection(
     scope: &str,
     envs: &[String],
 ) -> Result<(), String> {
-    let cfg = rigel_db::load_connection(root, name).ok();
-    let path = rigel_db::config::connection_path(root, name);
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(root), name).ok();
+    let path = rigel_db::config::connection_path(&crate::project_ui::conns(root), name);
     std::fs::remove_file(&path).map_err(|e| format!("Cannot remove {}: {e}", path.display()))?;
     for var in owned_secret_names(name, cfg.as_ref()) {
         for env in std::iter::once(None).chain(envs.iter().map(|e| Some(e.as_str()))) {
@@ -158,8 +158,9 @@ pub fn duplicate_connection(
     store: &dyn SecretStore,
     scope: &str,
 ) -> Result<(), String> {
-    let cfg = rigel_db::load_connection(root, name).map_err(|e| e.to_string())?;
-    if rigel_db::config::connection_path(root, new).exists() {
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(root), name)
+        .map_err(|e| e.to_string())?;
+    if rigel_db::config::connection_path(&crate::project_ui::conns(root), new).exists() {
         return Err(format!("A connection named {new} already exists"));
     }
     let (copy, pairs) = super::carry::renamed(&cfg, name, new);
@@ -194,7 +195,7 @@ pub fn duplicate_connection(
     if !per_env.is_empty() {
         super::conn::write_env_values(root, &per_env)?;
     }
-    rigel_db::save_connection(root, new, &copy)
+    rigel_db::save_connection(&crate::project_ui::conns(root), new, &copy)
         .map_err(|e| format!("Cannot save databases/{new}.toml: {e}"))?;
     Ok(())
 }
@@ -221,6 +222,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         std::fs::write(root.join("rigel.toml"), "name = \"c\"\nformat = 1\n").unwrap();
+        std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
         std::fs::create_dir_all(root.join("sub")).unwrap();
         for (p, c) in [
             ("a.req.toml", "pg"),

@@ -102,11 +102,12 @@ fn rows_of(
         .collect()
 }
 
-/// Every secret variable of the collection and its environments.
+/// Every secret variable of the project's environments (ADR 0030: variables live only
+/// there).
 pub fn list(root: &Path, store: &dyn SecretStore) -> Result<Vec<SecretRow>, String> {
     let c = fs::load_collection(root).map_err(|e| e.to_string())?;
     let scope = scope_id(root);
-    let mut out = rows_of(None, &c.meta.variables, store, &scope);
+    let mut out = Vec::new();
     for e in &c.environments {
         out.extend(rows_of(Some(&e.name), &e.variables, store, &scope));
     }
@@ -135,11 +136,7 @@ fn edit_vars(
 ) -> Result<(), String> {
     let c = fs::load_collection(root).map_err(|e| e.to_string())?;
     match env {
-        None => {
-            let mut meta = c.meta.clone();
-            f(&mut meta.variables);
-            fs::save_collection_meta(root, &meta).map_err(|e| e.to_string())
-        }
+        None => Err("Choose an environment: variables live in environments".into()),
         Some(n) => {
             let mut e: Environment = c
                 .environment(n)
@@ -358,6 +355,7 @@ mod tests {
 
     fn collection(root: &Path) {
         std::fs::write(root.join("rigel.toml"), "name = \"demo\"\n").unwrap();
+        std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
         std::fs::create_dir_all(root.join("environments")).unwrap();
         std::fs::write(
             root.join("environments/prod.toml"),

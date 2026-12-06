@@ -30,7 +30,6 @@ fn collection(tests: &str, url: String) -> Collection {
             name: "C".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },

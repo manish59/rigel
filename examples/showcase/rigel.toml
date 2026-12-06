@@ -2,11 +2,6 @@ name = "Rigel Showcase"
 format = 1
 description = "One request folder per kind of test Rigel supports. Runs offline against the fake app in crates/rigel-cli/tests/showcase.rs; see docs/testing-guide.md."
 
-[[variables]]
-key = "api_version"
-value = "v1"
-description = "Shared by every folder; shows collection variables."
-
 # Collection hooks. They run once per run: setup before the first request,
 # teardown after the last one (even when requests failed).
 [scripts.setup]

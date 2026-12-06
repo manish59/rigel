@@ -94,12 +94,19 @@ fn collection(dir: &Path, base: &str) {
             name: "Orders".into(),
             format: 1,
             description: None,
-            variables: vec![var("base", base)],
             auth: Auth::Bearer {
                 token: "{{token}}".into(),
             },
             scripts: Scripts::default(),
             git: Default::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        dir,
+        &rigel_model::project::ProjectMeta {
+            name: "Test".into(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -114,7 +121,7 @@ fn collection(dir: &Path, base: &str) {
             &Environment {
                 name: name.into(),
                 color: None,
-                variables: vec![var("token", token)],
+                variables: vec![var("token", token), var("base", base)],
             },
         )
         .unwrap();

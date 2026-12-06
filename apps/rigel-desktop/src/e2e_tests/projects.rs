@@ -120,9 +120,7 @@ fn folder_of_collections_offers_create_project_here(cx: &mut TestAppContext) {
     });
     cx.update(|window, app| view.update(app, |v, cx| v.make_project(root, window, cx)));
     wait_until(cx, "a collection of the new project", |c| {
-        view.read_with(c, |v, _| {
-            v.ws.as_ref().is_some_and(|w| !w.project.is_implicit()) && v.opening.is_none()
-        })
+        view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
     });
     assert!(d.path().join(rigel_model::project::PROJECT_FILE).is_file());
     assert!(

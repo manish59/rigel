@@ -178,7 +178,7 @@ pub fn from_drafts(base: &Settings, main: &Request, hooks: &Request) -> Settings
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigel_model::{ProxyMode, Variable};
+    use rigel_model::ProxyMode;
 
     fn js(code: &str) -> Option<Script> {
         Some(Script {
@@ -192,24 +192,6 @@ mod tests {
             name: "API".into(),
             format: rigel_model::FORMAT_VERSION,
             description: None,
-            variables: vec![
-                Variable {
-                    description: Default::default(),
-                    key: "base".into(),
-                    value: "http://x".into(),
-                    secret: false,
-                    enabled: true,
-                    ..Default::default()
-                },
-                Variable {
-                    description: Default::default(),
-                    key: "token".into(),
-                    value: String::new(),
-                    secret: true,
-                    enabled: true,
-                    ..Default::default()
-                },
-            ],
             auth: Auth::None,
             scripts: Scripts {
                 tags: vec!["smoke".into()],
@@ -257,8 +239,6 @@ mod tests {
         assert_eq!(m.name, "Renamed");
         assert_eq!(m.description.as_deref(), Some("Shop API"));
         assert!(matches!(m.auth, Auth::Bearer { .. }));
-        assert_eq!(m.variables.len(), 2);
-        assert!(m.variables[1].secret && m.variables[1].value.is_empty());
         assert_eq!(m.scripts.tags, ["smoke"]);
         assert!(m.scripts.setup.is_some());
         assert_eq!(load(dir.path(), &t).unwrap().description, "Shop API");

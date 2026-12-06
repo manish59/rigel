@@ -151,9 +151,10 @@ pub fn generate(spec: &Spec, opts: &GenOptions) -> Vec<GeneratedTest> {
 }
 
 /// Write the generated tests under `target`: one folder per operation with a
-/// `folder.toml`, plus `rigel.toml` (with the base-URL variable) when the
-/// target is not yet a collection. Existing request files are overwritten;
-/// returns the files written.
+/// `folder.toml`, plus `rigel.toml` when the target is not yet a collection. The base-URL
+/// variable then goes into every environment of the project that lacks it (ADR 0030); a
+/// target outside a project becomes one. Existing request files are overwritten; returns
+/// the files written.
 pub fn write(
     spec: &Spec,
     tests: &[GeneratedTest],
@@ -176,15 +177,40 @@ pub fn write(
             .unwrap_or_default();
         let title = spec.title().unwrap_or("Generated tests");
         let text = format!(
-            "name = {}\nformat = 1\n\n[[variables]]\nkey = {}\nvalue = {}\n",
-            toml_str(&format!("{title} tests")),
-            toml_str(&opts.base_url_var),
-            toml_str(&base)
+            "name = {}\nformat = 1\n",
+            toml_str(&format!("{title} tests"))
         );
         let meta: rigel_model::CollectionMeta =
             toml::from_str(&text).map_err(|e| SpecError::Invalid(e.to_string()))?;
         mfs::save_collection_meta(target, &meta).map_err(fs_err)?;
         written.push(manifest);
+        if rigel_model::project::find_project(target).is_none() {
+            rigel_model::project::create_project(target, &meta.name).map_err(fs_err)?;
+        }
+        let ctx = rigel_model::project::context_for(target).map_err(fs_err)?;
+        let var = rigel_model::Variable {
+            key: opts.base_url_var.clone(),
+            value: base,
+            enabled: true,
+            ..Default::default()
+        };
+        let files = mfs::environment_files(&ctx.env_dir).map_err(fs_err)?;
+        if files.is_empty() {
+            let mut envs = Vec::new();
+            rigel_model::project::fold_variables_into(&mut envs, std::slice::from_ref(&var));
+            for env in &envs {
+                written.push(mfs::save_environment_in(&ctx.env_dir, env).map_err(fs_err)?);
+            }
+        }
+        for (env, path) in files {
+            let mut one = vec![env];
+            if !rigel_model::project::fold_variables_into(&mut one, std::slice::from_ref(&var))
+                .is_empty()
+            {
+                mfs::save_environment_file(&path, &one[0]).map_err(fs_err)?;
+                written.push(path);
+            }
+        }
     }
     written.extend(write_requests(tests, target)?);
     Ok(written)
@@ -968,8 +994,9 @@ components:
         let files = write(&spec, &tests, &opts, dir.path()).unwrap();
         assert!(files.len() > tests.len());
         let c = rigel_model::fs::load_collection(dir.path()).unwrap();
-        assert_eq!(c.meta.variables[0].key, "base_url");
-        assert_eq!(c.meta.variables[0].value, "http://pets.test/v1");
+        let base = &c.environments[0].variables[0];
+        assert_eq!(base.key, "base_url");
+        assert_eq!(base.value, "http://pets.test/v1");
         let n: usize = c
             .root
             .items

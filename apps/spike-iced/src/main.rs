@@ -356,9 +356,16 @@ impl App {
 }
 
 fn collection_vars(c: &Collection) -> VariableScopes {
+    // Variables live in environments (ADR 0030): the first one's.
     let mut vars = VariableScopes::default();
-    for v in c.meta.variables.iter().filter(|v| v.enabled) {
-        vars.collection.insert(v.key.clone(), v.value.clone());
+    for v in c
+        .environments
+        .first()
+        .iter()
+        .flat_map(|e| &e.variables)
+        .filter(|v| v.enabled)
+    {
+        vars.environment.insert(v.key.clone(), v.value.clone());
     }
     vars
 }

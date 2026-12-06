@@ -318,7 +318,7 @@ pub struct Context {
     pub root: PathBuf,
     /// Variable scopes for `{{var}}` interpolation.
     pub vars: VariableScopes,
-    /// Keychain scope (see `rigel_secrets::scope_for_root`).
+    /// Keychain scope: the project id (ADR 0030).
     pub scope: String,
     /// Active environment name.
     pub environment: Option<String>,

@@ -10,6 +10,7 @@ use super::probe::{self, Outcome, Target};
 fn collection(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = tempfile::tempdir().unwrap().keep();
     std::fs::write(dir.join("rigel.toml"), format!("name = \"{name}\"\n")).unwrap();
+    std::fs::write(dir.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
     for (rel, text) in files {
         let p = dir.join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -27,7 +28,7 @@ fn target(root: &Path, folder: Folder, name: &str, kind: &str, trusted: bool) ->
         env: None,
         trusted,
         scopes: None,
-        globals: Default::default(),
+        run_values: Default::default(),
     }
 }
 
@@ -37,25 +38,25 @@ fn grid_lists_every_family_with_a_cell_per_environment() {
         "Shop API",
         &[
             (
-                "databases/orders.toml",
+                "connections/databases/orders.toml",
                 "kind = \"postgres\"\ndatabase = \"orders\"\nuser_var = \"ORDERS_USER\"\n\
                  password_var = \"ORDERS_PASSWORD\"\n\n[env.dev]\nhost = \"db.local\"\n\n\
                  [env.prod]\nhost = \"prod-db\"\nport = 6432\n",
             ),
             (
-                "databases/tagged.toml",
+                "connections/databases/tagged.toml",
                 "kind = \"sqlite\"\ndatabase = \":memory:\"\nenvironments = [\"prod\"]\n",
             ),
             (
-                "databases/broken.toml",
+                "connections/databases/broken.toml",
                 "kind = \"postgres\"\nnot toml at all [",
             ),
             (
-                "messaging/events.toml",
+                "connections/messaging/events.toml",
                 "kind = \"kafka\"\nbrokers = \"b1:9092,b2:9092\"\n\n[env.prod]\nbrokers = \"p1:9092\"\n",
             ),
             (
-                "messaging/cache.toml",
+                "connections/messaging/cache.toml",
                 "kind = \"redis\"\nurl = \"redis://app:{{pw}}@cache.local:6380/0\"\n",
             ),
             ("environments/dev.toml", "name = \"dev\"\n"),
@@ -121,7 +122,7 @@ fn grid_lists_every_family_with_a_cell_per_environment() {
     let b = collection(
         "Billing",
         &[(
-            "storage/uploads.toml",
+            "connections/storage/uploads.toml",
             "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\n",
         )],
     );
@@ -176,25 +177,25 @@ fn tests_connect_fail_ask_to_sign_in_or_refuse() {
         "Probe",
         &[
             (
-                "databases/mem.toml",
+                "connections/databases/mem.toml",
                 "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
             ),
             (
-                "databases/down.toml",
+                "connections/databases/down.toml",
                 &format!(
                     "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = {port}\ndatabase = \"x\"\nuser = \"app\"\n"
                 ),
             ),
             (
-                "databases/locked.toml",
+                "connections/databases/locked.toml",
                 "kind = \"postgres\"\nhost = \"127.0.0.1\"\nuser_var = \"LOCKED_USER\"\npassword_var = \"LOCKED_PASSWORD\"\n",
             ),
             (
-                "messaging/queue.toml",
+                "connections/messaging/queue.toml",
                 "kind = \"sqs\"\nregion = \"us-east-1\"\n",
             ),
             (
-                "messaging/cache.toml",
+                "connections/messaging/cache.toml",
                 &format!(
                     "kind = \"redis\"\nurl = \"redis://127.0.0.1:{port}\"\npassword_var = \"CACHE_PASSWORD\"\n"
                 ),

@@ -30,38 +30,33 @@ id = "4b0c2a4e-…"           # random; scopes the keychain entries of this proj
 environment = "local"       # used by `rigel run`, `rigel send`, `rigel export` and MCP without -e
 ```
 
-`rigel new` (the example and the starter templates; `--template empty` stays a bare
-collection), `rigel import` and a Postman export imported with `--into` create the project
-file for you. The `.gitignore` gets `.rigel/` and `environments/.local/`.
+Every collection is in a project: there is one layout. `rigel new <dir>` outside a project makes
+`<dir>` the project and puts the collection in `<dir>/collections/<name>/`; inside a project it
+adds the collection and merges the template's environments into the project's (missing keys
+and environments are added, the project's values win) and its connections into
+`connections/`. `rigel new project [DIR]` makes a folder a project without a collection.
+`rigel import` and a Postman export imported with `--into` create the project file too. The
+`.gitignore` gets `.rigel/` and `environments/.local/`.
 
-A collection folder that has its own `environments/` (or its own `databases/`, `messaging/`,
-`storage/`, `observability/`, `kafka/`) keeps using them even inside a project, so turning a
-folder into a project moves nothing.
-
-### Collections without a project file
-
-A collection with no `rigel-project.toml` above it (at most 8 folders up, never past a `.git`
-folder's parent) is its own project, exactly as in beta.1: its own `environments/`, its own
-connection folders, and `[[variables]]` in `rigel.toml` still work and are still saved. Nothing
-selects an environment for it; pass `-e`.
+Environments are read only from the project's `environments/` and connections only from its
+`connections/<family>/`. A folder with a `rigel.toml` and no `rigel-project.toml` in it or above
+it is not opened: the CLI says `not in a Rigel project; run rigel new project` and the desktop
+app offers "Create project here".
 
 ## Where a `{{name}}` comes from
 
 Three layers, the first that has the name wins:
 
-1. **Run values**: what scripts set during a run (`pm.environment.set`,
-   `pm.collectionVariables.set`, `pm.globals.set`, `pm.variables.set`, extract rules), and
-   `--global-var name=value`. They last for the run and are never written to disk.
+1. **Run values**: what scripts set during a run (`pm.environment.set`, `pm.variables.set`,
+   extract rules, and the `pm.collectionVariables` / `pm.globals` aliases). They last for the
+   run and are never written to disk.
 2. **Data**: the current row of `-d data.csv` / `data.json`.
 3. **Environment**: the selected environment (or `-e name`), with its `.local/` overlay, and
    `--env-var name=value` on top.
 
-Legacy `[[variables]]` in a collection's `rigel.toml` are read as defaults below the
-environment, so old collections resolve as before.
-
-`pm.environment.get`, `pm.collectionVariables.get` and `pm.globals.get` all use this lookup;
-their `set`, `unset` and `clear` change run values only. `--global-var` is kept for old
-scripts and is deprecated: use `--env-var`.
+There are no collection variables and no globals. `pm.environment.get`,
+`pm.collectionVariables.get` and `pm.globals.get` all use this lookup; their `set`, `unset` and
+`clear` change run values only. The last two exist so Postman scripts run unchanged.
 
 ## Personal values
 
@@ -98,25 +93,11 @@ color): the copy is a normal environment until you mark it.
 `rigel env check` looks at every collection of the project (or the one collection you point at)
 and skips names a script or extract rule sets during the run.
 
-## Moving collection variables into environments
+## Imports
 
-```sh
-rigel migrate variables --dry-run    # what would change; writes nothing
-rigel migrate variables              # this collection, or every collection of a project
-```
-
-Each environment gets the keys it lacks (its own value wins); with no environment, a `local`
-one is created. Secret values move in the keychain to each environment that received the key.
-The `[[variables]]` blocks are removed from `rigel.toml` and the rest of the file is left as it
-was. A collection that is in no project becomes one, with `local` (or the first environment
-that is not production) selected, so a run without `-e` sees the same values as before.
-Running it again does nothing.
-
-Imports do the same on the way in: Postman, Insomnia, OpenAPI, RAML and GraphQL collection
-variables and Postman globals go into every imported environment.
+Postman, Insomnia, OpenAPI, RAML and GraphQL collection variables and Postman globals go into
+every imported environment (an environment's own value wins).
 
 ## Keychain scope
 
-Secrets are stored per project id. A secret saved before projects existed (under the old
-per-folder scope) is still found and copied to the project scope on first use, so nothing
-needs to be entered again.
+Secrets are stored per project id (`id` in `rigel-project.toml`), per environment.

@@ -49,7 +49,6 @@ fn meta() -> CollectionMeta {
         name: "Team API".into(),
         format: 1,
         description: None,
-        variables: vec![],
         auth: Auth::None,
         scripts: Scripts::default(),
         git: GitSettings::default(),

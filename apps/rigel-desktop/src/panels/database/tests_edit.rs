@@ -27,9 +27,10 @@ fn db_item(conn: &str) -> Request {
 fn collection(conns: &[(&str, &str)], items: &[(&str, &str)]) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("rigel.toml"), "name = \"c\"\nformat = 1\n").unwrap();
-    std::fs::create_dir_all(d.path().join("databases")).unwrap();
+    std::fs::write(d.path().join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+    std::fs::create_dir_all(d.path().join("connections/databases")).unwrap();
     for (n, t) in conns {
-        std::fs::write(d.path().join(format!("databases/{n}.toml")), t).unwrap();
+        std::fs::write(d.path().join(format!("connections/databases/{n}.toml")), t).unwrap();
     }
     for (f, c) in items {
         let mut r = db_item(c);
@@ -129,7 +130,7 @@ async fn edit_prefills_from_the_file_and_saves_back(cx: &mut TestAppContext) {
     wait_until(vcx, "saved", |c| {
         status(&view, c).0.starts_with("Saved databases/pg.toml")
     });
-    let cfg = rigel_db::load_connection(d.path(), "pg").unwrap();
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(d.path()), "pg").unwrap();
     assert_eq!(cfg.host.as_deref(), Some("db.internal"));
     assert_eq!(cfg.environments, ["dev"]);
     assert_eq!(cfg.user_var.as_deref(), Some("DB_PG_USER"));
@@ -179,7 +180,7 @@ async fn edit_keeps_legacy_per_environment_variables(cx: &mut TestAppContext) {
             .0
             .starts_with("Saved databases/orders.toml")
     });
-    let cfg = rigel_db::load_connection(d.path(), "orders").unwrap();
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(d.path()), "orders").unwrap();
     assert_eq!(cfg.host.as_deref(), Some("{{orders_db_host}}"));
     assert_eq!(cfg.password_var.as_deref(), Some("DB_ORDERS_PASSWORD"));
     assert!(cfg.env.is_empty());
@@ -229,7 +230,7 @@ async fn rename_rewrites_items_and_moves_keychain_entries(cx: &mut TestAppContex
         _ => panic!("a rename dialog"),
     });
     // Nothing is written before it is confirmed.
-    assert!(d.path().join("databases/pg.toml").exists());
+    assert!(d.path().join("connections/databases/pg.toml").exists());
     view.update(vcx, |v, cx| v.confirm_rename(cx));
     wait_until(vcx, "renamed", |c| {
         status(&view, c).0.starts_with("Renamed pg to main")
@@ -238,8 +239,8 @@ async fn rename_rewrites_items_and_moves_keychain_entries(cx: &mut TestAppContex
         status(&view, vcx).0,
         "Renamed pg to main (2 requests updated)"
     );
-    assert!(!d.path().join("databases/pg.toml").exists());
-    let cfg = rigel_db::load_connection(d.path(), "main").unwrap();
+    assert!(!d.path().join("connections/databases/pg.toml").exists());
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(d.path()), "main").unwrap();
     assert_eq!(cfg.user_var.as_deref(), Some("DB_MAIN_USER"));
     assert_eq!(cfg.password_var.as_deref(), Some("DB_MAIN_PASSWORD"));
     assert_eq!(cfg.host.as_deref(), Some("db.local"));
@@ -275,8 +276,8 @@ async fn rename_rewrites_items_and_moves_keychain_entries(cx: &mut TestAppContex
     });
     view.update(vcx, |v, cx| v.cancel_dialog(cx));
     vcx.run_until_parked();
-    assert!(d.path().join("databases/main.toml").exists());
-    assert!(!d.path().join("databases/x.toml").exists());
+    assert!(d.path().join("connections/databases/main.toml").exists());
+    assert!(!d.path().join("connections/databases/x.toml").exists());
     assert!(view.read_with(vcx, |v, _| v.pending_save.is_none() && v.form.is_some()));
 }
 
@@ -313,14 +314,14 @@ async fn delete_removes_the_file_and_keychain_entries(cx: &mut TestAppContext) {
     view.read_with(vcx, |v, _| {
         assert!(matches!(&v.dialog, Some(Dialog::Delete { name, uses: 1 }) if name == "lite"));
     });
-    assert!(d.path().join("databases/lite.toml").exists());
+    assert!(d.path().join("connections/databases/lite.toml").exists());
     view.update(vcx, |v, cx| v.confirm_delete("lite", cx));
     wait_until(vcx, "deleted", |c| {
         status(&view, c)
             .0
             .starts_with("Deleted databases/lite.toml")
     });
-    assert!(!d.path().join("databases/lite.toml").exists());
+    assert!(!d.path().join("connections/databases/lite.toml").exists());
     for (env, n) in [
         (None, "DB_LITE_USER"),
         (Some("dev"), "DB_LITE_USER"),
@@ -351,7 +352,7 @@ async fn duplicate_copies_the_connection_and_its_secrets(cx: &mut TestAppContext
     wait_until(vcx, "listed", |c| {
         view.read_with(c, |v, _| v.conns.iter().any(|(n, _)| n == "pg-copy"))
     });
-    let copy = rigel_db::load_connection(d.path(), "pg-copy").unwrap();
+    let copy = rigel_db::load_connection(&crate::project_ui::conns(d.path()), "pg-copy").unwrap();
     assert_eq!(copy.user_var.as_deref(), Some("DB_PG_COPY_USER"));
     assert_eq!(copy.host.as_deref(), Some("db.local"));
     assert_eq!(
@@ -364,11 +365,15 @@ async fn duplicate_copies_the_connection_and_its_secrets(cx: &mut TestAppContext
     );
     // The original is untouched.
     assert_eq!(secret(d.path(), None, "DB_PG_USER").as_deref(), Some("ada"));
-    assert!(d.path().join("databases/pg.toml").exists());
+    assert!(d.path().join("connections/databases/pg.toml").exists());
     // Again: a second copy gets the next name.
     view.update(vcx, |v, cx| v.duplicate("pg", cx));
     wait_until(vcx, "second copy", |c| {
-        c.update(|_, _| d.path().join("databases/pg-copy-2.toml").exists())
+        c.update(|_, _| {
+            d.path()
+                .join("connections/databases/pg-copy-2.toml")
+                .exists()
+        })
     });
 }
 
@@ -577,9 +582,14 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
     vcx.update(|w, cx| host.update(cx, |i, cx| i.set_value("stage.here", w, cx)));
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
-        c.update(|_, _| here.path().join("databases/orders-2.toml").exists())
+        c.update(|_, _| {
+            here.path()
+                .join("connections/databases/orders-2.toml")
+                .exists()
+        })
     });
-    let cfg = rigel_db::load_connection(here.path(), "orders-2").unwrap();
+    let cfg =
+        rigel_db::load_connection(&crate::project_ui::conns(here.path()), "orders-2").unwrap();
     assert!(cfg.host.is_none());
     assert_eq!(cfg.env["dev"]["host"].as_str(), Some("dev.shop"));
     assert_eq!(cfg.env["staging"]["host"].as_str(), Some("stage.here"));
@@ -593,7 +603,7 @@ async fn copy_from_another_collection_fills_the_form(cx: &mut TestAppContext) {
     assert!(secret(here.path(), None, "DB_ORDERS_2_USER").is_none());
     // The existing connection is untouched.
     assert_eq!(
-        rigel_db::load_connection(here.path(), "orders")
+        rigel_db::load_connection(&crate::project_ui::conns(here.path()), "orders")
             .unwrap()
             .kind,
         "sqlite"

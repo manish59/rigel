@@ -1,5 +1,5 @@
 //! Test data for the live QA cases (suites I and J): a temp collection with the testenv
-//! connection files (`testenv/collection/databases/*.toml`, reused verbatim) and a `qa`
+//! connection files (`testenv/collection/connections/databases/*.toml`, reused verbatim) and a `qa`
 //! environment whose ports come from the `RIGEL_TEST_*` variables (defaults: the ports of
 //! `testenv/docker-compose.yml`). Throwaway credentials of the local stack only.
 
@@ -69,22 +69,24 @@ pub fn testenv_collection() -> Collection {
     let c = Collection::new();
     c.file("rigel.toml", "name = \"QA live\"\nformat = 1\n");
     for name in ["pg", "mysql", "mssql", "mongo", "redis", "dynamo"] {
-        let src =
-            std::fs::read_to_string(testenv_dir().join(format!("databases/{name}.toml"))).unwrap();
-        c.file(&format!("databases/{name}.toml"), src);
+        let src = std::fs::read_to_string(
+            testenv_dir().join(format!("connections/databases/{name}.toml")),
+        )
+        .unwrap();
+        c.file(&format!("connections/databases/{name}.toml"), src);
     }
     c.file(
-        "databases/pg-wrong-password.toml",
+        "connections/databases/pg-wrong-password.toml",
         "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = \"{{pg_port}}\"\ndatabase = \"rigel\"\n\
          user = \"rigel\"\npassword_var = \"WRONG_PASSWORD\"\n",
     );
     c.file(
-        "databases/mysql-wrong-password.toml",
+        "connections/databases/mysql-wrong-password.toml",
         "kind = \"mysql\"\nhost = \"127.0.0.1\"\nport = \"{{mysql_port}}\"\ndatabase = \"rigel\"\n\
          user = \"rigel\"\npassword_var = \"WRONG_PASSWORD\"\n",
     );
     c.file(
-        "databases/pg-down.toml",
+        "connections/databases/pg-down.toml",
         format!(
             "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = {}\ndatabase = \"rigel\"\n\
              user = \"rigel\"\npassword_var = \"PG_PASSWORD\"\n",
@@ -93,7 +95,7 @@ pub fn testenv_collection() -> Collection {
     );
     let p = Ports::from_env();
     c.file(
-        "messaging/amqp.toml",
+        "connections/messaging/amqp.toml",
         format!(
             "kind = \"amqp\"\nurl = \"amqp://rigel@127.0.0.1:{}\"\npassword_var = \"AMQP_PASSWORD\"\n\
              declare = true\n",
@@ -101,26 +103,26 @@ pub fn testenv_collection() -> Collection {
         ),
     );
     c.file(
-        "messaging/amqp-wrong-password.toml",
+        "connections/messaging/amqp-wrong-password.toml",
         format!(
             "kind = \"amqp\"\nurl = \"amqp://rigel@127.0.0.1:{}\"\npassword_var = \"WRONG_PASSWORD\"\n",
             p.amqp
         ),
     );
     c.file(
-        "messaging/kafka.toml",
+        "connections/messaging/kafka.toml",
         format!("kind = \"kafka\"\nbrokers = \"127.0.0.1:{}\"\n", p.kafka),
     );
     c.file(
-        "messaging/mqtt.toml",
+        "connections/messaging/mqtt.toml",
         format!("kind = \"mqtt\"\nhost = \"127.0.0.1\"\nport = {}\n", p.mqtt),
     );
     c.file(
-        "messaging/nats.toml",
+        "connections/messaging/nats.toml",
         format!("kind = \"nats\"\nurl = \"127.0.0.1:{}\"\n", p.nats),
     );
     c.file(
-        "messaging/redis-bus.toml",
+        "connections/messaging/redis-bus.toml",
         format!(
             "kind = \"redis\"\nurl = \"redis://127.0.0.1:{}\"\n",
             p.redis

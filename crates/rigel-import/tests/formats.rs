@@ -156,9 +156,8 @@ fn insomnia_v4_json() {
     assert_eq!(c.meta.name, "Pet Store");
     assert_eq!(c.meta.description.as_deref(), Some("Demo workspace"));
 
-    // Base environment becomes collection variables, nested keys flattened.
-    let vars: Vec<_> = c
-        .meta
+    // Base environment values (into every environment on import), nested keys flattened.
+    let vars: Vec<_> = imp
         .variables
         .iter()
         .map(|v| (v.key.as_str(), v.value.as_str()))
@@ -301,7 +300,7 @@ fn insomnia_v4_yaml() {
     let c = &imp.collection;
     assert_eq!(c.meta.name, "YAML Space");
     assert_eq!(req(c, "Ping").url, "{{host}}/ping");
-    assert_eq!(c.meta.variables[0].value, "https://yaml.example.com");
+    assert_eq!(imp.variables[0].value, "https://yaml.example.com");
     assert!(InsomniaImporter.detect(INS_V4_YAML));
 }
 
@@ -331,7 +330,7 @@ fn insomnia_v5_yaml() {
         get.scripts.pre_request.as_ref().map(|s| s.code.as_str()),
         Some("console.log('hi')")
     );
-    assert_eq!(c.meta.variables.len(), 2);
+    assert_eq!(imp.variables.len(), 2);
     assert_eq!(c.environments[0].name, "Prod");
     assert!(has_warning(&imp.warnings, "insomnia.*"));
 }

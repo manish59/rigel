@@ -1,31 +1,44 @@
-//! ADR 0030 from the command line: `rigel migrate variables`, `rigel env list/copy/use/check`,
-//! the selected environment used by `rigel run` without `-e`, and `--global-var` as run values.
+//! ADR 0030 from the command line: `rigel env list/copy/use/check` and the selected
+//! environment used by `rigel run` without `-e`.
 
 use std::path::Path;
 use std::process::{Command, Output};
 
-use rigel_testkit::fixture::Fixture;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/beta1-legacy");
-
-fn copy(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap() {
-        let e = e.unwrap();
-        let dest = to.join(e.file_name());
-        if e.file_type().unwrap().is_dir() {
-            copy(&e.path(), &dest);
-        } else {
-            std::fs::copy(e.path(), dest).unwrap();
-        }
-    }
-}
-
-/// The beta.1 fixture in a temp dir, as `<tmp>/legacy`.
-fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
+/// A project with `local` (selected; `base_url` = `base`) and `staging` environments and one
+/// request that uses `base_url` and `tenant`, as `<tmp>/shop`.
+fn fixture(base: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let t = tempfile::tempdir().unwrap();
-    let root = t.path().join("legacy");
-    copy(Path::new(FIXTURE), &root);
+    let root = t.path().join("shop");
+    let w = |rel: &str, text: &str| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    w(
+        "rigel-project.toml",
+        "name = \"Shop\"\nid = \"shop-test\"\nenvironment = \"local\"\n",
+    );
+    w("rigel.toml", "name = \"Shop\"\nformat = 1\n");
+    w(
+        "environments/local.toml",
+        &format!(
+            "name = \"local\"\n[[variables]]\nkey = \"base_url\"\nvalue = \"{base}\"\n\
+             [[variables]]\nkey = \"tenant\"\nvalue = \"t1\"\n"
+        ),
+    );
+    w(
+        "environments/staging.toml",
+        "name = \"staging\"\ncolor = \"yellow\"\n[[variables]]\nkey = \"base_url\"\n\
+         value = \"http://127.0.0.1:1\"\n[[variables]]\nkey = \"tenant\"\nvalue = \"t2\"\n",
+    );
+    w(
+        "ping.req.toml",
+        "name = \"ping\"\nmethod = \"GET\"\nurl = \"{{base_url}}/ping/{{tenant}}\"\n\
+         [scripts.tests]\ncode = \"pm.test('ok', () => pm.response.to.have.status(200));\"\n",
+    );
     (t, root)
 }
 
@@ -37,8 +50,6 @@ fn rigel(dir: &Path, args: &[&str]) -> Output {
         .env_remove("HTTP_PROXY")
         .env_remove("http_proxy")
         .env("RIGEL_TRUST_FILE", dir.parent().unwrap().join("trust.toml"))
-        .env_remove("RIGEL_SECRET_APP_DB_USER")
-        .env_remove("RIGEL_SECRET_APP_DB_PASSWORD")
         .output()
         .unwrap()
 }
@@ -55,100 +66,60 @@ fn json(o: &Output) -> serde_json::Value {
     serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {}", text(o)))
 }
 
-/// `rigel run .` with a JSON report: (exit code, passed tests, failed tests).
-fn run(dir: &Path, extra: &[&str]) -> (i32, usize, Vec<String>) {
-    let report = dir.parent().unwrap().join("report.json");
-    let mut args = vec!["run", ".", "--trust", "--no-interactive", "-r", "json"];
-    let report_s = report.to_string_lossy().into_owned();
-    args.extend(["--report-json", report_s.as_str()]);
-    args.extend_from_slice(extra);
-    let o = rigel(dir, &args);
-    let doc: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&report).unwrap_or_default())
-            .unwrap_or_else(|e| panic!("no report ({e}): {}", text(&o)));
-    let (mut passed, mut failed) = (0, Vec::new());
-    for r in doc["results"].as_array().into_iter().flatten() {
-        for t in r["tests"].as_array().into_iter().flatten() {
-            if t["status"] == "passed" {
-                passed += 1;
-            } else {
-                failed.push(format!("{}: {}", r["name"], t["name"]));
-            }
-        }
+#[tokio::test(flavor = "multi_thread")]
+async fn run_without_e_uses_the_selected_environment() {
+    let server = MockServer::start().await;
+    for tenant in ["t1", "t9"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/ping/{tenant}")))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
     }
-    (o.status.code().unwrap_or(-1), passed, failed)
+    let (_t, root) = fixture(&server.uri());
+    let r = root.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let plain = rigel(&r, &["run", ".", "--trust", "--no-interactive"]);
+        // `--env-var` replaces an environment value for the run.
+        let over = rigel(
+            &r,
+            &[
+                "run",
+                ".",
+                "--trust",
+                "--no-interactive",
+                "--env-var",
+                "tenant=t9",
+            ],
+        );
+        // `-e` picks another environment (staging is not reachable: the test fails).
+        let staging = rigel(
+            &r,
+            &["run", ".", "--trust", "--no-interactive", "-e", "staging"],
+        );
+        (plain, over, staging)
+    })
+    .await
+    .unwrap();
+    assert_eq!(out.0.status.code(), Some(0), "{}", text(&out.0));
+    assert_eq!(out.1.status.code(), Some(0), "{}", text(&out.1));
+    assert_ne!(out.2.status.code(), Some(0), "{}", text(&out.2));
 }
 
 #[test]
-fn migrate_dry_run_writes_nothing_then_migrates_into_a_project() {
-    let (_t, root) = fixture();
-    let manifest = std::fs::read_to_string(root.join("rigel.toml")).unwrap();
-
-    let o = rigel(&root, &["--json", "migrate", "variables", ".", "--dry-run"]);
-    assert!(o.status.success(), "{}", text(&o));
-    let doc = json(&o);
-    assert_eq!(doc["data"]["dry_run"], true);
-    assert_eq!(doc["data"]["collections"][0]["removed"], 4);
-    assert_eq!(
-        std::fs::read_to_string(root.join("rigel.toml")).unwrap(),
-        manifest,
-        "a dry run writes nothing"
-    );
-    assert!(!root.join(rigel_model::project::PROJECT_FILE).exists());
-
-    let o = rigel(&root, &["--json", "migrate", "variables", "."]);
-    assert!(o.status.success(), "{}", text(&o));
-    let doc = json(&o);
-    assert_eq!(doc["data"]["projects_created"][0]["environment"], "local");
-    let after = std::fs::read_to_string(root.join("rigel.toml")).unwrap();
-    assert!(!after.contains("[[variables]]"), "{after}");
-    assert!(after.contains("Database checks"));
-    let c = rigel_model::fs::load_collection(&root).unwrap();
-    assert!(c.meta.variables.is_empty());
-    for env in ["local", "staging"] {
-        let e = c.environment(env).unwrap();
-        for key in ["base_url", "db_host", "db_port", "db_name"] {
-            assert!(e.variables.iter().any(|v| v.key == key), "{env}: {key}");
-        }
-    }
-    // The environment's own value won over the collection default.
-    let local = c.environment("local").unwrap();
-    let base = local
-        .variables
-        .iter()
-        .find(|v| v.key == "base_url")
-        .unwrap();
-    assert_eq!(base.value, "http://localhost:8080");
-
-    // A second run has nothing to do.
-    let o = rigel(&root, &["--json", "migrate", "variables", "."]);
-    assert!(o.status.success(), "{}", text(&o));
-    assert_eq!(json(&o)["data"]["collections"][0]["removed"], 0);
-}
-
-#[test]
-fn migrated_project_runs_without_e_and_global_var_writes_run_values() {
-    let app = Fixture::start();
-    let (_t, root) = fixture();
-    let o = rigel(&root, &["migrate", "variables", "."]);
-    assert!(o.status.success(), "{}", text(&o));
-    // No `-e`: the selected environment (`local`); run values beat its base_url.
-    let base = format!("base_url={}", app.url());
-    for flag in ["--env-var", "--global-var"] {
-        let (code, passed, failed) = run(&root, &[flag, base.as_str()]);
-        assert_eq!(code, 0, "{flag}: {failed:?}");
-        assert_eq!(passed, 11, "{flag}: {failed:?}");
-    }
-    // `-e` still picks another environment.
-    let (code, passed, failed) = run(&root, &["-e", "staging", "--env-var", base.as_str()]);
-    assert_eq!((code, passed), (0, 11), "{failed:?}");
+fn a_folder_outside_a_project_is_refused() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("loose");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("rigel.toml"), "name = \"Loose\"\nformat = 1\n").unwrap();
+    let o = rigel(&root, &["run", ".", "--trust", "--no-interactive"]);
+    assert!(!o.status.success());
+    assert!(text(&o).contains("rigel new project"), "{}", text(&o));
 }
 
 #[test]
 fn env_list_copy_use_and_check() {
-    let (_t, root) = fixture();
-    let o = rigel(&root, &["migrate", "variables", "."]);
-    assert!(o.status.success(), "{}", text(&o));
+    let (_t, root) = fixture("http://127.0.0.1:1");
 
     let o = rigel(&root, &["--json", "env", "list"]);
     assert!(o.status.success(), "{}", text(&o));

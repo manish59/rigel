@@ -133,26 +133,27 @@ async fn conn_window(view: &WeakEntity<AppView>, cx: &mut AsyncWindowContext) {
     };
     write(
         &root,
-        "databases/orders.toml",
+        "connections/databases/orders.toml",
         "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = 9\ndatabase = \"orders\"\nuser = \"app\"\n",
     );
     write(
         &root,
-        "messaging/session-redis.toml",
+        "connections/messaging/session-redis.toml",
         "kind = \"redis\"\nenvironments = [\"local\"]\nurl = \"redis://127.0.0.1:6379\"\npassword_var = \"SESSION_REDIS_PASSWORD\"\n",
     );
     let other = std::env::temp_dir()
         .join(format!("rigel-scene-{}", std::process::id()))
         .join("billing");
     write(&other, "rigel.toml", "name = \"Billing API\"\n");
+    write(&other, "rigel-project.toml", "name = \"Billing API\"\n");
     write(
         &other,
-        "databases/ledger.toml",
+        "connections/databases/ledger.toml",
         "kind = \"mysql\"\nhost = \"ledger.internal\"\ndatabase = \"ledger\"\nuser_var = \"LEDGER_USER\"\npassword_var = \"LEDGER_PASSWORD\"\nenvironments = [\"staging\"]\n",
     );
     write(
         &other,
-        "storage/invoices.toml",
+        "connections/storage/invoices.toml",
         "kind = \"minio\"\nendpoint = \"http://127.0.0.1:9000\"\nregion = \"us-east-1\"\n",
     );
     let _ = view.update_in(cx, |this, window, cx| {
@@ -190,7 +191,7 @@ async fn connections(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindo
             "kind = \"amqp\"\nurl = \"amqp://app@127.0.0.1:5672\"\npassword_var = \"ORDERS_RABBIT_PASSWORD\"\n",
         ),
     ];
-    let dir = root.join("messaging");
+    let dir = crate::project_ui::conns(&root).join("connections/messaging");
     let _ = std::fs::create_dir_all(&dir);
     for (name, text) in files {
         let _ = std::fs::write(dir.join(format!("{name}.toml")), text);

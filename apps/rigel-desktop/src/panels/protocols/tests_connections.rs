@@ -38,17 +38,17 @@ fn picker_filters_and_asks_to_sign_in(cx: &mut gpui::TestAppContext) {
     let r = dir.path();
     write(
         r,
-        "messaging/orders.toml",
+        "connections/messaging/orders.toml",
         "kind = \"amqp\"\nenvironments = [\"dev\"]\nurl = \"amqp://app@mq:5672\"\npassword_var = \"ORDERS_PASSWORD\"\n",
     );
     write(
         r,
-        "messaging/billing.toml",
+        "connections/messaging/billing.toml",
         "kind = \"amqp\"\nenvironments = [\"prod\"]\nurl = \"amqp://mq\"\n",
     );
     write(
         r,
-        "messaging/events.toml",
+        "connections/messaging/events.toml",
         "kind = \"nats\"\nurl = \"nats://n\"\n",
     );
     let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
@@ -104,7 +104,7 @@ fn named_connection_publishes_and_production_needs_the_typed_name(cx: &mut gpui:
     let r = dir.path();
     write(
         r,
-        "messaging/bus.toml",
+        "connections/messaging/bus.toml",
         &format!("kind = \"nats\"\nenvironments = [\"prod\"]\nurl = \"nats://{addr}\"\n"),
     );
     let (view, vcx) = open_view(cx, |w, cx| MessagingView::new(0, w, cx));

@@ -62,15 +62,15 @@ fn sample() -> Collection {
         items: vec![item(list), item(create)],
     };
     c.root.items = vec![Item::Folder(folder), item(form), item(up)];
-    c.meta.variables = vec![Variable {
-        key: "baseUrl".into(),
-        value: "https://api.test".into(),
-        ..Default::default()
-    }];
     c.environments = vec![Environment {
         name: "staging".into(),
         color: None,
         variables: vec![
+            Variable {
+                key: "baseUrl".into(),
+                value: "https://api.test".into(),
+                ..Default::default()
+            },
             Variable {
                 key: "token".into(),
                 value: "tok".into(),
@@ -143,8 +143,6 @@ fn insomnia_round_trip() {
     assert_eq!(rows(&back), rows(&c));
     assert_eq!(back.environments.len(), 1);
     assert_eq!(back.environments[0].name, "staging");
-    // Collection variables go into the environments on import (ADR 0030).
-    assert!(back.meta.variables.is_empty());
     assert!(
         back.environments[0]
             .variables

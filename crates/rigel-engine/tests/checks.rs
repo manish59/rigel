@@ -476,16 +476,15 @@ fn write_collection(root: &Path, base: &str, auth: Auth) -> rigel_model::Collect
             name: "Sec".into(),
             format: 1,
             description: None,
-            variables: vec![var("base", base)],
             auth,
             scripts: Scripts::default(),
             git: Default::default(),
         },
     )
     .unwrap();
-    let r = Request::new("Get order", "GET", "{{base}}/orders/a-1");
+    let r = Request::new("Get order", "GET", format!("{base}/orders/a-1"));
     save_request(&root.join("orders/get.req.toml"), &r).unwrap();
-    let mut open = Request::new("Health", "GET", "{{base}}/health");
+    let mut open = Request::new("Health", "GET", format!("{base}/health"));
     open.auth = Auth::None;
     save_request(&root.join("health.req.toml"), &open).unwrap();
     load_collection(root).unwrap()
@@ -534,7 +533,7 @@ fn outcome(
 #[tokio::test]
 async fn secure_api_passes_every_negative_variant() {
     let server = api(&["tok-a"]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = write_collection(dir.path(), &server.uri(), bearer());
     let mut o = opts("tok-a");
     o.other = Some(env("userB", "tok-b"));
@@ -584,7 +583,7 @@ async fn secure_api_passes_every_negative_variant() {
 async fn idor_is_detected_when_other_users_token_is_accepted() {
     // Leaky: any valid user may read order a-1.
     let server = api(&["tok-a", "tok-b"]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = write_collection(dir.path(), &server.uri(), bearer());
     let mut o = opts("tok-a");
     o.other = Some(env("userB", "tok-b"));
@@ -614,7 +613,7 @@ async fn idor_is_detected_when_other_users_token_is_accepted() {
 #[tokio::test]
 async fn expectations_are_configurable() {
     let server = api(&["tok-a"]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = write_collection(dir.path(), &server.uri(), bearer());
     let mut o = opts("tok-a");
     o.kinds = vec![VariantKind::NoCredentials];
@@ -664,7 +663,7 @@ async fn expired_jwt_is_resigned_with_the_configured_key() {
         })
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let jwt = Auth::Jwt(JwtAuth {
         algorithm: JwtAlgorithm::HS256,
         secret: "s3cret".into(),
@@ -710,7 +709,7 @@ async fn expired_bearer_jwt_without_key_is_unsigned() {
         t
     };
     let server = api(&[]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = write_collection(dir.path(), &server.uri(), Auth::Bearer { token: future });
     let mut o = opts("x");
     o.kinds = vec![VariantKind::ExpiredJwt];
@@ -729,7 +728,7 @@ async fn expired_bearer_jwt_without_key_is_unsigned() {
 #[tokio::test]
 async fn idor_skipped_without_variables_or_second_user() {
     let server = api(&["fixed"]).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = write_collection(
         dir.path(),
         &server.uri(),
@@ -795,7 +794,7 @@ async fn pm_tcp_and_dns_run_through_the_runner_host_and_guard() {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
     let dns = fake_dns().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = write_collection(dir.path(), &server.uri(), Auth::None);
     let mut req = Request::new("Probe", "GET", format!("{}/orders/a-1", server.uri()));
     req.scripts.tests = Some(Script {
@@ -853,4 +852,20 @@ async fn pm_tcp_and_dns_run_through_the_runner_host_and_guard() {
             .unwrap()
             .contains("blocked TCP")
     );
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

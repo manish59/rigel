@@ -37,6 +37,7 @@ impl Importer for BrunoImporter {
             request,
         }));
         Ok(Imported {
+            variables: Vec::new(),
             collection,
             warnings: cx.warnings,
         })
@@ -96,6 +97,7 @@ pub fn import_dir(dir: &Path) -> Result<Imported, ImportError> {
         }
     }
     Ok(Imported {
+        variables: Vec::new(),
         collection,
         warnings: cx.warnings,
     })

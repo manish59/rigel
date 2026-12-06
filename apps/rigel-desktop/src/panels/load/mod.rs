@@ -291,6 +291,15 @@ impl LoadView {
                 this.past = past;
                 if let Some(c) = collection {
                     this.env_names = c.environments.iter().map(|e| e.name.clone()).collect();
+                    // Always an environment (ADR 0030): the project's selected one, else the
+                    // first.
+                    if this
+                        .env
+                        .as_ref()
+                        .is_none_or(|e| !this.env_names.contains(e))
+                    {
+                        this.env = this.env_names.first().cloned();
+                    }
                     this.targets = pick_items(&c.root);
                     this.collection = Some(Arc::new(c));
                 }

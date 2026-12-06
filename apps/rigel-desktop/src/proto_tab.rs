@@ -328,12 +328,7 @@ impl AppView {
                 let _ = std::fs::create_dir_all(&root);
             }
             let ctxinfo = crate::exec::read_context(&root, src.as_deref());
-            let mut vars = scopes;
-            for v in ctxinfo.variables.iter().filter(|v| v.enabled) {
-                vars.collection
-                    .entry(v.key.clone())
-                    .or_insert_with(|| v.value.clone());
-            }
+            let vars = scopes;
             let env = crate::exec::Env {
                 client,
                 tokens,

@@ -145,9 +145,16 @@ async fn send_runs_a_request_file_from_a_collection() {
             name: "C".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "Test".into(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -285,9 +292,16 @@ async fn run_supports_parallel_scope_shard_and_many_collections() {
                 name: name.into(),
                 format: 1,
                 description: None,
-                variables: vec![],
                 auth: Auth::None,
                 scripts: Scripts::default(),
+            },
+        )
+        .unwrap();
+        rigel_model::project::save_project(
+            &dir,
+            &rigel_model::project::ProjectMeta {
+                name: "Test".into(),
+                ..Default::default()
             },
         )
         .unwrap();

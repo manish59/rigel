@@ -73,7 +73,6 @@ fn collection(root: &Path, grant: OAuth2Grant) -> (Collection, Request) {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::OAuth2(OAuth2Auth {
                 grant,
                 token_url: "{{base}}/token".into(),
@@ -156,7 +155,7 @@ async fn get_token_resolves_vars_send_uses_it_then_refreshes() {
         .mount(&server)
         .await;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let (coll, req) = collection(dir.path(), OAuth2Grant::AuthorizationCode);
     let tokens = Arc::new(TokenCache::default());
     let http = HttpClient::default();
@@ -242,7 +241,7 @@ async fn client_credentials_get_token_then_send_fetches_once() {
         .expect(1)
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let (coll, req) = collection(dir.path(), OAuth2Grant::ClientCredentials);
     let tokens = Arc::new(TokenCache::default());
     let http = HttpClient::default();
@@ -259,7 +258,7 @@ async fn client_credentials_get_token_then_send_fetches_once() {
 
 #[tokio::test]
 async fn get_token_on_a_non_oauth_request_says_so() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let (coll, mut req) = collection(dir.path(), OAuth2Grant::ClientCredentials);
     req.auth = Auth::None;
     let tokens = Arc::new(TokenCache::default());
@@ -348,4 +347,20 @@ async fn tokens_do_not_cross_collections() {
         .map(|e| e.scope)
         .collect();
     assert_eq!(scopes, ["/work/a", "/work/b"]);
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

@@ -130,11 +130,8 @@ impl AppView {
         let collection = data::load_collection(port);
         let mut base_vars = VariableScopes::default();
         base_vars
-            .globals
+            .local
             .insert("base_url".into(), format!("http://127.0.0.1:{port}"));
-        for v in collection.meta.variables.iter().filter(|v| v.enabled) {
-            base_vars.collection.insert(v.key.clone(), v.value.clone());
-        }
 
         let url_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Enter request URL, e.g. {{base_url}}/users")

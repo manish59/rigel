@@ -28,8 +28,6 @@ pub fn scope_label(s: VarScope) -> &'static str {
         VarScope::Local => "run value",
         VarScope::Data => "data file",
         VarScope::Environment => "environment",
-        VarScope::Collection => "collection (legacy)",
-        VarScope::Global => "globals",
         VarScope::Dynamic => "dynamic",
     }
 }

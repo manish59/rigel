@@ -219,7 +219,7 @@ fn save_plan(root: &std::path::Path, plan: SavePlan, create: bool) -> Result<(),
     for env in &plan.new_envs {
         conn::create_env(root, env).map_err(undo)?;
     }
-    rigel_db::save_connection(root, &plan.name, &plan.config)
+    rigel_db::save_connection(&crate::project_ui::conns(root), &plan.name, &plan.config)
         .map_err(|e| undo(format!("Cannot save databases/{}.toml: {e}", plan.name)))?;
     Ok(())
 }
@@ -451,7 +451,7 @@ impl DatabaseView {
             return;
         };
         let job = runtime().spawn_blocking(move || {
-            let list = rigel_db::list_connections(&root);
+            let list = rigel_db::list_connections(&crate::project_ui::conns(&root));
             (root, list)
         });
         cx.spawn(async move |this, cx| {
@@ -3276,6 +3276,7 @@ fn demo_other_collection(demo_root: &std::path::Path) -> std::path::PathBuf {
     ));
     let _ = std::fs::create_dir_all(dir.join("environments"));
     let _ = std::fs::write(dir.join("rigel.toml"), "name = \"Shop API\"\nformat = 1\n");
+    let _ = std::fs::write(dir.join("rigel-project.toml"), "name = \"t\"\n");
     let _ = std::fs::write(
         dir.join("environments/local.toml"),
         "name = \"local\"\n\n[[variables]]\nkey = \"orders_db_host\"\nvalue = \"127.0.0.1\"\n",
@@ -3297,7 +3298,7 @@ fn demo_other_collection(demo_root: &std::path::Path) -> std::path::PathBuf {
         ),
     ] {
         let _ = rigel_db::save_connection(
-            &dir,
+            &crate::project_ui::conns(&dir),
             name,
             &ConnectionConfig::from_toml(text)
                 .unwrap_or_else(|_| ConnectionConfig::new("postgres")),
@@ -3456,20 +3457,27 @@ impl DatabaseView {
                 };
                 let env = self.env_name().unwrap_or("local").to_owned();
                 if scenario == "envs-list" {
-                    let _ =
-                        rigel_db::save_connection(&root, "orders", &lite(&[env.as_str()], false));
                     let _ = rigel_db::save_connection(
-                        &root,
+                        &crate::project_ui::conns(&root),
+                        "orders",
+                        &lite(&[env.as_str()], false),
+                    );
+                    let _ = rigel_db::save_connection(
+                        &crate::project_ui::conns(&root),
                         "orders-staging",
                         &lite(&["staging"], false),
                     );
                     let _ = rigel_db::save_connection(
-                        &root,
+                        &crate::project_ui::conns(&root),
                         "orders-prod",
                         &lite(&["production"], false),
                     );
                 } else {
-                    let _ = rigel_db::save_connection(&root, "orders", &lite(&[], true));
+                    let _ = rigel_db::save_connection(
+                        &crate::project_ui::conns(&root),
+                        "orders",
+                        &lite(&[], true),
+                    );
                     self.select_after_reload = Some("orders".into());
                 }
                 self.reload(cx);

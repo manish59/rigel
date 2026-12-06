@@ -33,7 +33,7 @@ fn pre_request_scripts_shape_the_request_that_is_sent() {
 }
 
 #[test]
-fn variables_flow_between_requests_through_environment_collection_and_globals() {
+fn variables_flow_between_requests_through_the_environment_and_the_alias_scopes() {
     let app = Fixture::start();
     let c = Coll::new();
     c.env("run", &[("seed", "from-env")]);

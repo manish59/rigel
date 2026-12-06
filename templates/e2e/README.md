@@ -34,13 +34,13 @@ bodies, mail contents and secrets are never written to reports.
 ## What a missing piece looks like
 
 Without Postgres, Kafka or `--capture`, each check fails with what to connect
-(`connect your Postgres (databases/app.toml): ...`, `connect your Kafka: nothing answers on
+(`connect your Postgres (connections/databases/app.toml): ...`, `connect your Kafka: nothing answers on
 localhost:9092`, `run with --capture ...`). The HTTP calls can run against Rigel's mock
 (`rigel mock --from api.yaml --port 4010`, then `rigel run . -e mock`) to see the flow first.
 
 ## Safety
 
-- `databases/app.toml` allows writes (for the teardown) but only in `local` and `staging`;
+- `connections/databases/app.toml` allows writes (for the teardown) but only in `local` and `staging`;
   writes in an environment named like production need `--allow-prod-writes`.
 - Untrusted collections run no scripts, so nothing connects until you trust the collection
   (collections you create are trusted).

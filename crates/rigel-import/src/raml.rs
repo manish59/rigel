@@ -263,15 +263,16 @@ impl Cx<'_> {
             .root
             .get("baseUriParameters")
             .and_then(Value::as_object);
+        let mut variables = Vec::new();
         for name in template_names(&base) {
             let default = bup
                 .and_then(|m| m.get(&name))
                 .map(param_value)
                 .unwrap_or_default();
-            c.meta.variables.push(var(&name, &default));
+            variables.push(var(&name, &default));
         }
         base = base.replace('{', "{{").replace('}', "}}");
-        c.meta.variables.push(var("baseUri", &base));
+        variables.push(var("baseUri", &base));
         if let Some(Value::Array(docs)) = self.root.get("documentation") {
             let md: Vec<String> = docs
                 .iter()
@@ -321,6 +322,7 @@ impl Cx<'_> {
         if items.is_empty() {
             return Imported {
                 collection: c,
+                variables,
                 warnings: {
                     let mut w = std::mem::take(&mut self.warnings);
                     warn(&mut w, "no resources found");
@@ -333,6 +335,7 @@ impl Cx<'_> {
         Imported {
             collection: c,
             warnings: std::mem::take(&mut self.warnings),
+            variables,
         }
     }
 

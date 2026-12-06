@@ -54,18 +54,6 @@ pub fn bruno_files(c: &Collection) -> BrunoExport {
         a => a,
     };
     cx.auth_blocks(auth, "collection", &mut root);
-    if !c.meta.variables.is_empty() {
-        let entries: Vec<_> = c
-            .meta
-            .variables
-            .iter()
-            .map(|v| (v.key.clone(), v.value.clone(), v.enabled))
-            .collect();
-        root.push_str(&dict_block("vars:pre-request", &entries));
-        if c.meta.variables.iter().any(|v| v.secret) {
-            cx.warn("collection variables: secret values are written to collection.bru".into());
-        }
-    }
     cx.scripts(&c.meta.scripts, "collection", &mut root);
     if !root.is_empty() {
         files.push(BrunoFile {

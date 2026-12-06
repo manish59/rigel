@@ -225,7 +225,6 @@ pub fn collection_without_secrets(c: &Collection) -> (Collection, Vec<String>) {
     let mut c = c.clone();
     let mut cx = Cx::default();
     cx.auth(&mut c.meta.auth, "collection");
-    cx.vars(&mut c.meta.variables, "collection");
     cx.folder(&mut c.root);
     for e in &mut c.environments {
         let at = format!("environment {}", e.name);
@@ -275,19 +274,6 @@ pub(crate) mod tests {
             username: "alice-the-user".into(),
             password: "s3cr3t-pass".into(),
         };
-        c.meta.variables = vec![
-            Variable {
-                key: "token".into(),
-                value: "coll-secret-555".into(),
-                secret: true,
-                ..Default::default()
-            },
-            Variable {
-                key: "base".into(),
-                value: "https://api.test".into(),
-                ..Default::default()
-            },
-        ];
         let mut r = Request::new("Get", "GET", "{{base}}/x?api_key=api-key-123");
         r.auth = Auth::Bearer {
             token: "tok-abcdef".into(),
@@ -330,6 +316,12 @@ pub(crate) mod tests {
                 Variable {
                     key: "password".into(),
                     value: "env-secret-777".into(),
+                    ..Default::default()
+                },
+                Variable {
+                    key: "token".into(),
+                    value: "coll-secret-555".into(),
+                    secret: true,
                     ..Default::default()
                 },
                 Variable {

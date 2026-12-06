@@ -227,7 +227,6 @@ mod tests {
 
     fn scopes() -> VariableScopes {
         let mut v = VariableScopes::default();
-        v.globals.insert("host".into(), "global.example".into());
         v.environment.insert("host".into(), "env.example".into());
         v.environment
             .insert("base".into(), "https://{{host}}/v1".into());

@@ -399,7 +399,8 @@ impl LoadView {
                 "Environment",
                 select_row(
                     "load-env",
-                    self.env.clone().unwrap_or_else(|| "No environment".into()),
+                    // The project's selected environment; there is no "No environment".
+                    self.env.clone().unwrap_or_default(),
                     open,
                     p,
                 )
@@ -407,10 +408,9 @@ impl LoadView {
                 p,
             ));
             if open {
-                let mut names: Vec<Option<String>> = vec![None];
-                names.extend(self.env_names.iter().cloned().map(Some));
+                let names = self.env_names.clone();
                 let items = names.into_iter().enumerate().map(|(i, n)| {
-                    let shown = n.clone().unwrap_or_else(|| "No environment".into());
+                    let shown = n.clone();
                     crate::qa::idiv(("load-e", i))
                         .flex_none()
                         .px(s(8.))
@@ -422,7 +422,7 @@ impl LoadView {
                         .text_size(s(font::S))
                         .hover(move |st| st.bg(p.c(p.raised)))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.env = n.clone();
+                            this.env = Some(n.clone());
                             this.picker = None;
                             cx.notify();
                         }))

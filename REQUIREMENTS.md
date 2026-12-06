@@ -58,7 +58,7 @@ Status: ✅ done · 🚧 in progress · ⬜ planned
 - ⬜ GraphQL introspection, WebSocket, Socket.IO, SSE, gRPC (reflection + .proto), MQTT, SOAP
 
 ### Organization
-- ✅ Collections, folders, requests on disk; environments; globals; variable scopes and precedence
+- ✅ Collections, folders, requests on disk; environments (in projects, ADR 0030); variable precedence (run values > data > environment)
 - ✅ Secrets never written to disk (`secret = true`; supplied via `RIGEL_SECRET_<KEY>`)
 - ⬜ OS keychain vault; history; tabs (desktop)
 

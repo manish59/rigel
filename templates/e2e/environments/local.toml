@@ -23,7 +23,7 @@ value = "app"
 key = "kafka_brokers"
 value = "localhost:9092"
 
-# Secrets for databases/app.toml: no value here (keychain in the app,
+# Secrets for connections/databases/app.toml: no value here (keychain in the app,
 # RIGEL_SECRET_APP_DB_USER / RIGEL_SECRET_APP_DB_PASSWORD in CI).
 [[variables]]
 key = "APP_DB_USER"

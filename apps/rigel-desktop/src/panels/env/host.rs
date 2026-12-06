@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, Subscription, Window, deferred, div};
-use rigel_model::Variable;
 
 use super::color::{self, EnvColor};
 use super::scope::{self, Layers};
@@ -32,15 +31,10 @@ pub struct EnvHost {
     sub: Option<Subscription>,
 }
 
-/// Fill blank secret values of the collection and every environment from the
-/// store. Blocking (keychain): call off the UI thread.
-pub fn fill_workspace_secrets(
-    root: &std::path::Path,
-    envs: &mut [rigel_model::Environment],
-    vars: &mut [Variable],
-) {
+/// Fill blank secret values of every environment from the store. Blocking (keychain): call
+/// off the UI thread.
+pub fn fill_workspace_secrets(root: &std::path::Path, envs: &mut [rigel_model::Environment]) {
     let (store, scope) = super::secrets::store_for(root);
-    super::secrets::fill_secrets(&*store, &scope, None, vars);
     for e in envs {
         super::secrets::fill_secrets(&*store, &scope, Some(&e.name), &mut e.variables);
     }
@@ -57,8 +51,9 @@ pub fn fill_run_secrets(
     let (store, scope) = super::secrets::store_for(root);
     let mut out = Vec::new();
     if let Some(env) = opts.environment.as_mut() {
-        let ctx = rigel_model::project::context_for(root);
-        if let Ok(with) = ctx.with_overlay(env) {
+        if let Ok(with) =
+            rigel_model::project::context_for(root).and_then(|ctx| ctx.with_overlay(env))
+        {
             *env = with;
         }
         super::secrets::fill_secrets(&*store, &scope, Some(&env.name), &mut env.variables);
@@ -172,18 +167,13 @@ impl AppView {
         if self.env_panel.editor.is_some() {
             return;
         }
-        let collections = if ws.project.is_implicit() {
-            vec![ws.root.clone()]
-        } else {
-            // Every collection of the project uses these environments (bounded search).
-            rigel_model::project::find_collections(&ws.project.project_root)
-        };
+        // Every collection of the project uses these environments (bounded search).
+        let collections = rigel_model::project::find_collections(&ws.project.project_root);
         let snap = EnvSnapshot {
             root: ws.root.clone(),
             envs: ws.envs.clone(),
             colors: self.env_panel.colors.clone(),
             active: ws.active_env,
-            in_project: !ws.project.is_implicit(),
             collections,
         };
         let editor = cx.new(|cx| EnvEditor::new(snap, window, cx));
@@ -211,9 +201,8 @@ impl AppView {
         if let Some(ws) = &mut self.ws {
             ws.envs = s.envs.clone();
             let active = s.active.filter(|i| *i < ws.envs.len());
-            if active != ws.active_env || !ws.project.is_implicit() {
-                select = Some(active);
-            }
+            // The project file follows the selection, also after a rename.
+            select = Some(active);
             ws.active_env = active;
         }
         // The project file follows the selection (and renames).

@@ -1,0 +1,3 @@
+name = "Tutorial 05: End-to-end with real services"
+id = "tutorial-05"
+environment = "testenv"

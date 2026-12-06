@@ -255,7 +255,8 @@ impl DatabaseView {
         let n = name.to_owned();
         let job = runtime().spawn_blocking(move || {
             (
-                rigel_db::load_connection(&root, &n).map_err(|e| e.to_string()),
+                rigel_db::load_connection(&crate::project_ui::conns(&root), &n)
+                    .map_err(|e| e.to_string()),
                 conn::load_envs(&root),
             )
         });
@@ -489,7 +490,7 @@ impl DatabaseView {
             let (store, scope) = crate::panels::env::secrets::store_for(&r);
             let envs = ops::env_names(&r);
             let warnings = ops::move_secrets(store.as_ref(), &scope, &envs, &pairs, &written);
-            let path = rigel_db::config::connection_path(&r, &o);
+            let path = rigel_db::config::connection_path(&crate::project_ui::conns(&r), &o);
             std::fs::remove_file(&path)
                 .map_err(|e| format!("Cannot remove {}: {e}", path.display()))?;
             Ok((uses, warnings))

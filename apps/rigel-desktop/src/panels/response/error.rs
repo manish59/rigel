@@ -50,7 +50,7 @@ pub fn classify(raw: &str) -> Info {
             Category::Unset,
             "Variable not set",
             "",
-            "Nothing was sent. Set it in the active environment, the collection or globals, or from a pre-request script.",
+            "Nothing was sent. Set it in the active environment, or from a pre-request script.",
         )
     } else if l.contains(rigel_engine::auth::oauth2::NEEDS_LOGIN) {
         (

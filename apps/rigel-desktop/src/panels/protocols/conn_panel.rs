@@ -337,7 +337,11 @@ impl ConnPanel {
         let Some(root) = self.scope.root.clone() else {
             return;
         };
-        let (info, t) = match rigel_model::connection::load(&root, self.family, name) {
+        let (info, t) = match rigel_model::connection::load(
+            &crate::project_ui::conns(&root),
+            self.family,
+            name,
+        ) {
             Ok(x) => x,
             Err(e) => {
                 self.note = Some((e, true));
@@ -761,7 +765,8 @@ impl ConnPanel {
         let name = self.selected.clone()?;
         let root = self.scope.root.as_deref()?;
         let env = self.scope.env.clone();
-        let info = rigel_model::connection::load(root, self.family, &name);
+        let info =
+            rigel_model::connection::load(&crate::project_ui::conns(root), self.family, &name);
         let not_set_up = info.as_ref().is_ok_and(|(i, _)| {
             i.availability(env.as_deref()) == rigel_model::connection::Availability::NotSetUp
         });

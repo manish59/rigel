@@ -13,7 +13,7 @@ pub mod templates;
 
 use std::path::{Path, PathBuf};
 
-use rigel_model::fs::{COLLECTION_FILE, save_collection_meta, save_environment, save_request};
+use rigel_model::fs::{COLLECTION_FILE, save_collection_meta, save_environment_in, save_request};
 use rigel_model::{
     Body, CollectionMeta, Environment, Request, Script, ScriptLang, Scripts, Variable,
 };
@@ -127,9 +127,9 @@ pub fn collection_dir_name(name: &str) -> String {
     slug
 }
 
-/// Create `<parent>/<collection_dir_name(name)>/` and write a new collection in
-/// it. `parent` is created if missing; an existing, non-empty target is refused.
-/// Returns the collection root.
+/// Create `<parent>/<collection_dir_name(name)>/` and write a new collection for it
+/// ([`create_collection`]). `parent` is created if missing; an existing, non-empty target is
+/// refused. Returns the collection root.
 pub fn create_collection_in(
     parent: &Path,
     name: &str,
@@ -153,30 +153,125 @@ pub fn create_collection_in(
         }
     }
     std::fs::create_dir_all(&root).map_err(|source| io(&root, source))?;
-    create_collection(&root, name, template)?;
-    Ok(root)
+    create_collection(&root, name, template)
 }
 
-/// Write a new collection into `root` (created if missing). Refuses a folder
-/// that already holds a `rigel.toml`. With the example or a starter template, unless `root`
-/// is inside a project already, it becomes one (`rigel-project.toml` with a fresh id,
-/// `local` selected; ADR 0030). [`Template::Empty`] stays a bare collection.
+/// Write a new collection for `root` (created if missing) and return the collection root.
+/// There is one layout (ADR 0030): environments and connections live in the project.
+///
+/// - `root` inside a project (below its root): the collection is written at `root`.
+/// - `root` is a project root: the collection goes to `root/collections/<name>/`.
+/// - `root` in no project: `root` becomes the project (`rigel-project.toml`, `environments/`,
+///   `connections/`, `.gitignore`) and the collection goes to `root/collections/<name>/`.
+///
+/// The template's environments are merged into the project's (missing keys are added, the
+/// project's values win, missing environments are added) and its connection folders
+/// (`databases/`, `messaging/`, ...) go to `<project>/connections/` (a connection the project
+/// already has is kept). Refuses a folder that already holds a `rigel.toml`.
 pub fn create_collection(
     root: &Path,
     name: &str,
     template: Template,
-) -> Result<(), WorkspaceError> {
+) -> Result<PathBuf, WorkspaceError> {
     if root.join(COLLECTION_FILE).exists() {
         return Err(WorkspaceError::AlreadyCollection(root.to_owned()));
     }
-    let in_project = rigel_model::project::find_project(root).is_some();
-    if let Template::Starter(id) = template {
-        create_starter(root, name, id)?;
-    } else {
-        create_plain(root, name, template)?;
+    let abs = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    let (project, coll, new_project) = match rigel_model::project::find_project(root) {
+        Some(p) if p == abs => {
+            let coll = p
+                .join(rigel_model::project::COLLECTIONS_DIR)
+                .join(collection_dir_name(name));
+            (root.to_path_buf(), coll, false)
+        }
+        Some(p) => (p, root.to_path_buf(), false),
+        None => {
+            let coll = root
+                .join(rigel_model::project::COLLECTIONS_DIR)
+                .join(collection_dir_name(name));
+            (root.to_path_buf(), coll, true)
+        }
+    };
+    if coll != root {
+        if coll.join(COLLECTION_FILE).exists() {
+            return Err(WorkspaceError::AlreadyCollection(coll));
+        }
+        let busy = coll.is_dir()
+            && std::fs::read_dir(&coll)
+                .map_err(|source| io(&coll, source))?
+                .next()
+                .is_some();
+        if busy {
+            return Err(WorkspaceError::NotEmpty(coll));
+        }
     }
-    if !in_project && template != Template::Empty {
-        rigel_model::project::create_project(root, name)?;
+    if let Template::Starter(id) = template {
+        create_starter(&coll, name, id)?;
+    } else {
+        create_plain(&coll, name, template)?;
+    }
+    move_into_project(&coll, &project)?;
+    if new_project {
+        rigel_model::project::create_project(&project, name)?;
+        write_gitattributes(&project)?;
+    }
+    Ok(coll)
+}
+
+/// Move what a template wrote into the collection folder but belongs to the project:
+/// `environments/*.toml` merge into `<project>/environments/` (missing keys added, the
+/// project's values win, missing environments added) and each connection folder moves to
+/// `<project>/connections/<family>/` (a file the project already has is kept).
+fn move_into_project(coll: &Path, project: &Path) -> Result<(), WorkspaceError> {
+    let own_envs = coll.join(rigel_model::fs::ENV_DIR);
+    if own_envs.is_dir() {
+        let dest = project.join(rigel_model::fs::ENV_DIR);
+        let existing = rigel_model::fs::environment_files(&dest)?;
+        for (env, file) in rigel_model::fs::environment_files(&own_envs)? {
+            match existing.iter().find(|(e, _)| e.name == env.name) {
+                Some((have, path)) => {
+                    let mut merged = have.clone();
+                    for v in &env.variables {
+                        if !merged.variables.iter().any(|x| x.key == v.key) {
+                            merged.variables.push(v.clone());
+                        }
+                    }
+                    if merged != *have {
+                        rigel_model::fs::save_environment_file(path, &merged)?;
+                    }
+                }
+                None => {
+                    // Keep the template's file as written (its comments explain the values).
+                    std::fs::create_dir_all(&dest).map_err(|source| io(&dest, source))?;
+                    let to = match file.file_name() {
+                        Some(n) if !dest.join(n).exists() => dest.join(n),
+                        _ => dest.join(format!("{}.toml", rigel_model::fs::slugify(&env.name))),
+                    };
+                    std::fs::copy(&file, &to).map_err(|source| io(&to, source))?;
+                }
+            }
+        }
+        std::fs::remove_dir_all(&own_envs).map_err(|source| io(&own_envs, source))?;
+    }
+    for family in rigel_model::project::CONNECTION_FOLDERS {
+        let from = coll.join(family);
+        if !from.is_dir() {
+            continue;
+        }
+        let to = project
+            .join(rigel_model::project::CONNECTIONS_DIR)
+            .join(family);
+        std::fs::create_dir_all(&to).map_err(|source| io(&to, source))?;
+        for e in std::fs::read_dir(&from).map_err(|source| io(&from, source))? {
+            let e = e.map_err(|source| io(&from, source))?;
+            let dest = to.join(e.file_name());
+            if !dest.exists() {
+                std::fs::rename(e.path(), &dest)
+                    .or_else(|_| std::fs::copy(e.path(), &dest).map(|_| ()))
+                    .map_err(|source| io(&dest, source))?;
+            }
+        }
+        std::fs::remove_dir_all(&from).map_err(|source| io(&from, source))?;
     }
     Ok(())
 }
@@ -197,7 +292,6 @@ fn create_plain(root: &Path, name: &str, template: Template) -> Result<(), Works
             format: rigel_model::FORMAT_VERSION,
             description: example
                 .then(|| "Created by `rigel new`. One file per request — commit it to git.".into()),
-            variables: Vec::new(),
             auth: rigel_model::Auth::None,
             scripts: Scripts::default(),
         },
@@ -208,8 +302,9 @@ fn create_plain(root: &Path, name: &str, template: Template) -> Result<(), Works
     let gitignore = root.join(".gitignore");
     std::fs::write(&gitignore, GITIGNORE).map_err(|source| io(&gitignore, source))?;
     if example {
-        save_environment(
-            root,
+        // Into the collection folder; `move_into_project` merges it into the project's.
+        save_environment_in(
+            &root.join(rigel_model::fs::ENV_DIR),
             &Environment {
                 color: Default::default(),
                 name: "local".into(),
@@ -444,15 +539,20 @@ mod tests {
                     assert!(v.value.is_empty(), "{}: {} holds a secret", s.id, env.name);
                 }
             }
+            // Environments and connections are the project's (ADR 0030).
+            let ctx = rigel_model::project::context_for(&root).unwrap();
+            assert!(!root.join("environments").exists(), "{}", s.id);
             for family in Family::ALL {
-                for info in connection::list(&root, family) {
+                assert!(!root.join(family.dir()).exists(), "{}", s.id);
+                for info in connection::list(&ctx.connections_root, family) {
                     assert!(info.error.is_none(), "{}: {:?}", s.id, info.error);
-                    let (info, t) = connection::load(&root, family, &info.name).unwrap();
+                    let (info, t) =
+                        connection::load(&ctx.connections_root, family, &info.name).unwrap();
                     assert!(connection::load_warnings(&info, &t).is_empty(), "{}", s.id);
                     connection::check_save(&t).unwrap_or_else(|e| panic!("{}: {e}", s.id));
                 }
             }
-            if let Ok(rd) = std::fs::read_dir(root.join("databases")) {
+            if let Ok(rd) = std::fs::read_dir(ctx.connection_dir("databases")) {
                 for e in rd {
                     let t: toml::Table =
                         toml::from_str(&std::fs::read_to_string(e.unwrap().path()).unwrap())
@@ -483,15 +583,18 @@ mod tests {
     #[test]
     fn a_starter_never_overwrites_existing_files() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("README.md"), "mine").unwrap();
-        let err = create_collection(dir.path(), "X", Template::Starter("api-checks")).unwrap_err();
+        rigel_model::project::create_project(dir.path(), "P").unwrap();
+        let api = dir.path().join("api");
+        std::fs::create_dir_all(&api).unwrap();
+        std::fs::write(api.join("README.md"), "mine").unwrap();
+        let err = create_collection(&api, "X", Template::Starter("api-checks")).unwrap_err();
         assert!(matches!(err, WorkspaceError::NotEmpty(_)), "{err}");
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
+            std::fs::read_to_string(api.join("README.md")).unwrap(),
             "mine"
         );
-        assert!(!dir.path().join(COLLECTION_FILE).exists());
-        let err = create_collection(dir.path(), "X", Template::Starter("nope")).unwrap_err();
+        assert!(!api.join(COLLECTION_FILE).exists());
+        let err = create_collection(&api, "X", Template::Starter("nope")).unwrap_err();
         assert!(err.to_string().contains("unknown template `nope`"), "{err}");
     }
 
@@ -517,7 +620,9 @@ mod tests {
     fn empty_template_writes_only_the_collection_file_and_gitignore() {
         let dir = tempfile::tempdir().unwrap();
         let root = create_collection_in(dir.path(), "My API", Template::Empty).unwrap();
-        assert_eq!(root, dir.path().join("my-api"));
+        // Outside a project the folder becomes one, the collection under collections/.
+        assert_eq!(root, dir.path().join("my-api/collections/my-api"));
+        assert!(dir.path().join("my-api/rigel-project.toml").is_file());
         let mut names: Vec<String> = std::fs::read_dir(&root)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -531,9 +636,10 @@ mod tests {
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert_eq!(c.meta.name, "My API");
         assert!(c.meta.description.is_none());
-        assert!(c.meta.variables.is_empty());
         assert!(c.root.items.is_empty());
-        assert!(c.environments.is_empty());
+        // The project starts with an empty `local` environment.
+        assert_eq!(c.environments.len(), 1);
+        assert!(c.environments[0].variables.is_empty());
         // The fast loader agrees.
         let fast = crate::load_collection_parallel(&root).unwrap();
         assert!(fast.root.items.is_empty());
@@ -542,23 +648,19 @@ mod tests {
     #[test]
     fn example_template_keeps_rigel_new_samples() {
         let dir = tempfile::tempdir().unwrap();
-        create_collection(dir.path(), "Demo", Template::Example).unwrap();
-        // The example is a project (ADR 0030) with `local` selected.
+        let root = create_collection(dir.path(), "Demo", Template::Example).unwrap();
+        assert_eq!(root, dir.path().join("collections/demo"));
+        // The folder is a project (ADR 0030) with `local` selected.
         let meta = rigel_model::project::load_project(dir.path()).unwrap();
         assert_eq!(meta.name, "Demo");
         assert_eq!(meta.environment.as_deref(), Some("local"));
-        let c = rigel_model::fs::load_collection(dir.path()).unwrap();
-        assert!(c.meta.variables.is_empty());
+        let c = rigel_model::fs::load_collection(&root).unwrap();
         let local = c.environment("local").unwrap();
         assert!(local.variables.iter().any(|v| v.key == "base_url"));
-        assert!(
-            !std::fs::read_to_string(dir.path().join(COLLECTION_FILE))
-                .unwrap()
-                .contains("[[variables]]")
-        );
-        assert!(dir.path().join("examples/get.req.toml").exists());
-        assert!(dir.path().join("examples/post.req.toml").exists());
+        assert!(root.join("examples/get.req.toml").exists());
+        assert!(root.join("examples/post.req.toml").exists());
         assert!(dir.path().join("environments/local.toml").exists());
+        assert!(!root.join("environments").exists());
     }
 
     #[test]
@@ -578,8 +680,13 @@ mod tests {
         let inner =
             create_collection_in(&project.join("collections"), "Inner", Template::Example).unwrap();
         assert!(!inner.join(rigel_model::project::PROJECT_FILE).exists());
-        let ctx = rigel_model::project::context_for(&inner);
+        let ctx = rigel_model::project::context_for(&inner).unwrap();
         assert_eq!(ctx.project_root, project);
+        // The template's environment merged into the project's `local`.
+        let local =
+            rigel_model::fs::load_environment(&project.join("environments/local.toml")).unwrap();
+        assert!(local.variables.iter().any(|v| v.key == "base_url"));
+        assert!(!inner.join("environments").exists());
     }
 
     #[test]
@@ -607,6 +714,60 @@ mod tests {
             create_collection(&other, "Other", Template::Empty),
             Err(WorkspaceError::AlreadyCollection(_))
         ));
+    }
+
+    #[test]
+    fn a_starter_inside_a_project_merges_its_environments_and_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path();
+        rigel_model::project::create_project(project, "Shop").unwrap();
+        // The project already has `local` with its own base_url, and an `app` database.
+        std::fs::write(
+            project.join("environments/local.toml"),
+            "name = \"local\"\n[[variables]]\nkey = \"base_url\"\nvalue = \"http://mine\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(project.join("connections/databases")).unwrap();
+        std::fs::write(
+            project.join("connections/databases/app.toml"),
+            "kind = \"sqlite\"\npath = \"mine.db\"\n",
+        )
+        .unwrap();
+        let root = create_collection_in(
+            &project.join("collections"),
+            "E2E",
+            Template::Starter("e2e"),
+        )
+        .unwrap();
+        assert_eq!(root, project.join("collections/e2e"));
+        let local =
+            rigel_model::fs::load_environment(&project.join("environments/local.toml")).unwrap();
+        let get = |k: &str| {
+            local
+                .variables
+                .iter()
+                .find(|v| v.key == k)
+                .map(|v| v.value.clone())
+        };
+        assert_eq!(
+            get("base_url").as_deref(),
+            Some("http://mine"),
+            "project wins"
+        );
+        assert!(get("db_host").is_some(), "missing keys added");
+        assert!(
+            project.join("environments/mock.toml").is_file(),
+            "missing env added"
+        );
+        assert!(
+            std::fs::read_to_string(project.join("connections/databases/app.toml"))
+                .unwrap()
+                .contains("mine.db"),
+            "the project's connection is kept"
+        );
+        assert!(project.join("connections/messaging/events.toml").is_file());
+        assert!(!root.join("databases").exists() && !root.join("environments").exists());
+        rigel_model::fs::load_collection(&root).unwrap();
     }
 
     #[test]

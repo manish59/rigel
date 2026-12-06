@@ -538,7 +538,6 @@ mod tests {
                 name: "t".into(),
                 format: FORMAT_VERSION,
                 description: None,
-                variables: vec![],
                 auth: Auth::None,
                 scripts: Scripts::default(),
                 network: None,

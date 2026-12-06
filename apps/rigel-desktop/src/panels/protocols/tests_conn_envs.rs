@@ -157,7 +157,7 @@ fn an_environment_without_an_address_is_not_set_up_and_never_falls_back() {
     let r = dir.path();
     write(
         r,
-        "messaging/orders.toml",
+        "connections/messaging/orders.toml",
         "kind = \"amqp\"\n[env.dev]\nurl = \"amqp://dev-mq\"\n[env.prod]\n",
     );
     let store = MemoryStore::new();
@@ -204,7 +204,7 @@ fn production_section_may_allow_writes_for_storage() {
     let r = dir.path();
     write(
         r,
-        "storage/files.toml",
+        "connections/storage/files.toml",
         "kind = \"minio\"\nendpoint = \"http://localhost:9000\"\nallow_writes = true\n\
          [env.prod]\nendpoint = \"https://s3.prod\"\n\
          [env.live]\nendpoint = \"https://s3.live\"\nallow_writes = true\n",
@@ -375,7 +375,7 @@ fn editor_tabs_save_sections_and_test_uses_the_shown_tab(cx: &mut gpui::TestAppC
     wait_for(vcx, "saved", |vcx| {
         !panel.read_with(vcx, |p, _| p.form_open())
     });
-    let t = read(&r, "messaging/orders.toml");
+    let t = read(&r, "connections/messaging/orders.toml");
     assert_eq!(t["url"].as_str(), Some("amqp://app@localhost:5672"));
     assert_eq!(t["declare"].as_bool(), Some(true));
     assert!(t.get("environments").is_none(), "new files use sections");
@@ -406,7 +406,7 @@ fn not_set_up_offers_add_values_and_pick_another(cx: &mut gpui::TestAppContext) 
     envs(&r);
     write(
         &r,
-        "messaging/orders.toml",
+        "connections/messaging/orders.toml",
         "kind = \"amqp\"\n[env.dev]\nurl = \"amqp://dev-mq\"\n",
     );
     let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
@@ -449,7 +449,7 @@ fn not_set_up_offers_add_values_and_pick_another(cx: &mut gpui::TestAppContext) 
     wait_for(vcx, "saved", |vcx| {
         !panel.read_with(vcx, |p, _| p.form_open())
     });
-    let t = read(&r, "messaging/orders.toml");
+    let t = read(&r, "connections/messaging/orders.toml");
     // dev's values are untouched; prod has its own now.
     assert_eq!(
         rigel_model::connection::env_section(&t, "dev").unwrap()["url"].as_str(),
@@ -505,7 +505,7 @@ fn storage_connections_use_the_same_editor(cx: &mut gpui::TestAppContext) {
     envs(&r);
     write(
         &r,
-        "storage/files.toml",
+        "connections/storage/files.toml",
         &rigel_integrations::config::template(FileKind::Storage).replace(
             "kind = \"minio\"                       # s3 | minio | r2 | gcs",
             "kind = \"minio\"\nbucket = \"uploads\"",
@@ -533,7 +533,7 @@ fn storage_connections_use_the_same_editor(cx: &mut gpui::TestAppContext) {
     wait_for(vcx, "saved", |vcx| {
         !storage.read_with(vcx, |p, _| p.form_open())
     });
-    let t = read(&r, "storage/files.toml");
+    let t = read(&r, "connections/storage/files.toml");
     assert_eq!(t["endpoint"].as_str(), Some("http://localhost:9000"));
     assert_eq!(
         rigel_model::connection::env_section(&t, "prod").unwrap()["endpoint"].as_str(),

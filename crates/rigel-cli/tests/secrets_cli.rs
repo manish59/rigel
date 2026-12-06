@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::Command;
 
 use rigel_model::fs::{save_collection_meta, save_request};
-use rigel_model::{Auth, CollectionMeta, Request, Script, ScriptLang, Scripts, Variable};
+use rigel_model::{
+    Auth, CollectionMeta, Environment, Request, Script, ScriptLang, Scripts, Variable,
+};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -20,6 +22,27 @@ fn collection(dir: &Path, base: &str, reference: &str) {
             name: "Refs".into(),
             format: 1,
             description: None,
+            auth: Auth::Bearer {
+                token: "{{token}}".into(),
+            },
+            scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        dir,
+        &rigel_model::project::ProjectMeta {
+            name: "Test".into(),
+            environment: Some("refs".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rigel_model::fs::save_environment(
+        dir,
+        &Environment {
+            name: "refs".into(),
+            color: None,
             variables: vec![Variable {
                 description: Default::default(),
                 key: "token".into(),
@@ -28,15 +51,11 @@ fn collection(dir: &Path, base: &str, reference: &str) {
                 enabled: true,
                 ..Default::default()
             }],
-            auth: Auth::Bearer {
-                token: "{{token}}".into(),
-            },
-            scripts: Scripts::default(),
         },
     )
     .unwrap();
     // Saving blanks secret values; references are written the way a user would.
-    let f = dir.join("rigel.toml");
+    let f = dir.join("environments/refs.toml");
     let t = std::fs::read_to_string(&f).unwrap();
     assert!(t.contains("value = \"\""), "{t}");
     std::fs::write(

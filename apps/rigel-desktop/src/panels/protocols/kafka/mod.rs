@@ -274,7 +274,8 @@ impl KafkaView {
                 "This collection is restricted: trust it to open its saved connections".into(),
             );
         }
-        let (mut p, _) = KafkaProfile::resolve_noting(name, &root).map_err(|e| format!("{e:#}"))?;
+        let (mut p, _) = KafkaProfile::resolve_noting(name, &crate::project_ui::conns(&root))
+            .map_err(|e| format!("{e:#}"))?;
         let store = panel.store();
         p.fill_named_secrets(&|n| super::connections::lookup(&scope, store.as_ref(), n))
             .map_err(|e| format!("{e:#}"))?;

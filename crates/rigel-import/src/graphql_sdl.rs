@@ -52,14 +52,14 @@ impl Importer for GraphqlSdlImporter {
     fn import(&self, input: &str) -> Result<Imported, ImportError> {
         let schema = Schema::from_sdl(input).map_err(|e| invalid(e.to_string()))?;
         let mut c = empty_collection("GraphQL API");
-        c.meta.variables.push(Variable {
+        let variables = vec![Variable {
             key: "baseUrl".into(),
             value: "http://localhost:4000".into(),
             secret: false,
             enabled: true,
             description: Some("GraphQL endpoint host".into()),
             ..Default::default()
-        });
+        }];
         let mut warnings = Vec::new();
         let mut items = Vec::new();
         let roots = [
@@ -103,6 +103,7 @@ impl Importer for GraphqlSdlImporter {
         Ok(Imported {
             collection: c,
             warnings,
+            variables,
         })
     }
 }

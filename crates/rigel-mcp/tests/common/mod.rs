@@ -182,9 +182,20 @@ impl Fixture {
                 name: "Test API".into(),
                 format: rigel_model::FORMAT_VERSION,
                 description: None,
-                variables: vec![var("base_url", &api.uri(), false)],
                 auth: Auth::None,
                 scripts: Scripts::default(),
+            },
+        )
+        .unwrap();
+        // The collection is its own project (ADR 0030); `dev` is selected, so calls that
+        // name no environment use it.
+        rigel_model::project::save_project(
+            &root,
+            &rigel_model::project::ProjectMeta {
+                name: "Test API".into(),
+                id: "mcp-test".into(),
+                environment: Some("dev".into()),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -194,7 +205,11 @@ impl Fixture {
                 &Environment {
                     color: Default::default(),
                     name: env.into(),
-                    variables: vec![var("api_token", SECRET, true), var("region", "eu", false)],
+                    variables: vec![
+                        var("base_url", &api.uri(), false),
+                        var("api_token", SECRET, true),
+                        var("region", "eu", false),
+                    ],
                 },
             )
             .unwrap();
@@ -244,6 +259,15 @@ impl Fixture {
         save("checks/status.req.toml", chk);
 
         Fixture { dir, root, api }
+    }
+
+    /// Save `env` in the fixture's project, with `base_url` pointing at the mock API unless
+    /// it sets its own.
+    pub fn add_env(&self, mut env: Environment) {
+        if !env.variables.iter().any(|v| v.key == "base_url") {
+            env.variables.push(var("base_url", &self.api.uri(), false));
+        }
+        save_environment(&self.root, &env).unwrap();
     }
 
     pub fn config(&self) -> McpConfig {

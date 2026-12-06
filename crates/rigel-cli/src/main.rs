@@ -105,8 +105,6 @@ enum Command {
     Export(cmd_export::ExportArgs),
     /// Environments: list, copy (keys only by default), check for missing values, select.
     Env(cmd_env::EnvArgs),
-    /// Move collection variables into the environments (`rigel migrate variables`).
-    Migrate(cmd_env::MigrateArgs),
     /// Create a new collection: the quick example, empty, or a starter template for one
     /// kind of testing (`--template api-checks`; `--list-templates`).
     New(cmd_new::NewArgs),
@@ -209,10 +207,6 @@ struct RunArgs {
     /// several variables; results are grouped per combination.
     #[arg(long = "var", value_name = "NAME=A,B")]
     matrix_vars: Vec<String>,
-    /// Deprecated (globals are gone, ADR 0030): set a run value, KEY=VALUE (repeatable). Run
-    /// values win over the environment and test data for the whole run.
-    #[arg(long = "global-var", value_name = "KEY=VALUE")]
-    global_vars: Vec<String>,
     /// Iteration data file (CSV with a header row, or a JSON array of objects).
     #[arg(short = 'd', long = "iteration-data")]
     data: Option<PathBuf>,
@@ -277,7 +271,7 @@ struct RunArgs {
     #[arg(short, long)]
     verbose: bool,
     /// Start the capture servers (SMTP, webhooks, fake Twilio/SNS/FCM) for the duration
-    /// of the run and enable `pm.mail` / `pm.webhook` / `pm.sms`. Sets the globals
+    /// of the run and enable `pm.mail` / `pm.webhook` / `pm.sms`. Sets the run values
     /// `rigel_run_id`, `rigel_smtp_host`, `rigel_smtp_port` and `rigel_http_base`.
     #[arg(long)]
     capture: bool,
@@ -773,7 +767,6 @@ async fn run_collection_once(
 
     // Secrets are never stored in files: take them from RIGEL_SECRET_<KEY>.
     let mut overrides = VarMap::new();
-    let mut collection_overrides = VarMap::new();
     // Keys whose values must be blanked on `--export-environment`.
     let mut secret_keys: HashSet<String> = HashSet::new();
     if let Some(env) = &environment {
@@ -788,29 +781,15 @@ async fn run_collection_once(
             }
         }
     }
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(secret_env_name(&v.key)) {
-            collection_overrides.insert(v.key.clone(), val);
-        }
-    }
     // Values of secret variables known before the run: masked in streamed output.
-    let known_secrets: Vec<String> = overrides
-        .values()
-        .chain(collection_overrides.values())
-        .cloned()
-        .collect();
+    let known_secrets: Vec<String> = overrides.values().cloned().collect();
     let mut env_vars = parse_kv(&args.env_vars)?;
     env_vars.extend(pairs.iter().cloned());
     secret_keys.extend(env_vars.keys().cloned());
     overrides.extend(env_vars);
 
-    // `--global-var` (deprecated) and the capture/mock addresses are run values (ADR 0030).
-    let mut globals = parse_kv(&args.global_vars)?;
+    // The capture and mock addresses are run values (ADR 0030).
+    let mut globals = VarMap::new();
     // Held until the run ends; dropping it stops the capture servers.
     let capture = if args.capture {
         let cap = cmd_capture::start(&args.capture_server).await?;
@@ -852,7 +831,7 @@ async fn run_collection_once(
         };
 
     // Secret variables holding vault://, aws-sm://, ... references resolve once per run.
-    let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    let secret_resolver = cmd_secrets::resolver_for(environment.as_ref())?;
     let trust = cmd_trust::decide(dir, args.trust);
     let mut notices: Vec<String> = Vec::new();
     if trust == rigel_engine::Trust::Restricted {
@@ -896,11 +875,9 @@ async fn run_collection_once(
     // `pm.db` and `pm.messages`: only when the collection has connections/profiles.
     let (db_hub, msg_hub) = e2e_db::build_hubs(&e2e_db::HubInputs {
         dir,
-        collection: &collection,
         environment: environment.as_ref(),
         overrides: &overrides,
-        collection_overrides: &collection_overrides,
-        globals: &globals,
+        run_values: &globals,
         e2e: &args.e2e,
         guard: policy_guard
             .clone()
@@ -911,11 +888,9 @@ async fn run_collection_once(
     let integ_hub = e2e_db::build_integrations(
         &e2e_db::HubInputs {
             dir,
-            collection: &collection,
             environment: environment.as_ref(),
             overrides: &overrides,
-            collection_overrides: &collection_overrides,
-            globals: &globals,
+            run_values: &globals,
             e2e: &args.e2e,
             guard: policy_guard
                 .clone()
@@ -972,7 +947,6 @@ async fn run_collection_once(
         allow_outside_files: args.allow_files_outside_collection,
         interactive: args.interactive
             || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
-        collection_overrides,
         max_steps_per_iteration: 10_000,
         network: None,
         guard: policy_guard
@@ -1359,11 +1333,8 @@ fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<
         bail!("{} already contains a collection", out.display());
     }
     let imported = load_import(input, format)?;
-    rigel_model::fs::save_collection(out, &imported.collection)?;
     // The folder becomes a project (ADR 0030) unless it is inside one already.
-    if rigel_model::project::find_project(out).is_none() {
-        rigel_model::project::create_project(out, &imported.collection.meta.name)?;
-    }
+    rigel_model::project::save_collection_in_project(out, &imported.collection)?;
     let count = imported.collection.flatten().len();
     if json {
         json_out::emit(
@@ -1508,7 +1479,6 @@ async fn main() -> ExitCode {
         },
         Command::Export(a) => cmd_export::run(a, json).map(|()| true),
         Command::Env(a) => cmd_env::run(a, json),
-        Command::Migrate(a) => cmd_env::migrate(a, json),
         Command::Clone(a) => vcs::clone(a).await.map(|()| true),
         Command::Pull(a) => vcs::pull(a).await,
         Command::Status(a) => vcs::status(a).await.map(|()| true),
@@ -1566,7 +1536,6 @@ fn command_name(c: &Command) -> &'static str {
         Command::Import { .. } => "import",
         Command::Export(_) => "export",
         Command::Env(_) => "env",
-        Command::Migrate(_) => "migrate",
         Command::New(_) => "new",
         Command::Clone(_) => "clone",
         Command::Pull(_) => "pull",

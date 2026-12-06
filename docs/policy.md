@@ -108,7 +108,7 @@ a denied host is stopped before the request leaves, and each decision is recorde
 
 `rigel run` first evaluates the whole run (`evaluate_run`): location, then every
 request's method, TLS flag, timeout, proxy and authentication, with `{{variables}}`
-resolved from the collection, environment and `--env-var`/`--global-var` (secret
+resolved from the environment and `--env-var` (secret
 variables are never substituted). Host checks for URLs that still contain unresolved
 variables are left to the per-send guard. If anything is denied, nothing is sent and
 the exit code is 4 (`--json` carries the rule ids in `error.message`). A send refused

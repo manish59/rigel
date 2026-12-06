@@ -3,7 +3,7 @@
 //! `{{name}}` without a script. Applied by the engine after each response,
 //! before the post-response test scripts run.
 
-use rigel_model::{Extract, ExtractFrom, ExtractScope};
+use rigel_model::{Extract, ExtractFrom};
 use rigel_script::{Header, VariableScopes};
 use serde_json::Value;
 
@@ -11,7 +11,6 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Extracted {
     pub name: String,
-    pub scope: ExtractScope,
     /// The value set, or why nothing was set.
     pub outcome: Result<String, String>,
 }
@@ -52,18 +51,12 @@ pub fn apply(
             }
         };
         if let Ok(v) = &found {
-            let map = match rule.scope {
-                ExtractScope::Environment => &mut vars.environment,
-                ExtractScope::Collection => &mut vars.collection,
-                ExtractScope::Global => &mut vars.globals,
-            };
-            map.insert(rule.name.clone(), v.clone());
+            vars.environment.insert(rule.name.clone(), v.clone());
             // A stale local copy would shadow the fresh value.
             vars.local.shift_remove(&rule.name);
         }
         out.push(Extracted {
             name: rule.name.clone(),
-            scope: rule.scope,
             outcome: found,
         });
     }
@@ -133,12 +126,11 @@ pub fn lookup<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
 mod tests {
     use super::*;
 
-    fn rule(name: &str, from: ExtractFrom, path: &str, scope: ExtractScope) -> Extract {
+    fn rule(name: &str, from: ExtractFrom, path: &str) -> Extract {
         Extract {
             name: name.into(),
             from,
             path: path.into(),
-            scope,
         }
     }
 
@@ -157,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_write_the_chosen_scope() {
+    fn rules_write_run_environment_values() {
         let headers = vec![Header {
             key: "X-Request-Id".into(),
             value: "r-1".into(),
@@ -165,38 +157,18 @@ mod tests {
         let mut vars = VariableScopes::default();
         vars.local.insert("token".into(), "stale".into());
         let rules = vec![
-            rule(
-                "token",
-                ExtractFrom::Json,
-                "data.token",
-                ExtractScope::Environment,
-            ),
-            rule(
-                "rid",
-                ExtractFrom::Header,
-                "x-request-id",
-                ExtractScope::Collection,
-            ),
-            rule("code", ExtractFrom::Status, "", ExtractScope::Global),
-            rule(
-                "num",
-                ExtractFrom::Regex,
-                r#""n":(\d+)"#,
-                ExtractScope::Environment,
-            ),
-            rule(
-                "missing",
-                ExtractFrom::Json,
-                "data.none",
-                ExtractScope::Environment,
-            ),
+            rule("token", ExtractFrom::Json, "data.token"),
+            rule("rid", ExtractFrom::Header, "x-request-id"),
+            rule("code", ExtractFrom::Status, ""),
+            rule("num", ExtractFrom::Regex, r#""n":(\d+)"#),
+            rule("missing", ExtractFrom::Json, "data.none"),
         ];
         let body = br#"{"data":{"token":"T0K"},"n":42}"#;
         let out = apply(&rules, 201, &headers, body, &mut vars);
         assert_eq!(vars.environment["token"], "T0K");
         assert!(!vars.local.contains_key("token"));
-        assert_eq!(vars.collection["rid"], "r-1");
-        assert_eq!(vars.globals["code"], "201");
+        assert_eq!(vars.environment["rid"], "r-1");
+        assert_eq!(vars.environment["code"], "201");
         assert_eq!(vars.environment["num"], "42");
         assert!(!vars.environment.contains_key("missing"));
         assert_eq!(out.len(), 5);
@@ -207,8 +179,8 @@ mod tests {
     fn non_json_body_and_bad_regex_report_errors() {
         let mut vars = VariableScopes::default();
         let rules = vec![
-            rule("a", ExtractFrom::Json, "x", ExtractScope::Environment),
-            rule("b", ExtractFrom::Regex, "(", ExtractScope::Environment),
+            rule("a", ExtractFrom::Json, "x"),
+            rule("b", ExtractFrom::Regex, "("),
         ];
         let out = apply(&rules, 200, &[], b"plain", &mut vars);
         assert!(out.iter().all(|e| e.outcome.is_err()));

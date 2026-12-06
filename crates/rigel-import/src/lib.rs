@@ -39,6 +39,10 @@ pub struct Imported {
     pub collection: Collection,
     /// Things that could not be converted faithfully (shown to the user).
     pub warnings: Vec<String>,
+    /// The source's collection-wide variables (Postman collection variables, Insomnia base
+    /// environment, an API's `baseUrl`, ...). Rigel keeps variables only in environments
+    /// (ADR 0030): [`into_environments`] adds them to every environment.
+    pub variables: Vec<rigel_model::Variable>,
 }
 
 pub trait Importer: Send + Sync {
@@ -69,14 +73,15 @@ pub fn importers() -> Vec<Box<dyn Importer>> {
 ///
 /// Collection variables and globals of the source go into every environment of the result
 /// (an environment's own value wins); with no environment a `local` one is created
-/// (ADR 0030). The format modules themselves still fill `meta.variables`.
+/// (ADR 0030). The format modules fill [`Imported::variables`].
 pub fn import(input: &str, format: Option<&str>) -> Result<Imported, ImportError> {
     import_raw(input, format).map(into_environments)
 }
 
-/// Move an import's collection variables into its environments ([`import`]).
+/// Move an import's collection-wide variables into its environments ([`import`]).
 pub fn into_environments(mut imported: Imported) -> Imported {
-    rigel_model::project::fold_legacy_variables(&mut imported.collection);
+    let vars = std::mem::take(&mut imported.variables);
+    rigel_model::project::fold_variables_into(&mut imported.collection.environments, &vars);
     imported
 }
 
@@ -150,7 +155,6 @@ pub fn empty_collection(name: impl Into<String>) -> Collection {
             name: name.clone(),
             format: rigel_model::FORMAT_VERSION,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },

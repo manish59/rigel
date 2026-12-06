@@ -30,11 +30,11 @@ fn fixture() -> (Collection, Collection) {
     sqlite_file(&db);
     sqlite_file(&prod);
     shop.file(
-        "databases/local.toml",
+        "connections/databases/local.toml",
         format!("kind = \"sqlite\"\ndatabase = '{}'\n", db.to_string_lossy()),
     );
     shop.file(
-        "databases/orders.toml",
+        "connections/databases/orders.toml",
         format!(
             "kind = \"sqlite\"\n\n[env.dev]\ndatabase = '{}'\n\n[env.prod]\ndatabase = '{}'\n",
             db.to_string_lossy(),
@@ -42,26 +42,29 @@ fn fixture() -> (Collection, Collection) {
         ),
     );
     shop.file(
-        "databases/staging-only.toml",
+        "connections/databases/staging-only.toml",
         "kind = \"postgres\"\n\n[env.staging]\nhost = \"stage-db\"\n",
     );
     shop.file(
-        "databases/dead-pg.toml",
+        "connections/databases/dead-pg.toml",
         format!(
             "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = {}\ndatabase = \"x\"\nuser = \"app\"\n",
             closed_port()
         ),
     );
-    shop.file("messaging/broken.toml", "kind = [\"not a string\"]\n");
     shop.file(
-        "messaging/bus.toml",
+        "connections/messaging/broken.toml",
+        "kind = [\"not a string\"]\n",
+    );
+    shop.file(
+        "connections/messaging/bus.toml",
         "kind = \"amqp\"\nurl = \"amqp://app@127.0.0.1:5672\"\npassword_var = \"BUS_PASSWORD\"\n",
     );
     crate::trust::WorkspaceTrust::trust_created(&shop.dir);
     let billing = Collection::new();
     billing.file("rigel.toml", "name = \"Billing\"\nformat = 1\n");
     billing.file(
-        "databases/ledger.toml",
+        "connections/databases/ledger.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     (shop, billing)
@@ -253,7 +256,7 @@ async fn qa_i11_test_all_and_refresh(cx: &mut TestAppContext) {
     assert_eq!(done(&win, vcx, 1), 4);
 
     shop.file(
-        "databases/added.toml",
+        "connections/databases/added.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     click(vcx, "conn-refresh");

@@ -3,7 +3,7 @@ seq = 1
 kind = "kafka"
 docs = '''
 Produce one record to `{{orders_topic}}` through the `events` connection
-(messaging/events.toml). The key is unique per run, so "02" can find exactly this record.
+(connections/messaging/events.toml). The key is unique per run, so "02" can find exactly this record.
 
 Needs Kafka: set kafka_brokers in your environment. Without one, the pre-request check fails
 with "connect your Kafka" and the item is skipped.

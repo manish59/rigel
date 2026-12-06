@@ -601,10 +601,7 @@ mod tests {
         variables
             .environment
             .insert("base".into(), "http://env".into());
-        variables
-            .globals
-            .insert("base".into(), "http://global".into());
-        variables.collection.insert("token".into(), "abc".into());
+        variables.environment.insert("token".into(), "abc".into());
         ScriptInput {
             phase,
             variables,
@@ -709,7 +706,7 @@ mod tests {
         assert_eq!(out.error, None);
         assert_eq!(out.variables.environment["ts"], "123");
         assert_eq!(out.variables.local["local"], "x");
-        assert!(!out.variables.collection.contains_key("token"));
+        assert!(!out.variables.local.contains_key("token"));
         assert_eq!(
             out.request.headers,
             vec![Header {

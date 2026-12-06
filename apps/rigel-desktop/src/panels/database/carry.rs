@@ -88,7 +88,7 @@ pub(crate) fn renamed(
 }
 
 fn load_envs(root: &Path) -> Vec<Environment> {
-    let Ok(rd) = std::fs::read_dir(rigel_model::project::context_for(root).env_dir) else {
+    let Ok(rd) = std::fs::read_dir(crate::project_ui::env_dir(root).unwrap_or_default()) else {
         return Vec::new();
     };
     rd.filter_map(Result::ok)
@@ -123,10 +123,10 @@ pub fn carry_connections(
     let mut dst_envs = load_envs(to);
     let mut envs_changed: Vec<String> = Vec::new();
     for name in names {
-        if !rigel_db::config::connection_path(from, &name).exists() {
+        if !rigel_db::config::connection_path(&crate::project_ui::conns(from), &name).exists() {
             continue; // Not in the source: the target may have it, or the item says so.
         }
-        let cfg = match rigel_db::load_connection(from, &name) {
+        let cfg = match rigel_db::load_connection(&crate::project_ui::conns(from), &name) {
             Ok(c) => c,
             Err(e) => {
                 out.warnings.push(format!("{name}: {e}"));
@@ -142,8 +142,11 @@ pub fn carry_connections(
                 format!("{name}-{n}")
             };
             let (c, pairs) = renamed(&cfg, &name, &cand);
-            match rigel_db::load_connection(to, &cand) {
-                Err(_) if !rigel_db::config::connection_path(to, &cand).exists() => {
+            match rigel_db::load_connection(&crate::project_ui::conns(to), &cand) {
+                Err(_)
+                    if !rigel_db::config::connection_path(&crate::project_ui::conns(to), &cand)
+                        .exists() =>
+                {
                     break (cand, c, pairs, true);
                 }
                 Ok(existing) if existing == c => break (cand, c, pairs, false),
@@ -151,7 +154,8 @@ pub fn carry_connections(
             }
         };
         if write {
-            if let Err(e) = rigel_db::save_connection(to, &target, &tcfg) {
+            if let Err(e) = rigel_db::save_connection(&crate::project_ui::conns(to), &target, &tcfg)
+            {
                 out.warnings.push(format!("{name}: {e}"));
                 continue;
             }
@@ -274,11 +278,17 @@ mod tests {
         let store = MemoryStore::new();
         // Source: postgres (secrets collection-wide and for dev), mysql (identical in the
         // target), lite (per-env host variable).
-        rigel_db::save_connection(from, "postgres", &pg("db.local")).unwrap();
-        rigel_db::save_connection(from, "mysql", &ConnectionConfig::new("mysql")).unwrap();
+        rigel_db::save_connection(&crate::project_ui::conns(from), "postgres", &pg("db.local"))
+            .unwrap();
+        rigel_db::save_connection(
+            &crate::project_ui::conns(from),
+            "mysql",
+            &ConnectionConfig::new("mysql"),
+        )
+        .unwrap();
         let mut lite = ConnectionConfig::new("postgres");
         lite.host = Some("{{lite_db_host}}".into());
-        rigel_db::save_connection(from, "lite", &lite).unwrap();
+        rigel_db::save_connection(&crate::project_ui::conns(from), "lite", &lite).unwrap();
         let (sf, st) = (scope(from), scope(to));
         for (env, n, v) in [
             (None, "DB_POSTGRES_USER", "ada"),
@@ -301,8 +311,14 @@ mod tests {
         )
         .unwrap();
         // Target: a different postgres, the same mysql.
-        rigel_db::save_connection(to, "postgres", &pg("db.other")).unwrap();
-        rigel_db::save_connection(to, "mysql", &ConnectionConfig::new("mysql")).unwrap();
+        rigel_db::save_connection(&crate::project_ui::conns(to), "postgres", &pg("db.other"))
+            .unwrap();
+        rigel_db::save_connection(
+            &crate::project_ui::conns(to),
+            "mysql",
+            &ConnectionConfig::new("mysql"),
+        )
+        .unwrap();
         store
             .set(&SecretKey::new(&st, None, "DB_POSTGRES_PASSWORD"), "theirs")
             .unwrap();
@@ -318,12 +334,12 @@ mod tests {
             .collect();
         assert_eq!(conns, ["postgres-2", "mysql", "lite", "gone"]);
         // The renamed copy has its own secret names; the target's own postgres is untouched.
-        let p2 = rigel_db::load_connection(to, "postgres-2").unwrap();
+        let p2 = rigel_db::load_connection(&crate::project_ui::conns(to), "postgres-2").unwrap();
         assert_eq!(p2.host.as_deref(), Some("db.local"));
         assert_eq!(p2.user_var.as_deref(), Some("DB_POSTGRES_2_USER"));
         assert_eq!(p2.password_var.as_deref(), Some("DB_POSTGRES_2_PASSWORD"));
         assert_eq!(
-            rigel_db::load_connection(to, "postgres").unwrap(),
+            rigel_db::load_connection(&crate::project_ui::conns(to), "postgres").unwrap(),
             pg("db.other")
         );
         let get = |env, n| store.get(&SecretKey::new(&st, env, n)).unwrap();
@@ -352,7 +368,7 @@ mod tests {
     fn a_value_set_differently_in_the_target_is_kept_and_reported() {
         let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let store = MemoryStore::new();
-        rigel_db::save_connection(a.path(), "pg", &pg("h")).unwrap();
+        rigel_db::save_connection(&crate::project_ui::conns(a.path()), "pg", &pg("h")).unwrap();
         store
             .set(
                 &SecretKey::new(scope(a.path()), None, "DB_POSTGRES_USER"),

@@ -6,7 +6,7 @@ Postman semantics; anything that looks like an expression is evaluated with
 
 ## Resolution order for `{{ x }}`
 
-1. A variable named `x` (scopes: local, data, environment, collection, globals). This
+1. A variable named `x` (run values, data, environment; ADR 0030). This
    includes names like `my-var` and `a.b`.
 2. A dynamic variable (`{{$guid}}`, `{{$timestamp}}`, ...).
 3. An expression, if the text contains an operator or call character

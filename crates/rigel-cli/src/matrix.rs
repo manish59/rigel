@@ -43,10 +43,10 @@ pub async fn run(args: &RunArgs, dir: &Path, json: bool, multi: bool) -> Result<
     let axes = args
         .matrix_vars
         .iter()
-        .map(|s| matrix::parse_axis(s, &collection, env.as_ref()))
+        .map(|s| matrix::parse_axis(s, env.as_ref()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(anyhow::Error::msg)?;
-    let mut notices = matrix::validate(&axes, &collection, env.as_ref());
+    let mut notices = matrix::validate(&axes, env.as_ref());
     for w in &notices {
         if !json {
             eprintln!("warning: {w}");

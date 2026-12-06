@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn runs_dir_is_not_a_folder() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::fs::tests::project_dir();
         std::fs::write(dir.path().join("rigel.toml"), "name = \"c\"\nformat = 1\n").unwrap();
         save_run_config(dir.path(), &full()).unwrap();
         let col = crate::fs::load_collection(dir.path()).unwrap();

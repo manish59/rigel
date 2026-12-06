@@ -102,6 +102,7 @@ mod tests {
 
     fn collection(root: &Path) {
         std::fs::write(root.join("rigel.toml"), "name = \"demo\"\n").unwrap();
+        std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
         std::fs::write(
             root.join("a.req.toml"),
             format!(

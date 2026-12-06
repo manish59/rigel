@@ -74,21 +74,20 @@ pub fn default_parent() -> PathBuf {
 /// Where "New collection" puts a collection: the open project's `collections/` folder
 /// (it then shares the project's environments; ADR 0030), else the default folder.
 pub fn parent_for(project: Option<&rigel_model::project::ProjectContext>) -> PathBuf {
-    match project.filter(|p| !p.is_implicit()) {
+    match project {
         Some(p) => p.project_root.join("collections"),
         None => default_parent(),
     }
 }
 
 /// Create a collection named `name` under `parent` from `template`, optionally as
-/// a git repository, and trust it. Outside a project the collection becomes its own
-/// project (`rigel-project.toml`, environment `local` selected; ADR 0030).
+/// a git repository, and trust it. Outside a project `<parent>/<name>` becomes a project
+/// (`rigel-project.toml`, environment `local` selected) with the collection in its
+/// `collections/` folder (ADR 0030).
 pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Result<Created, String> {
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let root = scaffold::create_collection_in(parent, name, template).map_err(|e| e.to_string())?;
-    if rigel_model::project::find_project(&root).is_none() {
-        rigel_model::project::create_project(&root, name).map_err(|e| e.to_string())?;
-    }
+    let project_root = rigel_model::project::find_project(&root).unwrap_or_else(|| root.clone());
     let first_request = match template {
         Template::Empty => None,
         _ => rigel_workspace::load_collection_parallel(&root)
@@ -97,9 +96,9 @@ pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Resul
     };
     let mut warning = None;
     if git {
-        match rigel_vcs::init(&root) {
+        match rigel_vcs::init(&project_root) {
             Ok(_) => {
-                if let Err(e) = scaffold::write_gitattributes(&root) {
+                if let Err(e) = scaffold::write_gitattributes(&project_root) {
                     warning = Some(format!("Could not write .gitattributes: {e}"));
                 }
             }
@@ -107,6 +106,9 @@ pub fn create(parent: &Path, name: &str, git: bool, template: Template) -> Resul
         }
     }
     crate::trust::WorkspaceTrust::trust_created(&root);
+    if project_root != root {
+        crate::trust::WorkspaceTrust::trust_created(&project_root);
+    }
     Ok(Created {
         root,
         warning,
@@ -695,16 +697,16 @@ mod tests {
         } = create(&dir.path().join("Rigel"), "My API", false, Template::Empty).unwrap();
         assert!(first_request.is_none());
         assert!(warning.is_none());
-        assert_eq!(root, dir.path().join("Rigel/my-api"));
-        assert!(!root.join(".git").exists());
+        assert_eq!(root, dir.path().join("Rigel/my-api/collections/my-api"));
+        assert!(!dir.path().join("Rigel/my-api/.git").exists());
         // Every new collection keeps request files LF (see scaffold::create_collection).
         assert!(root.join(".gitattributes").exists());
         let c = rigel_model::fs::load_collection(&root).unwrap();
         assert!(c.root.items.is_empty());
         assert!(!crate::trust::WorkspaceTrust::open(&root).show_banner());
-        // Outside a project it is its own project with `local` selected.
-        let ctx = rigel_model::project::context_for(&root);
-        assert!(!ctx.is_implicit());
+        // Outside a project its folder became one, with `local` selected.
+        let ctx = rigel_model::project::context_for(&root).unwrap();
+        assert_eq!(ctx.project_root, dir.path().join("Rigel/my-api"));
         assert_eq!(ctx.selected_environment(), Some("local"));
     }
 
@@ -712,13 +714,13 @@ mod tests {
     fn inside_a_project_it_goes_under_collections_and_shares_environments() {
         let dir = tempfile::tempdir().unwrap();
         rigel_model::project::create_project(dir.path(), "Shop").unwrap();
-        let ctx = rigel_model::project::context_for(dir.path());
+        let ctx = rigel_model::project::context_for(dir.path()).unwrap();
         let parent = parent_for(Some(&ctx));
         assert_eq!(parent, dir.path().join("collections"));
         let made = create(&parent, "Orders", false, Template::Empty).unwrap();
         assert_eq!(made.root, dir.path().join("collections/orders"));
         assert!(!made.root.join(rigel_model::project::PROJECT_FILE).exists());
-        let inner = rigel_model::project::context_for(&made.root);
+        let inner = rigel_model::project::context_for(&made.root).unwrap();
         assert_eq!(inner.project_root, ctx.project_root);
         assert_eq!(parent_for(None), default_parent());
     }
@@ -736,8 +738,10 @@ mod tests {
         let Created { root, warning, .. } =
             create(dir.path(), "Shop", true, Template::Empty).unwrap();
         assert!(warning.is_none(), "{warning:?}");
-        assert!(root.join(".git").exists());
-        let attrs = std::fs::read_to_string(root.join(".gitattributes")).unwrap();
+        // The repository is the project folder around the collection.
+        assert_eq!(root, dir.path().join("shop/collections/shop"));
+        assert!(dir.path().join("shop/.git").exists());
+        let attrs = std::fs::read_to_string(dir.path().join("shop/.gitattributes")).unwrap();
         assert!(attrs.contains("*.toml text eol=lf"), "{attrs}");
     }
 

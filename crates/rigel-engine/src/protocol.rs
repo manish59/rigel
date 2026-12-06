@@ -517,15 +517,10 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
 
 /// Declared choices of every enabled variable that has some, by name.
 pub fn choices_of(
-    collection: &rigel_model::Collection,
     env: Option<&rigel_model::Environment>,
 ) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut out = std::collections::BTreeMap::new();
-    let vars = collection
-        .meta
-        .variables
-        .iter()
-        .chain(env.iter().flat_map(|e| e.variables.iter()));
+    let vars = env.iter().flat_map(|e| e.variables.iter());
     for v in vars.filter(|v| v.enabled && !v.choices.is_empty()) {
         out.insert(v.key.clone(), v.choices.clone());
     }

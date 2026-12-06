@@ -60,7 +60,7 @@ async fn ntlm_handshake_succeeds() {
         .mount(&server)
         .await;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
@@ -69,7 +69,6 @@ async fn ntlm_handshake_succeeds() {
             name: "Ntlm".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -98,4 +97,20 @@ async fn ntlm_handshake_succeeds() {
         "{:#?}",
         summary.results
     );
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

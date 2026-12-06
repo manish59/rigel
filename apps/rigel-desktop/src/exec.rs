@@ -80,7 +80,7 @@ pub struct Env {
     pub client: HttpClient,
     /// Shared OAuth token cache.
     pub tokens: Arc<TokenCache>,
-    /// Variable scopes (globals, collection, environment).
+    /// Variable scopes (environment, data, run values).
     pub vars: VariableScopes,
     /// Collection root for file uploads.
     pub base_dir: std::path::PathBuf,
@@ -138,16 +138,13 @@ impl Hubs {
         {
             return Self::default();
         }
-        let empty = empty_collection();
         let none = rigel_script::VarMap::default();
         let (db, messages) = rigel_hubs::build_hubs_with_vars(
             &rigel_hubs::HubInputs {
                 dir: root,
-                collection: &empty,
                 environment,
                 overrides: &none,
-                collection_overrides: &none,
-                globals: &none,
+                run_values: &none,
                 production: false,
                 allow_prod_writes: false,
                 allow_prod_publish: false,
@@ -332,15 +329,9 @@ pub async fn preview(
 fn send_options(env: &Env) -> SendOptions {
     SendOptions {
         environment: env.environment.clone(),
-        // Run values (extracted, set by scripts or by hand) beat the environment
-        // (ADR 0030); a single send has no run-values slot, so they ride as overrides.
-        environment_overrides: {
-            let mut m = env.vars.environment.clone();
-            m.extend(env.vars.local.iter().map(|(k, v)| (k.clone(), v.clone())));
-            m
-        },
-        globals: env.vars.globals.clone(),
-        collection_overrides: env.vars.collection.clone(),
+        environment_overrides: env.vars.environment.clone(),
+        // Run values (extracted, set by scripts or by hand) beat the environment (ADR 0030).
+        run_values: env.vars.local.clone(),
         base_dir: env.base_dir.clone(),
         allow_outside_files: env.allow_outside_files,
         interactive: false,
@@ -457,8 +448,6 @@ pub fn skeleton(root: &Path, request_path: Option<&str>) -> Collection {
 /// Collection-level context read from `rigel.toml` and the `folder.toml`
 /// chain (cheap: a handful of small files, no full collection load).
 pub struct Context {
-    /// Collection variables.
-    pub variables: Vec<rigel_model::Variable>,
     /// Nearest non-inherit auth from the collection or an ancestor folder.
     pub auth: Auth,
     /// Folder chain with auth and scripts, for `send_one`.
@@ -492,7 +481,6 @@ pub fn read_context(root: &Path, request_path: Option<&str>) -> Context {
         auth = Auth::None;
     }
     Context {
-        variables: meta.map(|m| m.variables).unwrap_or_default(),
         auth,
         collection: Arc::new(skeleton(root, request_path)),
     }
@@ -575,7 +563,6 @@ mod tests {
                 name: "C".into(),
                 format: 1,
                 description: None,
-                variables: vec![],
                 auth: Auth::Bearer {
                     token: "root".into(),
                 },
@@ -629,10 +616,10 @@ mod tests {
             "name = \"x\"\n",
         )
         .unwrap();
-        std::fs::create_dir_all(root.join("databases")).unwrap();
-        std::fs::create_dir_all(root.join("messaging")).unwrap();
+        std::fs::create_dir_all(root.join("connections/databases")).unwrap();
+        std::fs::create_dir_all(root.join("connections/messaging")).unwrap();
         std::fs::write(
-            root.join("messaging/bus.toml"),
+            root.join("connections/messaging/bus.toml"),
             "kind = \"redis\"\nurl = \"redis://127.0.0.1:1\"\n",
         )
         .unwrap();
@@ -654,7 +641,7 @@ mod tests {
             assert!(h.db.is_none() && h.messages.is_none());
             // Not a collection: nothing.
             let h = Hubs::new(
-                &root.join("databases"),
+                &root.join("connections/databases"),
                 None,
                 vars.clone(),
                 rigel_engine::Trust::Full,

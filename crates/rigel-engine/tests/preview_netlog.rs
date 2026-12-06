@@ -48,7 +48,6 @@ fn collection(root: &Path, req: &Request, pre: Option<Script>) -> Collection {
             name: "Preview".into(),
             format: 1,
             description: None,
-            variables: vec![var("user", "ann")],
             auth: Auth::Bearer {
                 token: "{{token}}".into(),
             },
@@ -78,7 +77,7 @@ fn env() -> Environment {
     Environment {
         name: "dev".into(),
         color: None,
-        variables: vec![token, var("region", "eu-1")],
+        variables: vec![token, var("region", "eu-1"), var("user", "ann")],
     }
 }
 
@@ -99,7 +98,7 @@ async fn preview_equals_what_send_transmits() {
         .respond_with(ResponseTemplate::new(201).set_body_string(r#"{"id":1}"#))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let req = templated(&server.uri());
     let coll = collection(dir.path(), &req, None);
     let http = HttpClient::default();
@@ -198,7 +197,7 @@ async fn preview_equals_what_send_transmits() {
 
 #[tokio::test]
 async fn a_different_seed_gives_different_values() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let req = templated("http://127.0.0.1:9");
     let coll = collection(dir.path(), &req, None);
     let http = HttpClient::default();
@@ -239,7 +238,7 @@ async fn a_different_seed_gives_different_values() {
 
 #[tokio::test]
 async fn template_errors_have_positions_and_unresolved_names() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut req = Request::new("Bad", "POST", "http://127.0.0.1:9/{{missing_host}}");
     req.body = Body::Json {
         text: "{\n  \"a\": {{ random.int(1, }}\n}".into(),
@@ -270,7 +269,7 @@ async fn template_errors_have_positions_and_unresolved_names() {
 
 #[tokio::test]
 async fn pre_request_scripts_run_only_when_asked() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let req = Request::new("S", "GET", "http://127.0.0.1:9/x");
     let coll = collection(
         dir.path(),
@@ -315,7 +314,7 @@ async fn pre_request_scripts_run_only_when_asked() {
 
 #[tokio::test]
 async fn protocol_items_preview_their_payload() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut req = Request::of_kind("Q", rigel_model::RequestKind::Db);
     {
         let db = req.db.as_mut().unwrap();
@@ -377,7 +376,7 @@ async fn runner_script_sends_and_redirects_are_logged() {
         .respond_with(ResponseTemplate::new(204))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut req = Request::new("R", "GET", format!("{}/old", server.uri()));
     req.scripts.tests = js(&format!(
         "pm.sendRequest('{}/side', function () {{}});",
@@ -419,7 +418,7 @@ async fn runner_script_sends_and_redirects_are_logged() {
 
 #[tokio::test]
 async fn failed_sends_are_logged_with_the_error() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let req = Request::new("Down", "GET", "http://127.0.0.1:9/nothing");
     let coll = collection(dir.path(), &req, None);
     let sink = Arc::new(Collect::default());
@@ -445,4 +444,20 @@ fn sampler_keeps_failures_and_the_first_few() {
     assert!(!s.admit(false));
     assert!(s.admit(true));
     assert!(!s.admit(false));
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

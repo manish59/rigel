@@ -18,20 +18,11 @@ fn var(k: &str, v: &str, secret: bool) -> Variable {
 fn ctx() -> VarContext {
     let mut c = VarContext::default();
     c.add_variables(
-        VarScope::Global,
-        &[var("host", "global.example", false), var("g", "1", false)],
-    );
-    c.add_variables(
-        VarScope::Collection,
-        &[
-            var("host", "coll.example", false),
-            var("token", "tk-secret", true),
-        ],
-    );
-    c.add_variables(
         VarScope::Environment,
         &[
             var("host", "env.example", false),
+            var("g", "1", false),
+            var("token", "tk-secret", true),
             var("base", "https://{{host}}/v1", false),
             var("pw", "hunter2", true),
             Variable {
@@ -87,7 +78,7 @@ fn resolves_with_engine_precedence_and_reports_scope() {
     assert_eq!(r[0].scope, Some(VarScope::Environment));
     assert_eq!(r[0].value.as_deref(), Some("env.example"));
     assert_eq!(r[1].scope, Some(VarScope::Local));
-    assert_eq!(r[2].scope, Some(VarScope::Global));
+    assert_eq!(r[2].scope, Some(VarScope::Environment));
     assert_eq!(
         r[3].value.as_deref(),
         Some("https://env.example/v1"),

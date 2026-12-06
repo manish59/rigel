@@ -436,19 +436,17 @@ fn split_url(url: &str) -> (Option<String>, String) {
     (base, path)
 }
 
-/// Server URL for a base: a literal origin, or a collection variable's value.
+/// Server URL for a base: a literal origin, or a variable's value in an environment.
 fn resolve_base(c: &Collection, base: &str) -> Option<String> {
     let Some(name) = base.strip_prefix("{{").and_then(|b| b.strip_suffix("}}")) else {
         return Some(base.to_owned());
     };
     let name = name.trim();
-    let from_meta = c.meta.variables.iter().find(|v| v.key == name);
-    let from_env = c
+    let v = c
         .environments
         .iter()
         .flat_map(|e| e.variables.iter())
-        .find(|v| v.key == name);
-    let v = from_meta.or(from_env)?;
+        .find(|v| v.key == name)?;
     let value = v.value.trim_end_matches('/');
     (!value.is_empty() && !value.contains("{{")).then(|| value.to_owned())
 }
@@ -533,11 +531,12 @@ fn decode(s: &str) -> String {
 mod tests {
     use super::*;
     use crate::{Importer, openapi::OpenApiImporter};
-    use rigel_model::{CollectionMeta, Variable};
+    use rigel_model::{Environment, Variable};
 
     fn coll(reqs: Vec<Request>) -> Collection {
         let mut c = crate::empty_collection("API");
-        c.meta = CollectionMeta {
+        c.environments = vec![Environment {
+            name: "local".into(),
             variables: vec![Variable {
                 key: "baseUrl".into(),
                 value: "https://api.example.com/".into(),
@@ -546,8 +545,8 @@ mod tests {
                 description: None,
                 ..Default::default()
             }],
-            ..c.meta
-        };
+            ..Default::default()
+        }];
         c.root.items = reqs
             .into_iter()
             .enumerate()

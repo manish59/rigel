@@ -3,3 +3,25 @@ name = "local"
 [[variables]]
 key = "base"
 value = "http://127.0.0.1:4010"
+
+[[variables]]
+key = "customer"
+value = "Ada Lovelace"
+
+[[variables]]
+key = "qty"
+value = "3"
+
+[[variables]]
+key = "unit_price"
+value = "250"
+description = "Cents. Integer-looking values are numbers inside expressions."
+
+[[variables]]
+key = "region"
+value = "eu"
+
+[[variables]]
+key = "note"
+value = 'She said "hi"'
+description = "Has quotes: use |tojson to put it in a JSON body safely."

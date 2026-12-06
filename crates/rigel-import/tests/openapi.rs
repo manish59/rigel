@@ -58,12 +58,7 @@ fn petstore_structure_and_urls() {
             .unwrap()
             .contains("Version: 1.0.0")
     );
-    let base = c
-        .meta
-        .variables
-        .iter()
-        .find(|v| v.key == "baseUrl")
-        .unwrap();
+    let base = imp.variables.iter().find(|v| v.key == "baseUrl").unwrap();
     assert_eq!(base.value, "https://api.petstore.example.com/v1");
     assert_eq!(
         folder_names(c),
@@ -157,11 +152,10 @@ fn petstore_auth_and_bodies() {
     assert_eq!(o.grant, OAuth2Grant::AuthorizationCode);
     assert_eq!(o.scope.as_deref(), Some("openid"));
 
-    let vars: Vec<&str> = c.meta.variables.iter().map(|v| v.key.as_str()).collect();
+    let vars: Vec<&str> = imp.variables.iter().map(|v| v.key.as_str()).collect();
     assert!(vars.contains(&"apiKey") && vars.contains(&"clientId"));
     assert!(
-        c.meta
-            .variables
+        imp.variables
             .iter()
             .find(|v| v.key == "apiKey")
             .unwrap()
@@ -197,12 +191,7 @@ fn openapi31_webhooks_and_types() {
 fn swagger2() {
     let imp = load("swagger2.json");
     let c = &imp.collection;
-    let base = c
-        .meta
-        .variables
-        .iter()
-        .find(|v| v.key == "baseUrl")
-        .unwrap();
+    let base = imp.variables.iter().find(|v| v.key == "baseUrl").unwrap();
     assert_eq!(base.value, "https://legacy.example.com/api");
     assert!(matches!(c.meta.auth, Auth::Basic { .. }));
     let get = req(c, "Get user");
@@ -239,13 +228,7 @@ fn cyclic_schema_terminates() {
     }
     assert!((1..=3).contains(&depth), "depth {depth}");
     assert_eq!(body["value"], "string");
-    let base = imp
-        .collection
-        .meta
-        .variables
-        .iter()
-        .find(|v| v.key == "baseUrl")
-        .unwrap();
+    let base = imp.variables.iter().find(|v| v.key == "baseUrl").unwrap();
     assert_eq!(base.value, "http://localhost:8080");
 }
 
@@ -335,7 +318,6 @@ fn round_trip_through_disk() {
             v
         };
         assert_eq!(norm(&imp.collection), norm(&back), "{name}");
-        assert_eq!(imp.collection.meta.variables, back.meta.variables, "{name}");
         assert_eq!(imp.collection.meta.auth, back.meta.auth, "{name}");
     }
 }

@@ -74,6 +74,7 @@ impl Importer for PostmanEnvImporter {
             variables,
         });
         Ok(Imported {
+            variables: Vec::new(),
             collection,
             warnings,
         })

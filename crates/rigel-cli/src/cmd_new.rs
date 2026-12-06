@@ -1,5 +1,7 @@
 //! `rigel new`: create a collection, empty, from the quick example (the default) or from a
-//! starter template (`--template api-checks`); `--list-templates` lists them.
+//! starter template (`--template api-checks`); `--list-templates` lists them. Outside a
+//! project the folder becomes one, with the collection under `collections/` (ADR 0030).
+//! `rigel new project [DIR]` makes `DIR` (default `.`) a project without a collection.
 
 use std::path::{Path, PathBuf};
 
@@ -13,9 +15,12 @@ use crate::{cmd_trust, json_out};
 /// Arguments of `rigel new`.
 #[derive(Args)]
 pub struct NewArgs {
-    /// Directory to create.
+    /// Directory to create; `project` makes the folder given next (default `.`) a project.
     #[arg(required_unless_present = "list_templates")]
     path: Option<PathBuf>,
+    /// With `project`: the folder to make a project.
+    #[arg(value_name = "DIR")]
+    dir: Option<PathBuf>,
     /// Collection name (default: the directory name).
     #[arg(long)]
     name: Option<String>,
@@ -57,6 +62,20 @@ pub fn run(args: NewArgs, json: bool) -> Result<bool> {
     let Some(path) = args.path else {
         anyhow::bail!("give the directory to create (or --list-templates)");
     };
+    if path.as_os_str() == "project" {
+        if args.template.is_some() {
+            anyhow::bail!("`rigel new project` takes no --template");
+        }
+        new_project(
+            &args.dir.unwrap_or_else(|| PathBuf::from(".")),
+            args.name,
+            json,
+        )?;
+        return Ok(true);
+    }
+    if let Some(extra) = &args.dir {
+        anyhow::bail!("unexpected argument `{}`", extra.display());
+    }
     create(
         &path,
         args.name,
@@ -89,28 +108,63 @@ fn list(json: bool) {
     println!("\nCreate one: rigel new <dir> --template <id>");
 }
 
+/// `rigel new project [DIR]`: write `rigel-project.toml` (and `environments/local.toml`,
+/// `.gitignore`) in `dir`.
+fn new_project(dir: &Path, name: Option<String>, json: bool) -> Result<()> {
+    let name = name.unwrap_or_else(|| {
+        std::path::absolute(dir)
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "My project".into())
+    });
+    let meta = rigel_model::project::create_project(dir, &name)?;
+    if json {
+        json_out::emit(
+            "new",
+            true,
+            &serde_json::json!({
+                "project": dir.display().to_string(),
+                "environment": meta.environment,
+            }),
+            &[],
+        );
+    } else {
+        println!(
+            "Created project {name} in {}\nAdd a collection: rigel new {}",
+            dir.display(),
+            dir.join(rigel_model::project::COLLECTIONS_DIR)
+                .join("my-api")
+                .display()
+        );
+    }
+    Ok(())
+}
+
 fn create(path: &Path, name: Option<String>, template: Template, json: bool) -> Result<()> {
     let name = name.unwrap_or_else(|| {
         path.file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "My API".into())
     });
-    scaffold::create_collection(path, &name, template)?;
+    let root = scaffold::create_collection(path, &name, template)?;
     cmd_trust::trust_new(path);
-    let offline = template.needs().is_none() && path.join("api.yaml").is_file();
+    if root != path {
+        cmd_trust::trust_new(&root);
+    }
+    let offline = template.needs().is_none() && root.join("api.yaml").is_file();
     if json {
         json_out::emit(
             "new",
             true,
             &serde_json::json!({
-                "path": path.display().to_string(),
+                "path": root.display().to_string(),
                 "template": template.id(),
             }),
             &[],
         );
         return Ok(());
     }
-    let p = path.display();
+    let p = root.display();
     match template {
         Template::Starter(_) => {
             println!(

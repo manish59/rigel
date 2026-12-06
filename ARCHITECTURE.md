@@ -86,8 +86,8 @@ languages (`lang = "python"`) already parse; engines report them unsupported.
 1. Build the **script view** (URL + params, headers, raw body; uninterpolated).
 2. Run **pre-request scripts**: collection → folders → request. Scripts may
    change variables and the request, skip it, or jump (`setNextRequest`).
-3. **Prepare**: interpolate `{{vars}}` (precedence local > data > environment >
-   collection > globals), encode the body, apply simple auth.
+3. **Prepare**: interpolate `{{vars}}` (precedence run values > data > environment,
+   ADR 0030), encode the body, apply simple auth.
 4. **Auth hook** (`auth::apply`): OAuth2 token, SigV4 signature, JWT.
 5. **Send** (reqwest + rustls, shared cookie jar and connection pools).
 6. On **401**, `auth::challenge` may return a retried request (Digest, OAuth2 refresh).

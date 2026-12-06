@@ -314,19 +314,8 @@ async fn record(args: RecordArgs, json: bool) -> Result<bool> {
             }
         }
     }
-    let mut collection_overrides = rigel_script::VarMap::new();
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(crate::secret_env_name(&v.key)) {
-            collection_overrides.insert(v.key.clone(), val);
-        }
-    }
     overrides.extend(crate::parse_kv(&args.env_vars)?);
-    let secret_resolver = crate::cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    let secret_resolver = crate::cmd_secrets::resolver_for(environment.as_ref())?;
     let trust = crate::cmd_trust::decide(dir, args.trust);
     if trust == rigel_engine::Trust::Restricted && !json {
         eprintln!("warning: {}", crate::cmd_trust::notice(dir));
@@ -343,7 +332,6 @@ async fn record(args: RecordArgs, json: bool) -> Result<bool> {
     let opts = rigel_engine::RunOptions {
         environment,
         environment_overrides: overrides,
-        collection_overrides,
         only: args.folder.clone(),
         base_dir: dir.clone(),
         secret_resolver: secret_resolver.map(|r| r as Arc<dyn rigel_engine::SecretResolver>),

@@ -14,10 +14,11 @@ fn rigel(args: &[&str]) -> Output {
 
 fn setup(dir: &Path) -> String {
     std::fs::write(dir.join("rigel.toml"), "name = \"t\"\n").unwrap();
-    std::fs::create_dir_all(dir.join("databases")).unwrap();
+    std::fs::write(dir.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+    std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
     let db = dir.join("app.db");
     std::fs::write(
-        dir.join("databases/local.toml"),
+        dir.join("connections/databases/local.toml"),
         format!("kind = \"sqlite\"\ndatabase = '{}'\n", db.display()),
     )
     .unwrap();
@@ -113,7 +114,7 @@ fn secrets_in_connection_files_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let c = setup(dir.path());
     std::fs::write(
-        dir.path().join("databases/bad.toml"),
+        dir.path().join("connections/databases/bad.toml"),
         "kind = \"postgres\"\npassword = \"hunter2\"\n",
     )
     .unwrap();
@@ -202,7 +203,7 @@ fn connection_outside_its_environments_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let c = setup(dir.path());
     std::fs::write(
-        dir.path().join("databases/local.toml"),
+        dir.path().join("connections/databases/local.toml"),
         "kind = \"sqlite\"\ndatabase = \":memory:\"\nenvironments = [\"dev\", \"staging\"]\n",
     )
     .unwrap();

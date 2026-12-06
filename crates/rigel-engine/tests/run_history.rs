@@ -27,7 +27,6 @@ fn write_collection(root: &Path, extra: &[(&str, &str)]) {
             name: "History".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -141,7 +140,7 @@ fn contains(hay: &[u8], needle: &str) -> bool {
 #[tokio::test]
 async fn two_runs_diff_ignore_rules_masking_and_baseline() {
     let server = MockServer::start().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let root = dir.path();
     write_collection(root, &[]);
     std::fs::create_dir_all(root.join("runs")).unwrap();
@@ -242,7 +241,7 @@ async fn caps_binary_and_failures_only() {
         .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let root = dir.path();
     write_collection(
         root,
@@ -307,4 +306,20 @@ async fn caps_binary_and_failures_only() {
     let err = diff::diff_runs(root, &id, &off).unwrap_err();
     assert!(err.to_string().contains("no stored responses"), "{err}");
     assert!(baseline::pin_baseline(root, &off).is_err());
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

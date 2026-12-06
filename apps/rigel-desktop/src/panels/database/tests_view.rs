@@ -14,9 +14,9 @@ use super::model::{self, Grid, SchemaState};
 /// A collection with `databases/seed.toml` pointing at a seeded SQLite file.
 fn collection(dir: &Path) -> DbContext {
     let db_file = dir.join("seed.sqlite");
-    std::fs::create_dir_all(dir.join("databases")).unwrap();
+    std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
     std::fs::write(
-        dir.join("databases/seed.toml"),
+        dir.join("connections/databases/seed.toml"),
         "kind = \"sqlite\"\ndatabase = \"{{db_file}}\"\n",
     )
     .unwrap();
@@ -101,7 +101,7 @@ async fn loads_connections_schema_and_runs_queries() {
     seed(&ctx).await;
 
     // Tree loading: the connection comes from databases/, the schema from the driver.
-    let conns = rigel_db::list_connections(dir.path()).unwrap();
+    let conns = rigel_db::list_connections(&crate::project_ui::conns(dir.path())).unwrap();
     assert_eq!(conns[0].0, "seed");
     let db = Arc::new(
         conn::open(

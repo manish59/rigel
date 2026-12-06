@@ -48,7 +48,7 @@ impl RunConfig {
             .environment
             .as_ref()
             .and_then(|n| collection.environments.iter().find(|e| &e.name == n));
-        rigel_engine::matrix::expand(&rigel_engine::matrix::axes_of(collection, env))
+        rigel_engine::matrix::expand(&rigel_engine::matrix::axes_of(env))
     }
 
     /// Step iterations by `delta`, clamped to `1..=10_000`.

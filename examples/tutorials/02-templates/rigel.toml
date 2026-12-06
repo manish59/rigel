@@ -1,25 +1,3 @@
 name = "Tutorial 02: Templates"
 format = 1
 description = "Plain {{variables}}, Jinja expressions, filters, conditions and loops. See docs/tutorials/02-templates.md."
-
-[[variables]]
-key = "customer"
-value = "Ada Lovelace"
-
-[[variables]]
-key = "qty"
-value = "3"
-
-[[variables]]
-key = "unit_price"
-value = "250"
-description = "Cents. Integer-looking values are numbers inside expressions."
-
-[[variables]]
-key = "region"
-value = "eu"
-
-[[variables]]
-key = "note"
-value = 'She said "hi"'
-description = "Has quotes: use |tojson to put it in a JSON body safely."

@@ -11,14 +11,14 @@ app publishes back.
 | `04 SQS: send a job` | a message item that sends to an SQS queue |
 | `05 SQS: wait for that job` | wait with Receive semantics (see below) |
 
-Connections are files in `messaging/`, shared through git, with no credentials:
+Connections are files in `connections/messaging/`, shared through git, with no credentials:
 `events.toml` (Kafka) and `jobs.toml` (SQS, keys named by `access_key_id_var` and
 `secret_access_key_var`).
 
 ## Connect your brokers
 
 1. Pick the `local` environment and set `kafka_brokers`, `jobs_queue_url` and `base_url`
-   (your app). For LocalStack, uncomment `endpoint` in `messaging/jobs.toml`.
+   (your app). For LocalStack, uncomment `endpoint` in `connections/messaging/jobs.toml`.
 2. Sign in to `jobs` once: the desktop app asks and keeps the keys in the OS keychain; in CI
    set `RIGEL_SECRET_AWS_ACCESS_KEY_ID` and `RIGEL_SECRET_AWS_SECRET_ACCESS_KEY`.
 3. Run it: `rigel run . -e local`

@@ -651,14 +651,14 @@ impl Conv {
         });
 
         let (_servers, base_var) = self.base_url();
-        collection.meta.variables.push(Variable {
+        let mut variables = vec![Variable {
             description: Default::default(),
             key: "baseUrl".into(),
             value: base_var,
             secret: false,
             enabled: true,
             ..Default::default()
-        });
+        }];
 
         // Collection-level security.
         let global_auth = match root.get("security") {
@@ -698,7 +698,7 @@ impl Conv {
         collection.root.items = items;
 
         for (name, secret) in self.vars.borrow().iter() {
-            collection.meta.variables.push(Variable {
+            variables.push(Variable {
                 description: Default::default(),
                 key: (*name).into(),
                 value: String::new(),
@@ -710,6 +710,7 @@ impl Conv {
         Imported {
             collection,
             warnings: self.warnings.into_inner(),
+            variables,
         }
     }
 

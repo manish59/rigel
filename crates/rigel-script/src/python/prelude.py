@@ -751,7 +751,7 @@ def _regex_search(pattern, text):
 
 # ---------------------------------------------------------------- variables
 def _resolve(key):
-    for scope in ("local", "data", "environment", "collection", "globals"):
+    for scope in ("local", "data", "environment"):
         s = _vars[scope]
         if key in s:
             return s[key]
@@ -779,10 +779,15 @@ def _replace_in(text):
     return "".join(out)
 
 
+# What `pm.globals` / `pm.collection_variables` set (aliases of run values).
+_aliases = {}
+
+
 class _Scope:
     # `run=True` (pm.environment, pm.collection_variables, pm.globals; ADR 0030): get/has use
     # the normal lookup and set/unset/clear act on run values (`local`), mirrored into the
-    # named scope so hosts still see what the script set.
+    # named scope so hosts still see what the script set. `globals` and `collection` are not
+    # scopes any more: aliases for imported Postman scripts, with only what they set.
     def __init__(self, name, resolving=False, readonly=False, run=False):
         self._name = name
         self._resolving = resolving
@@ -790,6 +795,8 @@ class _Scope:
         self._run = run
 
     def _d(self):
+        if self._name in ("globals", "collection"):
+            return _aliases.setdefault(self._name, {})
         return _vars[self._name]
 
     def get(self, key, default=None):
@@ -822,7 +829,7 @@ class _Scope:
     def to_object(self):
         if self._resolving:
             out = {}
-            for scope in ("globals", "collection", "environment", "data", "local"):
+            for scope in ("environment", "data", "local"):
                 out.update(_vars[scope])
             return out
         return dict(self._d())
@@ -2275,7 +2282,7 @@ def _codefirst(ns, opts):
 # ------------------------------------------------------------------- finish
 def finish(error):
     scopes = {}
-    for k in ("globals", "collection", "environment", "data", "local"):
+    for k in ("environment", "data", "local"):
         d = {}
         for key in _vars[k]:
             d[key] = _s(_vars[k][key])

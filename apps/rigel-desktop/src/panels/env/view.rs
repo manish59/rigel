@@ -36,8 +36,6 @@ pub struct EnvSnapshot {
     pub colors: HashMap<String, EnvColor>,
     /// Active environment index.
     pub active: Option<usize>,
-    /// The environments are a project's (the selection cannot be cleared).
-    pub in_project: bool,
     /// Collection roots whose requests a key rename rewrites.
     pub collections: Vec<PathBuf>,
 }
@@ -166,7 +164,6 @@ pub struct EnvEditor {
     deleted: Vec<Environment>,
     colors: HashMap<String, EnvColor>,
     active: Option<usize>,
-    in_project: bool,
     collections: Vec<PathBuf>,
     /// Selected environment column (toolbar actions apply to it).
     sel: usize,
@@ -240,7 +237,6 @@ impl EnvEditor {
             deleted: Vec::new(),
             colors,
             active: snap.active,
-            in_project: snap.in_project,
             collections: snap.collections,
             sel,
             mode: Mode::Grid,
@@ -676,7 +672,7 @@ impl EnvEditor {
         });
         self.dirty = true;
         self.sel = self.entries.len() - 1;
-        if self.active.is_none() && self.in_project {
+        if self.active.is_none() {
             self.active = Some(self.sel);
         }
         self.refresh(window, cx);
@@ -755,7 +751,7 @@ impl EnvEditor {
         if i >= self.entries.len() {
             return;
         }
-        if self.in_project && self.entries.len() == 1 {
+        if self.entries.len() == 1 {
             self.message = Some(("A project always keeps one environment".into(), true));
             cx.notify();
             return;
@@ -776,7 +772,7 @@ impl EnvEditor {
             Some(a) if a > i => Some(a - 1),
             other => other,
         };
-        if self.in_project && self.active.is_none() {
+        if self.active.is_none() {
             let envs = self.envs();
             self.active = grid::pick_selected(&envs, None);
         }
@@ -840,11 +836,8 @@ impl EnvEditor {
 
     fn set_active(&mut self, cx: &mut Context<Self>) {
         let i = self.sel;
-        self.active = if self.active == Some(i) && !self.in_project {
-            None
-        } else {
-            Some(i)
-        };
+        // The environments are the project's: the selection cannot be cleared (ADR 0030).
+        self.active = Some(i);
         self.dirty = true;
         cx.notify();
     }
@@ -1156,7 +1149,7 @@ impl EnvEditor {
             .child(div().flex_1())
             .children(swatches)
             .when(has_env, |d| {
-                d.when(!(is_active && self.in_project), |d| {
+                d.when(!is_active, |d| {
                     d.child(
                         btn(
                             "env-active",
@@ -1960,13 +1953,12 @@ impl Render for EnvEditor {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Environments"),
                     )
-                    .child(div().text_size(s(font::S)).text_color(p.c(p.faint)).child(
-                        if self.in_project {
-                            "Shared by every collection of the project"
-                        } else {
-                            "This collection's environments"
-                        },
-                    )),
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.faint))
+                            .child("Shared by every collection of the project"),
+                    ),
             )
             .child(self.toolbar(p, cx))
             .child(
@@ -2089,7 +2081,6 @@ mod tests {
                     envs,
                     colors: HashMap::new(),
                     active: Some(0),
-                    in_project: true,
                     collections: vec![c2],
                 },
                 w,
@@ -2274,7 +2265,7 @@ mod tests {
             req.contains("{{login}}") && !req.contains("{{user}}"),
             "{req}"
         );
-        let ctx = rigel_model::project::context_for(&coll);
+        let ctx = rigel_model::project::context_for(&coll).unwrap();
         let saved = ctx.load_environments().unwrap();
         assert!(
             saved

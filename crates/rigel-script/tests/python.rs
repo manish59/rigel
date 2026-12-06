@@ -81,7 +81,6 @@ pm.test("lookup", check)
     assert_eq!(out.variables.local["token"], "t1");
     assert_eq!(out.variables.local["g"], "1");
     assert!(!out.variables.local.contains_key("gone"));
-    assert_eq!(out.variables.collection["token"], "t1");
 }
 
 #[test]

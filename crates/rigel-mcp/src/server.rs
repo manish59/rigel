@@ -556,7 +556,6 @@ struct Scopes {
     saved_vars: VariableScopes,
     env: Option<Environment>,
     env_overrides: VarMap,
-    collection_overrides: VarMap,
     redactor: Redactor,
 }
 
@@ -565,6 +564,7 @@ struct Scopes {
 fn env_for(root: &Path, named: Option<&str>) -> Option<String> {
     named.map(str::to_owned).or_else(|| {
         rigel_model::project::context_for(root)
+            .ok()?
             .selected_environment()
             .map(str::to_owned)
     })
@@ -589,14 +589,13 @@ fn build_scopes(
             // Personal values (`environments/.local/`) overlay the shared file.
             Some(
                 rigel_model::project::context_for(root)
-                    .with_overlay(e)
+                    .and_then(|ctx| ctx.with_overlay(e))
                     .map_err(|e| e.to_string())?,
             )
         }
     };
     let mut redactor = Redactor::new();
     let mut env_overrides = VarMap::new();
-    let mut collection_overrides = VarMap::new();
     if let Some(e) = &env {
         for v in e.variables.iter().filter(|v| v.secret && v.enabled) {
             if v.value.is_empty()
@@ -606,21 +605,7 @@ fn build_scopes(
             }
         }
     }
-    for v in c.meta.variables.iter().filter(|v| v.secret && v.enabled) {
-        if v.value.is_empty()
-            && let Ok(val) = std::env::var(secret_env_name(&v.key))
-        {
-            collection_overrides.insert(v.key.clone(), val);
-        }
-    }
     let mut vars = VariableScopes {
-        collection: c
-            .meta
-            .variables
-            .iter()
-            .filter(|v| v.enabled)
-            .map(|v| (v.key.clone(), v.value.clone()))
-            .collect(),
         environment: env
             .iter()
             .flat_map(|e| &e.variables)
@@ -629,7 +614,6 @@ fn build_scopes(
             .collect(),
         ..Default::default()
     };
-    vars.collection.extend(collection_overrides.clone());
     vars.environment.extend(env_overrides.clone());
     let saved_vars = vars.clone();
     for (k, v) in agent_vars {
@@ -637,11 +621,6 @@ fn build_scopes(
         vars.environment.insert(k.clone(), v.clone());
     }
     // Every secret variable's *effective* value is masked everywhere.
-    for v in c.meta.variables.iter().filter(|v| v.secret) {
-        if let Some(val) = vars.collection.get(&v.key) {
-            redactor.add(val);
-        }
-    }
     for v in env.iter().flat_map(|e| &e.variables).filter(|v| v.secret) {
         if let Some(val) = vars.environment.get(&v.key) {
             redactor.add(val);
@@ -671,7 +650,6 @@ fn build_scopes(
         saved_vars,
         env,
         env_overrides,
-        collection_overrides,
         redactor,
     })
 }
@@ -681,7 +659,6 @@ fn build_scopes(
 /// an untrusted collection. Returns the resolver when there was something to resolve.
 async fn resolve_refs(
     scopes: &mut Scopes,
-    c: &Collection,
     trust: Trust,
 ) -> Result<Option<Arc<rigel_secrets::SecretsResolver>>, String> {
     let secret_keys = |vars: &[rigel_model::Variable]| -> Vec<String> {
@@ -690,7 +667,6 @@ async fn resolve_refs(
             .map(|v| v.key.clone())
             .collect()
     };
-    let col_keys = secret_keys(&c.meta.variables);
     let env_keys = scopes
         .env
         .as_ref()
@@ -706,17 +682,12 @@ async fn resolve_refs(
             })
             .collect()
     };
-    let col = pending(
-        &col_keys,
-        &scopes.saved_vars.collection,
-        &scopes.vars.collection,
-    );
     let env = pending(
         &env_keys,
         &scopes.saved_vars.environment,
         &scopes.vars.environment,
     );
-    if col.is_empty() && env.is_empty() {
+    if env.is_empty() {
         return Ok(None);
     }
     if trust == Trust::Restricted {
@@ -728,16 +699,6 @@ async fn resolve_refs(
         rigel_secrets::SecretsResolver::new(rigel_secrets::Config::from_env())
             .map_err(|e| e.to_string())?,
     );
-    for (key, reference) in &col {
-        let v = resolver
-            .get(reference)
-            .await
-            .map_err(|e| format!("secret variable `{key}`: cannot resolve `{reference}`: {e}"))?;
-        scopes.redactor.add(&v);
-        scopes.vars.collection.insert(key.clone(), v.clone());
-        scopes.saved_vars.collection.insert(key.clone(), v.clone());
-        scopes.collection_overrides.insert(key.clone(), v);
-    }
     for (key, reference) in &env {
         let v = resolver
             .get(reference)
@@ -1450,7 +1411,7 @@ impl RigelMcp {
             env_for(&root, a.env.as_deref()).as_deref(),
             &agent_vars,
         )?;
-        let _resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
+        let _resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let (anc, item) = Self::find_request(&c, a.path.as_deref(), a.name.as_deref())?;
         call.request = Some(item.path.clone());
@@ -1684,7 +1645,7 @@ impl RigelMcp {
             env_for(&root, a.env.as_deref()).as_deref(),
             &agent_vars,
         )?;
-        let resolver = resolve_refs(&mut scopes, &c, self.inner.cfg.trust_for(&root)).await?;
+        let resolver = resolve_refs(&mut scopes, self.inner.cfg.trust_for(&root)).await?;
         call.redactor = scopes.redactor.clone();
         let policy = self.policy(&root).await?;
         let iterations = a.iterations.unwrap_or(1).clamp(1, 1000);
@@ -1768,7 +1729,6 @@ impl RigelMcp {
             guard: Some(guard.clone()),
             environment: scopes.env.clone(),
             environment_overrides: scopes.env_overrides.clone(),
-            collection_overrides: scopes.collection_overrides.clone(),
             iterations,
             only: a.folder.clone(),
             base_dir: root.clone(),
@@ -1799,18 +1759,15 @@ impl RigelMcp {
         // Secrets created or changed at run time (scripts, token flows).
         let sv = &summary.variables;
         let before = &scopes.vars;
-        let flagged: BTreeSet<&str> = c
-            .meta
-            .variables
+        let flagged: BTreeSet<&str> = scopes
+            .env
             .iter()
-            .chain(scopes.env.iter().flat_map(|e| &e.variables))
+            .flat_map(|e| &e.variables)
             .filter(|v| v.secret)
             .map(|v| v.key.as_str())
             .collect();
         for (after, was) in [
             (&sv.environment, &before.environment),
-            (&sv.collection, &before.collection),
-            (&sv.globals, &before.globals),
             (&sv.data, &before.data),
             (&sv.local, &before.local),
         ] {

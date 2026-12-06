@@ -396,7 +396,6 @@ mod tests {
             name: "C".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: rigel_model::Auth::None,
             scripts: Default::default(),
             git: GitSettings {

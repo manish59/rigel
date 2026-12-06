@@ -72,7 +72,7 @@ async fn qa_i1_new_edit_duplicate_delete(cx: &mut TestAppContext) {
         type_into(vcx, &format!("db-field-{f}"), v);
     }
     click(vcx, "db-form-save");
-    let file = c.dir.join("databases/orders-db.toml");
+    let file = c.dir.join("connections/databases/orders-db.toml");
     wait_until(vcx, "the saved file", |_| file.exists());
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("kind = \"postgres\""), "{text}");
@@ -109,7 +109,7 @@ async fn qa_i1_new_edit_duplicate_delete(cx: &mut TestAppContext) {
     wait_until(vcx, "the tree", |c| shown(c, "db-tree-orders-db"));
     right_click(vcx, "db-tree-orders-db");
     click(vcx, "db-conn-menu-1");
-    let copy = c.dir.join("databases/orders-db-copy.toml");
+    let copy = c.dir.join("connections/databases/orders-db-copy.toml");
     wait_until(vcx, "the copy", |c| {
         copy.exists() && listed(&db, c, "orders-db-copy")
     });
@@ -143,8 +143,11 @@ async fn qa_i1_save_without_name_fails_correctly(cx: &mut TestAppContext) {
         "an empty name shows a field error"
     );
     assert!(
-        !c.dir.join("databases").exists() || {
-            std::fs::read_dir(c.dir.join("databases")).unwrap().count() == 0
+        !c.dir.join("connections/databases").exists() || {
+            std::fs::read_dir(c.dir.join("connections/databases"))
+                .unwrap()
+                .count()
+                == 0
         }
     );
 }
@@ -156,7 +159,7 @@ async fn qa_i1_copy_from_another_collection(cx: &mut TestAppContext) {
     let other = Collection::new();
     other.file("rigel.toml", "name = \"Billing\"\nformat = 1\n");
     other.file(
-        "databases/ledger.toml",
+        "connections/databases/ledger.toml",
         "kind = \"mysql\"\nhost = \"db.billing.local\"\nport = 3307\ndatabase = \"ledger\"\nuser = \"svc\"\n",
     );
     let c = Collection::new();
@@ -170,7 +173,7 @@ async fn qa_i1_copy_from_another_collection(cx: &mut TestAppContext) {
         db.read_with(c, |v, cx| v.e2e_form_field("Host", cx)) == "db.billing.local"
     });
     click(vcx, "db-form-save");
-    let file = c.dir.join("databases/ledger.toml");
+    let file = c.dir.join("connections/databases/ledger.toml");
     wait_until(vcx, "the copy saved here", |_| file.exists());
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(

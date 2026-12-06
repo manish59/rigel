@@ -294,6 +294,7 @@ mod tests {
     /// Two requests: one to a denied host, one to a fine one.
     fn rigel_testkit_free_collection(root: &Path) {
         std::fs::write(root.join("rigel.toml"), "name = \"demo\"\n").unwrap();
+        std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
         std::fs::write(
             root.join("bad.req.toml"),
             "name = \"bad\"\nmethod = \"GET\"\nurl = \"https://evil.example/x\"\n",

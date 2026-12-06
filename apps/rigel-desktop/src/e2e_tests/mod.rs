@@ -90,6 +90,9 @@ pub fn wait_until_opened(
             Some(OpenState::NoCollection { root, .. }) => {
                 format!("no collection in {}", root.display())
             }
+            Some(OpenState::NoProject { root }) => {
+                format!("no project around {}", root.display())
+            }
             Some(OpenState::Failed { root, message }) => {
                 format!("FAILED {}: {message}", root.display())
             }
@@ -157,6 +160,7 @@ impl Collection {
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap().keep();
         std::fs::write(dir.join("rigel.toml"), "name = \"e2e\"\nformat = 1\n").unwrap();
+        std::fs::write(dir.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
         Self { dir, seq: 0 }
     }
     /// Write a file.

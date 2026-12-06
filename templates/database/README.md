@@ -7,7 +7,7 @@ the API says.
 |---|---|
 | `01-api-matches-row.req.toml` | call the API, read the row with `pm.db.one`, compare |
 | `02-query-rows.req.toml` | a database item: SQL on the connection, rows as the response |
-| `databases/app.toml` | the Postgres connection: no credentials, tagged `local` and `staging` |
+| `connections/databases/app.toml` | the Postgres connection: no credentials, tagged `local` and `staging` |
 | `environments/local.toml`, `staging.toml` | host, port, database name per environment |
 | `db/schema.sql` | a `users` table to try it on an empty Postgres |
 
@@ -25,7 +25,7 @@ the API says.
 rigel run . -e local
 ```
 
-No Postgres yet? Each database test fails with `connect your Postgres (databases/app.toml):`
+No Postgres yet? Each database test fails with `connect your Postgres (connections/databases/app.toml):`
 and the reason (a missing secret, a refused connection), and the API test still runs.
 
 To try it on an empty database: `rigel db query . app -e local --file db/schema.sql

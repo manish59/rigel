@@ -62,22 +62,14 @@ fn collect<'a>(
     stack.pop();
 }
 
-/// What a run of `collection` would send, with `{{variables}}` resolved where
-/// the collection, the environment and `overrides` define them.
+/// What a run of `collection` would send, with `{{variables}}` resolved where the
+/// environment and `overrides` define them.
 pub fn run_facts(
     collection: &Collection,
     env: Option<&Environment>,
     overrides: &BTreeMap<String, String>,
 ) -> Vec<RequestFacts> {
     let mut vars = BTreeMap::new();
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.enabled && !v.secret)
-    {
-        vars.insert(v.key.clone(), v.value.clone());
-    }
     if let Some(e) = env {
         for v in e.variables.iter().filter(|v| v.enabled && !v.secret) {
             vars.insert(v.key.clone(), v.value.clone());

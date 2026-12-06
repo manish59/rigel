@@ -18,8 +18,8 @@ pub fn load_collection_parallel(root: &Path) -> Result<Collection, WorkspaceErro
         return Err(FsError::NotACollection(root.to_owned()).into());
     }
     let meta: CollectionMeta = parse_toml(&manifest)?;
-    // The project's environments, or the collection's own (ADR 0030).
-    let ctx = rigel_model::project::try_context_for(root)?;
+    // The project's environments (ADR 0030).
+    let ctx = rigel_model::project::context_for(root)?;
     let environments = rigel_model::fs::load_environments_in(&ctx.env_dir)?;
 
     let tree = walk(root, root, true, &|path: &Path, rel: &str| {

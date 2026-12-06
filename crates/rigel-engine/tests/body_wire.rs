@@ -16,14 +16,6 @@ fn collection(dir: &Path, r: Request) -> Collection {
         name: "Wire".into(),
         format: 1,
         description: None,
-        variables: vec![rigel_model::Variable {
-            key: "who".into(),
-            value: "Ada".into(),
-            secret: false,
-            enabled: true,
-            description: None,
-            ..Default::default()
-        }],
         auth: Auth::None,
         scripts: Default::default(),
     };
@@ -47,6 +39,16 @@ async fn send(dir: &Path, body: Body) -> WmRequest {
     let opts = RunOptions {
         base_dir: dir.to_owned(),
         trust: rigel_engine::Trust::Full,
+        environment: Some(rigel_model::Environment {
+            name: "local".into(),
+            variables: vec![rigel_model::Variable {
+                key: "who".into(),
+                value: "Ada".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let sum = Runner::default().run(&c, &opts, |_| {}).await;
@@ -68,7 +70,7 @@ fn boundary(r: &WmRequest) -> String {
 
 #[tokio::test]
 async fn multipart_text_and_json_part() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut json = MultipartPart::text("meta", r#"{"n":"{{who}}"}"#);
     json.content_type = Some("application/json".into());
     let mut hdr = MultipartPart::text("note", "hi");
@@ -100,7 +102,7 @@ async fn multipart_text_and_json_part() {
 
 #[tokio::test]
 async fn multipart_two_files_same_key_and_filename_override() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     std::fs::write(dir.path().join("a.png"), [0x89, b'P', b'N', b'G', 0, 255]).unwrap();
     std::fs::write(dir.path().join("b.txt"), "bee").unwrap();
     let mut files = MultipartPart::file("docs", "a.png");
@@ -139,7 +141,7 @@ async fn multipart_two_files_same_key_and_filename_override() {
 
 #[tokio::test]
 async fn large_file_streams_with_content_length() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let data: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
     std::fs::write(dir.path().join("big.bin"), &data).unwrap();
     let got = send(
@@ -156,7 +158,7 @@ async fn large_file_streams_with_content_length() {
 
 #[tokio::test]
 async fn binary_body_with_content_type() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     std::fs::write(dir.path().join("p.bin"), [1u8, 2, 3, 0, 255]).unwrap();
     let got = send(
         dir.path(),
@@ -183,7 +185,7 @@ async fn binary_body_with_content_type() {
 
 #[tokio::test]
 async fn urlencoded_special_characters() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut off = KeyValue::new("off", "1");
     off.enabled = false;
     let got = send(
@@ -209,7 +211,7 @@ async fn urlencoded_special_characters() {
 
 #[tokio::test]
 async fn raw_with_custom_content_type() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let got = send(
         dir.path(),
         Body::Raw {
@@ -220,4 +222,20 @@ async fn raw_with_custom_content_type() {
     .await;
     assert_eq!(got.body, b"a,b\n1,2");
     assert_eq!(header(&got, "content-type"), "text/csv");
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

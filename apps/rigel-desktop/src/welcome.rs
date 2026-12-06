@@ -612,7 +612,9 @@ fn write_workspace_in(base: &Path, imported: &rigel_import::Imported) -> Result<
         n += 1;
     }
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    rigel_model::fs::save_collection(&dest, &imported.collection).map_err(|e| e.to_string())?;
+    // Outside a project the folder becomes one (ADR 0030).
+    rigel_model::project::save_collection_in_project(&dest, &imported.collection)
+        .map_err(|e| e.to_string())?;
     Ok(dest)
 }
 

@@ -50,7 +50,7 @@ async fn i1_10(q: &mut Qa, cx: &mut AsyncWindowContext) {
     if setup(q).is_none() {
         return;
     }
-    let dir = q.collection().join("storage");
+    let dir = q.collection().join("connections/storage");
     let _ = std::fs::create_dir_all(&dir);
     let file = dir.join("files.toml");
     if std::fs::write(
@@ -140,7 +140,7 @@ async fn i11_11(q: &mut Qa, cx: &mut AsyncWindowContext) {
         return;
     };
     write_orders(q, &local, &prod);
-    let dir = q.collection().join("databases");
+    let dir = q.collection().join("connections/databases");
     if std::fs::write(
         dir.join("staging-only.toml"),
         "kind = \"postgres\"\n\n[env.staging]\nhost = \"stage-db\"\n",
@@ -295,7 +295,7 @@ fn write_orders(q: &mut Qa, local: &Path, prod: &Path) {
         local.display(),
         prod.display()
     );
-    let dir = q.collection().join("databases");
+    let dir = q.collection().join("connections/databases");
     let _ = std::fs::create_dir_all(&dir);
     if std::fs::write(dir.join("orders.toml"), text).is_err() {
         q.fail("cannot write databases/orders.toml");
@@ -393,11 +393,13 @@ async fn i1_7(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.check("File is overridden (Reset to default shown)", reset);
     q.shot(cx, "prod-tab").await;
     q.click(cx, "db-form-save").await;
-    let file = q.collection().join("databases/orders.toml");
+    let file = q.collection().join("connections/databases/orders.toml");
     let f2 = file.clone();
-    q.wait(cx, "databases/orders.toml", 5, move |_, _| f2.exists())
-        .await;
-    match rigel_db::load_connection(&q.collection(), "orders") {
+    q.wait(cx, "connections/databases/orders.toml", 5, move |_, _| {
+        f2.exists()
+    })
+    .await;
+    match rigel_db::load_connection(&crate::project_ui::conns(&q.collection()), "orders") {
         Ok(cfg) => {
             let want = prod.to_string_lossy().into_owned();
             q.eq(
@@ -495,7 +497,7 @@ async fn i1_9(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let Some((local, _)) = setup(q) else {
         return;
     };
-    let dir = q.collection().join("databases");
+    let dir = q.collection().join("connections/databases");
     let _ = std::fs::create_dir_all(&dir);
     let text = format!(
         "kind = \"sqlite\"\n\n[env.local]\ndatabase = '{}'\n",

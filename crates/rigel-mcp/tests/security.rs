@@ -3,7 +3,7 @@
 
 mod common;
 use common::{Fixture, TestClient};
-use rigel_model::fs::{save_environment, save_request};
+use rigel_model::fs::save_request;
 use rigel_model::{Auth, Environment, KeyValue, OAuth2Auth, Request, Script, ScriptLang, Variable};
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -28,7 +28,7 @@ fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
             ..Default::default()
         }],
     };
-    save_environment(&f.root, &env).unwrap();
+    f.add_env(env);
     let k = format!("RIGEL_SECRET_{}", key.to_ascii_uppercase());
     // SAFETY: unique key per test, set before the server reads it.
     unsafe { std::env::set_var(k, val) };

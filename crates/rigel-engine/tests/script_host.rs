@@ -23,7 +23,6 @@ fn collection(root: &std::path::Path, reqs: Vec<Request>) -> rigel_model::Collec
             name: "Host".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -83,7 +82,7 @@ async fn send_request_feeds_the_main_request_and_shares_cookies() {
         });
     "#);
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let col = collection(dir.path(), vec![req]);
     let summary = Runner::default()
         .run(&col, &RunOptions::default(), |_| {})
@@ -117,7 +116,7 @@ async fn send_limit_applies() {
         "#,
         base = server.uri()
     ));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let col = collection(dir.path(), vec![limited]);
     let opts = RunOptions {
         script_limits: Limits {
@@ -151,7 +150,7 @@ async fn send_deadline_applies() {
         r#"pm.sendRequest("{}/slow", (e) => pm.test("timed out", () => pm.expect(e).to.be.ok));"#,
         server.uri()
     ));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let col = collection(dir.path(), vec![slow]);
     let opts = RunOptions {
         script_limits: Limits {
@@ -169,7 +168,7 @@ async fn send_deadline_applies() {
 }
 
 async fn run_one(req: Request) -> rigel_engine::RunSummary {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let col = collection(dir.path(), vec![req]);
     Runner::default()
         .run(&col, &RunOptions::default(), |_| {})
@@ -293,7 +292,7 @@ async fn send_request_response_is_size_capped() {
         "#,
         base = server.uri()
     ));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let col = collection(dir.path(), vec![r]);
     let opts = RunOptions {
         script_limits: Limits {
@@ -330,7 +329,7 @@ async fn replace_in_resolves_dynamic_variables_and_expressions() {
         pm.test("nested", () => pm.expect(pm.variables.replaceIn("x-{{inner}}")).to.equal("x-v3"));
         pm.test("unknown kept", () => pm.expect(pm.variables.replaceIn("{{nope}}")).to.equal("{{nope}}"));
     "#);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let col = collection(dir.path(), vec![req]);
     let summary = Runner::default()
         .run(&col, &RunOptions::default(), |_| {})
@@ -341,4 +340,20 @@ async fn replace_in_resolves_dynamic_variables_and_expressions() {
     for t in &r.tests {
         assert_eq!(t.status, TestStatus::Passed, "{}: {:?}", t.name, t.error);
     }
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

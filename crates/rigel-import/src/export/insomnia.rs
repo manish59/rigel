@@ -36,7 +36,7 @@ pub fn insomnia_with_warnings(c: &Collection) -> Exported {
     cx.items(&c.root.items, &ws, &mut res);
 
     let base_id = "env_rigel_base".to_owned();
-    let base_data = cx.env_data(&c.meta.variables, "collection variables");
+    let base_data = cx.env_data(&[], "collection variables");
     res.push(json!({
         "_id": base_id, "_type": "environment", "parentId": ws,
         "name": "Base Environment", "data": base_data, "metaSortKey": 0,

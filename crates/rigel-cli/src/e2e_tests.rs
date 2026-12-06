@@ -46,9 +46,10 @@ fn example(dir: &Path) -> PathBuf {
         std::fs::write(&p, t.replace("kafka:user-events", "mem:user-events")).unwrap();
     }
     let db = dir.join("app.db");
-    let rigel = std::fs::read_to_string(root.join("rigel.toml")).unwrap();
+    let local = root.join("environments/local.toml");
+    let rigel = std::fs::read_to_string(&local).unwrap();
     std::fs::write(
-        root.join("rigel.toml"),
+        &local,
         rigel.replace(
             "value = \"app.db\"",
             // A TOML literal string: Windows paths contain backslashes.
@@ -62,10 +63,30 @@ fn example(dir: &Path) -> PathBuf {
 fn db_vars(root: &Path) -> VariableScopes {
     let c = rigel_model::fs::load_collection(root).unwrap();
     let mut v = VariableScopes::default();
-    for var in &c.meta.variables {
-        v.collection.insert(var.key.clone(), var.value.clone());
+    for var in &c.environment("local").unwrap().variables {
+        v.environment.insert(var.key.clone(), var.value.clone());
     }
     v
+}
+
+/// Give the run an environment holding the secret variable `key`, its value supplied as an
+/// override (as `RIGEL_SECRET_<KEY>` does).
+pub(crate) fn secret_env(opts: &mut RunOptions, key: &str, value: &str) {
+    opts.environment
+        .get_or_insert_with(|| rigel_model::Environment {
+            name: "test".into(),
+            ..Default::default()
+        })
+        .variables
+        .push(rigel_model::Variable {
+            key: key.into(),
+            value: String::new(),
+            enabled: true,
+            secret: true,
+            description: None,
+            ..Default::default()
+        });
+    opts.environment_overrides.insert(key.into(), value.into());
 }
 
 fn hub(root: &Path, production: bool, allow_prod: bool) -> Arc<DbHub> {
@@ -257,7 +278,7 @@ impl Harness {
             capture: Some(self.cap.handler(Some(RUN_ID.into()))),
             run_id: Some(RUN_ID.into()),
             base_dir: self.root.clone(),
-            collection_overrides: globals,
+            run_values: globals,
             script_limits: Limits {
                 timeout: Duration::from_secs(15),
                 ..Limits::default()
@@ -326,17 +347,8 @@ async fn reports_carry_the_timeline_without_bodies_or_secrets() {
     let h = harness().await;
     let mut opts = h.options();
     // A secret that a script (carelessly) puts into a statement and a message body.
-    opts.collection_overrides
-        .insert("api_key".into(), "SUPERSECRET-123".into());
+    secret_env(&mut opts, "api_key", "SUPERSECRET-123");
     let mut c = rigel_model::fs::load_collection(&h.root).unwrap();
-    c.meta.variables.push(rigel_model::Variable {
-        key: "api_key".into(),
-        value: String::new(),
-        enabled: true,
-        secret: true,
-        description: None,
-        ..Default::default()
-    });
     let leaky = r#"
         pm.test("leaky", async () => {
           await pm.db.query("app", "SELECT '" + pm.collectionVariables.get("api_key") + "' AS k");

@@ -40,7 +40,6 @@ fn write_collection(root: &Path, base: &str) -> Collection {
             name: "Single".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::Bearer {
                 token: "root-token".into(),
             },
@@ -87,7 +86,7 @@ fn engines() -> Arc<Engines> {
 async fn send_one_runs_scripts_inherits_folder_auth_and_returns_visualizer() {
     let server = MockServer::start().await;
     mount(&server).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = write_collection(dir.path(), &server.uri());
     let req = request(&server.uri());
 
@@ -118,7 +117,7 @@ async fn send_one_runs_scripts_inherits_folder_auth_and_returns_visualizer() {
 async fn unsaved_draft_inherits_from_its_folder_chain() {
     let server = MockServer::start().await;
     mount(&server).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = write_collection(dir.path(), &server.uri());
     // Edited draft at a path that is not on disk (yet).
     let mut draft = request(&server.uri());
@@ -147,7 +146,7 @@ async fn run_scripts_false_skips_scripts() {
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"name": "x"})))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = write_collection(dir.path(), &server.uri());
     let req = request(&server.uri());
 
@@ -176,7 +175,7 @@ async fn run_scripts_false_skips_scripts() {
 
 #[tokio::test]
 async fn transport_error_is_reported_in_result() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = write_collection(dir.path(), "http://127.0.0.1:1");
     let mut req = request("http://127.0.0.1:1");
     req.scripts = Scripts::default();
@@ -198,7 +197,7 @@ async fn transport_error_is_reported_in_result() {
 async fn runner_and_send_one_agree() {
     let server = MockServer::start().await;
     mount(&server).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = write_collection(dir.path(), &server.uri());
     let req = request(&server.uri());
 
@@ -234,11 +233,27 @@ async fn runner_and_send_one_agree() {
 async fn json_summary_includes_visualizer() {
     let server = MockServer::start().await;
     mount(&server).await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = write_collection(dir.path(), &server.uri());
     let summary = Runner::default()
         .run(&collection, &RunOptions::default(), |_| {})
         .await;
     let v = serde_json::to_value(&summary).unwrap();
     assert_eq!(v["results"][0]["visualizer"]["data"]["name"], "ada");
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

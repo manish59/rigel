@@ -56,7 +56,7 @@ impl Importer for PostmanImporter {
         let mut collection = empty_collection(name);
 
         collection.meta.description = info.get("description").and_then(description);
-        collection.meta.variables = obj
+        let variables = obj
             .get("variable")
             .and_then(Value::as_array)
             .map(|vars| vars.iter().filter_map(variable).collect())
@@ -79,6 +79,7 @@ impl Importer for PostmanImporter {
         Ok(Imported {
             collection,
             warnings: cx.warnings,
+            variables,
         })
     }
 }

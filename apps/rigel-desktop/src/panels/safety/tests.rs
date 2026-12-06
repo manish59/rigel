@@ -19,6 +19,7 @@ const DENY_EVIL: &str =
 fn collection() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("rigel.toml"), "name = \"demo\"\n").unwrap();
+    std::fs::write(d.path().join("rigel-project.toml"), "name = \"t\"\n").unwrap();
     for (n, host) in [("bad", "evil.example"), ("good", "good.example")] {
         std::fs::write(
             d.path().join(format!("{n}.req.toml")),

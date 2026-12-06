@@ -164,14 +164,14 @@ fn sqlite_collection() -> Collection {
     c.file("rigel.toml", "name = \"QA SQLite\"\nformat = 1\n");
     let file = c.dir.join("shop.sqlite");
     c.file(
-        "databases/shop.toml",
+        "connections/databases/shop.toml",
         format!(
             "kind = \"sqlite\"\ndatabase = '{}'\n",
             file.to_string_lossy()
         ),
     );
     c.file(
-        "databases/missing.toml",
+        "connections/databases/missing.toml",
         format!(
             "kind = \"sqlite\"\ndatabase = '{}'\n",
             c.dir.join("no-such.sqlite").to_string_lossy()
@@ -309,7 +309,11 @@ fn seed_live(c: &Collection, conn_name: &str, sql: &[&str]) {
     let p = Ports::from_env();
     let vars = live_env(&p);
     let refs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let toml = std::fs::read_to_string(c.dir.join(format!("databases/{conn_name}.toml"))).unwrap();
+    let toml = std::fs::read_to_string(
+        c.dir
+            .join(format!("connections/databases/{conn_name}.toml")),
+    )
+    .unwrap();
     seed(c, Some("qa"), &toml, &refs, sql);
 }
 
@@ -648,7 +652,7 @@ fn pm_messages_app(cx: &mut TestAppContext, env: &str, tests: &str) -> super::Sh
     let mut c = Collection::new();
     c.file("rigel.toml", "name = \"QA messages\"\nformat = 1\n");
     c.file(
-        "messaging/nats.toml",
+        "connections/messaging/nats.toml",
         format!("kind = \"nats\"\nurl = \"nats://{}\"\n", nats.addr()),
     );
     crate::trust::WorkspaceTrust::trust_created(&c.dir);

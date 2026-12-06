@@ -94,7 +94,9 @@ pub fn forget_secrets(root: &Path, secrets: &[(Option<String>, String, String)])
 
 /// The collection's environments (blocking): names, production flag and plain variables.
 pub fn load_envs(root: &Path) -> Vec<model::EnvInfo> {
-    let dir = rigel_model::project::context_for(root).env_dir;
+    let Some(dir) = crate::project_ui::env_dir(root) else {
+        return Vec::new();
+    };
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
@@ -131,7 +133,9 @@ pub fn write_env_values(
     root: &Path,
     env_vars: &[(String, Vec<(String, String)>)],
 ) -> Result<(), String> {
-    let dir = rigel_model::project::context_for(root).env_dir;
+    let dir = rigel_model::project::context_for(root)
+        .map_err(|e| e.to_string())?
+        .env_dir;
     let envs: Vec<rigel_model::Environment> = std::fs::read_dir(&dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .filter_map(Result::ok)
@@ -165,7 +169,9 @@ pub fn write_env_values(
 /// Create `environments/<name>.toml` (blocking) when the collection has no environment of
 /// that name: a tab added with "+ environment" in a connection editor.
 pub fn create_env(root: &Path, name: &str) -> Result<(), String> {
-    let dir = rigel_model::project::context_for(root).env_dir;
+    let dir = rigel_model::project::context_for(root)
+        .map_err(|e| e.to_string())?
+        .env_dir;
     let exists = std::fs::read_dir(&dir).is_ok_and(|rd| {
         rd.filter_map(Result::ok)
             .map(|e| e.path())

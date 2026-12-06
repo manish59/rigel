@@ -11,7 +11,7 @@ use rigel_engine::{HttpClient, RunOptions, Runner, Shard, TestFile};
 use rigel_model::fs::load_collection;
 use rigel_script::{Engines, Limits, VarMap};
 
-use crate::cmd_check::{fill_secrets, pick_env, secret_env_name};
+use crate::cmd_check::{fill_secrets, pick_env};
 use crate::cmd_send::find_collection_root;
 use crate::{Reporter, json_out, report, report_html, report_md};
 use crate::{cmd_policy, cmd_trust};
@@ -190,17 +190,6 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             .with_context(|| format!("expected KEY=VALUE, got {kv:?}"))?;
         overrides.insert(k.to_owned(), v.to_owned());
     }
-    let mut collection_overrides = VarMap::new();
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(secret_env_name(None, &v.key)) {
-            collection_overrides.insert(v.key.clone(), val);
-        }
-    }
     let policy = cmd_policy::load(&args.policy, &trust_dir)?.map(std::sync::Arc::new);
     let env_name = environment.as_ref().map(|e| e.name.clone());
     let mut limits = rigel_policy::Limits::default();
@@ -219,11 +208,9 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
     let (db_hub, msg_hub) = match &coll_dir {
         Some(dir) => crate::e2e_db::build_hubs(&crate::e2e_db::HubInputs {
             dir,
-            collection: &collection,
             environment: environment.as_ref(),
             overrides: &overrides,
-            collection_overrides: &collection_overrides,
-            globals: &globals,
+            run_values: &globals,
             e2e: &args.e2e,
             guard: policy_guard
                 .clone()
@@ -236,11 +223,9 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
         Some(dir) => crate::e2e_db::build_integrations(
             &crate::e2e_db::HubInputs {
                 dir,
-                collection: &collection,
                 environment: environment.as_ref(),
                 overrides: &overrides,
-                collection_overrides: &collection_overrides,
-                globals: &globals,
+                run_values: &globals,
                 e2e: &args.e2e,
                 guard: policy_guard
                     .clone()
@@ -267,7 +252,6 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
         environment: environment.clone(),
         environment_overrides: overrides,
-        collection_overrides,
         script_limits: Limits {
             timeout: Duration::from_millis(args.timeout_script),
             // `rigel.send` is not counted; this only bounds `pm.sendRequest`.

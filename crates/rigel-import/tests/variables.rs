@@ -16,7 +16,7 @@ fn postman_collection_variables_go_into_local() {
       "variable":[{"key":"base_url","value":"https://api"},{"key":"tenant","value":"acme"}],
       "item":[{"name":"Get","request":{"method":"GET","url":"{{base_url}}/x"}}]}"#;
     let imp = rigel_import::import(input, None).unwrap();
-    assert!(imp.collection.meta.variables.is_empty());
+    assert!(imp.variables.is_empty());
     assert_eq!(imp.collection.environments.len(), 1);
     assert_eq!(
         values(&imp.collection, "local"),
@@ -37,7 +37,7 @@ fn insomnia_variables_fill_every_environment_and_the_environment_wins() {
       {"_id":"req_1","_type":"request","parentId":"wrk_1","name":"Get","method":"GET","url":"{{ _.base_url }}/x"}]}"#;
     let imp = rigel_import::import(input, Some("insomnia")).unwrap();
     let c = &imp.collection;
-    assert!(c.meta.variables.is_empty());
+    assert!(imp.variables.is_empty());
     for (env, url) in [("dev", "https://dev"), ("prod", "https://prod")] {
         let got = values(c, env);
         assert!(

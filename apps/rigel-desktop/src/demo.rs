@@ -103,7 +103,6 @@ pub fn collection(port: u16) -> Collection {
         format: rigel_model::FORMAT_VERSION,
         description: None,
         // Variables live in environments only (ADR 0030).
-        variables: Vec::new(),
         auth: Auth::None,
         scripts: Scripts::default(),
     };
@@ -187,8 +186,7 @@ pub fn deep_collection(port: u16) -> Collection {
 #[cfg(test)]
 pub fn save_at(dir: &std::path::Path, port: u16) {
     let c = collection(port);
-    rigel_model::fs::save_collection(dir, &c).unwrap();
-    rigel_model::project::create_project(dir, &c.meta.name).unwrap();
+    rigel_model::project::save_collection_in_project(dir, &c).unwrap();
 }
 
 /// Write the demo collection into a fresh temp dir and return it; `deep` adds
@@ -202,9 +200,8 @@ pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
     } else {
         collection(port)
     };
-    rigel_model::fs::save_collection(&dir, &c).map_err(|e| e.to_string())?;
-    // The demo is a project of its own: `local` selected (ADR 0030).
-    rigel_model::project::create_project(&dir, &c.meta.name).map_err(|e| e.to_string())?;
+    // The demo is a project of its own (ADR 0030).
+    rigel_model::project::save_collection_in_project(&dir, &c).map_err(|e| e.to_string())?;
     crate::panels::spec::demo::write(&dir);
     write_protocol_items(&dir);
     Ok(dir)
@@ -215,9 +212,9 @@ pub fn write_with(port: u16, deep: bool) -> Result<PathBuf, String> {
 fn write_protocol_items(dir: &std::path::Path) {
     use rigel_model::{DbSpec, GrpcSpec, KafkaSpec, MessageSpec, PublishSpec, RequestKind};
     let db_file = dir.join("demo.sqlite");
-    let _ = std::fs::create_dir_all(dir.join("databases"));
+    let _ = std::fs::create_dir_all(dir.join("connections/databases"));
     let _ = std::fs::write(
-        dir.join("databases/demo.toml"),
+        dir.join("connections/databases/demo.toml"),
         format!("kind = \"sqlite\"\ndatabase = '{}'\n", db_file.display()),
     );
     seed_demo_db(dir, &db_file);

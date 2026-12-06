@@ -75,16 +75,18 @@ fn bundle(base: &str, reqs: &[(&str, &str, Option<&str>)]) -> Value {
             name: "e2e".into(),
             format: rigel_model::FORMAT_VERSION,
             description: None,
-            variables: vec![Variable {
-                description: Default::default(),
-                key: "api_key".into(),
-                value: String::new(),
-                secret: true,
-                enabled: true,
-                ..Default::default()
-            }],
             auth: rigel_model::Auth::None,
             scripts: Default::default(),
+        },
+    )
+    .unwrap();
+    // The bundle is its own project (ADR 0030).
+    rigel_model::project::save_project(
+        d.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "e2e".into(),
+            id: "e2e-bundle".into(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -93,14 +95,24 @@ fn bundle(base: &str, reqs: &[(&str, &str, Option<&str>)]) -> Value {
         &Environment {
             name: "staging".into(),
             color: None,
-            variables: vec![Variable {
-                description: Default::default(),
-                key: "base_url".into(),
-                value: base.into(),
-                secret: false,
-                enabled: true,
-                ..Default::default()
-            }],
+            variables: vec![
+                Variable {
+                    description: Default::default(),
+                    key: "base_url".into(),
+                    value: base.into(),
+                    secret: false,
+                    enabled: true,
+                    ..Default::default()
+                },
+                Variable {
+                    description: Default::default(),
+                    key: "api_key".into(),
+                    value: String::new(),
+                    secret: true,
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
         },
     )
     .unwrap();

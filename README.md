@@ -186,13 +186,16 @@ Exit codes: `0` all passed, `1` failures, `2` usage or load error.
 ## Collections are plain files
 
 ```
-my-api/
-  rigel.toml                 # name, collection variables, auth, scripts
+my-api/                      # the project
+  rigel-project.toml         # name, id, selected environment
   environments/
-    local.toml  prod.toml    # environments and their variables
-  users/
-    folder.toml              # folder-level auth and scripts
-    get-user.req.toml        # one request per file
+    local.toml  prod.toml    # every variable lives in an environment
+  connections/               # databases, messaging, storage, observability
+  collections/my-api/
+    rigel.toml               # name, auth, scripts
+    users/
+      folder.toml            # folder-level auth and scripts
+      get-user.req.toml      # one request per file
 ```
 
 ## Scripts

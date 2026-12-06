@@ -379,11 +379,11 @@ async fn cmd_s_round_trips_every_kind(cx: &mut TestAppContext) {
 async fn cmd_s_saves_the_database_sql_and_connection(cx: &mut TestAppContext) {
     let c = Collection::new();
     c.file(
-        "databases/seed.toml",
+        "connections/databases/seed.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     c.file(
-        "databases/other.toml",
+        "connections/databases/other.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     let path = item(&c, "query", RequestKind::Db, None, |r| {
@@ -421,7 +421,7 @@ async fn database_tab_runs_its_query_into_the_response_grid(cx: &mut TestAppCont
     let c = Collection::new();
     let db_file = c.dir.join("seed.sqlite");
     c.file(
-        "databases/seed.toml",
+        "connections/databases/seed.toml",
         format!("kind = \"sqlite\"\ndatabase = '{}'\n", db_file.display()),
     );
     // Seed the file through the same code path the window uses.

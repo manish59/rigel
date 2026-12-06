@@ -18,14 +18,14 @@ pub fn curl(c: &Collection) -> String {
     curl_with_warnings(c, None).text
 }
 
-/// Like [`curl`], resolving `{{vars}}` from `env` (over the collection's own
-/// variables) when given, and returning warnings for anything dropped.
+/// Like [`curl`], resolving `{{vars}}` from `env` when given, and returning warnings for
+/// anything dropped.
 ///
 /// Secret variables are never resolved: they stay as `{{name}}`.
 pub fn curl_with_warnings(c: &Collection, env: Option<&Environment>) -> Exported {
     let mut cx = Cx::default();
     if let Some(env) = env {
-        for v in c.meta.variables.iter().chain(env.variables.iter()) {
+        for v in &env.variables {
             if !v.enabled {
                 cx.vars.remove(&v.key);
                 cx.secrets.remove(&v.key);

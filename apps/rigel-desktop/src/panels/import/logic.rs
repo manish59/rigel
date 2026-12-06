@@ -184,7 +184,8 @@ pub fn write_collection(target: &Path, c: &Collection) -> Result<PathBuf, String
         n += 1;
     }
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    rigel_model::fs::save_collection(&dest, c).map_err(|e| e.to_string())?;
+    // Outside a project the folder becomes one (ADR 0030).
+    rigel_model::project::save_collection_in_project(&dest, c).map_err(|e| e.to_string())?;
     Ok(dest)
 }
 
@@ -200,7 +201,7 @@ pub fn add_environments(
     use std::collections::HashSet;
     let mut names: HashSet<String> = HashSet::new();
     let mut stems: HashSet<String> = HashSet::new();
-    let dir = rigel_model::project::context_for(root).env_dir;
+    let dir = crate::project_ui::env_dir(root).unwrap_or_default();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for p in rd.filter_map(|e| e.ok().map(|e| e.path())) {
             if p.extension().is_none_or(|x| x != "toml") {
@@ -234,7 +235,7 @@ pub fn add_environments(
 
 /// The environments of the collection at `root`, in file order (as opening it loads them).
 pub fn load_environments(root: &Path) -> Vec<Environment> {
-    let dir = rigel_model::project::context_for(root).env_dir;
+    let dir = crate::project_ui::env_dir(root).unwrap_or_default();
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok().map(|e| e.path()))

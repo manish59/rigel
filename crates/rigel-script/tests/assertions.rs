@@ -128,7 +128,10 @@ fn legacy_aliases_survive_clear() {
     assert_eq!(out.error, None);
     assert_eq!(out.variables.environment.len(), 1);
     assert_eq!(out.variables.environment["a"], "1");
-    assert_eq!(out.variables.globals["b"], "2");
+    assert!(
+        !out.variables.local.contains_key("g"),
+        "clear drops what the alias set"
+    );
 }
 
 #[test]
@@ -136,7 +139,7 @@ fn environment_collection_and_globals_write_run_values_and_read_the_normal_looku
     let mut i = input();
     i.variables.environment.insert("host".into(), "env".into());
     i.variables
-        .collection
+        .environment
         .insert("legacy".into(), "coll".into());
     i.variables.data.insert("row".into(), "1".into());
     let out = QuickJsEngine
@@ -170,9 +173,6 @@ fn environment_collection_and_globals_write_run_values_and_read_the_normal_looku
     assert_eq!(local["row"], "run");
     assert_eq!(local["legacy_api"], "l");
     assert!(!local.contains_key("gone"));
-    // Mirrored, so hosts that diff the named scopes still see the change.
-    assert_eq!(out.variables.collection["token"], "t1");
-    assert_eq!(out.variables.globals["legacy_api"], "l");
 }
 
 #[test]

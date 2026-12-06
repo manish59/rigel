@@ -24,21 +24,11 @@ pub enum VarScope {
     Data,
     /// Active environment.
     Environment,
-    /// Collection variables.
-    Collection,
-    /// Global variables.
-    Global,
     /// `$guid`, `$timestamp`, ...
     Dynamic,
 }
 
-const PRECEDENCE: [VarScope; 5] = [
-    VarScope::Local,
-    VarScope::Data,
-    VarScope::Environment,
-    VarScope::Collection,
-    VarScope::Global,
-];
+const PRECEDENCE: [VarScope; 3] = [VarScope::Local, VarScope::Data, VarScope::Environment];
 
 /// A `{{name}}` occurrence in a text field. Offsets are byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,8 +168,6 @@ impl VarContext {
             VarScope::Local => &mut self.scopes.local,
             VarScope::Data => &mut self.scopes.data,
             VarScope::Environment => &mut self.scopes.environment,
-            VarScope::Collection => &mut self.scopes.collection,
-            VarScope::Global => &mut self.scopes.globals,
             VarScope::Dynamic => return None,
         })
     }
@@ -189,8 +177,6 @@ impl VarContext {
             VarScope::Local => &self.scopes.local,
             VarScope::Data => &self.scopes.data,
             VarScope::Environment => &self.scopes.environment,
-            VarScope::Collection => &self.scopes.collection,
-            VarScope::Global => &self.scopes.globals,
             VarScope::Dynamic => return None,
         })
     }

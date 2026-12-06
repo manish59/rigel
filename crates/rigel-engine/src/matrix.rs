@@ -1,6 +1,6 @@
 //! Matrix runs: run a collection once per value (or combination of values) of choice variables.
 
-use rigel_model::{Collection, Environment, Variable};
+use rigel_model::{Environment, Variable};
 
 /// One variable and the values to run it with.
 pub type Axis = (String, Vec<String>);
@@ -30,15 +30,12 @@ pub fn expand(axes: &[Axis]) -> Vec<Combo> {
     out
 }
 
-/// The matrix a collection and environment declare: every enabled `multi`
-/// choice variable with two or more selected values (the environment wins).
-pub fn axes_of(collection: &Collection, env: Option<&Environment>) -> Vec<Axis> {
+/// The matrix an environment declares: every enabled `multi` choice variable with two or
+/// more selected values.
+pub fn axes_of(env: Option<&Environment>) -> Vec<Axis> {
     let mut seen: Vec<&str> = Vec::new();
     let mut out = Vec::new();
-    let vars = env
-        .iter()
-        .flat_map(|e| e.variables.iter())
-        .chain(collection.meta.variables.iter());
+    let vars = env.iter().flat_map(|e| e.variables.iter());
     for v in vars.filter(|v| v.enabled) {
         if seen.contains(&v.key.as_str()) {
             continue;
@@ -52,24 +49,15 @@ pub fn axes_of(collection: &Collection, env: Option<&Environment>) -> Vec<Axis> 
     out
 }
 
-/// The declaration of `name` (environment first, then collection).
-pub fn find_variable<'a>(
-    collection: &'a Collection,
-    env: Option<&'a Environment>,
-    name: &str,
-) -> Option<&'a Variable> {
+/// The declaration of `name` in the environment.
+pub fn find_variable<'a>(env: Option<&'a Environment>, name: &str) -> Option<&'a Variable> {
     env.iter()
         .flat_map(|e| e.variables.iter())
-        .chain(collection.meta.variables.iter())
         .find(|v| v.enabled && v.key == name)
 }
 
 /// Parse `NAME=a,b` (values) or `NAME` (the variable's selected values) into an axis.
-pub fn parse_axis(
-    spec: &str,
-    collection: &Collection,
-    env: Option<&Environment>,
-) -> Result<Axis, String> {
+pub fn parse_axis(spec: &str, env: Option<&Environment>) -> Result<Axis, String> {
     let (name, values) = match spec.split_once('=') {
         Some((n, v)) => (
             n.trim(),
@@ -80,8 +68,8 @@ pub fn parse_axis(
         ),
         None => {
             let n = spec.trim();
-            let var = find_variable(collection, env, n)
-                .ok_or_else(|| format!("--var {n}: no such variable"))?;
+            let var =
+                find_variable(env, n).ok_or_else(|| format!("--var {n}: no such variable"))?;
             (n, var.selected())
         }
     };
@@ -92,10 +80,10 @@ pub fn parse_axis(
 }
 
 /// Warnings for axis values that are not among the variable's declared choices.
-pub fn validate(axes: &[Axis], collection: &Collection, env: Option<&Environment>) -> Vec<String> {
+pub fn validate(axes: &[Axis], env: Option<&Environment>) -> Vec<String> {
     let mut out = Vec::new();
     for (name, values) in axes {
-        let Some(var) = find_variable(collection, env, name) else {
+        let Some(var) = find_variable(env, name) else {
             continue;
         };
         if var.choices.is_empty() {

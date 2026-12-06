@@ -33,9 +33,16 @@ fn collection(dir: &Path, port: u16) {
             name: "Hang".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Default::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        dir,
+        &rigel_model::project::ProjectMeta {
+            name: "Test".into(),
+            ..Default::default()
         },
     )
     .unwrap();

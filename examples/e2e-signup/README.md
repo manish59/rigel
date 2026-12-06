@@ -18,7 +18,7 @@ Point your app at the capture server (`rigel_smtp_host`, `rigel_smtp_port`) and 
 
 ```sh
 rigel run examples/e2e-signup --capture \
-  --global-var base_url=http://localhost:8080 \
+  --env-var base_url=http://localhost:8080 \
   --report-html e2e.html
 ```
 
@@ -28,11 +28,11 @@ query parameters, message bodies and secret values are never written to reports.
 
 ## Connections
 
-- `databases/app.toml`: the app database. Read-only unless `allow_writes = true`;
+- `connections/databases/app.toml`: the app database. Read-only unless `allow_writes = true`;
   writes are refused in an environment whose name contains `prod` (or with `--production`)
   unless you pass `--allow-prod-writes`.
-- `messaging/kafka.toml`: the broker for `kafka:<topic>` sources. Other kinds use
-  `messaging/<kind>.toml` (`sqs`, `redis`, `mqtt`, `amqp`, `nats`) or a profile named in
+- `connections/messaging/kafka.toml`: the broker for `kafka:<topic>` sources. Other kinds use
+  `connections/messaging/<kind>.toml` (`sqs`, `redis`, `mqtt`, `amqp`, `nats`) or a profile named in
   `waitFor({ source, profile })`. Secrets are `*_env` keys naming environment variables.
 
 Call `pm.messages.listen(source)` in a pre-request script so messages published while the

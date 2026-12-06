@@ -18,9 +18,16 @@ fn collection(dir: &Path, base: &str) {
             name: "Gov".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        dir,
+        &rigel_model::project::ProjectMeta {
+            name: "Test".into(),
+            ..Default::default()
         },
     )
     .unwrap();

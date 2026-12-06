@@ -17,17 +17,13 @@ impl AppView {
         let request = live.draft.read(cx).request.clone();
         let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
         let root = ws.root.clone();
-        let mut vars = self.scopes();
+        // The same scopes as Send (ADR 0030).
+        let vars = self.scopes();
         let job = runtime().spawn(async move {
             let r2 = root.clone();
             let ctx = tokio::task::spawn_blocking(move || exec::read_context(&r2, src.as_deref()))
                 .await
                 .map_err(|e| e.to_string())?;
-            for v in ctx.variables.iter().filter(|v| v.enabled) {
-                vars.collection
-                    .entry(v.key.clone())
-                    .or_insert_with(|| v.value.clone());
-            }
             logic::snippet(
                 &request,
                 &ctx.auth,

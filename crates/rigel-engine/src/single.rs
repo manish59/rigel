@@ -49,10 +49,9 @@ pub struct SendOptions {
     pub environment: Option<Environment>,
     /// Environment values that override the environment file (resolved secrets).
     pub environment_overrides: VarMap,
-    /// Global variables.
-    pub globals: VarMap,
-    /// Collection variable values that override the collection file.
-    pub collection_overrides: VarMap,
+    /// Run values the send starts with (highest layer: extracted, set by scripts or by
+    /// hand; ADR 0030). Never written to a file.
+    pub run_values: VarMap,
     /// Collection root, for resolving file uploads.
     pub base_dir: PathBuf,
     /// Allow upload paths that are absolute or resolve outside `base_dir`.
@@ -96,8 +95,7 @@ impl Default for SendOptions {
         Self {
             environment: None,
             environment_overrides: VarMap::new(),
-            globals: VarMap::new(),
-            collection_overrides: VarMap::new(),
+            run_values: VarMap::new(),
             base_dir: PathBuf::from("."),
             allow_outside_files: false,
             script_limits: Limits::default(),
@@ -276,13 +274,7 @@ impl RuntimeLog {
             return;
         }
         let mut out = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
-        for scope in [
-            &vars.globals,
-            &vars.collection,
-            &vars.environment,
-            &vars.data,
-            &vars.local,
-        ] {
+        for scope in [&vars.environment, &vars.data, &vars.local] {
             for k in keys {
                 if let Some(v) = scope.get(k)
                     && !v.is_empty()
@@ -345,13 +337,10 @@ pub fn restricted_file_use(body: &rigel_model::Body) -> Option<&'static str> {
     }
 }
 
-/// Keys of variables marked secret in the collection or environment.
-pub(crate) fn secret_keys(collection: &Collection, env: Option<&Environment>) -> BTreeSet<String> {
-    collection
-        .meta
-        .variables
-        .iter()
-        .chain(env.iter().flat_map(|e| &e.variables))
+/// Keys of variables marked secret in the environment.
+pub(crate) fn secret_keys(env: Option<&Environment>) -> BTreeSet<String> {
+    env.iter()
+        .flat_map(|e| &e.variables)
         .filter(|v| v.secret)
         .map(|v| v.key.clone())
         .collect()
@@ -500,23 +489,14 @@ pub(crate) struct Exec {
     pub response: Option<HttpResponse>,
 }
 
-/// Build the variable scopes a run or send starts from.
+/// Build the variable scopes a run or send starts from: the environment's enabled values
+/// (with `environment_overrides` on top) and the starting run values.
 pub(crate) fn initial_scopes(
-    collection: &Collection,
     environment: Option<&Environment>,
-    globals: &VarMap,
     environment_overrides: &VarMap,
-    collection_overrides: &VarMap,
+    run_values: &VarMap,
 ) -> VariableScopes {
     let mut vars = VariableScopes {
-        globals: globals.clone(),
-        collection: collection
-            .meta
-            .variables
-            .iter()
-            .filter(|v| v.enabled)
-            .map(|v| (v.key.clone(), v.value.clone()))
-            .collect(),
         environment: environment
             .iter()
             .flat_map(|e| &e.variables)
@@ -524,9 +504,8 @@ pub(crate) fn initial_scopes(
             .map(|v| (v.key.clone(), v.value.clone()))
             .collect(),
         data: VarMap::new(),
-        local: VarMap::new(),
+        local: run_values.clone(),
     };
-    vars.collection.extend(collection_overrides.clone());
     vars.environment.extend(environment_overrides.clone());
     vars
 }
@@ -641,15 +620,13 @@ pub(crate) async fn single_setup<'a>(
     http.set_base_dir(opts.base_dir.clone());
     let ancestors = ancestors_of(collection, path);
     let mut vars = initial_scopes(
-        collection,
         opts.environment.as_ref(),
-        &opts.globals,
         &opts.environment_overrides,
-        &opts.collection_overrides,
+        &opts.run_values,
     );
     let log = Arc::new(RuntimeLog::default());
     if let Some(resolver) = &opts.secret_resolver {
-        let keys = secret_keys(collection, opts.environment.as_ref());
+        let keys = secret_keys(opts.environment.as_ref());
         crate::secret_refs::resolve_in_scopes(
             &mut vars,
             &keys,
@@ -677,14 +654,11 @@ pub(crate) async fn single_setup<'a>(
         messages: opts.messages.clone(),
         integrations: opts.integrations.clone(),
         protocols: opts.protocols.clone(),
-        choices: Arc::new(crate::protocol::choices_of(
-            collection,
-            opts.environment.as_ref(),
-        )),
+        choices: Arc::new(crate::protocol::choices_of(opts.environment.as_ref())),
         secret_resolver: opts.secret_resolver.clone(),
         steps: Arc::default(),
         log,
-        secret_keys: Arc::new(secret_keys(collection, opts.environment.as_ref())),
+        secret_keys: Arc::new(secret_keys(opts.environment.as_ref())),
         run: RunScope {
             seed: opts.seed,
             ..RunScope::default()

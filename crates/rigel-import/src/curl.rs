@@ -76,6 +76,7 @@ impl Importer for CurlImporter {
             });
         }
         Ok(Imported {
+            variables: Vec::new(),
             collection,
             warnings,
         })

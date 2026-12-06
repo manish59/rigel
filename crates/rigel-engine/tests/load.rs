@@ -31,7 +31,6 @@ fn write_collection(root: &Path, reqs: Vec<(&str, Request)>) {
             name: "Load".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -86,7 +85,7 @@ async fn ok_server(delay_ms: u64) -> MockServer {
 }
 
 fn one_request(server: &MockServer) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(
         dir.path(),
         vec![(
@@ -291,7 +290,7 @@ async fn variables_chain_per_virtual_user() {
     me.scripts.tests = js(
         "pm.test('has token', () => pm.expect(pm.request.headers.get('X-Token')).to.match(/^tok-/));",
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(
         dir.path(),
         vec![("a-login.req.toml", login), ("b-me.req.toml", me)],
@@ -333,7 +332,7 @@ async fn data_rows_feed_the_users() {
     let server = ok_server(0).await;
     let mut r = get("Ping", 1, format!("{}/ping", server.uri()));
     r.headers.push(KeyValue::new("X-User", "{{user}}"));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(dir.path(), vec![("ping.req.toml", r)]);
     let (mut s, _) = spec(
         dir.path(),
@@ -406,7 +405,7 @@ async fn abort_on_fail_stops_the_run_early() {
 
 #[tokio::test]
 async fn non_local_host_is_refused_without_confirmation() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(
         dir.path(),
         vec![(
@@ -582,7 +581,7 @@ async fn chained_variables_stay_per_user_when_users_spread_over_workers() {
     me.scripts.tests = js(
         "pm.test('has token', () => pm.expect(pm.request.headers.get('X-Token')).to.match(/^tok-/));",
     );
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(
         dir.path(),
         vec![("a-login.req.toml", login), ("b-me.req.toml", me)],
@@ -622,7 +621,7 @@ async fn data_rows_follow_global_user_ids_across_workers() {
     let server = ok_server(0).await;
     let mut r = get("Ping", 1, format!("{}/ping", server.uri()));
     r.headers.push(KeyValue::new("X-User", "{{user}}"));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     write_collection(dir.path(), vec![("ping.req.toml", r)]);
     let (mut s, _) = spec(
         dir.path(),
@@ -727,4 +726,20 @@ async fn live_progress_reports_merged_totals() {
         server.received_requests().await.unwrap().len() as u64,
         report.stats.requests
     );
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

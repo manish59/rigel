@@ -26,7 +26,7 @@ pm.test("Postgres is reachable", async () => {
     await pm.db.one("app", "SELECT 1 AS ok");
   } catch (e) {
     pm.execution.skipRequest();
-    throw new Error(`connect your Postgres (databases/app.toml): ${e.message || e}`);
+    throw new Error(`connect your Postgres (connections/databases/app.toml): ${e.message || e}`);
   }
 });
 '''

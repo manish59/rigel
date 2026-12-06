@@ -63,7 +63,8 @@ fn text(o: &Output) -> String {
 }
 
 /// A collection created with `rigel new <tmp>/c --template <id>` (trusted, as `rigel new`
-/// trusts what it creates).
+/// trusts what it creates): `<tmp>/c` becomes a project, the collection is
+/// `<tmp>/c/collections/c`.
 struct Created {
     _tmp: tempfile::TempDir,
     root: PathBuf,
@@ -84,6 +85,13 @@ impl Created {
         let doc: Value = serde_json::from_slice(&o.stdout).unwrap();
         assert_eq!(doc["command"], "new");
         assert_eq!(doc["data"]["template"], id);
+        assert!(root.join("rigel-project.toml").is_file(), "{id}");
+        let root = PathBuf::from(doc["data"]["path"].as_str().unwrap());
+        assert!(
+            root.ends_with("c/collections/c"),
+            "{id}: {}",
+            root.display()
+        );
         Created {
             _tmp: tmp,
             root,
@@ -259,11 +267,16 @@ fn new_defaults_to_the_example_and_refuses_unknown_templates() {
     let trust = tmp.path().join("trust.toml");
     let o = rigel_in(tmp.path(), &trust, &["new", "plain"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(tmp.path().join("plain/examples/get.req.toml").exists());
+    assert!(
+        tmp.path()
+            .join("plain/collections/plain/examples/get.req.toml")
+            .exists()
+    );
+    assert!(tmp.path().join("plain/rigel-project.toml").exists());
 
     let o = rigel_in(tmp.path(), &trust, &["new", "e", "--template", "empty"]);
     assert!(o.status.success(), "{}", text(&o));
-    assert!(!tmp.path().join("e/examples").exists());
+    assert!(!tmp.path().join("e/collections/e/examples").exists());
 
     let o = rigel_in(tmp.path(), &trust, &["new", "x", "--template", "nope"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
@@ -275,15 +288,20 @@ fn new_defaults_to_the_example_and_refuses_unknown_templates() {
     let doc: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(doc["error"]["kind"], "usage");
 
-    // A starter never overwrites a file already there.
+    // A folder with files becomes the project; the starter goes under collections/ and
+    // never overwrites what is there.
     std::fs::create_dir(tmp.path().join("busy")).unwrap();
     std::fs::write(tmp.path().join("busy/README.md"), "mine").unwrap();
     let o = rigel_in(tmp.path(), &trust, &["new", "busy", "-t", "mock"]);
-    assert!(!o.status.success());
+    assert!(o.status.success(), "{}", text(&o));
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("busy/README.md")).unwrap(),
         "mine"
     );
+    assert!(tmp.path().join("busy/collections/busy/README.md").is_file());
+    // A second collection of that name is refused.
+    let o = rigel_in(tmp.path(), &trust, &["new", "busy", "-t", "mock"]);
+    assert!(!o.status.success());
 
     // Human output says how to run it.
     let o = rigel_in(tmp.path(), &trust, &["new", "m", "-t", "mock"]);

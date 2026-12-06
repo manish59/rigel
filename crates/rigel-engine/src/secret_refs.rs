@@ -35,11 +35,8 @@ pub(crate) async fn resolve_in_scopes(
     trust: Trust,
 ) -> Result<(), String> {
     let mut done: HashMap<String, String> = HashMap::new();
-    for scope in [
-        &mut vars.globals,
-        &mut vars.collection,
-        &mut vars.environment,
-    ] {
+    {
+        let scope = &mut vars.environment;
         for key in keys {
             let Some(raw) = scope.get(key) else { continue };
             if !is_reference(raw) {

@@ -5,7 +5,18 @@
 use std::path::Path;
 use std::process::Command;
 
+/// Write `rel` under `root`. `rigel.toml` also makes `root` a project (ADR 0030), and a
+/// connection file (`messaging/...`, `databases/...`) goes to the project's `connections/`.
 fn write(root: &Path, rel: &str, text: &str) {
+    let rel = match rel.split_once('/') {
+        Some((family, _)) if rigel_model::project::CONNECTION_FOLDERS.contains(&family) => {
+            format!("connections/{rel}")
+        }
+        _ => rel.to_owned(),
+    };
+    if rel == "rigel.toml" {
+        std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+    }
     let p = root.join(rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     std::fs::write(p, text).unwrap();

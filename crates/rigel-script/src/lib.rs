@@ -21,22 +21,14 @@ use thiserror::Error;
 
 pub type VarMap = IndexMap<String, String>;
 
-/// Variable scopes visible to a script. Resolution precedence, highest
-/// first: `local` > `data` > `environment` > `collection` > `globals`.
-///
-/// The user-visible model (ADR 0030) has three layers: run values (`local`: what scripts,
-/// extract rules and `--global-var` set during a run; never written to a file), test data
-/// (`data`) and the selected environment (`environment`). `collection` only holds legacy
-/// `[[variables]]` of collections not yet migrated (lowest, as defaults) and `globals` what
-/// a host still keeps there; scripts' `pm.environment`/`pm.collectionVariables`/`pm.globals`
-/// read through the normal lookup and write run values.
+/// Variable scopes visible to a script (ADR 0030). Resolution precedence, highest first:
+/// run values (`local`: what scripts and extract rules set during a run; never written to a
+/// file) > test data (`data`) > the selected environment (`environment`). Scripts'
+/// `pm.environment`, `pm.collectionVariables` and `pm.globals` read through this lookup and
+/// write run values (the last two exist only so imported Postman scripts keep working).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VariableScopes {
-    /// Host-held globals (lowest).
-    pub globals: VarMap,
-    /// Legacy collection variables (defaults below the environment).
-    pub collection: VarMap,
-    /// The selected environment.
+    /// The selected environment (lowest).
     pub environment: VarMap,
     /// The current test-data row.
     pub data: VarMap,
@@ -45,17 +37,12 @@ pub struct VariableScopes {
 }
 
 impl VariableScopes {
+    /// The value of `key`: run values, then test data, then the environment.
     pub fn resolve(&self, key: &str) -> Option<&str> {
-        [
-            &self.local,
-            &self.data,
-            &self.environment,
-            &self.collection,
-            &self.globals,
-        ]
-        .into_iter()
-        .find_map(|m| m.get(key))
-        .map(String::as_str)
+        [&self.local, &self.data, &self.environment]
+            .into_iter()
+            .find_map(|m| m.get(key))
+            .map(String::as_str)
     }
 }
 

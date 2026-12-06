@@ -170,7 +170,6 @@ mod tests {
                 name: "c".into(),
                 format: 1,
                 description: None,
-                variables: vec![],
                 auth: Auth::Inherit,
                 scripts: Scripts::default(),
                 git: Default::default(),

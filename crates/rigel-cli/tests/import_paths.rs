@@ -88,7 +88,6 @@ fn postman_export_into_a_workspace() {
     assert!(into.join(rigel_model::project::PROJECT_FILE).is_file());
     let shop = rigel_model::fs::load_collection(&into.join("collections/shop-api-2")).unwrap();
     assert_eq!(shop.meta.name, "Shop API");
-    assert!(shop.meta.variables.is_empty());
     let envs: Vec<&str> = shop.environments.iter().map(|e| e.name.as_str()).collect();
     assert!(
         envs.contains(&"Shop local") && envs.contains(&"Staging"),

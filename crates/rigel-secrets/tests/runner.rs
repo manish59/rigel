@@ -35,16 +35,33 @@ fn write_collection(root: &Path, base: &str) {
             name: "Refs".into(),
             format: 1,
             description: None,
+            auth: Auth::Bearer {
+                token: "{{token}}".into(),
+            },
+            scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        root,
+        &rigel_model::project::ProjectMeta {
+            name: "Refs".into(),
+            id: "refs".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rigel_model::fs::save_environment(
+        root,
+        &rigel_model::Environment {
+            name: "dev".into(),
             variables: vec![
                 var("base", base, false),
                 var("token", "vault://secret/data/app#api_token", true),
                 // Not marked secret: stays a literal even though it looks like a reference.
                 var("note", "vault://secret/data/app#ignored", false),
             ],
-            auth: Auth::Bearer {
-                token: "{{token}}".into(),
-            },
-            scripts: Scripts::default(),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -55,7 +72,11 @@ fn write_collection(root: &Path, base: &str) {
 /// Saving blanks secret values, so put the reference back after loading.
 fn load(root: &Path) -> rigel_model::Collection {
     let mut c = load_collection(root).unwrap();
-    for v in c.meta.variables.iter_mut().filter(|v| v.key == "token") {
+    for v in c.environments[0]
+        .variables
+        .iter_mut()
+        .filter(|v| v.key == "token")
+    {
         v.value = "vault://secret/data/app#api_token".into();
     }
     c
@@ -101,6 +122,7 @@ async fn run_resolves_once_per_run_and_registers_the_value_for_masking() {
     let opts = RunOptions {
         iterations: 3,
         base_dir: dir.path().to_owned(),
+        environment: collection.environments.first().cloned(),
         secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
         ..Default::default()
     };
@@ -129,6 +151,7 @@ async fn run_failure_names_the_reference_but_not_any_value() {
     let collection = load(dir.path());
     let opts = RunOptions {
         base_dir: dir.path().to_owned(),
+        environment: collection.environments.first().cloned(),
         secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
         ..Default::default()
     };
@@ -176,6 +199,7 @@ async fn send_one_resolves_too() {
         &item.request,
         &SendOptions {
             base_dir: dir.path().to_owned(),
+            environment: collection.environments.first().cloned(),
             secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
             ..Default::default()
         },
@@ -191,7 +215,7 @@ async fn send_one_resolves_too() {
     );
     // The non-secret look-alike is untouched.
     assert_eq!(
-        out.variables.collection.get("note").map(String::as_str),
+        out.variables.environment.get("note").map(String::as_str),
         Some("vault://secret/data/app#ignored")
     );
 }
@@ -210,6 +234,7 @@ async fn restricted_trust_never_fetches_references() {
     let collection = load(dir.path());
     let opts = RunOptions {
         base_dir: dir.path().to_owned(),
+        environment: collection.environments.first().cloned(),
         trust: rigel_engine::Trust::Restricted,
         secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
         ..Default::default()
@@ -233,6 +258,7 @@ async fn restricted_trust_never_fetches_references() {
         &item.request,
         &SendOptions {
             base_dir: dir.path().to_owned(),
+            environment: collection.environments.first().cloned(),
             trust: rigel_engine::Trust::Restricted,
             secret_resolver: Some(resolver(&vault) as Arc<dyn SecretResolver>),
             ..Default::default()

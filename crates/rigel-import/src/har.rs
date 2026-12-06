@@ -201,6 +201,7 @@ pub fn import_with(input: &str, opts: HarOptions) -> Result<Imported, ImportErro
         }));
     }
     Ok(Imported {
+        variables: Vec::new(),
         collection,
         warnings,
     })

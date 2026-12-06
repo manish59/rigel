@@ -27,7 +27,6 @@ fn meta(root: &Path) {
             name: "Par".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -82,7 +81,7 @@ async fn delayed_server() -> MockServer {
 #[tokio::test]
 async fn parallel_folder_is_deterministic_and_faster() {
     let server = delayed_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     parallel_collection(dir.path(), &server.uri(), true);
     let collection = load_collection(dir.path()).unwrap();
     assert!(
@@ -127,7 +126,7 @@ async fn parallel_folder_is_deterministic_and_faster() {
 #[tokio::test]
 async fn folder_without_opt_in_stays_sequential_unless_scope_is_collection() {
     let server = delayed_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     parallel_collection(dir.path(), &server.uri(), false);
     let collection = load_collection(dir.path()).unwrap();
 
@@ -197,7 +196,7 @@ fn shard_hash_is_stable_and_covers_every_request_once() {
 #[tokio::test]
 async fn shards_partition_a_run() {
     let server = delayed_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     parallel_collection(dir.path(), &server.uri(), false);
     let collection = load_collection(dir.path()).unwrap();
     let mut all = BTreeSet::new();
@@ -267,7 +266,7 @@ fn status_of<'a>(
 #[tokio::test]
 async fn code_first_suite_with_hooks_skip_and_failures() {
     let server = users_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     users_collection(dir.path());
     let collection = load_collection(dir.path()).unwrap();
     let base = server.uri();
@@ -377,7 +376,7 @@ describe("users", () => {{
 
 #[tokio::test]
 async fn code_first_only_grep_and_load_errors() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     users_collection(dir.path());
     let collection = load_collection(dir.path()).unwrap();
     let opts = RunOptions::default();
@@ -473,7 +472,7 @@ async fn code_first_files_report_in_order_when_parallel() {
 /// Test files are code: a restricted (untrusted) run refuses them instead of running them.
 #[tokio::test]
 async fn code_first_files_are_refused_when_untrusted() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     users_collection(dir.path());
     let collection = load_collection(dir.path()).unwrap();
     let f = file(
@@ -493,4 +492,20 @@ async fn code_first_files_are_refused_when_untrusted() {
     let err = s.results[0].error.as_deref().unwrap();
     assert!(err.contains("not trusted"), "{err}");
     assert!(!s.success(), "a refused run is never a pass");
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

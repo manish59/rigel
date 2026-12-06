@@ -19,7 +19,8 @@ impl Coll {
         Self::with_meta("")
     }
 
-    /// New collection; `extra` is appended to `rigel.toml`.
+    /// New collection, its own project (ADR 0030) with no environment selected; `extra` is
+    /// appended to `rigel.toml`.
     pub fn with_meta(extra: &str) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(
@@ -27,6 +28,8 @@ impl Coll {
             format!("name = \"e2e\"\nformat = 1\n{extra}\n"),
         )
         .expect("rigel.toml");
+        std::fs::write(dir.path().join("rigel-project.toml"), "name = \"e2e\"\n")
+            .expect("rigel-project.toml");
         Self {
             dir,
             seq: std::cell::Cell::new(0),
@@ -37,8 +40,15 @@ impl Coll {
         self.dir.path()
     }
 
-    /// Write a file (creating folders). Returns its absolute path.
+    /// Write a file (creating folders). Returns its absolute path. A connection file
+    /// (`databases/...`, `messaging/...`, ...) goes to the project's `connections/`.
     pub fn file(&self, rel: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let rel = match rel.split_once('/') {
+            Some((family, _)) if rigel_model::project::CONNECTION_FOLDERS.contains(&family) => {
+                format!("{}/{rel}", rigel_model::project::CONNECTIONS_DIR)
+            }
+            _ => rel.to_owned(),
+        };
         let p = self.dir.path().join(rel);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, content).unwrap();

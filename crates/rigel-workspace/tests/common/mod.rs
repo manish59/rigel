@@ -79,7 +79,6 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
             name: "Big API".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::Inherit,
             scripts: Scripts::default(),
         },
@@ -108,6 +107,15 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
 
 /// Write a generated workspace to `root`.
 pub fn generate(root: &Path, folders: usize, per_folder: usize) {
+    // A collection lives in a project (ADR 0030): here its own.
+    rigel_model::project::save_project(
+        root,
+        &rigel_model::project::ProjectMeta {
+            name: "Generated".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     save_collection(root, &generated_collection(folders, per_folder)).unwrap();
 }
 

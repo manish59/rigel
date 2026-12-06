@@ -45,14 +45,23 @@ impl std::fmt::Debug for Integrations {
     }
 }
 
+/// `<project>/connections` of the collection at `root`; outside a project a folder that
+/// does not exist (nothing is configured).
+fn connections_root(root: &Path) -> std::path::PathBuf {
+    rigel_model::project::context_for(root).map_or_else(
+        |_| root.join(rigel_model::project::CONNECTIONS_DIR),
+        |c| c.connections_root,
+    )
+}
+
 impl Integrations {
     /// Whether `root` has anything this service would serve (storage/, observability/, or an
     /// enabled browser.toml).
     pub fn configured(root: &Path) -> bool {
-        let conns = rigel_model::project::context_for(root).connections_root;
-        conns.join(STORAGE_DIR).is_dir()
-            || conns.join(OBSERVABILITY_DIR).is_dir()
-            || root.join(BROWSER_FILE).is_file()
+        let has_conns = rigel_model::project::context_for(root).is_ok_and(|c| {
+            c.connection_dir(STORAGE_DIR).is_dir() || c.connection_dir(OBSERVABILITY_DIR).is_dir()
+        });
+        has_conns || root.join(BROWSER_FILE).is_file()
     }
 
     /// A service over `ctx` (`ctx.root` is the collection folder). Call inside a tokio
@@ -60,7 +69,7 @@ impl Integrations {
     pub fn new(ctx: Context) -> Arc<Self> {
         let browser_cfg = config::load_browser(&ctx.root);
         Arc::new(Self {
-            connections: rigel_model::project::context_for(&ctx.root).connections_root,
+            connections: connections_root(&ctx.root),
             handle: Handle::current(),
             storage: Mutex::default(),
             obs: Mutex::default(),

@@ -12,7 +12,6 @@ use gpui::prelude::*;
 use gpui::{Context, Entity, IntoElement, Window, div};
 use gpui_component::input::{Input, InputState};
 use rigel_integrations::config::{self, BROWSER_FILE, FileKind, OBSERVABILITY_DIR, STORAGE_DIR};
-use rigel_model::Collection;
 use rigel_script::{VarMap, VariableScopes};
 
 use crate::panels::protocols::conn_panel::{ConnEvent, ConnPanel};
@@ -41,14 +40,24 @@ impl Item {
     }
 }
 
+/// Where the file of `item` lives: `browser.toml` in the collection at `root`, connections
+/// in its project's `connections/` (ADR 0030).
+fn path_of(root: &Path, kind: FileKind, rel: &str) -> PathBuf {
+    match kind {
+        FileKind::Browser => root.join(rel),
+        _ => crate::project_ui::conns(root).join(rel),
+    }
+}
+
 /// The connection files of the collection at `root`, grouped storage, observability, browser.
 pub fn list(root: &Path) -> Vec<Item> {
     let mut out = vec![];
+    let conns = crate::project_ui::conns(root);
     for (dir, kind) in [
         (STORAGE_DIR, FileKind::Storage),
         (OBSERVABILITY_DIR, FileKind::Observability),
     ] {
-        for name in config::list_names(root, dir) {
+        for name in config::list_names(&conns, dir) {
             out.push(Item {
                 kind,
                 rel: format!("{dir}/{name}.toml"),
@@ -88,7 +97,7 @@ pub fn free_item(root: &Path, kind: FileKind) -> Item {
                     format!("{base}-{n}")
                 };
                 let rel = format!("{dir}/{name}.toml");
-                if !root.join(&rel).exists() {
+                if !path_of(root, kind, &rel).exists() {
                     return Item { kind, name, rel };
                 }
                 n += 1;
@@ -103,7 +112,7 @@ pub fn save(root: &Path, item: &Item, text: &str) -> Result<(), String> {
         return Err(format!("`{}` is not a valid connection name", item.name));
     }
     config::validate(item.kind, text)?;
-    let path = root.join(&item.rel);
+    let path = path_of(root, item.kind, &item.rel);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -114,14 +123,13 @@ pub fn save(root: &Path, item: &Item, text: &str) -> Result<(), String> {
 
 /// Delete the file of `item`.
 pub fn delete(root: &Path, item: &Item) -> Result<(), String> {
-    std::fs::remove_file(root.join(&item.rel)).map_err(|e| e.to_string())
+    std::fs::remove_file(path_of(root, item.kind, &item.rel)).map_err(|e| e.to_string())
 }
 
 /// The `pm.storage` / `pm.logs` / `pm.traces` / `pm.browser` service for a run of the
 /// collection at `root`, or `None` when it has nothing configured. Call inside a tokio runtime.
 pub fn service(
     root: &Path,
-    collection: &Collection,
     environment: Option<&rigel_model::Environment>,
     overrides: &VarMap,
     run_id: &str,
@@ -131,9 +139,6 @@ pub fn service(
         return None;
     }
     let mut vars = VariableScopes::default();
-    for v in collection.meta.variables.iter().filter(|v| v.enabled) {
-        vars.collection.insert(v.key.clone(), v.value.clone());
-    }
     if let Some(e) = environment {
         for v in e.variables.iter().filter(|v| v.enabled) {
             vars.environment.insert(v.key.clone(), v.value.clone());
@@ -248,7 +253,8 @@ impl IntegrationsView {
     }
 
     fn open(&mut self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
-        let text = std::fs::read_to_string(self.root.join(&item.rel)).unwrap_or_default();
+        let text =
+            std::fs::read_to_string(path_of(&self.root, item.kind, &item.rel)).unwrap_or_default();
         self.editor
             .update(cx, |st, cx| st.set_value(text, window, cx));
         self.current = Some(item);
@@ -311,7 +317,9 @@ impl IntegrationsView {
         self.note = Some(match delete(&self.root, &item) {
             Ok(()) => (true, format!("Deleted {}", item.rel)),
             // A file that was never saved has nothing to delete.
-            Err(_) if !self.root.join(&item.rel).exists() => (true, "Discarded".into()),
+            Err(_) if !path_of(&self.root, item.kind, &item.rel).exists() => {
+                (true, "Discarded".into())
+            }
             Err(e) => (false, e),
         });
         self.items = list(&self.root);
@@ -594,8 +602,9 @@ mod tests {
         assert_eq!(free_item(root, FileKind::Storage).name, "store-2");
 
         // What was written loads the way a run loads it.
-        assert!(config::load_storage(root, "store").is_ok());
-        assert!(config::load_observability(root, "backend").is_ok());
+        let conns = crate::project_ui::conns(root);
+        assert!(config::load_storage(&conns, "store").is_ok());
+        assert!(config::load_observability(&conns, "backend").is_ok());
         assert!(config::load_browser(root).unwrap().enabled);
 
         delete(root, &items[0]).unwrap();
@@ -633,10 +642,9 @@ mod tests {
             .build()
             .unwrap();
         let _g = rt.enter();
-        let c = crate::exec::skeleton(dir.path(), None);
-        assert!(service(dir.path(), &c, None, &VarMap::new(), "r").is_none());
+        assert!(service(dir.path(), None, &VarMap::new(), "r").is_none());
         let b = free_item(dir.path(), FileKind::Browser);
         save(dir.path(), &b, config::template(FileKind::Browser)).unwrap();
-        assert!(service(dir.path(), &c, None, &VarMap::new(), "r").is_some());
+        assert!(service(dir.path(), None, &VarMap::new(), "r").is_some());
     }
 }

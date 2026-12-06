@@ -39,6 +39,7 @@ components:
 fn project() -> (PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap().keep();
     std::fs::write(dir.join("rigel.toml"), "name = \"api\"\nformat = 1\n").unwrap();
+    std::fs::write(dir.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
     let spec = dir.join("openapi.yaml");
     std::fs::write(&spec, SPEC).unwrap();
     (dir, spec)

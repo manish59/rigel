@@ -31,7 +31,11 @@ fn assert_matches(idx: &WorkspaceIndex, c: &rigel_model::Collection) {
     go(&idx.root, &c.root);
 }
 
+/// Write `rel` under `root`; a `rigel.toml` at the top also makes `root` a project (ADR 0030).
 fn write(root: &Path, rel: &str, text: &str) {
+    if rel == "rigel.toml" {
+        fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+    }
     let p = root.join(rel);
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(p, text).unwrap();

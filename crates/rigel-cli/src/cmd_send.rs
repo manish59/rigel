@@ -15,7 +15,7 @@ use rigel_model::{ApiKeyLocation, Auth, Body, Collection, KeyValue, Request};
 use rigel_script::{Engines, Limits, TestStatus, VarMap};
 use serde::Serialize;
 
-use crate::cmd_check::{fill_secrets, pick_env, secret_env_name};
+use crate::cmd_check::{fill_secrets, pick_env};
 use crate::{cmd_policy, cmd_secrets, cmd_trust, json_out};
 
 /// Arguments of `rigel send`.
@@ -661,17 +661,6 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             .with_context(|| format!("expected KEY=VALUE, got {kv:?}"))?;
         overrides.insert(k.to_owned(), v.to_owned());
     }
-    let mut collection_overrides = VarMap::new();
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(secret_env_name(None, &v.key)) {
-            collection_overrides.insert(v.key.clone(), val);
-        }
-    }
     let trust_dir = built
         .collection_dir
         .clone()
@@ -714,17 +703,15 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
     let engines = Arc::new(Engines::default());
     // Secret variables holding vault://, env://, ... references resolve like `rigel run`
     // does; an untrusted collection is refused by the engine.
-    let secret_resolver = cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    let secret_resolver = cmd_secrets::resolver_for(environment.as_ref())?;
     // `pm.db` / `pm.messages` for a request file whose collection has them.
     let globals = VarMap::new();
     let (db_hub, msg_hub) = match (&built.collection_dir, built.path.is_empty()) {
         (Some(dir), false) => crate::e2e_db::build_hubs(&crate::e2e_db::HubInputs {
             dir,
-            collection: &collection,
             environment: environment.as_ref(),
             overrides: &overrides,
-            collection_overrides: &collection_overrides,
-            globals: &globals,
+            run_values: &globals,
             e2e: &args.e2e,
             guard: policy_guard
                 .clone()
@@ -736,11 +723,9 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
         (Some(dir), false) => crate::e2e_db::build_integrations(
             &crate::e2e_db::HubInputs {
                 dir,
-                collection: &collection,
                 environment: environment.as_ref(),
                 overrides: &overrides,
-                collection_overrides: &collection_overrides,
-                globals: &globals,
+                run_values: &globals,
                 e2e: &args.e2e,
                 guard: policy_guard
                     .clone()
@@ -756,8 +741,7 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             .map(|h| h as std::sync::Arc<dyn rigel_script::IntegrationService>),
         environment,
         environment_overrides: overrides,
-        globals: VarMap::new(),
-        collection_overrides,
+        run_values: VarMap::new(),
         base_dir: built
             .collection_dir
             .clone()

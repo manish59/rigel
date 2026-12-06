@@ -1,0 +1,3 @@
+name = "Rigel testenv"
+id = "testenv-collection"
+environment = "testenv"

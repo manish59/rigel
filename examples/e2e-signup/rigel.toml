@@ -1,13 +1,5 @@
 name = "e2e-signup"
 
-[[variables]]
-key = "base_url"
-value = "http://localhost:8080"
-
-[[variables]]
-key = "db_path"
-value = "app.db"
-
 [scripts.teardown]
 code = '''
 // Leave no test data behind, even if a request failed.

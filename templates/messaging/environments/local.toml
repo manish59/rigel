@@ -13,7 +13,7 @@ value = "localhost:9092"
 key = "jobs_queue_url"
 value = "http://localhost:4566/000000000000/jobs"
 
-# Secrets for messaging/jobs.toml: no value here. The desktop app asks for them and keeps
+# Secrets for connections/messaging/jobs.toml: no value here. The desktop app asks for them and keeps
 # them in the OS keychain; in CI set RIGEL_SECRET_AWS_ACCESS_KEY_ID and
 # RIGEL_SECRET_AWS_SECRET_ACCESS_KEY (LocalStack accepts any value, such as "test").
 [[variables]]
@@ -34,8 +34,8 @@ value = "orders"
 key = "order_events_topic"
 value = "order-events"
 
-# SQS (messaging/jobs.toml): region and queue URL. For LocalStack, use
-# http://localhost:4566/000000000000/jobs and set `endpoint` in messaging/jobs.toml.
+# SQS (connections/messaging/jobs.toml): region and queue URL. For LocalStack, use
+# http://localhost:4566/000000000000/jobs and set `endpoint` in connections/messaging/jobs.toml.
 [[variables]]
 key = "aws_region"
 value = "us-east-1"

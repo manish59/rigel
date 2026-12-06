@@ -30,14 +30,31 @@ async fn run_writes_a_masked_har() {
             name: "Har".into(),
             format: 1,
             description: None,
-            variables: vec![Variable {
-                value: String::new(),
-                ..secret.clone()
-            }],
             auth: Auth::Bearer {
                 token: "{{token}}".into(),
             },
             scripts: Scripts::default(),
+        },
+    )
+    .unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "Test".into(),
+            environment: Some("test".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rigel_model::fs::save_environment(
+        dir.path(),
+        &rigel_model::Environment {
+            name: "test".into(),
+            color: None,
+            variables: vec![Variable {
+                value: String::new(),
+                ..secret.clone()
+            }],
         },
     )
     .unwrap();

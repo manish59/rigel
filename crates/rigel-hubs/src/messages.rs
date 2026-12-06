@@ -120,12 +120,11 @@ impl std::fmt::Debug for MessageHub {
 }
 
 impl MessageHub {
-    /// A hub reading profiles from the `messaging/` of the collection at `root` (its own
-    /// folder, or its project's `connections/messaging/`; ADR 0030). Create inside a tokio
-    /// runtime.
+    /// A hub reading profiles from the project's `connections/messaging/` of the collection
+    /// at `root` (ADR 0030). Create inside a tokio runtime.
     pub fn new(root: PathBuf) -> Arc<Self> {
         Arc::new(Self {
-            root: rigel_model::project::context_for(&root).connections_root,
+            root: crate::project_of(&root).0,
             handle: Handle::current(),
             open: Mutex::default(),
             memory: std::sync::Mutex::default(),
@@ -1195,7 +1194,11 @@ mod connection_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn named_connection_resolves_variables_and_keychain_secrets() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "messaging/orders-rabbit.toml", ORDERS);
+        write(
+            dir.path(),
+            "connections/messaging/orders-rabbit.toml",
+            ORDERS,
+        );
         let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());
         let hub = MessageHub::new(dir.path().to_path_buf());
         hub.set_context(ctx("dev", store.clone()));
@@ -1227,7 +1230,11 @@ mod connection_tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_connection_not_tagged_for_the_environment_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        write(dir.path(), "messaging/orders-rabbit.toml", ORDERS);
+        write(
+            dir.path(),
+            "connections/messaging/orders-rabbit.toml",
+            ORDERS,
+        );
         let hub = MessageHub::new(dir.path().to_path_buf());
         hub.set_context(ctx("prod", Arc::new(MemoryStore::new())));
         let e = format!(
@@ -1302,12 +1309,12 @@ mod connection_tests {
         let dir = tempfile::tempdir().unwrap();
         write(
             dir.path(),
-            "messaging/redis.toml",
+            "connections/messaging/redis.toml",
             "url = \"redis://127.0.0.1:1\"\n",
         );
         write(
             dir.path(),
-            "messaging/billing.toml",
+            "connections/messaging/billing.toml",
             "kind = \"redis\"\nenvironments = [\"production\"]\nurl = \"redis://127.0.0.1:1\"\n",
         );
         let store: Arc<dyn SecretStore> = Arc::new(MemoryStore::new());

@@ -10,11 +10,10 @@
 //!   collections/orders/rigel.toml
 //! ```
 //!
-//! A collection finds its project by walking up from its folder ([`find_project`]). With no
-//! project file the collection is its own project ([`ProjectContext::is_implicit`]): its own
-//! `environments/` and connection folders are used exactly as in beta.1. Inside a project a
-//! collection that still has its own `environments/` (or connection folders) keeps using them
-//! until they are moved, so making a folder a project changes nothing by itself.
+//! A collection finds its project by walking up from its folder ([`find_project`]). There is
+//! one layout: environments and connections live only at the project root. A collection with
+//! no project above it is an error ([`FsError::NotInProject`]); the CLI says to run
+//! `rigel new project` and the desktop offers "Create project here".
 //!
 //! Every loader that needs environments or connections asks [`context_for`].
 
@@ -24,7 +23,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::fs::{ENV_DIR, FsError};
-use crate::{Collection, Environment, Variable};
+use crate::{Environment, Variable};
 
 /// Project manifest file name.
 pub const PROJECT_FILE: &str = "rigel-project.toml";
@@ -79,9 +78,9 @@ pub fn new_project_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// Keychain scope derived from a folder path (FNV-1a 64, hex): the scope collections used
-/// before projects, and the scope of an implicit project. On Windows the path is first
-/// spelled one way (see [`path_scope_text`]).
+/// Keychain scope derived from a folder path (FNV-1a 64, hex), used only for a hand-written
+/// project file without an `id`. On Windows the path is first spelled one way (see
+/// [`path_scope_text`]).
 pub fn path_scope(root: &Path) -> String {
     path_scope_text(&root.to_string_lossy(), cfg!(windows))
 }
@@ -149,6 +148,21 @@ pub fn save_project(root: &Path, meta: &ProjectMeta) -> Result<(), FsError> {
     })?;
     std::fs::create_dir_all(root).map_err(io(root))?;
     crate::fs::atomic_write(&path, text.as_bytes())
+}
+
+/// Save `collection` at `root`; when `root` is in no project it becomes one first, holding
+/// the collection's environments (ADR 0030). For imports and generated collections.
+pub fn save_collection_in_project(
+    root: &Path,
+    collection: &crate::Collection,
+) -> Result<(), FsError> {
+    if find_project(root).is_none() {
+        for e in &collection.environments {
+            crate::fs::save_environment_in(&root.join(ENV_DIR), e)?;
+        }
+        create_project(root, &collection.meta.name)?;
+    }
+    crate::fs::save_collection(root, collection)
 }
 
 /// Make `root` a project: writes `rigel-project.toml` (random id), `environments/local.toml`
@@ -230,32 +244,25 @@ pub fn set_selected_environment(root: &Path, name: Option<&str>) -> Result<(), F
     save_project(root, &meta)
 }
 
-/// Where a collection's environments and connections come from.
+/// Where a collection's environments and connections come from: its project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectContext {
     /// The collection folder this context was made for.
     pub collection_root: PathBuf,
-    /// The project root; the collection folder itself for an implicit project.
+    /// The project root (the folder holding [`PROJECT_FILE`]).
     pub project_root: PathBuf,
-    /// Folder of the environment files in use.
+    /// Folder of the project's environment files (`<project>/environments`).
     pub env_dir: PathBuf,
-    /// Folder holding `databases/`, `messaging/`, `storage/` and `observability/`.
+    /// Folder holding `databases/`, `messaging/`, `storage/` and `observability/`
+    /// (`<project>/connections`).
     pub connections_root: PathBuf,
-    /// Keychain scope: the project id, or [`path_scope`] of the collection when implicit.
+    /// Keychain scope: the project id.
     pub id: String,
-    /// The scope secrets of this collection were stored under before projects
-    /// ([`path_scope`] of the collection folder). Equal to `id` when implicit.
-    pub legacy_scope: String,
-    /// The manifest; `None` for an implicit project.
-    pub meta: Option<ProjectMeta>,
+    /// The manifest.
+    pub meta: ProjectMeta,
 }
 
 impl ProjectContext {
-    /// True when no `rigel-project.toml` was found (the collection is its own project).
-    pub fn is_implicit(&self) -> bool {
-        self.meta.is_none()
-    }
-
     /// Folder of the personal overlays (`environments/.local/`).
     pub fn local_env_dir(&self) -> PathBuf {
         self.env_dir.join(LOCAL_ENV_DIR)
@@ -263,24 +270,18 @@ impl ProjectContext {
 
     /// The selected environment saved in the project file.
     pub fn selected_environment(&self) -> Option<&str> {
-        self.meta.as_ref()?.environment.as_deref()
+        self.meta.environment.as_deref()
     }
 
-    /// Project name (the collection folder name when implicit).
+    /// Project name.
     pub fn name(&self) -> String {
-        match &self.meta {
-            Some(m) => m.name.clone(),
-            None => self
-                .project_root
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-        }
+        self.meta.name.clone()
     }
 
-    /// True when the environments are the project's shared folder (not the collection's own).
+    /// True when the collection sits below the project root (not at it), so the
+    /// environments are shared with the project's other collections.
     pub fn shares_environments(&self) -> bool {
-        self.env_dir != self.collection_root.join(ENV_DIR)
+        self.collection_root != self.project_root
     }
 
     /// The environments in [`ProjectContext::env_dir`], without personal overlays.
@@ -301,30 +302,12 @@ impl ProjectContext {
     }
 }
 
-fn has_own_connections(dir: &Path) -> bool {
-    // `kafka/` is the folder of older Kafka profiles, still read.
-    CONNECTION_FOLDERS
-        .iter()
-        .chain(&["kafka"])
-        .any(|f| dir.join(f).is_dir())
-}
-
 /// The context of the collection at `collection_root`: its project's environments and
-/// connections, or its own when it has no project (or still has its own folders).
-/// A project file that cannot be read is an error.
-pub fn try_context_for(collection_root: &Path) -> Result<ProjectContext, FsError> {
-    let legacy_scope = path_scope(collection_root);
-    let own_envs = collection_root.join(ENV_DIR);
+/// connections. Fails with [`FsError::NotInProject`] when no project is found above it, and
+/// when the project file cannot be read.
+pub fn context_for(collection_root: &Path) -> Result<ProjectContext, FsError> {
     let Some(found) = find_project(collection_root) else {
-        return Ok(ProjectContext {
-            collection_root: collection_root.to_path_buf(),
-            project_root: collection_root.to_path_buf(),
-            env_dir: own_envs,
-            connections_root: collection_root.to_path_buf(),
-            id: legacy_scope.clone(),
-            legacy_scope,
-            meta: None,
-        });
+        return Err(FsError::NotInProject(collection_root.to_path_buf()));
     };
     let meta = load_project(&found)?;
     // Keep the caller's spelling when the collection folder is the project root.
@@ -334,16 +317,6 @@ pub fn try_context_for(collection_root: &Path) -> Result<ProjectContext, FsError
     } else {
         found
     };
-    let env_dir = if own_envs.is_dir() {
-        own_envs
-    } else {
-        project_root.join(ENV_DIR)
-    };
-    let connections_root = if has_own_connections(collection_root) {
-        collection_root.to_path_buf()
-    } else {
-        project_root.join(CONNECTIONS_DIR)
-    };
     let id = if meta.id.trim().is_empty() {
         path_scope(&project_root)
     } else {
@@ -351,43 +324,12 @@ pub fn try_context_for(collection_root: &Path) -> Result<ProjectContext, FsError
     };
     Ok(ProjectContext {
         collection_root: collection_root.to_path_buf(),
+        env_dir: project_root.join(ENV_DIR),
+        connections_root: project_root.join(CONNECTIONS_DIR),
         project_root,
-        env_dir,
-        connections_root,
         id,
-        legacy_scope,
-        meta: Some(meta),
+        meta,
     })
-}
-
-/// [`try_context_for`] that never fails: an unreadable project file counts as a project
-/// without a manifest (its folders are still used; the scope is its path).
-pub fn context_for(collection_root: &Path) -> ProjectContext {
-    match try_context_for(collection_root) {
-        Ok(c) => c,
-        Err(_) => {
-            let mut c = ProjectContext {
-                collection_root: collection_root.to_path_buf(),
-                project_root: collection_root.to_path_buf(),
-                env_dir: collection_root.join(ENV_DIR),
-                connections_root: collection_root.to_path_buf(),
-                id: path_scope(collection_root),
-                legacy_scope: path_scope(collection_root),
-                meta: None,
-            };
-            if let Some(found) = find_project(collection_root) {
-                if !c.env_dir.is_dir() {
-                    c.env_dir = found.join(ENV_DIR);
-                }
-                if !has_own_connections(collection_root) {
-                    c.connections_root = found.join(CONNECTIONS_DIR);
-                }
-                c.id = path_scope(&found);
-                c.project_root = found;
-            }
-            c
-        }
-    }
 }
 
 /// Apply `<env_dir>/.local/<slug of env name>.toml` to `env`: its variables replace those
@@ -424,7 +366,7 @@ pub fn overlay_variables(base: &mut Vec<Variable>, over: Vec<Variable>) {
 pub struct Project {
     /// Project root.
     pub root: PathBuf,
-    /// The manifest (made up for an implicit project).
+    /// The manifest.
     pub meta: ProjectMeta,
     /// The project's environments (no personal overlays).
     pub environments: Vec<Environment>,
@@ -445,33 +387,12 @@ impl Project {
         })
     }
 
-    /// The collection at `collection_root` as its own project: its own environments, and the
-    /// id of today's path-hash keychain scope.
-    pub fn implicit(collection_root: &Path) -> Result<Project, FsError> {
-        let name = crate::fs::read_text(&collection_root.join(crate::fs::COLLECTION_FILE))
-            .ok()
-            .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
-            .and_then(|t| t.get("name").and_then(|n| n.as_str()).map(str::to_owned))
-            .unwrap_or_default();
-        Ok(Project {
-            root: collection_root.to_path_buf(),
-            meta: ProjectMeta {
-                name,
-                id: path_scope(collection_root),
-                environment: None,
-                secrets: SecretsCfg::default(),
-            },
-            environments: crate::fs::load_environments_in(&collection_root.join(ENV_DIR))?,
-            collections: vec![collection_root.to_path_buf()],
-        })
-    }
-
-    /// The project a collection belongs to: [`Project::open`] of the project found above it,
-    /// else [`Project::implicit`].
+    /// The project a collection belongs to ([`Project::open`] of the project found above
+    /// it); [`FsError::NotInProject`] when there is none.
     pub fn for_collection(collection_root: &Path) -> Result<Project, FsError> {
         match find_project(collection_root) {
             Some(root) => Project::open(&root),
-            None => Project::implicit(collection_root),
+            None => Err(FsError::NotInProject(collection_root.to_path_buf())),
         }
     }
 }
@@ -517,13 +438,10 @@ pub fn find_collections(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-// ---------------------------------------------------------------------------
-// Legacy collection variables
-// ---------------------------------------------------------------------------
-
 /// Add `vars` to every environment that lacks the key (the environment's value wins);
 /// with no environment, a [`DEFAULT_ENVIRONMENT`] one is created. Secret values are not
-/// carried (they live in the keychain). Returns `(environment, key)` for every key added.
+/// carried (they live in the keychain). Importers use it for collection variables and
+/// globals. Returns `(environment, key)` for every key added.
 pub fn fold_variables_into(
     environments: &mut Vec<Environment>,
     vars: &[Variable],
@@ -552,179 +470,6 @@ pub fn fold_variables_into(
         }
     }
     added
-}
-
-/// Move an in-memory collection's legacy `meta.variables` into its environments
-/// ([`fold_variables_into`]); `meta.variables` is left empty.
-pub fn fold_legacy_variables(c: &mut Collection) -> Vec<(String, String)> {
-    let vars = std::mem::take(&mut c.meta.variables);
-    fold_variables_into(&mut c.environments, &vars)
-}
-
-/// A secret the migration moves in the keychain: from the collection level of the old scope
-/// to each listed environment of the project scope.
-#[derive(Clone, PartialEq, Eq)]
-pub struct SecretMove {
-    /// Variable name.
-    pub key: String,
-    /// A literal value found in `rigel.toml` (hand-edited file); normally `None` and the
-    /// value is read from the keychain.
-    pub value: Option<String>,
-    /// Environments that get the value (those that did not have the key).
-    pub environments: Vec<String>,
-}
-
-impl std::fmt::Debug for SecretMove {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SecretMove")
-            .field("key", &self.key)
-            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
-            .field("environments", &self.environments)
-            .finish()
-    }
-}
-
-/// What [`migrate_collection_variables`] did (or would do, in a dry run).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct MigrationReport {
-    /// Collection root.
-    pub root: PathBuf,
-    /// Folder of the environments written.
-    pub env_dir: PathBuf,
-    /// Environments created (a collection without any gets `local`).
-    pub created: Vec<String>,
-    /// `(environment, key)` added to an environment.
-    pub added: Vec<(String, String)>,
-    /// `(environment, key)` the environment already had: its value was kept.
-    pub kept: Vec<(String, String)>,
-    /// Secrets to move in the keychain (see `rigel_secrets::move_migrated_secrets`).
-    pub secrets: Vec<SecretMove>,
-    /// Number of `[[variables]]` removed from `rigel.toml`.
-    pub removed: usize,
-    /// Nothing was written.
-    pub dry_run: bool,
-}
-
-impl MigrationReport {
-    /// True when the collection had no legacy variables (nothing to do).
-    pub fn is_empty(&self) -> bool {
-        self.removed == 0
-    }
-}
-
-/// Move the legacy `[[variables]]` of the collection at `root` into its environments
-/// (ADR 0030): every environment gets the keys it lacks (the environment's value wins), a
-/// collection with no environment gets `local`, and `rigel.toml` loses its `[[variables]]`
-/// (the rest of the file, comments included, is kept). Secret values are not in files: the
-/// report lists them for the keychain move, which the caller does before calling this with
-/// `dry_run = false`. Idempotent: a migrated collection reports nothing to do.
-pub fn migrate_collection_variables(
-    root: &Path,
-    dry_run: bool,
-) -> Result<MigrationReport, FsError> {
-    let manifest = root.join(crate::fs::COLLECTION_FILE);
-    if !manifest.is_file() {
-        return Err(FsError::NotACollection(root.to_owned()));
-    }
-    let text = crate::fs::read_text(&manifest)?;
-    let meta: crate::CollectionMeta = toml::from_str(&text).map_err(|source| FsError::Parse {
-        path: manifest.clone(),
-        source,
-    })?;
-    let ctx = try_context_for(root)?;
-    let mut report = MigrationReport {
-        root: root.to_path_buf(),
-        env_dir: ctx.env_dir.clone(),
-        dry_run,
-        ..Default::default()
-    };
-    if meta.variables.is_empty() {
-        return Ok(report);
-    }
-    report.removed = meta.variables.len();
-    let mut envs = ctx.load_environments()?;
-    if envs.is_empty() {
-        report.created.push(DEFAULT_ENVIRONMENT.to_owned());
-    }
-    for v in &meta.variables {
-        for e in &envs {
-            if e.variables.iter().any(|x| x.key == v.key) {
-                report.kept.push((e.name.clone(), v.key.clone()));
-            }
-        }
-    }
-    let added = fold_variables_into(&mut envs, &meta.variables);
-    for v in meta.variables.iter().filter(|v| v.secret) {
-        let environments: Vec<String> = added
-            .iter()
-            .filter(|(_, k)| *k == v.key)
-            .map(|(e, _)| e.clone())
-            .collect();
-        if environments.is_empty() {
-            continue;
-        }
-        let literal =
-            (!v.value.is_empty() && !crate::is_reference(&v.value)).then(|| v.value.clone());
-        report.secrets.push(SecretMove {
-            key: v.key.clone(),
-            value: literal,
-            environments,
-        });
-    }
-    report.added = added;
-    if dry_run {
-        return Ok(report);
-    }
-    let touched: BTreeSet<&str> = report
-        .added
-        .iter()
-        .map(|(e, _)| e.as_str())
-        .chain(report.created.iter().map(String::as_str))
-        .collect();
-    // Rewrite only the environment files that changed, under their own file names.
-    let files = crate::fs::environment_files(&ctx.env_dir)?;
-    for env in envs.iter().filter(|e| touched.contains(e.name.as_str())) {
-        match files.iter().find(|(e, _)| e.name == env.name) {
-            Some((_, path)) => crate::fs::save_environment_file(path, env)?,
-            None => {
-                crate::fs::save_environment_in(&ctx.env_dir, env)?;
-            }
-        }
-    }
-    crate::fs::atomic_write(&manifest, without_variables(&text)?.as_bytes())?;
-    Ok(report)
-}
-
-/// `rigel.toml` text without its `[[variables]]` tables. Removes the blocks as text (so the
-/// rest of the file and its comments stay), then checks the result parses to the same
-/// manifest; if it does not (an unusual layout), the manifest is written out fresh.
-fn without_variables(text: &str) -> Result<String, FsError> {
-    let mut out = String::with_capacity(text.len());
-    let mut skipping = false;
-    for line in text.split_inclusive('\n') {
-        let t = line.trim_start();
-        if t.starts_with('[') {
-            skipping = t.starts_with("[[variables]]")
-                || t.starts_with("[variables")
-                || t.starts_with("[[variables.");
-        }
-        if !skipping {
-            out.push_str(line);
-        }
-    }
-    while out.ends_with("\n\n") {
-        out.pop();
-    }
-    let parse = |s: &str| toml::from_str::<toml::Table>(s).ok();
-    let mut want = parse(text).unwrap_or_default();
-    want.remove("variables");
-    if parse(&out).is_some_and(|got| got == want) {
-        return Ok(out);
-    }
-    toml::to_string_pretty(&want).map_err(|source| FsError::Serialize {
-        what: crate::fs::COLLECTION_FILE.to_owned(),
-        source,
-    })
 }
 
 #[cfg(test)]

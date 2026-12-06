@@ -183,9 +183,6 @@ fn facts(
     extra: &BTreeMap<String, String>,
 ) -> Vec<RequestFacts> {
     let mut vars = BTreeMap::new();
-    for v in c.meta.variables.iter().filter(|v| v.enabled && !v.secret) {
-        vars.insert(v.key.clone(), v.value.clone());
-    }
     if let Some(e) = env {
         for v in e.variables.iter().filter(|v| v.enabled && !v.secret) {
             vars.insert(v.key.clone(), v.value.clone());
@@ -348,16 +345,13 @@ pub async fn execute(
     for (k, v) in &extra {
         overrides.insert(k.clone(), v.clone());
     }
-    let mut collection_overrides = VarMap::new();
     for (k, v) in &job.secrets {
         overrides.insert(k.clone(), v.clone());
-        collection_overrides.insert(k.clone(), v.clone());
     }
     let o = &job.options;
     let opts = RunOptions {
         environment: environment.clone(),
         environment_overrides: overrides,
-        collection_overrides,
         iterations: opt_u64(o, "iterations").unwrap_or(0).min(10_000) as u32,
         only: o.get("folder").and_then(Value::as_str).map(str::to_string),
         bail: o.get("bail").and_then(Value::as_bool).unwrap_or(false),

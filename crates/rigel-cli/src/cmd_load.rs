@@ -218,7 +218,6 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
 
     // Secrets come from RIGEL_SECRET_<KEY>, never from files.
     let mut overrides = VarMap::new();
-    let mut collection_overrides = VarMap::new();
     if let Some(env) = &environment {
         for v in env
             .variables
@@ -228,16 +227,6 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
             if let Ok(val) = std::env::var(crate::secret_env_name(&v.key)) {
                 overrides.insert(v.key.clone(), val);
             }
-        }
-    }
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(crate::secret_env_name(&v.key)) {
-            collection_overrides.insert(v.key.clone(), val);
         }
     }
     overrides.extend(crate::parse_kv(&args.env_vars)?);
@@ -259,7 +248,7 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     if trust == rigel_engine::Trust::Restricted && !json {
         eprintln!("warning: {}", crate::cmd_trust::notice(&dir));
     }
-    let secret_resolver = crate::cmd_secrets::resolver_for(&collection, environment.as_ref())?;
+    let secret_resolver = crate::cmd_secrets::resolver_for(environment.as_ref())?;
 
     // Workspace policy: the same guard `rigel run` uses, on every send.
     let env_name = environment.as_ref().map(|e| e.name.clone());
@@ -279,7 +268,6 @@ pub async fn run(args: LoadArgs, json: bool) -> Result<bool> {
     let options = RunOptions {
         environment,
         environment_overrides: overrides,
-        collection_overrides,
         base_dir: dir.clone(),
         script_limits: Limits {
             timeout: Duration::from_secs(10),

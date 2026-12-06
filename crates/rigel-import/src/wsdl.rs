@@ -94,6 +94,7 @@ impl WsdlImporter {
         let mut c = empty_collection(name);
         c.root.items = items;
         Ok(Imported {
+            variables: Vec::new(),
             collection: c,
             warnings,
         })

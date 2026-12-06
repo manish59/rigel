@@ -79,7 +79,7 @@ pub struct Target {
     /// Variables to use; `None`: read the collection's own (blocking, on the pool).
     pub scopes: Option<VariableScopes>,
     /// The app's global variables (used when `scopes` is `None`).
-    pub globals: VarMap,
+    pub run_values: VarMap,
 }
 
 impl std::fmt::Debug for Target {
@@ -94,17 +94,13 @@ impl std::fmt::Debug for Target {
 
 /// Variables of the collection at `root` in environment `env` (blocking: reads files and the
 /// keychain for secret variables), the way the app builds them when the collection is open.
-pub fn scopes_for(root: &Path, env: Option<&str>, globals: &VarMap) -> VariableScopes {
+pub fn scopes_for(root: &Path, env: Option<&str>, run_values: &VarMap) -> VariableScopes {
     let mut envs = crate::app::load_envs(root);
-    let mut vars = crate::exec::read_context(root, None).variables;
-    crate::panels::env::host::fill_workspace_secrets(root, &mut envs, &mut vars);
+    crate::panels::env::host::fill_workspace_secrets(root, &mut envs);
     let mut v = VariableScopes {
-        globals: globals.clone(),
+        local: run_values.clone(),
         ..VariableScopes::default()
     };
-    for var in vars.iter().filter(|x| x.enabled) {
-        v.collection.insert(var.key.clone(), var.value.clone());
-    }
     if let Some(e) = env.and_then(|n| envs.iter().find(|e| e.name == n)) {
         for var in e.variables.iter().filter(|x| x.enabled) {
             v.environment.insert(var.key.clone(), var.value.clone());
@@ -161,7 +157,7 @@ async fn inner(t: Target) -> Outcome {
     let scopes = match t.scopes.clone() {
         Some(s) => s,
         None => {
-            let (root, env, g) = (t.root.clone(), t.env.clone(), t.globals.clone());
+            let (root, env, g) = (t.root.clone(), t.env.clone(), t.run_values.clone());
             match blocking(move || scopes_for(&root, env.as_deref(), &g)).await {
                 Ok(s) => s,
                 Err(e) => return Outcome::Failed(e),
@@ -190,7 +186,7 @@ async fn database(t: Target, scopes: VariableScopes) -> Outcome {
     };
     let (c2, name, kind) = (ctx.clone(), t.name.clone(), t.kind.clone());
     let prep = blocking(move || {
-        let mut cfg = match rigel_db::load_connection(&c2.root, &name) {
+        let mut cfg = match rigel_db::load_connection(&crate::project_ui::conns(&c2.root), &name) {
             Ok(c) => c,
             Err(e) => return DbPrep::Done(Outcome::Failed(e.to_string())),
         };

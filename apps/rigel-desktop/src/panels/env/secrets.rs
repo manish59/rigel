@@ -29,26 +29,23 @@ pub fn default_store() -> Arc<dyn SecretStore> {
         .clone()
 }
 
-fn context(root: &Path) -> rigel_model::project::ProjectContext {
+/// The keychain scope of a collection: its project's id (ADR 0030). Reads
+/// `rigel-project.toml` (blocking, small). Empty outside a project (nothing opens there).
+pub fn scope_id(root: &Path) -> String {
     let root = rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     rigel_model::project::context_for(&root)
+        .map(|c| c.id)
+        .unwrap_or_default()
 }
 
-/// The keychain scope of a collection: its project's id (ADR 0030). Reads
-/// `rigel-project.toml` (blocking, small).
-pub fn scope_id(root: &Path) -> String {
-    context(root).id
-}
-
-/// The process store for the collection at `root` and its scope
-/// (`rigel_secrets::store_for`).
+/// The process store and the keychain scope of the collection at `root`.
 pub fn store_for(root: &Path) -> (Arc<dyn SecretStore>, String) {
     with_store(default_store(), root)
 }
 
 /// [`store_for`] over another store (tests, injected stores).
 pub fn with_store(inner: Arc<dyn SecretStore>, root: &Path) -> (Arc<dyn SecretStore>, String) {
-    rigel_secrets::store_for(inner, &context(root))
+    (inner, scope_id(root))
 }
 
 fn key(scope: &str, env: Option<&str>, name: &str) -> SecretKey {

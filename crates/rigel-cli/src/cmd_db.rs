@@ -119,14 +119,14 @@ pub async fn run(args: DbArgs, json: bool) -> Result<bool> {
     }
 }
 
-/// Folder holding `databases/` for the collection at `dir`: its own, or its project's
-/// `connections/` (ADR 0030).
-fn connections(dir: &Path) -> std::path::PathBuf {
-    rigel_model::project::context_for(dir).connections_root
+/// The project's `connections/` folder (holding `databases/`) for the collection at `dir`
+/// (ADR 0030). Fails outside a project.
+fn connections(dir: &Path) -> Result<std::path::PathBuf> {
+    Ok(rigel_model::project::context_for(dir)?.connections_root)
 }
 
 fn list(collection: &Path, json: bool) -> Result<bool> {
-    let conns = list_connections(&connections(collection))?;
+    let conns = list_connections(&connections(collection)?)?;
     if json {
         let items: Vec<_> = conns
             .iter()
@@ -177,12 +177,9 @@ async fn open(
         );
     }
     let collection = load_collection(&c.collection)?;
-    let file = load_connection(&connections(&c.collection), &c.connection)?;
+    let file = load_connection(&connections(&c.collection)?, &c.connection)?;
 
     let mut vars = VariableScopes::default();
-    for v in collection.meta.variables.iter().filter(|v| v.enabled) {
-        vars.collection.insert(v.key.clone(), v.value.clone());
-    }
     let mut env_name = None;
     let mut env_production = false;
     if let Some(sel) = &c.environment {
@@ -208,13 +205,11 @@ async fn open(
     }
 
     let root = std::fs::canonicalize(&c.collection)?;
-    let (keychain, scope) = rigel_secrets::store_for(
-        std::sync::Arc::new(rigel_secrets::KeychainStore::new()),
-        &rigel_model::project::context_for(&root),
-    );
+    let scope = rigel_model::project::context_for(&root)?.id;
+    let keychain = rigel_secrets::KeychainStore::new();
     let ctx = ResolveContext {
         vars: &vars,
-        store: Some(keychain.as_ref()),
+        store: Some(&keychain),
         scope: &scope,
         environment: env_name.as_deref(),
     };
@@ -319,7 +314,7 @@ fn nosql_statement(
 async fn query(args: QueryArgs, json: bool) -> Result<bool> {
     if let Some(op) = &args.op {
         let config = load_connection(
-            &connections(&args.common.collection),
+            &connections(&args.common.collection)?,
             &args.common.connection,
         )?;
         let sql = nosql_statement(

@@ -18,6 +18,19 @@ use rigel_script::VariableScopes;
 pub use db::DbHub;
 pub use messages::{HubContext, MessageHub};
 
+/// The connections folder (`<project>/connections`) and keychain scope (the project id) of
+/// the collection at `root`. Outside a project: a `connections` folder under `root` that
+/// normally does not exist (nothing is configured) and no scope.
+pub fn project_of(root: &Path) -> (std::path::PathBuf, String) {
+    match rigel_model::project::context_for(root) {
+        Ok(c) => (c.connections_root, c.id),
+        Err(_) => (
+            root.join(rigel_model::project::CONNECTIONS_DIR),
+            String::new(),
+        ),
+    }
+}
+
 /// Whether `env` looks like a production environment by name (`prod`, `production`, ...).
 pub fn env_is_production(env: Option<&str>) -> bool {
     env.is_some_and(|e| e.to_ascii_lowercase().contains("prod"))
@@ -27,16 +40,12 @@ pub fn env_is_production(env: Option<&str>) -> bool {
 pub struct HubInputs<'a> {
     /// Collection directory.
     pub dir: &'a Path,
-    /// The loaded collection (its variables fill connection placeholders).
-    pub collection: &'a rigel_model::Collection,
-    /// The selected environment.
+    /// The selected environment (its variables fill connection placeholders).
     pub environment: Option<&'a rigel_model::Environment>,
-    /// `--var` style overrides.
+    /// `--env-var` style overrides of environment values (and resolved secrets).
     pub overrides: &'a rigel_script::VarMap,
-    /// Collection-level overrides (secrets from the process environment).
-    pub collection_overrides: &'a rigel_script::VarMap,
-    /// Run values (`--global-var`, capture and mock addresses): the highest layer.
-    pub globals: &'a rigel_script::VarMap,
+    /// Run values (capture and mock addresses): the highest layer.
+    pub run_values: &'a rigel_script::VarMap,
     /// Treat the run as production even when the environment's name does not say so.
     pub production: bool,
     /// Let `pm.db` write in a production run (connections with `allow_writes` only).
@@ -60,18 +69,14 @@ impl HubInputs<'_> {
 /// Variable scopes that fill `{{placeholders}}` in connection files.
 fn scopes_of(i: &HubInputs<'_>) -> VariableScopes {
     let mut v = VariableScopes::default();
-    for var in i.collection.meta.variables.iter().filter(|x| x.enabled) {
-        v.collection.insert(var.key.clone(), var.value.clone());
-    }
-    v.collection.extend(i.collection_overrides.clone());
     if let Some(e) = i.environment {
         for var in e.variables.iter().filter(|x| x.enabled) {
             v.environment.insert(var.key.clone(), var.value.clone());
         }
     }
     v.environment.extend(i.overrides.clone());
-    // Run values (`--global-var`, capture and mock addresses) win, as in the run (ADR 0030).
-    v.local.extend(i.globals.clone());
+    // Run values (capture and mock addresses) win, as in the run (ADR 0030).
+    v.local.extend(i.run_values.clone());
     v
 }
 
@@ -100,8 +105,8 @@ pub fn build_integrations(
         return None;
     }
     let env_name = i.environment.map(|e| e.name.clone());
-    let (store, scope) =
-        rigel_secrets::store_for(i.store(), &rigel_model::project::context_for(&root));
+    let scope = project_of(&root).1;
+    let store = i.store();
     Some(rigel_integrations::Integrations::new(
         rigel_integrations::config::Context {
             scope,
@@ -126,7 +131,7 @@ pub fn build_hubs(i: &HubInputs<'_>) -> (Option<Arc<DbHub>>, Option<Arc<MessageH
 }
 
 /// [`build_hubs`] with the variable scopes already computed (the desktop's send has them;
-/// `collection`, `overrides`, `collection_overrides` and `globals` of `i` are not read).
+/// `overrides` and `run_values` of `i` are not read).
 pub fn build_hubs_with_vars(
     i: &HubInputs<'_>,
     vars: VariableScopes,
@@ -134,9 +139,9 @@ pub fn build_hubs_with_vars(
     let env_name = i.environment.map(|e| e.name.clone());
     let root = rigel_model::portable::canonicalize(i.dir).unwrap_or_else(|_| i.dir.to_path_buf());
     // Connections and secrets come from the collection's project (ADR 0030).
-    let ctx = rigel_model::project::context_for(&root);
-    let db = ctx
-        .connection_dir(rigel_db::config::DATABASES_DIR)
+    let (connections, scope) = project_of(&root);
+    let db = connections
+        .join(rigel_db::config::DATABASES_DIR)
         .is_dir()
         .then(|| {
             DbHub::with_store(
@@ -154,12 +159,11 @@ pub fn build_hubs_with_vars(
     if let Some(g) = &i.guard {
         h.set_guard(g.clone());
     }
-    let (store, scope) = rigel_secrets::store_for(i.store(), &ctx);
     h.set_context(HubContext {
         vars,
         env_name,
         scope,
-        store: Some(store),
+        store: Some(i.store()),
         production: production_of(i),
         allow_prod_publish: i.allow_prod_publish,
     });

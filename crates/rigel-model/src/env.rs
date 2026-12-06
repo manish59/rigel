@@ -217,7 +217,7 @@ fn script_sets(text: &str, out: &mut BTreeSet<String>) {
 
 /// The variables a collection's requests, folders and collection settings use (`{{name}}`),
 /// minus the ones the run sets itself (script `.set("name", …)` calls and `[[extract]]`
-/// rules). Legacy collection variables are not counted as uses.
+/// rules).
 pub fn used_variables(collection: &Collection) -> BTreeSet<String> {
     fn walk(f: &Folder, text: &mut String, set: &mut BTreeSet<String>) {
         push(text, toml::to_string(&f.auth));

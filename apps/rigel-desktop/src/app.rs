@@ -762,9 +762,12 @@ impl AppView {
                     session = old;
                 }
             }
-            let project = rigel_model::project::context_for(&r2);
+            // A collection lives in a project (ADR 0030); outside one, offer to create it.
+            let Ok(project) = rigel_model::project::context_for(&r2) else {
+                return Opened::NotInProject;
+            };
             let mut envs = load_envs(&r2);
-            crate::panels::env::host::fill_workspace_secrets(&r2, &mut envs, &mut []);
+            crate::panels::env::host::fill_workspace_secrets(&r2, &mut envs);
             let overlays = load_overlays(&project, &envs);
             let branch = rigel_vcs::Repo::open(&r2)
                 .ok()
@@ -816,6 +819,13 @@ impl AppView {
                 self.coll_open_failed(&root);
                 self.open_failed(root, message, window, cx);
                 self.coll_drop_closed(cx);
+                return;
+            }
+            Opened::NotInProject => {
+                self.opening = Some(OpenState::NoProject { root });
+                self.restore_window_title(window);
+                self.coll_drop_closed(cx);
+                cx.notify();
                 return;
             }
             Opened::NotACollection(found) => {
@@ -1069,16 +1079,13 @@ impl AppView {
     pub fn set_env(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         let mut save = None;
         if let Some(ws) = &mut self.ws {
-            let in_project = !ws.project.is_implicit();
             if ix.is_none() && !ws.envs.is_empty() {
                 self.env_open = false;
                 cx.notify();
                 return;
             }
             ws.active_env = ix;
-            if in_project
-                && let Some(name) = ix.and_then(|i| ws.envs.get(i)).map(|e| e.name.clone())
-            {
+            if let Some(name) = ix.and_then(|i| ws.envs.get(i)).map(|e| e.name.clone()) {
                 self.project_envs
                     .insert(ws.project.project_root.clone(), name.clone());
                 save = Some((ws.project.project_root.clone(), name));
@@ -2293,6 +2300,8 @@ enum Opened {
     Ready(Box<Loaded>),
     /// Not a collection: what a bounded search found inside it.
     NotACollection(rigel_workspace::FindResult),
+    /// A collection in no project.
+    NotInProject,
     /// Cannot open (the message says why).
     Failed(String),
 }
@@ -2331,7 +2340,7 @@ pub(crate) fn load_overlays(
 /// The collection's environments (blocking), sorted by name.
 pub(crate) fn load_envs(root: &Path) -> Vec<Environment> {
     let mut out: Vec<Environment> =
-        std::fs::read_dir(rigel_model::project::context_for(root).env_dir)
+        std::fs::read_dir(crate::project_ui::env_dir(root).unwrap_or_default())
             .into_iter()
             .flatten()
             .flatten()

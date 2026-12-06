@@ -5,7 +5,7 @@ url = "{{s3_url}}/{{s3_bucket}}?list-type=2"
 docs = '''
 The request itself is unsigned: the bucket must not be public. The test script then does what
 an app test does after an upload: put, waitFor, get, head/exists, list and delete through
-`storage/s3.toml` (SigV4-signed with the keys from the environment).
+`connections/storage/s3.toml` (SigV4-signed with the keys from the environment).
 '''
 
 [scripts.tests]

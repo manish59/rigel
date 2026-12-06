@@ -118,7 +118,7 @@ impl Orders {
             messages: Some(self.msgs.clone() as Arc<dyn rigel_script::MessageService>),
             run_id: Some(RUN_ID.into()),
             base_dir: self.root.clone(),
-            collection_overrides: vars,
+            run_values: vars,
             script_limits: Limits {
                 timeout: Duration::from_secs(15),
                 ..Limits::default()
@@ -184,14 +184,6 @@ async fn restricted_trust_runs_no_publish() {
 async fn publish_steps_and_errors_never_leak_secrets() {
     let h = orders().await;
     let mut c = rigel_model::fs::load_collection(&h.root).unwrap();
-    c.meta.variables.push(rigel_model::Variable {
-        key: "api_key".into(),
-        value: String::new(),
-        enabled: true,
-        secret: true,
-        description: None,
-        ..Default::default()
-    });
     let leaky = r#"
         pm.test("leaky", async () => {
           const k = pm.collectionVariables.get("api_key");
@@ -208,8 +200,7 @@ async fn publish_steps_and_errors_never_leak_secrets() {
             .push_str(leaky);
     }
     let mut opts = h.options();
-    opts.collection_overrides
-        .insert("api_key".into(), "SUPERSECRET-123".into());
+    crate::e2e_tests::secret_env(&mut opts, "api_key", "SUPERSECRET-123");
     let s = h.run(&c, &opts).await;
     let st = s.results[0]
         .steps
@@ -297,7 +288,7 @@ impl rigel_engine::single::SendGuard for DenyHost {
 async fn publish_honours_allow_publish_and_the_policy_deny_list() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_path_buf();
-    std::fs::create_dir_all(root.join("messaging")).unwrap();
+    std::fs::create_dir_all(root.join("connections/messaging")).unwrap();
     let msgs = MessageHub::new(root.clone());
     let publish = |src: &str| {
         let msgs = msgs.clone();
@@ -313,7 +304,7 @@ async fn publish_honours_allow_publish_and_the_policy_deny_list() {
     };
     // `allow_publish = false` forbids publishing through that profile.
     std::fs::write(
-        root.join("messaging/kafka.toml"),
+        root.join("connections/messaging/kafka.toml"),
         "brokers = \"blocked.example:9092\"\nallow_publish = false\n",
     )
     .unwrap();
@@ -322,7 +313,7 @@ async fn publish_honours_allow_publish_and_the_policy_deny_list() {
 
     // A policy deny list is consulted for the broker host before any connection.
     std::fs::write(
-        root.join("messaging/kafka.toml"),
+        root.join("connections/messaging/kafka.toml"),
         "brokers = \"ok.example:9092,blocked.example:9092\"\n",
     )
     .unwrap();
@@ -332,7 +323,7 @@ async fn publish_honours_allow_publish_and_the_policy_deny_list() {
     assert!(e.contains("deny list"), "{e}");
 
     std::fs::write(
-        root.join("messaging/redis.toml"),
+        root.join("connections/messaging/redis.toml"),
         "url = \"redis://user:hunter2@blocked.example:6379\"\n",
     )
     .unwrap();
@@ -424,9 +415,9 @@ async fn kafka_publish_against_a_live_broker_when_opted_in() {
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("messaging")).unwrap();
+    std::fs::create_dir_all(dir.path().join("connections/messaging")).unwrap();
     std::fs::write(
-        dir.path().join("messaging/kafka.toml"),
+        dir.path().join("connections/messaging/kafka.toml"),
         format!("brokers = \"{brokers}\"\n"),
     )
     .unwrap();

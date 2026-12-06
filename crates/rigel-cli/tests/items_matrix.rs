@@ -21,17 +21,36 @@ fn rigel(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn meta(vars: Vec<Variable>) -> CollectionMeta {
-    CollectionMeta {
+/// A collection in its own project whose selected environment `local` holds `vars`.
+fn collection(dir: &Path, vars: Vec<Variable>) {
+    let meta = CollectionMeta {
         name: "M".into(),
         format: 1,
         description: None,
-        variables: vars,
         auth: Auth::None,
         scripts: Scripts::default(),
         network: Default::default(),
         git: Default::default(),
-    }
+    };
+    save_collection_meta(dir, &meta).unwrap();
+    rigel_model::project::save_project(
+        dir,
+        &rigel_model::project::ProjectMeta {
+            name: "M".into(),
+            environment: Some("local".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    rigel_model::fs::save_environment(
+        dir,
+        &rigel_model::Environment {
+            name: "local".into(),
+            color: None,
+            variables: vars,
+        },
+    )
+    .unwrap();
 }
 
 fn tests(code: &str) -> Scripts {
@@ -56,7 +75,7 @@ async fn sse_item_runs_with_tests_and_a_timeline_step() {
         .mount(&server)
         .await;
     let dir = tempfile::tempdir().unwrap();
-    save_collection_meta(dir.path(), &meta(vec![])).unwrap();
+    collection(dir.path(), vec![]);
     let mut r = Request::of_kind("events", RequestKind::Sse);
     r.websocket = Some(WebsocketSpec {
         url: format!("{}/events", server.uri()),
@@ -114,9 +133,9 @@ async fn matrix_runs_once_per_value_and_groups_results() {
             .await;
     }
     let dir = tempfile::tempdir().unwrap();
-    save_collection_meta(
+    collection(
         dir.path(),
-        &meta(vec![
+        vec![
             Variable {
                 key: "base".into(),
                 value: server.uri(),
@@ -129,9 +148,8 @@ async fn matrix_runs_once_per_value_and_groups_results() {
                 multi: true,
                 ..Default::default()
             },
-        ]),
-    )
-    .unwrap();
+        ],
+    );
     let mut r = Request::new("ping", "GET", "{{base}}/{{stage}}");
     r.scripts = tests("pm.test('ok', () => pm.response.to.have.status(200));");
     save_request(&dir.path().join("ping.req.toml"), &r).unwrap();
@@ -162,17 +180,16 @@ async fn matrix_runs_once_per_value_and_groups_results() {
 #[test]
 fn matrix_warns_about_values_outside_the_choices_and_bare_var_uses_the_selection() {
     let dir = tempfile::tempdir().unwrap();
-    save_collection_meta(
+    collection(
         dir.path(),
-        &meta(vec![Variable {
+        vec![Variable {
             key: "stage".into(),
             value: "a,b".into(),
             choices: vec!["a".into(), "b".into()],
             multi: true,
             ..Default::default()
-        }]),
-    )
-    .unwrap();
+        }],
+    );
     let mut r = Request::new("skipper", "GET", "http://127.0.0.1:1/");
     r.scripts.pre_request = Some(Script {
         lang: ScriptLang::Js,

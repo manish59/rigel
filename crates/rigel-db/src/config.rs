@@ -432,7 +432,7 @@ pub struct ResolveContext<'a> {
     pub vars: &'a VariableScopes,
     /// Keychain (or other secret store); `None` skips the keychain.
     pub store: Option<&'a dyn SecretStore>,
-    /// Keychain scope, see `rigel_secrets::scope_for_root`.
+    /// Keychain scope: the project id (ADR 0030).
     pub scope: &'a str,
     /// Active environment name, if any.
     pub environment: Option<&'a str>,

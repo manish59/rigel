@@ -563,8 +563,6 @@ pub fn scope_badge(scope: VarScope) -> &'static str {
         VarScope::Local => "LOCAL",
         VarScope::Data => "DATA",
         VarScope::Environment => "ENV",
-        VarScope::Collection => "COLL",
-        VarScope::Global => "GLOBAL",
         VarScope::Dynamic => "$",
     }
 }
@@ -574,8 +572,6 @@ fn scope_word(scope: VarScope) -> &'static str {
         VarScope::Local => "local",
         VarScope::Data => "data",
         VarScope::Environment => "environment",
-        VarScope::Collection => "collection",
-        VarScope::Global => "globals",
         VarScope::Dynamic => "dynamic",
     }
 }
@@ -830,7 +826,5 @@ mod tests {
     #[test]
     fn badges_name_every_scope() {
         assert_eq!(scope_badge(VarScope::Environment), "ENV");
-        assert_eq!(scope_badge(VarScope::Collection), "COLL");
-        assert_eq!(scope_badge(VarScope::Global), "GLOBAL");
     }
 }

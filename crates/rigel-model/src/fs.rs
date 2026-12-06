@@ -2,16 +2,15 @@
 //!
 //! ```text
 //! my-api/
-//!   rigel.toml                 collection meta, variables, auth, scripts
-//!   environments/
-//!     dev.toml                 one file per environment
+//!   rigel.toml                 collection meta, auth, scripts
 //!   users/                     a folder
 //!     folder.toml              optional: name, seq, auth, scripts
 //!     get-user.req.toml        one file per request
 //! ```
 //!
 //! One small file per request keeps diffs readable and merge conflicts
-//! local to the request that changed.
+//! local to the request that changed. Environments live in the project
+//! (`<project>/environments/`, see [`crate::project`]).
 
 use std::path::{Path, PathBuf};
 
@@ -49,6 +48,11 @@ pub enum FsError {
     },
     #[error("{0} is not a Rigel collection (missing {COLLECTION_FILE})")]
     NotACollection(PathBuf),
+    #[error(
+        "{0} is not in a Rigel project (no {file} in it or above it); run `rigel new project`",
+        file = crate::project::PROJECT_FILE
+    )]
+    NotInProject(PathBuf),
 }
 
 /// A hint for the most common hand-edit mistake: a Windows path such as
@@ -151,8 +155,8 @@ pub fn load_collection(root: &Path) -> Result<Collection, FsError> {
         return Err(FsError::NotACollection(root.to_owned()));
     }
     let meta: CollectionMeta = parse(&manifest)?;
-    // The project's environments, or the collection's own (ADR 0030).
-    let ctx = crate::project::try_context_for(root)?;
+    // The project's environments (ADR 0030).
+    let ctx = crate::project::context_for(root)?;
     let environments = load_environments_in(&ctx.env_dir)?;
 
     let mut root_folder = load_folder(root, root, true)?;
@@ -462,80 +466,8 @@ pub fn slugify(name: &str) -> String {
 }
 
 /// Write `rigel.toml`.
-///
-/// Collection variables are legacy (ADR 0030). `[[variables]]` is written as before for a
-/// collection that is in no project, or whose file still has them (not yet migrated);
-/// secret values among them are blanked. In a project they go into the environments on
-/// disk instead (each gains the keys it lacks; with none, `local` is created), so a save
-/// never drops them.
 pub fn save_collection_meta(root: &Path, meta: &CollectionMeta) -> Result<(), FsError> {
-    let legacy = keeps_legacy_variables(root);
-    write_meta(root, meta, legacy)?;
-    if !legacy && !meta.variables.is_empty() {
-        fold_into_environment_files(root, &meta.variables)?;
-    }
-    Ok(())
-}
-
-/// Add `vars` to the environment files of `root` (keys an environment lacks); with no
-/// environment, write them as `local`.
-fn fold_into_environment_files(root: &Path, vars: &[crate::Variable]) -> Result<(), FsError> {
-    let dir = crate::project::context_for(root).env_dir;
-    let existing = environment_files(&dir)?;
-    if existing.is_empty() {
-        let mut envs = Vec::new();
-        crate::project::fold_variables_into(&mut envs, vars);
-        for env in &envs {
-            save_environment_in(&dir, env)?;
-        }
-        return Ok(());
-    }
-    for (have, path) in existing {
-        let mut one = vec![have];
-        if !crate::project::fold_variables_into(&mut one, vars).is_empty() {
-            save_environment_file(&path, &one[0])?;
-        }
-    }
-    Ok(())
-}
-
-/// Write `rigel.toml`, with `meta.variables` as `[[variables]]` only when `legacy`.
-fn write_meta(root: &Path, meta: &CollectionMeta, legacy: bool) -> Result<(), FsError> {
-    let path = root.join(COLLECTION_FILE);
-    let mut text = to_toml(&path, meta)?;
-    if !meta.variables.is_empty() && legacy {
-        #[derive(Serialize)]
-        struct Legacy {
-            variables: Vec<crate::Variable>,
-        }
-        let mut legacy = Legacy {
-            variables: meta.variables.clone(),
-        };
-        for v in &mut legacy.variables {
-            if v.secret && !crate::is_reference(&v.value) {
-                v.value.clear();
-            }
-        }
-        if !text.is_empty() && !text.ends_with("\n\n") {
-            text.push('\n');
-        }
-        text.push_str(&to_toml(&path, &legacy)?);
-    }
-    write_text(&path, &text)
-}
-
-/// Whether a save keeps `meta.variables` as `[[variables]]` in `rigel.toml`: the collection
-/// is in no project (beta.1 layout, unchanged), or its file still has them.
-pub fn keeps_legacy_variables(root: &Path) -> bool {
-    has_legacy_variables(root) || crate::project::find_project(root).is_none()
-}
-
-/// True when `<root>/rigel.toml` has legacy `[[variables]]`.
-pub fn has_legacy_variables(root: &Path) -> bool {
-    read_text(&root.join(COLLECTION_FILE))
-        .ok()
-        .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
-        .is_some_and(|t| t.contains_key("variables"))
+    write(&root.join(COLLECTION_FILE), meta)
 }
 
 pub fn save_folder_meta(folder_dir: &Path, meta: &FolderMeta) -> Result<(), FsError> {
@@ -598,12 +530,11 @@ pub fn migrate_legacy_realtime(root: &Path) -> Result<usize, FsError> {
     Ok(n)
 }
 
-/// Write an environment of the collection at `root` to `<environments>/<slug>.toml`, where
-/// `<environments>` is the folder the collection's environments are loaded from (its
-/// project's, or its own: [`crate::project::context_for`]). Secret values are blanked so
-/// they never land in version control.
+/// Write an environment of the collection at `root` to `<project>/environments/<slug>.toml`
+/// ([`crate::project::context_for`]). Secret values are blanked so they never land in
+/// version control.
 pub fn save_environment(root: &Path, env: &Environment) -> Result<PathBuf, FsError> {
-    save_environment_in(&crate::project::context_for(root).env_dir, env)
+    save_environment_in(&crate::project::context_for(root)?.env_dir, env)
 }
 
 /// Write an environment to `<dir>/<slug>.toml` (secret values blanked).
@@ -630,23 +561,25 @@ pub fn save_environment_file(path: &Path, env: &Environment) -> Result<(), FsErr
 /// [`slugify`] (deduplicated with `-2`, `-3`…); `seq` is rewritten from
 /// item order, and the `path` fields of the input are ignored.
 ///
-/// Legacy collection variables in `collection.meta` (ADR 0030) go into the environments
-/// (an environment's own value wins; none gives `local`) unless `rigel.toml` already exists
-/// with `[[variables]]`. Environments are written where the collection loads them from: its
-/// own `environments/`, or its project's shared folder, where an existing environment of the
-/// same name only gains the keys it lacks.
+/// Environments are written to the project's `environments/` folder: for a collection below
+/// the project root an existing environment of the same name only gains the keys it lacks;
+/// a collection at the project root writes them as given. A collection with environments
+/// must be inside a project ([`FsError::NotInProject`]); one without may be written anywhere.
 pub fn save_collection(root: &Path, collection: &Collection) -> Result<(), FsError> {
-    let legacy = keeps_legacy_variables(root);
-    write_meta(root, &collection.meta, legacy)?;
+    let ctx = if collection.environments.is_empty() {
+        None
+    } else {
+        Some(crate::project::context_for(root)?)
+    };
+    save_collection_meta(root, &collection.meta)?;
     write_gitattributes(root)?;
-    let mut envs = collection.environments.clone();
-    if !legacy {
-        crate::project::fold_variables_into(&mut envs, &collection.meta.variables);
-    }
-    let ctx = crate::project::context_for(root);
+    let envs = &collection.environments;
+    let Some(ctx) = ctx else {
+        return save_items(root, &collection.root.items, true);
+    };
     if ctx.shares_environments() {
         let existing = environment_files(&ctx.env_dir)?;
-        for env in &envs {
+        for env in envs {
             match existing.iter().find(|(e, _)| e.name == env.name) {
                 Some((have, path)) => {
                     let mut merged = have.clone();
@@ -666,7 +599,7 @@ pub fn save_collection(root: &Path, collection: &Collection) -> Result<(), FsErr
         }
     } else {
         let mut taken = std::collections::HashSet::new();
-        for env in &envs {
+        for env in envs {
             let stem = unique(&mut taken, slugify(&env.name));
             save_environment_file(&ctx.env_dir.join(format!("{stem}.toml")), env)?;
         }
@@ -782,7 +715,7 @@ pub(crate) mod tests {
 
     #[test]
     fn case_only_name_differences_never_overwrite() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let reqs = ["Users", "users", "USERS"].map(|n| {
             Item::Request(RequestItem {
                 path: String::new(),
@@ -814,7 +747,7 @@ pub(crate) mod tests {
 
     #[test]
     fn save_collection_recommends_lf_line_endings_once() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         save_collection(dir.path(), &empty_collection(vec![], vec![])).unwrap();
         let attrs = dir.path().join(".gitattributes");
         assert!(
@@ -838,7 +771,7 @@ pub(crate) mod tests {
     #[test]
     fn crlf_checkouts_load_without_carriage_returns() {
         // What git writes with core.autocrlf=true on Windows.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let root = dir.path();
         let crlf = |s: &str| s.replace('\n', "\r\n");
         std::fs::write(root.join(COLLECTION_FILE), crlf("name = \"C\"\n")).unwrap();
@@ -888,7 +821,7 @@ pm.test("ok", () => {});
 
     #[test]
     fn a_deliberate_carriage_return_survives_saving_and_crlf_checkout() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let p = dir.path().join("raw.req.toml");
         let mut req = Request::new("Raw", "POST", "u");
         req.body = Body::Raw {
@@ -906,7 +839,7 @@ pm.test("ok", () => {});
 
     #[test]
     fn round_trip_collection() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let root = dir.path();
         save_collection_meta(
             root,
@@ -916,14 +849,6 @@ pm.test("ok", () => {});
                 name: "Demo".into(),
                 format: 1,
                 description: None,
-                variables: vec![Variable {
-                    description: Default::default(),
-                    key: "base".into(),
-                    value: "http://x".into(),
-                    secret: false,
-                    enabled: true,
-                    ..Default::default()
-                }],
                 auth: Auth::Bearer {
                     token: "{{token}}".into(),
                 },
@@ -1002,7 +927,7 @@ pm.test("ok", () => {});
 
     #[test]
     fn save_collection_round_trips_order_and_dedupes_names() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let req = |n: &str| {
             Item::Request(RequestItem {
                 path: String::new(),
@@ -1016,7 +941,6 @@ pm.test("ok", () => {});
                 name: "Imported".into(),
                 format: 1,
                 description: None,
-                variables: vec![],
                 auth: Auth::None,
                 scripts: Scripts::default(),
             },
@@ -1060,80 +984,15 @@ pm.test("ok", () => {});
         assert_eq!(loaded.flatten()[1].0[1].name, "Users & Admins");
     }
 
-    #[test]
-    fn secret_references_survive_saving() {
+    /// A temporary folder that is a project (bare `rigel-project.toml`).
+    pub(crate) fn project_dir() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
-        let var = |k: &str, v: &str| Variable {
-            description: Default::default(),
-            key: k.into(),
-            value: v.into(),
-            secret: true,
-            enabled: true,
-            ..Default::default()
-        };
-        let meta = CollectionMeta {
-            network: Default::default(),
-            git: Default::default(),
-            name: "R".into(),
-            format: 1,
-            description: None,
-            variables: vec![var("ref", "vault://kv/x#k"), var("raw", "hunter2")],
-            auth: Auth::None,
-            scripts: Scripts::default(),
-        };
-        // A legacy (not yet migrated) manifest: its variables are kept on save.
         std::fs::write(
-            dir.path().join(COLLECTION_FILE),
-            "name = \"R\"\n[[variables]]\nkey = \"ref\"\n",
+            dir.path().join(crate::project::PROJECT_FILE),
+            "name = \"T\"\n",
         )
         .unwrap();
-        save_collection_meta(dir.path(), &meta).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(COLLECTION_FILE)).unwrap();
-        assert!(
-            text.contains("vault://kv/x#k") && !text.contains("hunter2"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn secret_collection_variables_are_blanked() {
-        let dir = tempfile::tempdir().unwrap();
-        let meta = CollectionMeta {
-            network: Default::default(),
-            git: Default::default(),
-            name: "S".into(),
-            format: 1,
-            description: None,
-            variables: vec![
-                Variable {
-                    description: Default::default(),
-                    key: "k".into(),
-                    value: "hunter2".into(),
-                    secret: true,
-                    enabled: true,
-                    ..Default::default()
-                },
-                Variable {
-                    description: Default::default(),
-                    key: "pub".into(),
-                    value: "visible".into(),
-                    secret: false,
-                    enabled: true,
-                    ..Default::default()
-                },
-            ],
-            auth: Auth::None,
-            scripts: Scripts::default(),
-        };
-        std::fs::write(
-            dir.path().join(COLLECTION_FILE),
-            "name = \"S\"\n[[variables]]\nkey = \"k\"\n",
-        )
-        .unwrap();
-        save_collection_meta(dir.path(), &meta).unwrap();
-        let text = std::fs::read_to_string(dir.path().join(COLLECTION_FILE)).unwrap();
-        assert!(!text.contains("hunter2"));
-        assert!(text.contains("visible"));
+        dir
     }
 
     pub(crate) fn empty_collection(items: Vec<Item>, environments: Vec<Environment>) -> Collection {
@@ -1144,7 +1003,6 @@ pm.test("ok", () => {});
                 name: "C".into(),
                 format: 1,
                 description: None,
-                variables: vec![],
                 auth: Auth::None,
                 scripts: Scripts::default(),
             },
@@ -1162,7 +1020,7 @@ pm.test("ok", () => {});
 
     #[test]
     fn reserved_root_folder_names_survive_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let folder = |n: &str| {
             Item::Folder(Folder {
                 name: n.into(),
@@ -1191,7 +1049,7 @@ pm.test("ok", () => {});
 
     #[test]
     fn colliding_environment_names_are_deduped() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let env = |n: &str, v: &str| Environment {
             color: Default::default(),
             name: n.into(),
@@ -1223,7 +1081,7 @@ pm.test("ok", () => {});
     /// first error in walk order must match a sequential load.
     #[test]
     fn many_requests_load_in_order_and_report_the_first_error() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let root = dir.path();
         std::fs::write(root.join(COLLECTION_FILE), "name = \"big\"\n").unwrap();
         for f in 0..4 {
@@ -1280,6 +1138,7 @@ pm.test("ok", () => {});
 #[cfg(test)]
 mod wave7_tests {
     use super::*;
+    use crate::fs::tests::project_dir;
     use crate::{
         ClientCert, Example, KeyValue, NetworkSettings, ProxyMode, ProxySettings, RequestSnapshot,
         Variable,
@@ -1287,7 +1146,7 @@ mod wave7_tests {
 
     #[test]
     fn examples_round_trip_in_request_file() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let path = dir.path().join("a.req.toml");
         let mut r = Request::new("A", "GET", "{{base}}/a");
         r.examples.push(Example {
@@ -1329,7 +1188,7 @@ mod wave7_tests {
 
     #[test]
     fn env_color_variable_description_and_network_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let root = dir.path();
         let env = Environment {
             name: "Prod".into(),
@@ -1351,7 +1210,6 @@ mod wave7_tests {
             name: "C".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: crate::Auth::None,
             scripts: Default::default(),
             network: Some(NetworkSettings {
@@ -1371,7 +1229,7 @@ mod wave7_tests {
     #[test]
     fn every_kind_round_trips() {
         use crate::*;
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         let mut items = vec![];
         for kind in [
             RequestKind::Websocket,
@@ -1469,7 +1327,7 @@ mod wave7_tests {
 
     #[test]
     fn legacy_ws_files_load_save_and_migrate() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = project_dir();
         std::fs::write(dir.path().join("rigel.toml"), "name = \"C\"\n").unwrap();
         std::fs::create_dir(dir.path().join("realtime")).unwrap();
         let legacy = dir.path().join("realtime/chat.ws.toml");

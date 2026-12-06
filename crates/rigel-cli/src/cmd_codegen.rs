@@ -136,13 +136,6 @@ pub async fn run(args: CodegenArgs) -> Result<()> {
     };
 
     let mut scopes = VariableScopes {
-        collection: collection
-            .meta
-            .variables
-            .iter()
-            .filter(|v| v.enabled)
-            .map(|v| (v.key.clone(), v.value.clone()))
-            .collect(),
         environment: environment
             .iter()
             .flat_map(|e| &e.variables)
@@ -152,16 +145,6 @@ pub async fn run(args: CodegenArgs) -> Result<()> {
         ..VariableScopes::default()
     };
     // Secrets are never stored in files: take them from RIGEL_SECRET_<KEY>.
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(secret_env_name(&v.key)) {
-            scopes.collection.insert(v.key.clone(), val);
-        }
-    }
     for v in environment
         .iter()
         .flat_map(|e| &e.variables)

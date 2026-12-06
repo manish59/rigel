@@ -90,7 +90,6 @@ pub fn collection() -> Collection {
             name: "Orders API".into(),
             format: FORMAT_VERSION,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
             network: None,

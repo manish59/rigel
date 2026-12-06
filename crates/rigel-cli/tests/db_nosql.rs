@@ -26,8 +26,9 @@ fn err(o: &Output) -> String {
 
 fn collection(dir: &Path, name: &str, conn: &str) -> String {
     std::fs::write(dir.join("rigel.toml"), "name = \"t\"\n").unwrap();
-    std::fs::create_dir_all(dir.join("databases")).unwrap();
-    std::fs::write(dir.join(format!("databases/{name}.toml")), conn).unwrap();
+    std::fs::write(dir.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+    std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
+    std::fs::write(dir.join(format!("connections/databases/{name}.toml")), conn).unwrap();
     dir.to_string_lossy().into_owned()
 }
 

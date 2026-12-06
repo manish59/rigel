@@ -1,15 +1,15 @@
-//! `rigel env` (list, copy, check, use) and `rigel migrate variables` (ADR 0030): the
-//! environments of a project are the one place for variables.
+//! `rigel env` (list, copy, check, use) (ADR 0030): the environments of a project are the
+//! one place for variables.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
+use rigel_model::Environment;
 use rigel_model::env::{CopyMode, copy_environment, missing_values, used_variables};
 use rigel_model::fs::{COLLECTION_FILE, load_collection, save_environment_in};
 use rigel_model::project::{self, ProjectContext};
-use rigel_model::{Environment, Variable};
 use serde::Serialize;
 
 use crate::json_out;
@@ -72,32 +72,10 @@ enum EnvCmd {
     },
 }
 
-/// Arguments of `rigel migrate`.
-#[derive(Args)]
-pub struct MigrateArgs {
-    #[command(subcommand)]
-    cmd: MigrateCmd,
-}
-
-#[derive(Subcommand)]
-enum MigrateCmd {
-    /// Move collection variables (`[[variables]]` in rigel.toml) into the environments: every
-    /// environment gets the keys it lacks (its own value wins), secret values move in the
-    /// keychain, and rigel.toml loses its `[[variables]]`. A collection in no project becomes
-    /// one (`local`, or the first non-production environment, is selected).
-    Variables {
-        /// A collection, or a project folder (every collection in it).
-        #[arg(default_value = ".")]
-        dir: PathBuf,
-        /// Show what would change; write nothing.
-        #[arg(long)]
-        dry_run: bool,
-    },
-}
-
-/// The context for `dir`: a collection folder, or a folder inside a project.
-fn context_of(dir: &Path) -> ProjectContext {
-    project::context_for(dir)
+/// The context for `dir`: a collection folder, or a folder inside a project. Fails outside
+/// a project.
+fn context_of(dir: &Path) -> Result<ProjectContext> {
+    Ok(project::context_for(dir)?)
 }
 
 /// The collections a command about `dir` covers: `dir` itself when it is a collection,
@@ -129,14 +107,17 @@ fn find<'a>(envs: &'a [Environment], name: &str) -> Result<&'a Environment> {
 /// The environment `rigel run`/`send` use for the collection at `dir`: `explicit` (`-e`), or
 /// the one selected in the project file.
 pub(crate) fn selected(dir: &Path, explicit: Option<&str>) -> Option<String> {
-    explicit
-        .map(str::to_owned)
-        .or_else(|| context_of(dir).selected_environment().map(str::to_owned))
+    explicit.map(str::to_owned).or_else(|| {
+        context_of(dir)
+            .ok()?
+            .selected_environment()
+            .map(str::to_owned)
+    })
 }
 
 /// `env` with the personal overlay of the collection at `dir` (`environments/.local/`).
 pub(crate) fn with_overlay(dir: &Path, env: Environment) -> Result<Environment> {
-    Ok(context_of(dir).with_overlay(&env)?)
+    Ok(context_of(dir)?.with_overlay(&env)?)
 }
 
 #[derive(Serialize)]
@@ -178,7 +159,7 @@ pub fn run(args: EnvArgs, json: bool) -> Result<bool> {
 }
 
 fn list(dir: &Path, json: bool) -> Result<bool> {
-    let ctx = context_of(dir);
+    let ctx = context_of(dir)?;
     let envs = ctx.load_environments()?;
     let rows: Vec<EnvRow> = envs
         .iter()
@@ -215,7 +196,7 @@ fn list(dir: &Path, json: bool) -> Result<bool> {
 }
 
 fn copy(dir: &Path, from: &str, to: &str, mode: CopyMode, json: bool) -> Result<bool> {
-    let ctx = context_of(dir);
+    let ctx = context_of(dir)?;
     let envs = ctx.load_environments()?;
     let src = find(&envs, from)?;
     if envs.iter().any(|e| e.name.eq_ignore_ascii_case(to)) {
@@ -261,23 +242,21 @@ fn copy(dir: &Path, from: &str, to: &str, mode: CopyMode, json: bool) -> Result<
 }
 
 /// Fill blank secret values of `env` from `RIGEL_SECRET_<ENV>_<KEY>`, `RIGEL_SECRET_<KEY>`
-/// and, with `keychain`, the OS keychain (project scope, then the old path scope).
+/// and, with `keychain`, the OS keychain (the project's scope).
 fn fill_env_secrets(ctx: &ProjectContext, env: &mut Environment, keychain: bool) {
     crate::cmd_check::fill_secrets(env, true);
     if !keychain {
         return;
     }
-    let (store, scope) = rigel_secrets::store_for(
-        std::sync::Arc::new(rigel_secrets::KeychainStore::new()),
-        ctx,
-    );
+    let store: &dyn rigel_secrets::SecretStore = &rigel_secrets::KeychainStore::new();
+    let scope = &ctx.id;
     let name = env.name.clone();
     for v in env
         .variables
         .iter_mut()
         .filter(|v| v.secret && v.enabled && v.value.is_empty())
     {
-        let key = rigel_secrets::SecretKey::new(&scope, Some(&name), &v.key);
+        let key = rigel_secrets::SecretKey::new(scope, Some(&name), &v.key);
         if let Ok(Some(val)) = store.get(&key) {
             v.value = val;
         }
@@ -285,7 +264,7 @@ fn fill_env_secrets(ctx: &ProjectContext, env: &mut Environment, keychain: bool)
 }
 
 fn check(dir: &Path, env: Option<&str>, keychain: bool, json: bool) -> Result<bool> {
-    let ctx = context_of(dir);
+    let ctx = context_of(dir)?;
     let envs = ctx.load_environments()?;
     let Some(name) = env
         .map(str::to_owned)
@@ -296,24 +275,10 @@ fn check(dir: &Path, env: Option<&str>, keychain: bool, json: bool) -> Result<bo
     let mut env = ctx.with_overlay(find(&envs, &name)?)?;
     fill_env_secrets(&ctx, &mut env, keychain);
     let mut used = BTreeSet::new();
-    let mut defaults: Vec<Variable> = Vec::new();
     for c in collections_of(dir) {
-        let coll = load_collection(&c)?;
-        used.extend(used_variables(&coll));
-        // Legacy collection variables are defaults below the environment.
-        defaults.extend(coll.meta.variables.into_iter().filter(|v| !v.secret));
+        used.extend(used_variables(&load_collection(&c)?));
     }
-    let mut effective = env.clone();
-    for d in defaults {
-        if !effective
-            .variables
-            .iter()
-            .any(|v| v.key == d.key && v.enabled && !v.value.is_empty())
-        {
-            effective.variables.push(d);
-        }
-    }
-    let missing = missing_values(&effective, &used);
+    let missing = missing_values(&env, &used);
     if json {
         json_out::emit(
             "env check",
@@ -352,7 +317,7 @@ fn select(dir: &Path, env: &str, json: bool) -> Result<bool> {
             project::PROJECT_FILE
         );
     };
-    let ctx = context_of(dir);
+    let ctx = context_of(dir)?;
     let envs = ctx.load_environments()?;
     let name = find(&envs, env)?.name.clone();
     project::set_selected_environment(&root, Some(&name))?;
@@ -365,120 +330,6 @@ fn select(dir: &Path, env: &str, json: bool) -> Result<bool> {
         );
     } else {
         println!("Selected environment {name}");
-    }
-    Ok(true)
-}
-
-/// Run `rigel migrate`.
-pub fn migrate(args: MigrateArgs, json: bool) -> Result<bool> {
-    let MigrateCmd::Variables { dir, dry_run } = args.cmd;
-    let roots = collections_of(&dir);
-    if roots.is_empty() {
-        bail!("no collection in {}", dir.display());
-    }
-    let mut reports = Vec::new();
-    let mut warnings = Vec::new();
-    // Collections that became a project: with the defaults now in the environments, a run
-    // without `-e` needs a selected environment to keep seeing them.
-    let mut projects: Vec<(PathBuf, String)> = Vec::new();
-    for root in roots {
-        let plan = project::migrate_collection_variables(&root, true)?;
-        if plan.is_empty() || dry_run {
-            reports.push(plan);
-            continue;
-        }
-        if !plan.secrets.is_empty() {
-            let ctx = project::context_for(&root);
-            let store = rigel_secrets::KeychainStore::new();
-            if let Err(e) = rigel_secrets::move_migrated_secrets(&store, &ctx, &plan) {
-                warnings.push(format!(
-                    "{}: secret values were not moved ({e}); enter them again for each \
-                     environment",
-                    root.display()
-                ));
-            }
-        }
-        reports.push(project::migrate_collection_variables(&root, false)?);
-        if project::find_project(&root).is_none() {
-            let name = load_collection(&root)
-                .map(|c| c.meta.name)
-                .unwrap_or_default();
-            let meta = project::create_project(&root, &name)?;
-            projects.push((root.clone(), meta.environment.unwrap_or_default()));
-        }
-    }
-    if json {
-        let data: Vec<serde_json::Value> = reports
-            .iter()
-            .map(|r| {
-                serde_json::json!({
-                    "collection": r.root.display().to_string(),
-                    "environments_dir": r.env_dir.display().to_string(),
-                    "created": r.created,
-                    "added": r.added.iter().map(|(e, k)| serde_json::json!({"environment": e, "key": k})).collect::<Vec<_>>(),
-                    "kept": r.kept.iter().map(|(e, k)| serde_json::json!({"environment": e, "key": k})).collect::<Vec<_>>(),
-                    "secrets": r.secrets.iter().map(|s| s.key.clone()).collect::<Vec<_>>(),
-                    "removed": r.removed,
-                })
-            })
-            .collect();
-        json_out::emit(
-            "migrate variables",
-            true,
-            &serde_json::json!({
-                "dry_run": dry_run,
-                "collections": data,
-                "projects_created": projects
-                    .iter()
-                    .map(|(p, e)| serde_json::json!({"root": p.display().to_string(), "environment": e}))
-                    .collect::<Vec<_>>(),
-            }),
-            &warnings,
-        );
-        return Ok(true);
-    }
-    for r in &reports {
-        if r.is_empty() {
-            println!(
-                "{}: no collection variables, nothing to do",
-                r.root.display()
-            );
-            continue;
-        }
-        let verb = if dry_run { "would move" } else { "moved" };
-        println!(
-            "{}: {verb} {} variable{} into {}",
-            r.root.display(),
-            r.removed,
-            if r.removed == 1 { "" } else { "s" },
-            r.env_dir.display()
-        );
-        for e in &r.created {
-            println!("  created environment {e}");
-        }
-        for (e, k) in &r.added {
-            println!("  {e}: + {k}");
-        }
-        for (e, k) in &r.kept {
-            println!("  {e}: {k} kept (the environment's value wins)");
-        }
-        for s in &r.secrets {
-            println!(
-                "  secret {} → keychain for {}",
-                s.key,
-                s.environments.join(", ")
-            );
-        }
-    }
-    for (root, env) in &projects {
-        println!(
-            "{}: now a project ({}); runs without -e use {env}",
-            root.display(),
-            project::PROJECT_FILE
-        );
-    }
-    for w in &warnings {
-        eprintln!("warning: {w}");
     }
     Ok(true)
 }

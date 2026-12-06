@@ -47,13 +47,11 @@ pub struct Preflight {
     pub requests: usize,
 }
 
-fn scopes_of(spec_opts: &RunOptions, collection: &Collection) -> rigel_script::VariableScopes {
+fn scopes_of(spec_opts: &RunOptions) -> rigel_script::VariableScopes {
     crate::single::initial_scopes(
-        collection,
         spec_opts.environment.as_ref(),
-        &spec_opts.globals,
         &spec_opts.environment_overrides,
-        &spec_opts.collection_overrides,
+        &spec_opts.run_values,
     )
 }
 
@@ -77,7 +75,7 @@ pub fn preflight(
             format!("no request or folder matches {:?}", profile.target.path)
         });
     }
-    let scopes = scopes_of(options, collection);
+    let scopes = scopes_of(options);
     let hosts = target_hosts(collection, profile, &scopes);
     Ok(Preflight {
         needs_confirmation: needs_confirmation(profile, &hosts),

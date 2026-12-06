@@ -6,14 +6,14 @@ mail and the event the app publishes. Needs your app, Postgres and Kafka; see RE
 """
 
 # Runs once after the last request, even after a failure: remove the test user, so every
-# run starts clean. Needs `allow_writes = true` in databases/app.toml.
+# run starts clean. Needs `allow_writes = true` in connections/databases/app.toml.
 [scripts.teardown]
 code = '''
 pm.test("test user removed", async () => {
   try {
     await pm.db.exec("app", "DELETE FROM users WHERE email = $1", [pm.run.email("signup")]);
   } catch (e) {
-    throw new Error(`connect your Postgres to clean up (databases/app.toml): ${e.message || e}`);
+    throw new Error(`connect your Postgres to clean up (connections/databases/app.toml): ${e.message || e}`);
   }
 });
 '''

@@ -3,7 +3,7 @@ seq = 4
 kind = "message"
 docs = '''
 Send one message to the queue at `{{jobs_queue_url}}` through the `jobs` connection
-(messaging/jobs.toml). The body carries a marker unique to this run, so "05" matches only
+(connections/messaging/jobs.toml). The body carries a marker unique to this run, so "05" matches only
 this message.
 
 Needs SQS (or LocalStack) and credentials: sign in once in the desktop app, or set

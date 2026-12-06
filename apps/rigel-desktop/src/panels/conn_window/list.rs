@@ -112,48 +112,52 @@ pub fn load(root: &Path, trusted: bool, active: Option<&str>) -> Grid {
 pub fn rows_of(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
     let mut out = db_rows(root, envs);
     for family in Family::ALL {
-        out.extend(connection::list(root, family).into_iter().map(|c| {
-            let table = if c.error.is_none() {
-                std::fs::read_to_string(&c.path)
-                    .ok()
-                    .and_then(|t| t.parse::<toml::Table>().ok())
-            } else {
-                None
-            };
-            let endpoint = table.as_ref().map(service_endpoint).unwrap_or_default();
-            let cells = envs
-                .iter()
-                .map(|e| {
-                    let env = e.name.as_deref();
-                    let there = table
-                        .as_ref()
-                        .map(|t| service_endpoint(&connection::overlay(t, env)))
-                        .unwrap_or_default();
-                    Cell {
-                        availability: c.availability(env),
-                        endpoint: if there == endpoint {
-                            String::new()
-                        } else {
-                            there
-                        },
+        out.extend(
+            connection::list(&crate::project_ui::conns(root), family)
+                .into_iter()
+                .map(|c| {
+                    let table = if c.error.is_none() {
+                        std::fs::read_to_string(&c.path)
+                            .ok()
+                            .and_then(|t| t.parse::<toml::Table>().ok())
+                    } else {
+                        None
+                    };
+                    let endpoint = table.as_ref().map(service_endpoint).unwrap_or_default();
+                    let cells = envs
+                        .iter()
+                        .map(|e| {
+                            let env = e.name.as_deref();
+                            let there = table
+                                .as_ref()
+                                .map(|t| service_endpoint(&connection::overlay(t, env)))
+                                .unwrap_or_default();
+                            Cell {
+                                availability: c.availability(env),
+                                endpoint: if there == endpoint {
+                                    String::new()
+                                } else {
+                                    there
+                                },
+                            }
+                        })
+                        .collect();
+                    Row {
+                        name: c.name,
+                        folder: Folder::Service(family),
+                        kind: c.kind,
+                        endpoint,
+                        cells,
+                        problem: c.error,
                     }
-                })
-                .collect();
-            Row {
-                name: c.name,
-                folder: Folder::Service(family),
-                kind: c.kind,
-                endpoint,
-                cells,
-                problem: c.error,
-            }
-        }));
+                }),
+        );
     }
     out
 }
 
 fn db_rows(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
-    let dir = root.join(rigel_db::config::DATABASES_DIR);
+    let dir = crate::project_ui::conns(root).join(rigel_db::config::DATABASES_DIR);
     let mut names: Vec<String> = std::fs::read_dir(&dir)
         .into_iter()
         .flatten()
@@ -165,48 +169,50 @@ fn db_rows(root: &Path, envs: &[EnvCol]) -> Vec<Row> {
     names.sort();
     names
         .into_iter()
-        .map(|name| match rigel_db::load_connection(root, &name) {
-            Ok(c) => {
-                let endpoint = db_endpoint(&c);
-                let cells = envs
-                    .iter()
-                    .map(|e| {
-                        let env = e.name.as_deref();
-                        let there = c.for_env(env).map(|x| db_endpoint(&x)).unwrap_or_default();
-                        Cell {
-                            availability: c.availability(env),
-                            endpoint: if there == endpoint {
-                                String::new()
-                            } else {
-                                there
-                            },
-                        }
-                    })
-                    .collect();
-                Row {
-                    endpoint,
-                    kind: c.kind,
-                    cells,
+        .map(
+            |name| match rigel_db::load_connection(&crate::project_ui::conns(root), &name) {
+                Ok(c) => {
+                    let endpoint = db_endpoint(&c);
+                    let cells = envs
+                        .iter()
+                        .map(|e| {
+                            let env = e.name.as_deref();
+                            let there = c.for_env(env).map(|x| db_endpoint(&x)).unwrap_or_default();
+                            Cell {
+                                availability: c.availability(env),
+                                endpoint: if there == endpoint {
+                                    String::new()
+                                } else {
+                                    there
+                                },
+                            }
+                        })
+                        .collect();
+                    Row {
+                        endpoint,
+                        kind: c.kind,
+                        cells,
+                        name,
+                        folder: Folder::Databases,
+                        problem: None,
+                    }
+                }
+                Err(e) => Row {
                     name,
                     folder: Folder::Databases,
-                    problem: None,
-                }
-            }
-            Err(e) => Row {
-                name,
-                folder: Folder::Databases,
-                kind: String::new(),
-                endpoint: String::new(),
-                cells: envs
-                    .iter()
-                    .map(|_| Cell {
-                        availability: Availability::NotSetUp,
-                        endpoint: String::new(),
-                    })
-                    .collect(),
-                problem: Some(e.to_string()),
+                    kind: String::new(),
+                    endpoint: String::new(),
+                    cells: envs
+                        .iter()
+                        .map(|_| Cell {
+                            availability: Availability::NotSetUp,
+                            endpoint: String::new(),
+                        })
+                        .collect(),
+                    problem: Some(e.to_string()),
+                },
             },
-        })
+        )
         .collect()
 }
 

@@ -29,7 +29,6 @@ fn meta(scripts: Scripts) -> CollectionMeta {
         name: "Core".into(),
         format: 1,
         description: None,
-        variables: vec![],
         auth: Auth::None,
         scripts,
     }
@@ -106,11 +105,7 @@ fn hook_scripts(label: &str) -> (Option<Script>, Option<Script>) {
 }
 
 fn log_of(s: &rigel_engine::RunSummary) -> String {
-    s.variables
-        .collection
-        .get("log")
-        .cloned()
-        .unwrap_or_default()
+    s.variables.local.get("log").cloned().unwrap_or_default()
 }
 
 // ------------------------------------------------------------------ hooks
@@ -118,7 +113,7 @@ fn log_of(s: &rigel_engine::RunSummary) -> String {
 #[tokio::test]
 async fn hooks_run_in_order() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let (cs, ct) = hook_scripts("c");
     let (fs, ft) = hook_scripts("f");
     let url = server.uri();
@@ -168,7 +163,7 @@ async fn hooks_run_in_order() {
 #[tokio::test]
 async fn teardown_and_after_all_run_after_bail() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let (_, ct) = hook_scripts("c");
     let (fs, ft) = hook_scripts("f");
     let url = server.uri();
@@ -211,7 +206,7 @@ async fn teardown_and_after_all_run_after_bail() {
 #[tokio::test]
 async fn teardown_and_after_all_run_after_cancel() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let (_, ct) = hook_scripts("c");
     let url = server.uri();
     let collection = build(
@@ -243,7 +238,7 @@ async fn teardown_and_after_all_run_after_cancel() {
 #[tokio::test]
 async fn hook_failures_are_reported_separately() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = server.uri();
     let collection = build(
         dir.path(),
@@ -268,7 +263,7 @@ async fn hook_failures_are_reported_separately() {
 #[tokio::test]
 async fn failed_folder_setup_skips_its_requests_but_still_tears_down() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = server.uri();
     let collection = build(
         dir.path(),
@@ -296,7 +291,7 @@ async fn failed_folder_setup_skips_its_requests_but_still_tears_down() {
 #[tokio::test]
 async fn failed_before_all_runs_no_requests_but_after_all_runs() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = server.uri();
     let collection = build(
         dir.path(),
@@ -339,7 +334,7 @@ async fn eventually_passes_once_the_condition_holds() {
         .with_priority(2)
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = format!("{}/job", server.uri());
     let collection = eventually_collection(
         dir.path(),
@@ -368,7 +363,7 @@ async fn eventually_passes_once_the_condition_holds() {
 #[tokio::test]
 async fn eventually_times_out_with_last_error_and_attempts() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = eventually_collection(
         dir.path(),
         &server.uri(),
@@ -393,7 +388,7 @@ async fn eventually_times_out_with_last_error_and_attempts() {
 #[tokio::test]
 async fn unawaited_eventually_failure_is_still_reported() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = eventually_collection(
         dir.path(),
         &server.uri(),
@@ -411,7 +406,7 @@ async fn unawaited_eventually_failure_is_still_reported() {
 #[tokio::test]
 async fn eventually_respects_the_script_time_limit() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = eventually_collection(
         dir.path(),
         &server.uri(),
@@ -437,7 +432,7 @@ async fn eventually_respects_the_script_time_limit() {
 #[tokio::test]
 async fn eventually_stops_when_the_run_is_cancelled() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = eventually_collection(
         dir.path(),
         &server.uri(),
@@ -471,7 +466,7 @@ async fn eventually_stops_when_the_run_is_cancelled() {
 #[tokio::test]
 async fn fixtures_load_from_files_and_run_data() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     std::fs::create_dir_all(dir.path().join("fixtures")).unwrap();
     std::fs::write(
         dir.path().join("fixtures/users.json"),
@@ -543,11 +538,7 @@ async fn seeded_urls(seed: Option<u64>, server: &MockServer, dir: &Path) -> (Str
 #[tokio::test]
 async fn seed_makes_generated_data_reproducible() {
     let server = MockServer::start().await;
-    let (d1, d2, d3) = (
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-        tempfile::tempdir().unwrap(),
-    );
+    let (d1, d2, d3) = (project_dir(), project_dir(), project_dir());
     let (seed_a, a) = seeded_urls(Some(42), &server, d1.path()).await;
     let (seed_b, b) = seeded_urls(Some(42), &server, d2.path()).await;
     let (_, c) = seeded_urls(Some(43), &server, d3.path()).await;
@@ -556,8 +547,8 @@ async fn seed_makes_generated_data_reproducible() {
     assert_eq!(a, b);
     assert_ne!(a, c);
     // Unseeded runs pick a seed and report it; rerunning with it reproduces.
-    let d4 = tempfile::tempdir().unwrap();
-    let d5 = tempfile::tempdir().unwrap();
+    let d4 = project_dir();
+    let d5 = project_dir();
     let (picked, first) = seeded_urls(None, &server, d4.path()).await;
     let (_, again) = seeded_urls(Some(picked.parse().unwrap()), &server, d5.path()).await;
     assert_eq!(first, again);
@@ -570,7 +561,7 @@ async fn run_ids_are_short_unique_and_visible_everywhere() {
         .respond_with(ResponseTemplate::new(200))
         .mount(&server)
         .await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut r = Request::new("id", "GET", format!("{}/{{{{$runId}}}}", server.uri()));
     r.scripts.pre_request = js(
         "pm.variables.set('script_id', pm.run.id); pm.variables.set('mail', pm.run.email('alice'));",
@@ -632,7 +623,7 @@ async fn flaky_server() -> MockServer {
 #[tokio::test]
 async fn retries_report_attempts_and_flaky() {
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut r = Request::new("flaky", "GET", format!("{}/flaky", server.uri()));
     r.scripts.tests = js(PASS);
     r.scripts.retry = Some(RetryPolicy {
@@ -655,7 +646,7 @@ async fn retries_report_attempts_and_flaky() {
 #[tokio::test]
 async fn retry_policy_inherits_from_folder_and_cli_default() {
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = format!("{}/flaky", server.uri());
     let collection = build(
         dir.path(),
@@ -681,7 +672,7 @@ async fn retry_policy_inherits_from_folder_and_cli_default() {
 
     // The run-level default applies to requests with no policy.
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = format!("{}/flaky", server.uri());
     let collection = build(
         dir.path(),
@@ -700,7 +691,7 @@ async fn retry_policy_inherits_from_folder_and_cli_default() {
 
     // Without any policy a failure is final (fresh server: counters reset).
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let url = format!("{}/flaky", server.uri());
     let collection = build(
         dir.path(),
@@ -718,7 +709,7 @@ async fn retry_policy_inherits_from_folder_and_cli_default() {
 #[tokio::test]
 async fn exhausted_retries_still_fail() {
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut r = logging("down", &format!("{}/down", server.uri()), "x", PASS);
     r.scripts.retry = Some(RetryPolicy {
         retries: 2,
@@ -736,7 +727,7 @@ async fn exhausted_retries_still_fail() {
 #[tokio::test]
 async fn quarantined_failures_are_reported_but_do_not_fail_the_run() {
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut q = logging("quarantined", &format!("{}/down", server.uri()), "q", PASS);
     q.scripts.tags = vec!["quarantine".into()];
     let collection = build(
@@ -774,7 +765,7 @@ async fn quarantined_failures_are_reported_but_do_not_fail_the_run() {
 #[tokio::test]
 async fn quarantine_tag_on_a_folder_covers_its_requests() {
     let server = flaky_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let collection = build(
         dir.path(),
         Scripts::default(),
@@ -814,4 +805,20 @@ fn new_model_fields_round_trip_and_stay_out_of_old_files() {
     let text = serde_json::to_string(&s).unwrap();
     assert_eq!(serde_json::from_str::<Scripts>(&text).unwrap(), s);
     assert!(s.quarantined());
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

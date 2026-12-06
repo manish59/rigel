@@ -81,10 +81,9 @@ impl DbHub {
     ) -> Arc<Self> {
         let mut registry = Registry::with_builtin();
         rigel_db_nosql::register(&mut registry);
-        let ctx = rigel_model::project::context_for(&root);
-        let (store, scope) = rigel_secrets::store_for(store, &ctx);
+        let (connections, scope) = crate::project_of(&root);
         Arc::new(Self {
-            root: ctx.connections_root,
+            root: connections,
             scope,
             vars,
             env_name,

@@ -515,21 +515,8 @@ pub async fn test(args: TestArgs, json: bool) -> Result<bool> {
     if let Some(e) = env_b.as_mut() {
         fill_secrets(e, false);
     }
-    let mut collection_overrides = rigel_script::VarMap::new();
-    for v in collection
-        .meta
-        .variables
-        .iter()
-        .filter(|v| v.secret && v.value.is_empty())
-    {
-        if let Ok(val) = std::env::var(secret_env_name(None, &v.key)) {
-            collection_overrides.insert(v.key.clone(), val);
-        }
-    }
-
     let base = SendOptions {
         environment: env_a.clone(),
-        collection_overrides,
         base_dir: args.collection.clone(),
         script_limits: Limits::default(),
         interactive: false,

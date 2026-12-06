@@ -24,7 +24,7 @@ rigel run ./my-collection --capture
 STARTTLS and TLS are **not** supported (the servers speak plain text on loopback). Turn
 TLS/STARTTLS off, or set "enable STARTTLS auto" to false, in the app's mail settings.
 
-With `rigel run --capture` these globals are set for the run, so a collection can use
+With `rigel run --capture` these run values are set for the run, so a collection can use
 them in URLs, bodies and scripts: `{{rigel_run_id}}`, `{{rigel_smtp_host}}`,
 `{{rigel_smtp_port}}`, `{{rigel_http_base}}`.
 

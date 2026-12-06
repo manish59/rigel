@@ -167,7 +167,7 @@ async fn validation_errors_show_at_the_field_and_in_the_status(cx: &mut TestAppC
                 .is_some_and(|e| e.field == Some(Field::File))
         })
     });
-    assert!(!dir.path().join("databases/pg.toml").exists());
+    assert!(!dir.path().join("connections/databases/pg.toml").exists());
     assert!(!missing.exists());
 }
 
@@ -190,7 +190,8 @@ async fn typed_password_goes_to_the_keychain_never_the_file(cx: &mut TestAppCont
                     .is_some_and(|(m, err)| err && m.contains("Cannot"))
         })
     });
-    let toml = std::fs::read_to_string(dir.path().join("databases/pg-local.toml")).unwrap();
+    let toml =
+        std::fs::read_to_string(dir.path().join("connections/databases/pg-local.toml")).unwrap();
     assert!(
         toml.contains("password_var = \"DB_PG_LOCAL_PASSWORD\""),
         "{toml}"
@@ -282,9 +283,9 @@ async fn save_selects_connects_and_runs(cx: &mut TestAppContext) {
 async fn run_on_a_saved_but_unopened_connection_connects_first(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let file = seeded_file(dir.path());
-    std::fs::create_dir_all(dir.path().join("databases")).unwrap();
+    std::fs::create_dir_all(dir.path().join("connections/databases")).unwrap();
     std::fs::write(
-        dir.path().join("databases/orders.toml"),
+        dir.path().join("connections/databases/orders.toml"),
         format!("kind = \"sqlite\"\ndatabase = '{}'\n", file.display()),
     )
     .unwrap();
@@ -324,7 +325,8 @@ async fn sqlite_new_file_is_created_on_save(cx: &mut TestAppContext) {
         })
     });
     assert!(dir.path().join("scratch.sqlite").exists());
-    let toml = std::fs::read_to_string(dir.path().join("databases/scratch.toml")).unwrap();
+    let toml =
+        std::fs::read_to_string(dir.path().join("connections/databases/scratch.toml")).unwrap();
     let cfg = ConnectionConfig::from_toml(&toml).unwrap();
     assert!(
         Path::new(cfg.database.as_deref().unwrap()).is_absolute(),
@@ -338,9 +340,9 @@ async fn demo_scenarios_are_ignored_outside_demo_mode(cx: &mut TestAppContext) {
     // writes or run SQL.
     let dir = tempfile::tempdir().unwrap();
     let file = seeded_file(dir.path());
-    std::fs::create_dir_all(dir.path().join("databases")).unwrap();
+    std::fs::create_dir_all(dir.path().join("connections/databases")).unwrap();
     std::fs::write(
-        dir.path().join("databases/orders.toml"),
+        dir.path().join("connections/databases/orders.toml"),
         format!("kind = \"sqlite\"\ndatabase = '{}'\n", file.display()),
     )
     .unwrap();
@@ -379,6 +381,7 @@ async fn connections_can_be_added_in_the_scratch_collection(cx: &mut TestAppCont
         .join("Application Support/dev.rigel.Rigel/scratch");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("rigel.toml"), "name = \"Scratch\"\nformat = 1\n").unwrap();
+    std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
     let (view, vcx) = open_view(cx, DatabaseView::new);
     view.update(vcx, |v, cx| v.set_context(context(&root), cx));
     open_form(&view, vcx);
@@ -405,7 +408,7 @@ async fn connections_can_be_added_in_the_scratch_collection(cx: &mut TestAppCont
         "{:?}",
         view.read_with(vcx, |v, _| v.e2e_status())
     );
-    assert!(root.join("databases/local.toml").exists());
+    assert!(root.join("connections/databases/local.toml").exists());
 
     // A server kind saves too (no server is running, so only the file is checked).
     open_form(&view, vcx);
@@ -413,7 +416,9 @@ async fn connections_can_be_added_in_the_scratch_collection(cx: &mut TestAppCont
     set_field(&view, vcx, Field::Name, "pg");
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
-        view.read_with(c, |_, _| root.join("databases/pg.toml").exists())
+        view.read_with(c, |_, _| {
+            root.join("connections/databases/pg.toml").exists()
+        })
     });
 }
 

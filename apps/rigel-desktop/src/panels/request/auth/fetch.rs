@@ -1,6 +1,6 @@
 //! "Get new token" for OAuth 2.0, run by the app (not the panel) so it uses
 //! exactly what Send uses: the tab's send environment (active environment,
-//! globals, collection variables, inherited auth, secret references), the
+//! run values, inherited auth, secret references), the
 //! shared HTTP client and the app's token cache, scoped to the collection.
 //! The token lands where the next Send looks for it and is refreshed there.
 

@@ -461,11 +461,6 @@ fn secret_leaks(root: &Path, collection_dir: &str) -> Vec<String> {
     let has_secret =
         |vars: &[rigel_model::Variable]| vars.iter().any(|v| v.secret && !v.value.is_empty());
     let mut leaks = Vec::new();
-    if let Ok(c) = rigel_model::fs::load_collection(&dir)
-        && has_secret(&c.meta.variables)
-    {
-        leaks.push(rel(rigel_model::fs::COLLECTION_FILE));
-    }
     if let Ok(rd) = std::fs::read_dir(dir.join(rigel_model::fs::ENV_DIR)) {
         for e in rd.flatten() {
             let p = e.path();

@@ -46,7 +46,6 @@ fn postman_round_trips_other_importers_output() {
     let b = PostmanImporter.import(&text).unwrap().collection;
     assert_eq!(a.root, b.root);
     assert_eq!(a.meta.name, b.meta.name);
-    assert_eq!(a.meta.variables, b.meta.variables);
 
     let har = HarImporter.import(HAR).unwrap().collection;
     let b = PostmanImporter
@@ -105,18 +104,17 @@ fn postman_export_warns_about_unrepresentable_things() {
         path: String::new(),
         request: r,
     }));
-    c.meta.variables.push(Variable {
-        description: Default::default(),
-        key: "tok".into(),
-        value: "topsecret".into(),
-        secret: true,
-        enabled: true,
-        ..Default::default()
-    });
     c.environments.push(Environment {
         color: Default::default(),
         name: "e".into(),
-        variables: vec![],
+        variables: vec![Variable {
+            description: Default::default(),
+            key: "tok".into(),
+            value: "topsecret".into(),
+            secret: true,
+            enabled: true,
+            ..Default::default()
+        }],
     });
     let e = export::postman_with_warnings(&c);
     for needle in [
@@ -125,7 +123,6 @@ fn postman_export_warns_about_unrepresentable_things() {
         "disabled automatic headers",
         "application/x-custom",
         "body placement",
-        "\"tok\" is secret",
         "environment(s)",
     ] {
         assert!(

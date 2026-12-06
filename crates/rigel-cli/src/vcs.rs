@@ -172,7 +172,7 @@ fn offer_import(root: &Path, rel: &str, name: &str) -> Result<()> {
     }
     let text = std::fs::read_to_string(root.join(rel)).with_context(|| format!("reading {rel}"))?;
     let imported = rigel_import::import(&text, Some("postman"))?;
-    rigel_model::fs::save_collection(&out, &imported.collection)?;
+    rigel_model::project::save_collection_in_project(&out, &imported.collection)?;
     println!("Imported into {}", out.display());
     for w in &imported.warnings {
         eprintln!("warning: {w}");

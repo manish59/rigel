@@ -7,7 +7,7 @@
 use rigel_model::{
     ApiKeyLocation, Auth, Body, Collection, Environment, Example, Folder, HawkAlgorithm, Item,
     JwtAlgorithm, KeyValue, OAuth1Placement, OAuth1SignatureMethod, OAuth2ClientAuth, OAuth2Grant,
-    Request, Script, ScriptLang, Scripts, Variable,
+    Request, Script, ScriptLang, Scripts,
 };
 use serde_json::{Map, Value, json};
 
@@ -44,10 +44,6 @@ pub fn postman_with_warnings(c: &Collection) -> Exported {
         doc.insert("auth".into(), cx.auth(&c.meta.auth, "collection"));
     }
     events(&c.meta.scripts, "collection", &mut cx.warnings, &mut doc);
-    if !c.meta.variables.is_empty() {
-        let vars = c.meta.variables.iter().map(|v| cx.variable(v)).collect();
-        doc.insert("variable".into(), Value::Array(vars));
-    }
     if !c.environments.is_empty() {
         cx.warnings.push(format!(
             "{} environment(s) are not part of a Postman collection; export each with the postman-env format",
@@ -177,24 +173,6 @@ impl Cx {
         }
         events(&f.scripts, &label, &mut self.warnings, &mut m);
         m.insert("item".into(), Value::Array(self.items(&f.items)));
-        Value::Object(m)
-    }
-
-    fn variable(&mut self, v: &Variable) -> Value {
-        let mut m = Map::new();
-        m.insert("key".into(), v.key.clone().into());
-        if v.secret {
-            self.warnings.push(format!(
-                "collection variable \"{}\" is secret: its value was not exported",
-                v.key
-            ));
-            m.insert("value".into(), "".into());
-        } else {
-            m.insert("value".into(), v.value.clone().into());
-        }
-        if !v.enabled {
-            m.insert("disabled".into(), true.into());
-        }
         Value::Object(m)
     }
 

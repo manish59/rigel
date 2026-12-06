@@ -64,7 +64,7 @@ pub enum ConnWindowEvent {
 /// The Connections window.
 pub struct ConnWindow {
     here: Option<Here>,
-    globals: VarMap,
+    run_values: VarMap,
     loading: bool,
     grid: Grid,
     /// Results by (row, column).
@@ -82,7 +82,7 @@ impl ConnWindow {
     pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
         Self {
             here: None,
-            globals: VarMap::default(),
+            run_values: VarMap::default(),
             loading: false,
             grid: Grid::default(),
             results: HashMap::new(),
@@ -98,11 +98,11 @@ impl ConnWindow {
         &mut self,
         here: Option<Here>,
         _others: Vec<PathBuf>,
-        globals: VarMap,
+        run_values: VarMap,
         cx: &mut Context<Self>,
     ) {
         self.here = here;
-        self.globals = globals;
+        self.run_values = run_values;
         self.reload(cx);
     }
 
@@ -197,7 +197,7 @@ impl ConnWindow {
             env,
             trusted: self.grid.trusted,
             scopes,
-            globals: self.globals.clone(),
+            run_values: self.run_values.clone(),
         })
     }
 

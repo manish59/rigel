@@ -81,11 +81,6 @@ fn write(root: &Path, reqs: Vec<(&str, Request)>) {
             name: "Items".into(),
             format: 1,
             description: None,
-            variables: vec![Variable {
-                key: "who".into(),
-                value: "ada".into(),
-                ..Default::default()
-            }],
             auth: Auth::None,
             scripts: Scripts::default(),
             network: Default::default(),
@@ -101,6 +96,15 @@ fn write(root: &Path, reqs: Vec<(&str, Request)>) {
 fn opts(root: &Path, db: &Arc<FakeDb>, msg: &Arc<FakeMsg>, proto: &Arc<FakeProto>) -> RunOptions {
     RunOptions {
         base_dir: root.to_path_buf(),
+        environment: Some(Environment {
+            name: "local".into(),
+            variables: vec![Variable {
+                key: "who".into(),
+                value: "ada".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
         db: Some(db.clone()),
         messages: Some(msg.clone()),
         protocols: Some(proto.clone()),
@@ -110,7 +114,7 @@ fn opts(root: &Path, db: &Arc<FakeDb>, msg: &Arc<FakeMsg>, proto: &Arc<FakeProto
 
 #[tokio::test]
 async fn every_kind_runs_with_tests_and_steps() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut ws = Request::of_kind("ws", RequestKind::Websocket);
     ws.seq = 1;
     ws.websocket = Some(WebsocketSpec {
@@ -265,7 +269,7 @@ async fn every_kind_runs_with_tests_and_steps() {
 
 #[tokio::test]
 async fn failing_backend_fails_the_item_and_missing_backend_is_reported() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut db = Request::of_kind("db", RequestKind::Db);
     db.seq = 1;
     db.db = Some(DbSpec {
@@ -323,7 +327,7 @@ async fn failing_backend_fails_the_item_and_missing_backend_is_reported() {
 
 #[tokio::test]
 async fn restricted_workspaces_refuse_items() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut db = Request::of_kind("db", RequestKind::Db);
     db.db = Some(DbSpec {
         connection: "main".into(),
@@ -352,7 +356,7 @@ async fn restricted_workspaces_refuse_items() {
 
 #[tokio::test]
 async fn scripts_read_declared_choices_and_wrong_values_warn() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let mut r = Request::new("c", "GET", "http://127.0.0.1:1/");
     r.scripts = Scripts {
         pre_request: Some(Script {
@@ -367,7 +371,6 @@ async fn scripts_read_declared_choices_and_wrong_values_warn() {
             name: "C".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
             network: Default::default(),
@@ -415,4 +418,20 @@ async fn scripts_read_declared_choices_and_wrong_values_warn() {
         "{:?}",
         runtime.warnings
     );
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

@@ -12,7 +12,7 @@ use rigel_engine::runner::RunSummary;
 use rigel_engine::secret_refs::is_reference;
 use rigel_mcp::redact::Redactor;
 use rigel_model::fs::{load_collection, load_environment};
-use rigel_model::{Collection, Environment, Variable};
+use rigel_model::{Collection, Environment};
 use rigel_secrets::{Config, SecretsResolver};
 
 /// Arguments of `rigel secrets`.
@@ -45,16 +45,12 @@ enum SecretsCommand {
 }
 
 /// Secret variables whose value is a reference: `(scope, variable, reference)`.
-pub fn references(
-    collection_vars: &[Variable],
-    env: Option<&Environment>,
-) -> Vec<(&'static str, String, String)> {
+pub fn references(env: Option<&Environment>) -> Vec<(&'static str, String, String)> {
     let mut out = Vec::new();
-    let vars = collection_vars.iter().map(|v| ("collection", v)).chain(
-        env.iter()
-            .flat_map(|e| &e.variables)
-            .map(|v| ("environment", v)),
-    );
+    let vars = env
+        .iter()
+        .flat_map(|e| &e.variables)
+        .map(|v| ("environment", v));
     for (scope, v) in vars {
         if v.secret && v.enabled && is_reference(&v.value) {
             out.push((scope, v.key.clone(), v.value.trim().to_owned()));
@@ -64,11 +60,8 @@ pub fn references(
 }
 
 /// A resolver built from the environment, only when something needs one.
-pub fn resolver_for(
-    collection: &Collection,
-    env: Option<&Environment>,
-) -> Result<Option<Arc<SecretsResolver>>> {
-    if references(&collection.meta.variables, env).is_empty() {
+pub fn resolver_for(env: Option<&Environment>) -> Result<Option<Arc<SecretsResolver>>> {
+    if references(env).is_empty() {
         return Ok(None);
     }
     let r = SecretsResolver::new(Config::from_env()).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -195,8 +188,11 @@ fn load_env(collection: &Collection, sel: &str) -> Result<Environment> {
 
 async fn check(dir: &Path, env: Option<&str>, json: bool) -> Result<bool> {
     let collection = load_collection(dir)?;
-    let environment = env.map(|s| load_env(&collection, s)).transpose()?;
-    let refs = references(&collection.meta.variables, environment.as_ref());
+    // Without `--env`, the project's selected environment (ADR 0030).
+    let environment = crate::cmd_env::selected(dir, env)
+        .map(|s| load_env(&collection, &s))
+        .transpose()?;
+    let refs = references(environment.as_ref());
     let resolver = SecretsResolver::new(Config::from_env()).map_err(|e| anyhow::anyhow!("{e}"))?;
     let mut rows = Vec::new();
     let mut ok = true;
@@ -228,6 +224,7 @@ async fn check(dir: &Path, env: Option<&str>, json: bool) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rigel_model::Variable;
 
     fn var(key: &str, value: &str, secret: bool) -> Variable {
         Variable {
@@ -251,9 +248,9 @@ mod tests {
                 var("c", "literal", true),
             ],
         };
-        let refs = references(&[var("d", "env://HOME", true)], Some(&env));
+        let refs = references(Some(&env));
         let names: Vec<_> = refs.iter().map(|(_, n, _)| n.as_str()).collect();
-        assert_eq!(names, ["d", "a"]);
+        assert_eq!(names, ["a"]);
     }
 
     #[test]

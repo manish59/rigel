@@ -29,9 +29,9 @@ fn db_item(conn: &str) -> Request {
 #[gpui::test]
 async fn a_connection_saved_in_one_tab_is_listed_in_every_tab(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("databases")).unwrap();
+    std::fs::create_dir_all(dir.path().join("connections/databases")).unwrap();
     std::fs::write(
-        dir.path().join("databases/mysql.toml"),
+        dir.path().join("connections/databases/mysql.toml"),
         "kind = \"mysql\"\nhost = \"127.0.0.1\"\n",
     )
     .unwrap();
@@ -62,7 +62,7 @@ async fn a_connection_saved_in_one_tab_is_listed_in_every_tab(cx: &mut TestAppCo
     // A file written by another process is picked up when the tab is refreshed
     // (tab shown, Connection sub-tab or dropdown opened).
     std::fs::write(
-        dir.path().join("databases/pg.toml"),
+        dir.path().join("connections/databases/pg.toml"),
         "kind = \"postgres\"\nhost = \"127.0.0.1\"\n",
     )
     .unwrap();
@@ -73,9 +73,9 @@ async fn a_connection_saved_in_one_tab_is_listed_in_every_tab(cx: &mut TestAppCo
 #[gpui::test]
 async fn a_missing_connection_is_named_and_can_be_created(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(dir.path().join("databases")).unwrap();
+    std::fs::create_dir_all(dir.path().join("connections/databases")).unwrap();
     std::fs::write(
-        dir.path().join("databases/mysql.toml"),
+        dir.path().join("connections/databases/mysql.toml"),
         "kind = \"mysql\"\nhost = \"127.0.0.1\"\n",
     )
     .unwrap();
@@ -143,8 +143,8 @@ async fn a_missing_connection_is_named_and_can_be_created(cx: &mut TestAppContex
 }
 
 fn conn_file(dir: &std::path::Path, name: &str, text: &str) {
-    std::fs::create_dir_all(dir.join("databases")).unwrap();
-    std::fs::write(dir.join(format!("databases/{name}.toml")), text).unwrap();
+    std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
+    std::fs::write(dir.join(format!("connections/databases/{name}.toml")), text).unwrap();
 }
 
 fn ctx_env(dir: &std::path::Path, env: &str) -> super::conn::DbContext {
@@ -370,7 +370,7 @@ async fn untrusted_collections_never_connect(cx: &mut TestAppContext) {
     wait_until(vcx, "saved", |c| {
         status(&view, c).0.starts_with("Saved databases/other.toml")
     });
-    assert!(dir.path().join("databases/other.toml").exists());
+    assert!(dir.path().join("connections/databases/other.toml").exists());
     refused_no_session(&view, vcx);
 
     // The low-level opener refuses too (fixtures, any other caller).
@@ -416,9 +416,9 @@ async fn saved_connection_files_hold_no_credentials(cx: &mut TestAppContext) {
     set_field(&view, vcx, Field::Password, "pw-not-in-files");
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
-        c.update(|_, _| dir.path().join("databases/pg.toml").exists())
+        c.update(|_, _| dir.path().join("connections/databases/pg.toml").exists())
     });
-    let toml = std::fs::read_to_string(dir.path().join("databases/pg.toml")).unwrap();
+    let toml = std::fs::read_to_string(dir.path().join("connections/databases/pg.toml")).unwrap();
     assert!(toml.contains("user_var = \"DB_PG_USER\""), "{toml}");
     assert!(!toml.contains("environments"), "{toml}");
     assert!(!toml.contains("\nuser ="), "{toml}");

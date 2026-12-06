@@ -192,7 +192,8 @@ pub fn resolve(
                 .into(),
         ));
     }
-    let (mut info, table) = connection::load(root, family, name).map_err(OpenError::Other)?;
+    let (mut info, table) = connection::load(&crate::project_ui::conns(root), family, name)
+        .map_err(OpenError::Other)?;
     if family == Family::Messaging && table.get("kind").is_none() {
         // The older layout (`messaging/<kind>.toml`): the file is for the kind it is named for.
         info.kind = kind.to_owned();
@@ -339,7 +340,7 @@ pub enum Fld {
 /// The collection's environments with their production flag (name or red colour), sorted.
 pub fn env_tabs(root: &Path) -> Vec<(String, bool)> {
     let mut v: Vec<(String, bool)> =
-        std::fs::read_dir(rigel_model::project::context_for(root).env_dir)
+        std::fs::read_dir(crate::project_ui::env_dir(root).unwrap_or_default())
             .into_iter()
             .flatten()
             .filter_map(Result::ok)
@@ -793,7 +794,7 @@ pub fn save(
             written.push(key);
         }
     }
-    match connection::save(root, family, name, &t, create) {
+    match connection::save(&crate::project_ui::conns(root), family, name, &t, create) {
         Ok(p) => Ok(p),
         Err(e) => {
             for k in &written {
@@ -812,7 +813,7 @@ pub fn picker(
     kinds: &[&str],
     env: Option<&str>,
 ) -> (Vec<Entry>, usize) {
-    let all = connection::list(root, family);
+    let all = connection::list(&crate::project_ui::conns(root), family);
     let (shown, hidden) = connection::visible(&all, kinds, env);
     let mut out: Vec<Entry> = shown
         .into_iter()
@@ -885,20 +886,20 @@ mod tests {
     fn picker_filters_by_kind_and_environment_and_counts_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         let r = dir.path();
-        write(r, "messaging/amqp.toml", "url = \"amqp://h\"\n");
+        write(r, "connections/messaging/amqp.toml", "url = \"amqp://h\"\n");
         write(
             r,
-            "messaging/orders.toml",
+            "connections/messaging/orders.toml",
             "kind = \"amqp\"\nenvironments = [\"dev\"]\nurl = \"amqp://h\"\n",
         );
         write(
             r,
-            "messaging/billing.toml",
+            "connections/messaging/billing.toml",
             "kind = \"amqp\"\nenvironments = [\"prod\"]\nurl = \"amqp://h\"\n",
         );
         write(
             r,
-            "messaging/events.toml",
+            "connections/messaging/events.toml",
             "kind = \"kafka\"\nbrokers = \"b\"\n",
         );
         write(r, "kafka/old.kafka.toml", "brokers = \"o\"\n");
@@ -916,7 +917,7 @@ mod tests {
         let r = dir.path();
         write(
             r,
-            "messaging/orders.toml",
+            "connections/messaging/orders.toml",
             "kind = \"amqp\"\nenvironments = [\"dev\"]\nurl = \"amqp://app@{{host}}:5672\"\npassword_var = \"ORDERS_PASSWORD\"\n",
         );
         let store = MemoryStore::new();

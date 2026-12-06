@@ -48,7 +48,6 @@ fn meta(name: &str) -> CollectionMeta {
         name: name.into(),
         format: 1,
         description: None,
-        variables: vec![],
         auth: Auth::None,
         scripts: Scripts::default(),
     }

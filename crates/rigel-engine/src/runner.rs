@@ -37,10 +37,8 @@ pub struct RunOptions {
     /// Extra environment values that override the environment file
     /// (CLI `--env-var`, resolved secrets).
     pub environment_overrides: VarMap,
-    /// Host-held globals (lowest layer; ADR 0030 keeps them only for older hosts).
-    pub globals: VarMap,
-    /// Run values the run starts with (highest layer; CLI `--global-var`, capture and mock
-    /// addresses). Never written to a file.
+    /// Run values the run starts with (highest layer; capture and mock addresses, values
+    /// set by hand). Never written to a file.
     pub run_values: VarMap,
     /// Number of iterations. `0` means one per data row (or 1 without data).
     pub iterations: u32,
@@ -60,9 +58,6 @@ pub struct RunOptions {
     pub base_dir: PathBuf,
     /// Allow upload paths that are absolute or resolve outside `base_dir`.
     pub allow_outside_files: bool,
-    /// Collection variable values that override the collection file
-    /// (resolved secrets).
-    pub collection_overrides: VarMap,
     /// Cap on executed requests per iteration (guards `setNextRequest` loops).
     pub max_steps_per_iteration: usize,
     /// Allow auth flows that need a human (browser login, device code).
@@ -175,7 +170,6 @@ impl Default for RunOptions {
         Self {
             environment: None,
             environment_overrides: VarMap::new(),
-            globals: VarMap::new(),
             run_values: VarMap::new(),
             iterations: 0,
             data: vec![],
@@ -186,7 +180,6 @@ impl Default for RunOptions {
             script_limits: Limits::default(),
             base_dir: PathBuf::from("."),
             allow_outside_files: false,
-            collection_overrides: VarMap::new(),
             max_steps_per_iteration: MAX_STEPS_PER_ITERATION,
             interactive: false,
             network: None,
@@ -481,7 +474,7 @@ impl Runner {
         mut on_result: impl FnMut(&RequestResult),
     ) -> (RunSummary, RunRuntime) {
         let log = Arc::new(RuntimeLog::default());
-        let keys = Arc::new(secret_keys(collection, opts.environment.as_ref()));
+        let keys = Arc::new(secret_keys(opts.environment.as_ref()));
         let started = Instant::now();
         let mut flat: Vec<(Vec<&Folder>, &RequestItem)> = collection
             .flatten()
@@ -515,14 +508,10 @@ impl Runner {
         let default_net =
             crate::single::default_network(opts.network.as_ref(), collection, opts.trust);
         let mut vars = initial_scopes(
-            collection,
             opts.environment.as_ref(),
-            &opts.globals,
             &opts.environment_overrides,
-            &opts.collection_overrides,
+            &opts.run_values,
         );
-        vars.local
-            .extend(opts.run_values.iter().map(|(k, v)| (k.clone(), v.clone())));
 
         let iterations = match (opts.iterations, opts.data.len()) {
             (0, 0) => 1,
@@ -530,15 +519,12 @@ impl Runner {
             (n, _) => n,
         };
 
-        let choices = Arc::new(crate::protocol::choices_of(
-            collection,
-            opts.environment.as_ref(),
-        ));
+        let choices = Arc::new(crate::protocol::choices_of(opts.environment.as_ref()));
         for (name, list) in choices.iter() {
             let Some(value) = vars.resolve(name) else {
                 continue;
             };
-            let multi = crate::matrix::find_variable(collection, opts.environment.as_ref(), name)
+            let multi = crate::matrix::find_variable(opts.environment.as_ref(), name)
                 .is_some_and(|v| v.multi);
             let picked: Vec<&str> = if multi {
                 value
@@ -617,7 +603,7 @@ impl Runner {
 
         // ---- external secret references resolve once, before anything runs
         if let Some(resolver) = &opts.secret_resolver {
-            let sk = secret_keys(collection, opts.environment.as_ref());
+            let sk = secret_keys(opts.environment.as_ref());
             if let Err(e) = crate::secret_refs::resolve_in_scopes(
                 &mut vars,
                 &sk,
@@ -1002,8 +988,6 @@ fn merge_vars(base: &VariableScopes, after: &VariableScopes, into: &mut Variable
             }
         }
     }
-    scope(&base.globals, &after.globals, &mut into.globals);
-    scope(&base.collection, &after.collection, &mut into.collection);
     scope(&base.environment, &after.environment, &mut into.environment);
     scope(&base.data, &after.data, &mut into.data);
     scope(&base.local, &after.local, &mut into.local);

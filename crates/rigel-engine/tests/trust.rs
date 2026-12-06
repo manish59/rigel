@@ -28,7 +28,6 @@ fn collection(dir: &Path, reqs: Vec<Request>) -> Collection {
         name: "Trust".into(),
         format: 1,
         description: None,
-        variables: vec![],
         auth: Auth::None,
         scripts: Default::default(),
     };
@@ -93,7 +92,7 @@ async fn request_level_proxy_is_ignored_when_restricted() {
     let (port, hits) = counting_proxy().await;
     let mut r = Request::new("p", "GET", format!("{}/x", server.uri()));
     r.settings.network = Some(proxy_settings(port));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = collection(dir.path(), vec![r]);
 
     let (sum, rt) = Runner::default()
@@ -110,7 +109,7 @@ async fn request_level_proxy_is_honored_when_full() {
     let (port, hits) = counting_proxy().await;
     let mut r = Request::new("p", "GET", format!("{}/x", server.uri()));
     r.settings.network = Some(proxy_settings(port));
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = collection(dir.path(), vec![r]);
 
     let sum = Runner::default()
@@ -162,7 +161,7 @@ async fn verify_tls_false_is_ignored_when_restricted_and_honored_when_full() {
     let port = self_signed_server().await;
     let mut r = Request::new("t", "GET", format!("https://127.0.0.1:{port}/"));
     r.settings.verify_tls = false;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = collection(dir.path(), vec![r]);
 
     let restricted = Runner::default()
@@ -192,7 +191,7 @@ async fn restricted_skips_scripts_and_reports_it() {
         lang: ScriptLang::Js,
         code: "pm.test('t', () => pm.expect(1).to.equal(1));".into(),
     });
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = collection(dir.path(), vec![r]);
 
     let (sum, rt) = Runner::default()
@@ -205,7 +204,7 @@ async fn restricted_skips_scripts_and_reports_it() {
             .iter()
             .any(|w| w == rigel_engine::SCRIPTS_SKIPPED)
     );
-    assert!(sum.variables.collection.get("ran").is_none());
+    assert!(sum.variables.local.get("ran").is_none());
 
     let (sum, rt) = Runner::default()
         .run_full(&c, &opts(dir.path(), Trust::Full), |_| {})
@@ -217,7 +216,7 @@ async fn restricted_skips_scripts_and_reports_it() {
 #[tokio::test]
 async fn restricted_refuses_file_parts_and_binary_bodies() {
     let server = ok_server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     std::fs::write(dir.path().join("secret.txt"), "s3cret").unwrap();
     let mut a = Request::new("a", "POST", format!("{}/x", server.uri()));
     a.body = Body::Multipart {
@@ -263,7 +262,7 @@ async fn a_trusted_collections_network_does_not_stick_to_the_shared_client() {
     let runner = Runner::new(http.clone(), Default::default());
 
     // Collection A: trusted, routes through its proxy.
-    let a = tempfile::tempdir().unwrap();
+    let a = project_dir();
     let mut coll_a = collection(a.path(), vec![Request::new("a", "GET", api.uri())]);
     coll_a.meta.network = Some(NetworkSettings {
         proxy: ProxySettings {
@@ -280,7 +279,7 @@ async fn a_trusted_collections_network_does_not_stick_to_the_shared_client() {
     let after_a = hits.load(Ordering::SeqCst);
 
     // Collection B on the same client: no network block of its own, so it goes direct.
-    let b = tempfile::tempdir().unwrap();
+    let b = project_dir();
     let coll_b = collection(b.path(), vec![Request::new("b", "GET", api.uri())]);
     for trust in [Trust::Restricted, Trust::Full] {
         let s = runner.run(&coll_b, &opts(b.path(), trust), |_| {}).await;
@@ -291,4 +290,20 @@ async fn a_trusted_collections_network_does_not_stick_to_the_shared_client() {
         after_a,
         "B went through A's proxy"
     );
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

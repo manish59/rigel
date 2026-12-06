@@ -5,7 +5,7 @@ use std::path::Path;
 use rigel_engine::{RunOptions, Runner};
 use rigel_model::fs::{load_collection, save_collection_meta, save_request};
 use rigel_model::{
-    Auth, CollectionMeta, Extract, ExtractFrom, ExtractScope, KeyValue, Request, Script, ScriptLang,
+    Auth, CollectionMeta, Extract, ExtractFrom, KeyValue, Request, Script, ScriptLang,
 };
 use rigel_script::TestStatus;
 use wiremock::matchers::{header, method, path};
@@ -20,7 +20,6 @@ fn collection(dir: &Path, url: &str, with_rules: bool) -> rigel_model::Collectio
             name: "Extract".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Default::default(),
         },
@@ -35,13 +34,11 @@ fn collection(dir: &Path, url: &str, with_rules: bool) -> rigel_model::Collectio
                 name: "token".into(),
                 from: ExtractFrom::Json,
                 path: "data.token".into(),
-                scope: ExtractScope::Environment,
             },
             Extract {
                 name: "trace".into(),
                 from: ExtractFrom::Header,
                 path: "x-trace".into(),
-                scope: ExtractScope::Collection,
             },
         ];
     }
@@ -87,7 +84,7 @@ async fn server() -> MockServer {
 #[tokio::test]
 async fn extracted_token_is_used_by_the_next_request() {
     let s = server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = collection(dir.path(), &s.uri(), true);
     let o = RunOptions {
         base_dir: dir.path().to_path_buf(),
@@ -97,7 +94,7 @@ async fn extracted_token_is_used_by_the_next_request() {
     let me = sum.results.iter().find(|r| r.name == "Me").expect("Me ran");
     assert_eq!(me.status, Some(200), "{me:?}");
     assert_eq!(sum.variables.environment["token"], "S3CRET");
-    assert_eq!(sum.variables.collection["trace"], "t-9");
+    assert_eq!(sum.variables.environment["trace"], "t-9");
     let login = sum.results.iter().find(|r| r.name == "Login").unwrap();
     assert!(login.tests.iter().all(|t| t.status == TestStatus::Passed));
 }
@@ -105,7 +102,7 @@ async fn extracted_token_is_used_by_the_next_request() {
 #[tokio::test]
 async fn without_rules_the_next_request_is_unauthorized() {
     let s = server().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let c = collection(dir.path(), &s.uri(), false);
     let o = RunOptions {
         base_dir: dir.path().to_path_buf(),
@@ -123,7 +120,7 @@ fn first_request(dir: &Path) -> Request {
 
 #[test]
 fn old_files_load_and_rules_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let p = dir.path().join("x.req.toml");
     save_collection_meta(
         dir.path(),
@@ -133,7 +130,6 @@ fn old_files_load_and_rules_round_trip() {
             name: "C".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Default::default(),
         },
@@ -146,11 +142,26 @@ fn old_files_load_and_rules_round_trip() {
         name: "id".into(),
         from: ExtractFrom::Regex,
         path: "id=(\\d+)".into(),
-        scope: ExtractScope::Global,
     }];
     save_request(&p, &r).unwrap();
     let text = std::fs::read_to_string(&p).unwrap();
     assert!(text.contains("[[extract]]"), "{text}");
     assert!(text.contains("from = \"regex\""), "{text}");
     assert_eq!(first_request(dir.path()).extract, r.extract);
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

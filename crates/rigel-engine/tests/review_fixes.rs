@@ -9,7 +9,7 @@ use rigel_script::VarMap;
 use wiremock::matchers::{header, method, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn collection(meta_vars: Vec<Variable>, auth: Auth, reqs: Vec<Request>) -> Collection {
+fn collection(auth: Auth, reqs: Vec<Request>) -> Collection {
     Collection {
         meta: CollectionMeta {
             network: Default::default(),
@@ -17,7 +17,6 @@ fn collection(meta_vars: Vec<Variable>, auth: Auth, reqs: Vec<Request>) -> Colle
             name: "R".into(),
             format: 1,
             description: None,
-            variables: meta_vars,
             auth,
             scripts: Scripts::default(),
         },
@@ -55,7 +54,7 @@ async fn report_url_omits_query_api_key() {
         value: "s3cr3t".into(),
         location: ApiKeyLocation::Query,
     };
-    let c = collection(vec![], Auth::None, vec![r]);
+    let c = collection(Auth::None, vec![r]);
     let summary = Runner::default()
         .run(&c, &RunOptions::default(), |_| {})
         .await;
@@ -71,7 +70,7 @@ async fn set_next_request_loop_fails_visibly() {
         lang: ScriptLang::Js,
         code: "pm.execution.skipRequest(); pm.execution.setNextRequest('A');".into(),
     });
-    let c = collection(vec![], Auth::None, vec![a]);
+    let c = collection(Auth::None, vec![a]);
     let opts = RunOptions {
         max_steps_per_iteration: 50,
         ..Default::default()
@@ -87,7 +86,7 @@ async fn set_next_request_loop_fails_visibly() {
 }
 
 #[tokio::test]
-async fn collection_overrides_fill_secret_variables() {
+async fn environment_overrides_fill_secret_variables() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(header("x-key", "from-env"))
@@ -96,20 +95,20 @@ async fn collection_overrides_fill_secret_variables() {
         .await;
     let mut r = Request::new("A", "GET", server.uri());
     r.headers = vec![rigel_model::KeyValue::new("X-Key", "{{k}}")];
-    let c = collection(
-        vec![Variable {
-            description: Default::default(),
-            key: "k".into(),
-            value: String::new(),
-            secret: true,
-            enabled: true,
-            ..Default::default()
-        }],
-        Auth::None,
-        vec![r],
-    );
+    let c = collection(Auth::None, vec![r]);
     let opts = RunOptions {
-        collection_overrides: VarMap::from_iter([("k".to_string(), "from-env".to_string())]),
+        environment: Some(rigel_model::Environment {
+            name: "dev".into(),
+            variables: vec![Variable {
+                key: "k".into(),
+                value: String::new(),
+                secret: true,
+                enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        environment_overrides: VarMap::from_iter([("k".to_string(), "from-env".to_string())]),
         ..Default::default()
     };
     let summary = Runner::default().run(&c, &opts, |_| {}).await;
@@ -125,7 +124,7 @@ async fn transport_error_omits_query_credentials() {
         value: "s3cr3t".into(),
         location: ApiKeyLocation::Query,
     };
-    let c = collection(vec![], Auth::None, vec![r]);
+    let c = collection(Auth::None, vec![r]);
     let summary = Runner::default()
         .run(&c, &RunOptions::default(), |_| {})
         .await;

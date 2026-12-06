@@ -7,7 +7,7 @@ check that it is visible, then click it or type into it. Live cases skip themsel
 
 **Test data**
 - Live cases use the testenv stack: `testenv/docker-compose.yml` with the connection files in
-  `testenv/collection/databases/`.
+  `testenv/collection/connections/databases/`.
 - `qa_live::testenv_collection()` copies those files into a temp collection. It adds the
   `pg-wrong-password`, `mysql-wrong-password` and `pg-down` connections and an environment
   named `qa`.
@@ -26,7 +26,7 @@ Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.s
 
 | ID | Preconditions | Steps | Expected | Screenshots |
 |---|---|---|---|---|
-| I1.1 | Trusted temp collection | Open Database, click New, pick PostgreSQL, fill name, host and password, click Save | `databases/<name>.toml` is written with no password in it; the password is in the keychain | `I1.1-new-form`, `I1.1-saved` |
+| I1.1 | Trusted temp collection | Open Database, click New, pick PostgreSQL, fill name, host and password, click Save | `connections/databases/<name>.toml` is written with no password in it; the password is in the keychain | `I1.1-new-form`, `I1.1-saved` |
 | I1.2 | I1.1 | Right-click the connection, choose Edit, change the host, click Save | The host changes and the password is kept | `I1.2-edit` |
 | I1.3 | I1.1 | Right-click, choose Duplicate | `<name>-copy` appears | `I1.3-duplicate` |
 | I1.4 | I1.3 | Right-click, choose Delete, confirm | A dialog asks first; then the file is removed | `I1.4-delete-dialog` |
@@ -36,7 +36,7 @@ Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.s
 | I1.8 | `orders`: Default file (row `local-row`), `[env.prod]` file (row `prod-row`) | In `local` Run `SELECT name FROM who`; switch the title bar to `prod`; Run again; Run `DELETE FROM who`; click Read-only (Writes allowed); Run the DELETE; type `orders`; Run write | local shows `local-row`, prod shows `prod-row` (same connection name); the first DELETE is refused (production is read-only); the second asks for the typed name, then deletes | `01-local`, `02-prod`, `03-prod-read-only`, `04-confirm`, `05-prod-written` |
 | I1.9 | `orders` with only `[env.local]`; a DB item using it | Switch to `staging`, open the item, click Run | "`orders` isn't set up for staging" under the bar and on the Connection sub-tab with **Add staging values** and **Pick another connection**; nothing connects (never local's file); Add staging values opens the editor on the staging tab | `01-not-set-up`, `02-add-values` |
 | I1.10 | `storage/files.toml`: minio, Default endpoint + `bucket` + `secret_key_var`, `[env.prod] endpoint` | Collection settings → Integrations, click **Edit environments…**, click `prod`, click `staging`, type an endpoint, Save | The same editor as databases (tabs, production note, prod's endpoint bold with Reset to default); the file gains `[env.staging] endpoint`, keeps prod's, Default's and the keys the form does not show | `01-storage-default`, `02-storage-prod`, `03-storage-staging` |
-| I1.11 | Messaging connection (AMQP) | `+ New connection` in a messaging tab: Default URL and password, `prod` tab URL and password, + environment `staging`, switch on **Declare queue if missing**, Save | `messaging/<name>.toml` has Default `url`, `declare = true`, `[env.prod] url`, an empty `[env.staging]`; the keychain has the password for the active environment, prod's own for prod, Default's for staging; nothing secret in the file | gpui test `tests_conn_envs::editor_tabs_save_sections_and_test_uses_the_shown_tab` |
+| I1.11 | Messaging connection (AMQP) | `+ New connection` in a messaging tab: Default URL and password, `prod` tab URL and password, + environment `staging`, switch on **Declare queue if missing**, Save | `connections/messaging/<name>.toml` has Default `url`, `declare = true`, `[env.prod] url`, an empty `[env.staging]`; the keychain has the password for the active environment, prod's own for prod, Default's for staging; nothing secret in the file | gpui test `tests_conn_envs::editor_tabs_save_sections_and_test_uses_the_shown_tab` |
 | I1.12 | Messaging connection with only `[env.dev]` | Switch to `prod`, pick it | "`orders` isn't set up for prod" with **Add prod values** (opens the editor on the prod tab) and **Pick another connection**; never dev's URL | gpui test `tests_conn_envs::not_set_up_offers_add_values_and_pick_another` |
 | I1.13 | Redis console, `prod`, Allow writes on | Run `SET k v` | Asks for `prod` typed first (writes in production always confirm, for every kind) | gpui test `tests_conn_envs::production_console_writes_ask_for_the_environment_name` |
 | I2.1–I2.6 | Postgres (live) | Click the connection in the tree; browse the schema; click Test; run a SELECT; run a DELETE while read-only; click Mark prod and Writes allowed, then run the DELETE and confirm | Connected; schema shown; "Connection works"; 3 rows; "Refused"; a wrong typed name is refused; the right name runs the write, leaving 2 rows | `I2.1-tree` … `I2.6-confirm` |

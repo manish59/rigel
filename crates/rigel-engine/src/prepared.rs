@@ -400,7 +400,7 @@ pub async fn preview_one(
 
 /// "Get new access token": resolve the request's effective OAuth 2.0 auth
 /// exactly as [`crate::send_one`] with the same `opts` would (inherited auth,
-/// environment, globals, collection variables, secret references), run the
+/// environment, run values, secret references), run the
 /// grant now (`opts.interactive` allows a browser login) and store the token
 /// in `opts.tokens`, scoped to `opts.base_dir`, so the next send uses it and
 /// refreshes it with the refresh token when it expires. Pre-request scripts

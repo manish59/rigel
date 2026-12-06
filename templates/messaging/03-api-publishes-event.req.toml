@@ -28,7 +28,7 @@ pm.test("listening for order events", async () => {
   try {
     await pm.messages.listen({ source: "kafka:" + pm.variables.get("order_events_topic"), profile: "events" });
   } catch (e) {
-    throw new Error(`connect your Kafka (messaging/events.toml): ${e.message || e}`);
+    throw new Error(`connect your Kafka (connections/messaging/events.toml): ${e.message || e}`);
   }
 });
 '''

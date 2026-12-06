@@ -49,8 +49,11 @@ pub struct BulkSource {
 /// One collection of a [`BulkPlan`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedCollection {
-    /// The collection, with its environments and the globals added.
+    /// The collection, with its environments.
     pub collection: Collection,
+    /// Its collection variables and the globals, which go into every environment of the
+    /// project ([`shared_environments`]; ADR 0030).
+    pub variables: Vec<Variable>,
     /// Number of requests.
     pub requests: usize,
     /// Names of the environments it gets.
@@ -440,10 +443,12 @@ pub fn plan(src: BulkSource) -> BulkPlan {
             got.push(env.name.clone());
             c.environments.push(env);
         }
-        merge_vars(&mut c.meta.variables, globals.clone());
+        let mut variables = imp.variables;
+        merge_vars(&mut variables, globals.clone());
         let requests = c.flatten().len();
         out.collections.push(PlannedCollection {
             collection: c,
+            variables,
             requests,
             environments: got,
             warnings: imp.warnings,
@@ -491,7 +496,7 @@ pub fn shared_environments(plan: &BulkPlan) -> Vec<Environment> {
     }
     let mut defaults: Vec<Variable> = Vec::new();
     for c in &plan.collections {
-        merge_vars(&mut defaults, c.collection.meta.variables.clone());
+        merge_vars(&mut defaults, c.variables.clone());
     }
     rigel_model::project::fold_variables_into(&mut envs, &defaults);
     envs
@@ -525,7 +530,6 @@ pub fn write(into: &Path, plan: &BulkPlan) -> Result<Vec<PathBuf>, String> {
         let dest = unique_dir(&parent, &c.collection.meta.name);
         std::fs::create_dir(&dest).map_err(|e| err(&dest, &e))?;
         let mut coll = c.collection.clone();
-        coll.meta.variables.clear();
         coll.environments.clear();
         rigel_model::fs::save_collection(&dest, &coll).map_err(|e| err(&dest, &e))?;
         roots.push(dest);
@@ -667,13 +671,7 @@ mod tests {
         assert_eq!(by(1).environments, ["Shared"]);
         assert_eq!(p.shared_environments, ["Shared"]);
         for c in &p.collections {
-            assert!(
-                c.collection
-                    .meta
-                    .variables
-                    .iter()
-                    .any(|v| v.key == "tenant")
-            );
+            assert!(c.variables.iter().any(|v| v.key == "tenant"));
         }
         let s = p.summary();
         assert!(
@@ -705,7 +703,6 @@ mod tests {
         assert_eq!(meta.environment.as_deref(), Some("Orders dev"));
         for r in &roots {
             let back = rigel_model::fs::load_collection(r).unwrap();
-            assert!(back.meta.variables.is_empty());
             assert!(!r.join("environments").exists());
             let envs: Vec<&str> = back.environments.iter().map(|e| e.name.as_str()).collect();
             assert_eq!(
@@ -811,6 +808,7 @@ mod tests {
             variables: vec![],
         });
         src.collections.push(Imported {
+            variables: vec![],
             collection: c,
             warnings: vec![],
         });

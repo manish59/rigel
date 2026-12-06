@@ -16,7 +16,6 @@ fn one(request: Request) -> Collection {
             name: "P".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },

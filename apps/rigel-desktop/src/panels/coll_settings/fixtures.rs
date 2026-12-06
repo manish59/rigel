@@ -249,7 +249,8 @@ pub async fn run_sql(
             "{conn} looks like a production connection; fixtures never run there"
         ));
     }
-    let cfg = rigel_db::load_connection(&root, &conn).map_err(|e| e.to_string())?;
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(&root), &conn)
+        .map_err(|e| e.to_string())?;
     // A connection that exists in a production environment is production too,
     // whatever its own name says.
     if let Some(env) = cfg.environments.iter().find(|e| production_env(e)) {
@@ -342,7 +343,7 @@ impl FixturesView {
             inspect: None,
             confirm_delete: false,
             note: None,
-            conns: rigel_db::list_connections(&v_root)
+            conns: rigel_db::list_connections(&crate::project_ui::conns(&v_root))
                 .map(|l| l.into_iter().map(|(n, _)| n).collect())
                 .unwrap_or_default(),
             conn_ix: 0,
@@ -860,10 +861,10 @@ mod tests {
     fn run_sql_executes_setup_and_cleanup_and_refuses_production() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path().to_path_buf();
-        std::fs::create_dir_all(root.join("databases")).unwrap();
+        std::fs::create_dir_all(root.join("connections/databases")).unwrap();
         let file = root.join("t.sqlite");
         std::fs::write(
-            root.join("databases/local.toml"),
+            root.join("connections/databases/local.toml"),
             format!(
                 "kind = \"sqlite\"\ndatabase = {:?}\nallow_writes = true\n",
                 file.to_string_lossy()
@@ -871,7 +872,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            root.join("databases/readonly.toml"),
+            root.join("connections/databases/readonly.toml"),
             format!(
                 "kind = \"sqlite\"\ndatabase = {:?}\n",
                 file.to_string_lossy()
@@ -879,7 +880,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            root.join("databases/shared.toml"),
+            root.join("connections/databases/shared.toml"),
             format!(
                 "kind = \"sqlite\"\ndatabase = {:?}\nallow_writes = true\nenvironments = [\"dev\", \"live\"]\n",
                 file.to_string_lossy()
@@ -887,7 +888,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            root.join("databases/prod-main.toml"),
+            root.join("connections/databases/prod-main.toml"),
             "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
         )
         .unwrap();

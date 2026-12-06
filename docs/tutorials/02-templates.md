@@ -237,7 +237,7 @@ environment editor. Script editors use `pm.*` completion instead.
   doubled), Escape closes the list, and the list closes when the caret leaves the braces.
   ⌃Space (Ctrl+Space on Windows and Linux) reopens it inside an open `{{ … }}`. A click works too.
 - When the name you typed does not exist, the last entry is **Create variable '<name>' in
-  environment '<active>'** (or the collection variables when no environment is selected). It
+  environment '<active>'** (a project always has one selected). It
   inserts the name and opens the environment editor with a new row for it, value focused.
 
 ![Autocomplete in the URL bar: variables with their scope and masked secret](../screenshots/autocomplete/url.png)

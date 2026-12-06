@@ -41,6 +41,8 @@ pub enum OpenState {
     },
     /// `root` is not a collection and none was found inside it.
     NoCollection { root: PathBuf, truncated: bool },
+    /// `root` is a collection in no project (no `rigel-project.toml` in it or above it).
+    NoProject { root: PathBuf },
     /// Opening `root` failed.
     Failed { root: PathBuf, message: String },
 }
@@ -52,6 +54,7 @@ impl OpenState {
             OpenState::Loading { root, .. }
             | OpenState::Choose { root, .. }
             | OpenState::NoCollection { root, .. }
+            | OpenState::NoProject { root }
             | OpenState::Failed { root, .. } => root,
         }
     }
@@ -317,6 +320,31 @@ impl AppView {
                 )
                 .child(esc_hint(p, "closes"))
                 .into_any_element(),
+            OpenState::NoProject { root } => card(p, "open-no-project")
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .child(icon("info", 18.0, p.c(p.info)))
+                        .child(title(p, format!("{name} is not in a Rigel project"))),
+                )
+                .child(muted(
+                    p,
+                    "A collection lives in a project: the project holds its environments and \
+                     connections. Create a project here (rigel-project.toml, an empty `local` \
+                     environment), or choose another folder."
+                        .into(),
+                ))
+                .child(path_line(p, full))
+                .child(
+                    buttons()
+                        .child(cancel(p, cx))
+                        .child(choose_another(p, cx))
+                        .child(create_project_here(p, root.clone(), cx)),
+                )
+                .child(esc_hint(p, "closes"))
+                .into_any_element(),
             OpenState::Failed { message, .. } => card(p, "open-failed")
                 .child(
                     div()
@@ -487,6 +515,27 @@ fn open_all(p: Palette, n: usize, cx: &mut Context<AppView>) -> impl IntoElement
         if let Some(OpenState::Choose { root, .. }) = this.opening.take() {
             this.make_project(root, window, cx);
         }
+    }))
+}
+
+/// "Create project here" for a collection in no project: the folder becomes a project and
+/// the collection opens.
+fn create_project_here(p: Palette, root: PathBuf, cx: &mut Context<AppView>) -> impl IntoElement {
+    button(
+        "open-create-project",
+        "Create project here",
+        Some("layers"),
+        BtnKind::Primary,
+        BtnSize::Md,
+        false,
+        p,
+    )
+    .tooltip(crate::ui::tip(
+        "Writes rigel-project.toml in this folder. Nothing is moved.",
+    ))
+    .on_click(cx.listener(move |this, _, window, cx| {
+        this.opening = None;
+        this.make_collection_project(root.clone(), window, cx);
     }))
 }
 

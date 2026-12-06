@@ -145,10 +145,7 @@ mod tests {
     fn every_scope_counts() {
         let r = req_with_header("Bearer {{token}}");
         let mut s = scopes(&[("path", "x")]);
-        s.collection.insert("token".into(), "c".into());
-        assert!(unset_vars(&r, &Auth::None, false, &s).is_empty());
-        let mut s = scopes(&[("path", "x")]);
-        s.globals.insert("token".into(), "g".into());
+        s.local.insert("token".into(), "g".into());
         assert!(unset_vars(&r, &Auth::None, false, &s).is_empty());
         let s = scopes(&[("path", "x"), ("token", "e")]);
         assert!(unset_vars(&r, &Auth::None, false, &s).is_empty());

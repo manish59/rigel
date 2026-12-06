@@ -23,24 +23,24 @@ fn opened(
 ) -> (Entity<AppView>, Entity<ConnWindow>, &mut VisualTestContext) {
     let here = Collection::new();
     here.file(
-        "databases/local.toml",
+        "connections/databases/local.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     here.file(
-        "databases/dead.toml",
+        "connections/databases/dead.toml",
         format!(
             "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = {}\ndatabase = \"x\"\nuser = \"app\"\n",
             closed_port()
         ),
     );
     here.file(
-        "messaging/orders.toml",
+        "connections/messaging/orders.toml",
         "kind = \"amqp\"\nurl = \"amqp://app@127.0.0.1:5672\"\npassword_var = \"ORDERS_PASSWORD\"\n",
     );
     let other = Collection::new();
     other.file("rigel.toml", "name = \"Other\"\nformat = 1\n");
     other.file(
-        "databases/elsewhere.toml",
+        "connections/databases/elsewhere.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     let (app, vcx) = open_app(cx, &here.dir);

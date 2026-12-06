@@ -325,7 +325,7 @@ async fn secret_from_env_var_is_masked_too() {
             ..Default::default()
         }],
     };
-    rigel_model::fs::save_environment(&f.root, &env).unwrap();
+    f.add_env(env);
     // SAFETY: set before any other thread in this test reads it.
     unsafe { std::env::set_var("RIGEL_SECRET_API_TOKEN", "from-env-VALUE-424242") };
     let mut s = f.connect(no()).await;
@@ -623,7 +623,7 @@ fn ref_env(f: &Fixture) {
         }],
     };
     // References are not secret values, so saving keeps them.
-    rigel_model::fs::save_environment(&f.root, &env).unwrap();
+    f.add_env(env);
 }
 
 #[tokio::test]

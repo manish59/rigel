@@ -298,7 +298,8 @@ fn binary_body_sends_the_file_bytes_unchanged() {
 #[test]
 fn graphql_body_posts_query_and_variables_with_interpolation() {
     let app = Fixture::start();
-    let c = Coll::with_meta("\n[[variables]]\nkey = \"user_id\"\nvalue = \"42\"\n");
+    let c = Coll::new();
+    c.env("dev", &[("user_id", "42")]);
     c.req(
         "graphql",
         &request(
@@ -311,7 +312,7 @@ fn graphql_body_posts_query_and_variables_with_interpolation() {
              pm.test('json content type', () => pm.expect(d.contentType).to.include('application/json'));",
         ),
     );
-    c.run_at(&app.url(), &[]).assert_green();
+    c.run_at(&app.url(), &["-e", "dev"]).assert_green();
     let sent: Value = serde_json::from_slice(&app.last().body).unwrap();
     assert!(sent["query"].as_str().unwrap().contains("GetUser"));
     assert_eq!(sent["variables"], json!({"id": "42", "n": 3}));
@@ -398,41 +399,35 @@ pm.test("accept override", () => pm.expect(r.headers.accept).to.equal("text/x-te
 }
 
 #[test]
-fn variables_in_url_headers_and_body_come_from_every_scope() {
+fn variables_in_url_headers_and_body_come_from_the_environment_and_overrides() {
     let app = Fixture::start();
-    let c = Coll::with_meta(
-        "\n[[variables]]\nkey = \"coll_var\"\nvalue = \"from-collection\"\n[[variables]]\nkey = \"shadow\"\nvalue = \"collection\"\n",
-    );
+    let c = Coll::new();
     c.env(
         "dev",
-        &[("env_var", "from-environment"), ("shadow", "environment")],
+        &[
+            ("coll_var", "from-collection"),
+            ("env_var", "from-environment"),
+            ("shadow", "environment"),
+        ],
     );
     c.req(
         "scopes",
         &request(
             "POST",
-            "/echo?c={{coll_var}}&e={{env_var}}&g={{global_var}}&o={{override_var}}&s={{shadow}}",
+            "/echo?c={{coll_var}}&e={{env_var}}&o={{override_var}}&s={{shadow}}",
             "[[headers]]\nkey = \"X-Scoped\"\nvalue = \"{{coll_var}}|{{env_var}}\"\n[body]\ntype = \"json\"\ntext = '{\"shadow\": \"{{shadow}}\", \"missing\": \"{{nope}}\"}'\n",
             "const r = pm.response.json();\n\
              pm.test('collection variable', () => pm.expect(r.query_params.c).to.eql(['from-collection']));\n\
              pm.test('environment variable', () => pm.expect(r.query_params.e).to.eql(['from-environment']));\n\
-             pm.test('global variable from --global-var', () => pm.expect(r.query_params.g).to.eql(['from-global']));\n\
              pm.test('--env-var overrides the environment', () => pm.expect(r.query_params.o).to.eql(['from-cli']));\n\
-             pm.test('environment shadows collection', () => pm.expect(r.query_params.s).to.eql(['environment']));\n\
+             pm.test('environment value', () => pm.expect(r.query_params.s).to.eql(['environment']));\n\
              pm.test('header interpolation', () => pm.expect(r.headers['x-scoped']).to.equal('from-collection|from-environment'));\n\
              pm.test('body interpolation, unknown stays literal', () => pm.expect(r.json).to.eql({shadow: 'environment', missing: '{{nope}}'}));",
         ),
     );
     let run = c.run_at(
         &app.url(),
-        &[
-            "-e",
-            "dev",
-            "--global-var",
-            "global_var=from-global",
-            "--env-var",
-            "override_var=from-cli",
-        ],
+        &["-e", "dev", "--env-var", "override_var=from-cli"],
     );
     run.assert_green();
 }

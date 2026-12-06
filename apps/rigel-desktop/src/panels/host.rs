@@ -492,7 +492,7 @@ impl AppView {
             .collect();
         self.tools
             .conns
-            .update(cx, |v, cx| v.open(here, others, scopes.globals, cx));
+            .update(cx, |v, cx| v.open(here, others, scopes.local, cx));
         self.tools.open = Some(Tool::Connections);
     }
 
@@ -938,7 +938,8 @@ impl AppView {
         let request = live.draft.read(cx).request.clone();
         let src = self.tabs.get(self.active).and_then(|t| t.src.clone());
         let root = ws.root.clone();
-        let mut vars = self.scopes();
+        // The same scopes as Send (ADR 0030).
+        let vars = self.scopes();
         self.tools.loading = true;
         let r2 = root.clone();
         let job = runtime().spawn_blocking(move || exec::read_context(&r2, src.as_deref()));
@@ -947,11 +948,6 @@ impl AppView {
             this.update_in(cx, |this, window, cx| {
                 this.tools.loading = false;
                 let Some(ctx) = ctx else { return };
-                for v in ctx.variables.iter().filter(|v| v.enabled) {
-                    vars.collection
-                        .entry(v.key.clone())
-                        .or_insert_with(|| v.value.clone());
-                }
                 this.close_tool(cx);
                 let view = cx.new(|cx| CodegenView::new(request, ctx.auth, vars, root, cx));
                 this.tools.sub = Some(cx.subscribe_in(

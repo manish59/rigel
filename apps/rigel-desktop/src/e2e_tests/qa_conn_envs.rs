@@ -152,9 +152,9 @@ async fn qa_conn_v2_tabs_env_switch_and_production(cx: &mut TestAppContext) {
     type_into(vcx, "db-field-File", &prod.to_string_lossy());
     visible(vcx, "db-reset-File");
     click(vcx, "db-form-save");
-    let file = c.dir.join("databases/orders.toml");
+    let file = c.dir.join("connections/databases/orders.toml");
     wait_until(vcx, "the saved file", |_| file.exists());
-    let cfg = rigel_db::load_connection(&c.dir, "orders").unwrap();
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(&c.dir), "orders").unwrap();
     assert_eq!(
         cfg.database.as_deref(),
         Some(dev.to_string_lossy().as_ref())
@@ -221,14 +221,14 @@ async fn qa_conn_v2_not_set_up_message_and_buttons(cx: &mut TestAppContext) {
     c.env("staging", &[]);
     let dev = sqlite_with(&c.dir, "dev.sqlite", "dev-row");
     c.file(
-        "databases/orders.toml",
+        "connections/databases/orders.toml",
         format!(
             "kind = \"sqlite\"\n\n[env.dev]\ndatabase = '{}'\n",
             dev.display()
         ),
     );
     c.file(
-        "databases/other.toml",
+        "connections/databases/other.toml",
         "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
     );
     let mut r = Request::new("q", "GET", "");
@@ -292,7 +292,8 @@ async fn qa_conn_v2_not_set_up_message_and_buttons(cx: &mut TestAppContext) {
     type_into(vcx, "db-field-File", &file.to_string_lossy());
     click(vcx, "db-form-save");
     wait_until(vcx, "staging saved", |_| {
-        rigel_db::load_connection(&c.dir, "orders").is_ok_and(|cfg| cfg.env.contains_key("staging"))
+        rigel_db::load_connection(&crate::project_ui::conns(&c.dir), "orders")
+            .is_ok_and(|cfg| cfg.env.contains_key("staging"))
     });
     wait_until(vcx, "set up now", |c| {
         db.read_with(c, |v, _| v.tab_notice().is_none())
@@ -308,7 +309,7 @@ async fn qa_conn_v2_old_format_saves_back_unchanged(cx: &mut TestAppContext) {
     let text = "kind = \"postgres\"\nhost = \"{{orders_db_host}}\"\nport = 5432\n\
                 database = \"shop\"\npassword_var = \"DB_ORDERS_PASSWORD\"\n\
                 environments = [\"dev\"]\n";
-    c.file("databases/orders.toml", text);
+    c.file("connections/databases/orders.toml", text);
     crate::trust::WorkspaceTrust::trust_created(&c.dir);
     let before = rigel_db::ConnectionConfig::from_toml(text).unwrap();
     let (app, vcx) = open_app(cx, &c.dir);
@@ -325,6 +326,6 @@ async fn qa_conn_v2_old_format_saves_back_unchanged(cx: &mut TestAppContext) {
     wait_until(vcx, "saved", |c| {
         status(&db, c).0.starts_with("Saved databases/orders.toml")
     });
-    let after = rigel_db::load_connection(&c.dir, "orders").unwrap();
+    let after = rigel_db::load_connection(&crate::project_ui::conns(&c.dir), "orders").unwrap();
     assert_eq!(after, before);
 }

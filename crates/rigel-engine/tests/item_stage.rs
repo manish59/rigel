@@ -22,7 +22,6 @@ fn collection(dir: &std::path::Path) -> Collection {
             name: "c".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Default::default(),
             scripts: Default::default(),
             git: Default::default(),
@@ -43,7 +42,7 @@ fn item() -> Request {
 
 #[tokio::test]
 async fn post_runs_tests_on_received_messages_without_connecting() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let out = send_item_stage(
         &HttpClient::new(None),
         &Arc::new(Engines::default()),
@@ -66,7 +65,7 @@ async fn post_runs_tests_on_received_messages_without_connecting() {
 
 #[tokio::test]
 async fn pre_runs_only_pre_scripts() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     let out = send_item_stage(
         &HttpClient::new(None),
         &Arc::new(Engines::default()),
@@ -81,4 +80,20 @@ async fn pre_runs_only_pre_scripts() {
     assert!(out.result.error.is_none(), "{:?}", out.result.error);
     let names: Vec<_> = out.result.tests.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["pre ran"]);
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

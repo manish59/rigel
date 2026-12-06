@@ -168,25 +168,13 @@ pub fn one_line_preview(value: &str) -> String {
     out
 }
 
-const SCOPES: [VarScope; 5] = [
-    VarScope::Local,
-    VarScope::Data,
-    VarScope::Environment,
-    VarScope::Collection,
-    VarScope::Global,
-];
+const SCOPES: [VarScope; 3] = [VarScope::Local, VarScope::Data, VarScope::Environment];
 
 /// Every variable visible in `ctx` (each name once, its winning scope first),
 /// with masked previews, sorted by name.
 pub fn variable_items(ctx: &VarContext) -> Vec<Item> {
     let sc = ctx.scopes();
-    let maps = [
-        &sc.local,
-        &sc.data,
-        &sc.environment,
-        &sc.collection,
-        &sc.globals,
-    ];
+    let maps = [&sc.local, &sc.data, &sc.environment];
     let mut seen: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
     for (i, map) in maps.iter().enumerate() {
@@ -709,16 +697,16 @@ mod tests {
     fn variable_items_mask_secrets_and_show_the_winner() {
         let mut ctx = VarContext::new(VariableScopes::default());
         ctx.add_variables(
-            VarScope::Collection,
+            VarScope::Environment,
             &[Variable {
                 key: "token".into(),
-                value: "coll".into(),
+                value: "env".into(),
                 enabled: true,
                 ..Default::default()
             }],
         );
         ctx.add_variables(
-            VarScope::Environment,
+            VarScope::Local,
             &[
                 Variable {
                     key: "token".into(),
@@ -748,8 +736,8 @@ mod tests {
         assert_eq!(
             tok.kind,
             ItemKind::Variable {
-                scope: VarScope::Environment,
-                shadowed: vec![VarScope::Collection],
+                scope: VarScope::Local,
+                shadowed: vec![VarScope::Environment],
                 secret: true
             }
         );

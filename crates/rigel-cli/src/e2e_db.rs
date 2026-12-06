@@ -29,16 +29,12 @@ pub struct E2eArgs {
 pub struct HubInputs<'a> {
     /// Collection directory.
     pub dir: &'a std::path::Path,
-    /// The loaded collection (its variables fill connection placeholders).
-    pub collection: &'a rigel_model::Collection,
-    /// The selected environment.
+    /// The selected environment (its variables fill connection placeholders).
     pub environment: Option<&'a rigel_model::Environment>,
-    /// `--var` style overrides.
+    /// `--env-var` style overrides (and secrets from the process environment).
     pub overrides: &'a rigel_script::VarMap,
-    /// Collection-level overrides (secrets from the process environment).
-    pub collection_overrides: &'a rigel_script::VarMap,
-    /// Global variables.
-    pub globals: &'a rigel_script::VarMap,
+    /// Run values (capture and mock addresses).
+    pub run_values: &'a rigel_script::VarMap,
     /// Production / write flags.
     pub e2e: &'a E2eArgs,
     /// Policy guard publishes are checked against.
@@ -49,11 +45,9 @@ impl<'a> HubInputs<'a> {
     fn shared(&self) -> rigel_hubs::HubInputs<'a> {
         rigel_hubs::HubInputs {
             dir: self.dir,
-            collection: self.collection,
             environment: self.environment,
             overrides: self.overrides,
-            collection_overrides: self.collection_overrides,
-            globals: self.globals,
+            run_values: self.run_values,
             production: self.e2e.production,
             allow_prod_writes: self.e2e.allow_prod_writes,
             allow_prod_publish: self.e2e.allow_prod_publish,

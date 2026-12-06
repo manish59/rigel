@@ -1152,7 +1152,7 @@ vhost = "orders-staging"
     }
 
     #[test]
-    fn legacy_variables_still_count_as_values() {
+    fn variables_count_as_values() {
         // `{{orders_host}}` per environment file: the field is set, so it is offered; the
         // variable resolves at connect time as before.
         let t = table("kind = \"kafka\"\nbrokers = \"{{kafka_brokers}}\"\n[env.prod]\n");

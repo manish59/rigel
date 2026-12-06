@@ -13,9 +13,9 @@ use crate::panels::database::conn::{self, DbContext};
 
 fn context(dir: &Path) -> DbContext {
     let db_file = dir.join("seed.sqlite");
-    std::fs::create_dir_all(dir.join("databases")).unwrap();
+    std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
     std::fs::write(
-        dir.join("databases/seed.toml"),
+        dir.join("connections/databases/seed.toml"),
         "kind = \"sqlite\"\ndatabase = \"{{db_file}}\"\n",
     )
     .unwrap();
@@ -138,7 +138,7 @@ async fn db_production_confirmation_is_one_shot(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap().keep();
     let mut ctx = context(&dir);
     std::fs::write(
-        dir.join("databases/seed.toml"),
+        dir.join("connections/databases/seed.toml"),
         "kind = \"sqlite\"\ndatabase = \"{{db_file}}\"\nallow_writes = true\n",
     )
     .unwrap();

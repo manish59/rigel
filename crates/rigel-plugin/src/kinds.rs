@@ -144,6 +144,7 @@ fn collection_from_json(text: &str, _format: &str) -> Result<Imported, String> {
     Ok(Imported {
         collection,
         warnings,
+        variables: Vec::new(),
     })
 }
 

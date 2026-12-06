@@ -391,7 +391,7 @@ async fn runner_end_to_end() {
         .mount(&server)
         .await;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
@@ -400,7 +400,6 @@ async fn runner_end_to_end() {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::OAuth2(OAuth2Auth {
                 token_url: "{{base}}/token".into(),
                 client_id: "id".into(),
@@ -475,7 +474,7 @@ async fn runner_retries_401_when_token_already_expired() {
         .mount(&server)
         .await;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = project_dir();
     save_collection_meta(
         dir.path(),
         &CollectionMeta {
@@ -484,7 +483,6 @@ async fn runner_retries_401_when_token_already_expired() {
             name: "OAuth".into(),
             format: 1,
             description: None,
-            variables: vec![],
             auth: Auth::OAuth2(OAuth2Auth {
                 token_url: format!("{}/token", server.uri()),
                 client_id: "id".into(),
@@ -509,4 +507,20 @@ async fn runner_retries_401_when_token_already_expired() {
         "{:#?}",
         summary.results
     );
+}
+
+/// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
+/// collections saved in it load.
+fn project_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    rigel_model::project::save_project(
+        dir.path(),
+        &rigel_model::project::ProjectMeta {
+            name: "t".into(),
+            id: "t".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    dir
 }

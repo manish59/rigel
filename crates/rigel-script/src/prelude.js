@@ -93,10 +93,9 @@ const finish = (function () {
 
   const VAR_RE = /\{\{([^{}]+)\}\}/g;
 
-  // Precedence, highest first: run values (local) > data > environment > legacy collection
-  // variables > globals (ADR 0030).
+  // Precedence, highest first: run values (local) > data > environment (ADR 0030).
   function resolveVar(key) {
-    for (const scope of ["local", "data", "environment", "collection", "globals"]) {
+    for (const scope of ["local", "data", "environment"]) {
       const s = state.vars[scope];
       if (Object.prototype.hasOwnProperty.call(s, key)) return s[key];
     }
@@ -136,17 +135,19 @@ const finish = (function () {
 
   // `pm.environment`, `pm.collectionVariables` and `pm.globals` (ADR 0030): `get`/`has` use
   // the normal lookup; `set`/`unset`/`clear` act on run values (`local`), which win over
-  // everything for the rest of the run and are never written to a file. The named scope
-  // gets the same change so hosts that show "what the script set" still see it.
-  function runScope(name) {
-    const s = scope(name);
-    s.get = (k) => resolveVar(k);
-    s.has = (k) => resolveVar(k) !== undefined;
-    s.set = (k, v) => { const val = toStr(v); state.vars.local[k] = val; state.vars[name][k] = val; };
-    s.unset = (k) => { delete state.vars.local[k]; delete state.vars[name][k]; };
-    s.clear = () => {
-      const o = state.vars[name];
-      for (const k of Object.keys(o)) { delete o[k]; delete state.vars.local[k]; }
+  // everything for the rest of the run and are never written to a file. `own` holds what was
+  // set through this object (its `toObject`/`clear`); for `pm.environment` that is the
+  // environment scope, so hosts that show "what the script set" still see it. The other two
+  // are aliases kept for imported Postman scripts.
+  function runScope(own) {
+    const s = {
+      get: (k) => resolveVar(k),
+      has: (k) => resolveVar(k) !== undefined,
+      set: (k, v) => { const val = toStr(v); state.vars.local[k] = val; own[k] = val; },
+      unset: (k) => { delete state.vars.local[k]; delete own[k]; },
+      clear: () => { for (const k of Object.keys(own)) { delete own[k]; delete state.vars.local[k]; } },
+      toObject: () => Object.assign({}, own),
+      replaceIn: replaceIn,
     };
     return s;
   }
@@ -669,7 +670,7 @@ const finish = (function () {
     const c = input.info.choices && input.info.choices[String(k)];
     return c ? c.slice() : [];
   };
-  variables.toObject = () => Object.assign({}, state.vars.globals, state.vars.collection, state.vars.environment, state.vars.data, state.vars.local);
+  variables.toObject = () => Object.assign({}, state.vars.environment, state.vars.data, state.vars.local);
 
   // ---------------------------------------------------------------- require
   const ALIASES = { "csv-parse": "csv-parse/lib/sync", "cryptojs": "crypto-js" };
@@ -730,10 +731,12 @@ const finish = (function () {
   let fakerApi;
   function setNext(name) { state.next = name === null || name === undefined ? null : String(name); }
 
+  // What `pm.globals.set` wrote (the legacy `globals` object reads it).
+  const aliasGlobals = {};
   const pm = {
-    environment: Object.assign(runScope("environment"), { name: input.info.environment_name || "" }),
-    globals: runScope("globals"),
-    collectionVariables: runScope("collection"),
+    environment: Object.assign(runScope(state.vars.environment), { name: input.info.environment_name || "" }),
+    globals: runScope(aliasGlobals),
+    collectionVariables: runScope({}),
     variables: variables,
     iterationData: Object.assign(scope("data"), { set: undefined, unset: undefined, clear: undefined, toJSON: () => Object.assign({}, state.vars.data) }),
     get cookies() { return extras().cookies; },
@@ -802,7 +805,7 @@ const finish = (function () {
     setNextRequest: setNext,
   };
   globalThis.environment = state.vars.environment;
-  globalThis.globals = state.vars.globals;
+  globalThis.globals = aliasGlobals;
   globalThis.data = state.vars.data;
   if (input.response) {
     globalThis.responseBody = input.response.body;
@@ -914,7 +917,7 @@ const finish = (function () {
       const e = state.eventually[i];
       if (!e.handled && e.failed) tests[tests.length] = { name: "pm.eventually", status: "failed", error: e.error };
     }
-    const scopes = ["globals", "collection", "environment", "data", "local"];
+    const scopes = ["environment", "data", "local"];
     const variables = {};
     for (let i = 0; i < scopes.length; i++) {
       const src = state.vars[scopes[i]];

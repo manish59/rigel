@@ -949,17 +949,7 @@ pub enum ExtractFrom {
     Status,
 }
 
-/// Which variable scope an [`Extract`] rule writes to.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ExtractScope {
-    #[default]
-    Environment,
-    Collection,
-    Global,
-}
-
-/// One declarative extraction rule: response value -> variable.
+/// One declarative extraction rule: response value -> run value (ADR 0030).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Extract {
     /// Variable name to set.
@@ -969,8 +959,6 @@ pub struct Extract {
     /// JSON path, header name or regex (unused for `status`).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub path: String,
-    #[serde(default)]
-    pub scope: ExtractScope,
 }
 
 impl Default for Request {
@@ -1181,12 +1169,6 @@ pub struct CollectionMeta {
     pub format: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Legacy collection variables (ADR 0030): still read, never written by serialization.
-    /// In a run their enabled values are the lowest layer, below the environment. A file that
-    /// still has them keeps them on save ([`fs::save_collection_meta`]) until
-    /// [`project::migrate_collection_variables`] moves them into the environments.
-    #[serde(default, skip_serializing)]
-    pub variables: Vec<Variable>,
     #[serde(default, skip_serializing_if = "Auth::is_inherit")]
     pub auth: Auth,
     #[serde(default, skip_serializing_if = "Scripts::is_empty")]

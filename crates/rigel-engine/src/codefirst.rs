@@ -43,7 +43,6 @@ pub fn empty_collection() -> Collection {
             name: "tests".into(),
             format: rigel_model::FORMAT_VERSION,
             description: None,
-            variables: vec![],
             auth: Auth::None,
             scripts: Scripts::default(),
         },
@@ -62,9 +61,9 @@ pub fn empty_collection() -> Collection {
 /// Variables a test file's `rigel.send` calls carry from one call to the next.
 #[derive(Default)]
 struct FileState {
-    globals: VarMap,
     environment: VarMap,
-    collection: VarMap,
+    /// Run values (what scripts of earlier sends set).
+    local: VarMap,
 }
 
 fn obj_pairs(v: &Value) -> Vec<(String, String)> {
@@ -144,10 +143,9 @@ impl FileApi {
                 let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 let key = text("key");
                 Ok(st
-                    .environment
+                    .local
                     .get(&key)
-                    .or_else(|| st.collection.get(&key))
-                    .or_else(|| st.globals.get(&key))
+                    .or_else(|| st.environment.get(&key))
                     .map_or(Value::Null, |v| Value::String(v.clone())))
             }
             op @ ("send" | "request") => {
@@ -164,9 +162,8 @@ impl FileApi {
                 let mut opts = self.template.clone();
                 {
                     let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    opts.globals = st.globals.clone();
                     opts.environment_overrides = st.environment.clone();
-                    opts.collection_overrides = st.collection.clone();
+                    opts.run_values = st.local.clone();
                 }
                 let before: Vec<(String, Option<String>)> = call_vars
                     .iter()
@@ -194,9 +191,8 @@ impl FileApi {
                     .map_err(|e| e.to_string())?;
                 {
                     let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    st.globals = out.variables.globals.clone();
                     st.environment = out.variables.environment.clone();
-                    st.collection = out.variables.collection.clone();
+                    st.local = out.variables.local.clone();
                     // Per-call `vars` apply to that call only.
                     for (k, old) in before {
                         match old {
@@ -281,8 +277,7 @@ impl Runner {
         let template = SendOptions {
             environment: opts.environment.clone(),
             environment_overrides: opts.environment_overrides.clone(),
-            globals: opts.globals.clone(),
-            collection_overrides: opts.collection_overrides.clone(),
+            run_values: opts.run_values.clone(),
             base_dir: opts.base_dir.clone(),
             allow_outside_files: opts.allow_outside_files,
             script_limits: opts.script_limits,
@@ -324,16 +319,13 @@ impl Runner {
                     template: template.clone(),
                     handle: handle.clone(),
                     state: Mutex::new(FileState {
-                        globals: opts.globals.clone(),
                         environment: opts.environment_overrides.clone(),
-                        collection: opts.collection_overrides.clone(),
+                        local: opts.run_values.clone(),
                     }),
                 });
-                let (collection, run_id) = (collection.clone(), run_id.clone());
-                Box::pin(async move {
-                    self.run_file(&collection, f, opts, grep, api, seed, run_id)
-                        .await
-                }) as BoxFut<'_, RequestResult>
+                let run_id = run_id.clone();
+                Box::pin(async move { self.run_file(f, opts, grep, api, seed, run_id).await })
+                    as BoxFut<'_, RequestResult>
             })
             .collect();
         let results = join_bounded(opts.parallel.max(1), jobs).await;
@@ -404,7 +396,6 @@ impl Runner {
     #[allow(clippy::too_many_arguments)]
     async fn run_file(
         &self,
-        collection: &Collection,
         file: &TestFile,
         opts: &RunOptions,
         grep: Option<&str>,
@@ -430,11 +421,9 @@ impl Runner {
         let input = Arc::new(ScriptInput {
             phase: Phase::PreRequest,
             variables: initial_scopes(
-                collection,
                 opts.environment.as_ref(),
-                &opts.globals,
                 &opts.environment_overrides,
-                &opts.collection_overrides,
+                &opts.run_values,
             ),
             request: ScriptRequest {
                 method: "GET".into(),

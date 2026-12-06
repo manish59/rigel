@@ -41,10 +41,9 @@ features = [
   { id = "vars.dynamic", area = "Request engine", name = "Dynamic variables ($guid, $timestamp, faker set)", status = "done", verify = ["unit", "review"], task = "lead" },
   { id = "vars.extract", area = "Request engine", name = "No-code extract rules ([[extract]]: json, header, regex, status to a variable) applied in send, runner and CLI; Set as variable in the response viewer", status = "done", verify = ["unit", "mock"], task = "ui-parity" },
   { id = "vars.secrets", area = "Request engine", name = "Secrets never written to disk", status = "done", verify = ["unit", "review"], task = "lead" },
-  { id = "proj.file", area = "Request engine", name = "Projects (ADR 0030): rigel-project.toml with an id and the selected environment; collections share environments/ and connections/; a collection with no project file is its own project (beta.1 layout unchanged)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
+  { id = "proj.file", area = "Request engine", name = "Projects (ADR 0030): rigel-project.toml with an id and the selected environment; collections share environments/ and connections/; one layout: a collection outside a project is refused (rigel new project, desktop 'Create project here')", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
   { id = "proj.local-overlay", area = "Request engine", name = "Personal values: environments/.local/<env>.toml overlays its environment, git-ignored, never written by a save", status = "done", verify = ["unit"], task = "projects-envs" },
-  { id = "vars.environments-only", area = "Request engine", name = "Variables are run values > data > environment; legacy collection variables are the lowest layer; pm.environment/collectionVariables/globals set run values; --global-var writes run values (deprecated)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
-  { id = "vars.migrate", area = "Request engine", name = "rigel migrate variables [--dry-run]: collection variables into every environment (environment wins), secret values moved in the keychain, the collection becomes a project", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
+  { id = "vars.environments-only", area = "Request engine", name = "Variables are run values > data > environment; no collection variables or globals; pm.environment/collectionVariables/globals set run values (the last two are Postman aliases)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
   { id = "env.ops", area = "Request engine", name = "Environment operations: copy (keys only / with values / empty; secrets and production never copied), add/rename/delete a key everywhere, missing values; rigel env list/copy/use/check (exit 1 when values are missing)", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
   { id = "env.selected", area = "Request engine", name = "Selected environment persisted in the project file; rigel run/send/export and MCP use it without -e", status = "done", verify = ["unit", "mock"], task = "projects-envs" },
 
@@ -225,7 +224,7 @@ features = [
   { id = "gui.env-color", area = "Desktop GUI", name = "Color-coded environments (prod = red accent bar, confirm before send)", status = "done", verify = ["unit"], task = "wave6-env" },
   { id = "gui.env-diff", area = "Desktop GUI", name = "Environment diff (dev vs prod: missing/different variables)", status = "done", verify = ["unit"], task = "wave6-env" },
   { id = "gui.var-usages", area = "Desktop GUI", name = "Find all usages of a variable across the collection", status = "done", verify = ["unit"], task = "wave6-env" },
-  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service); scoped by project id, falling back to the old path scope and copying a hit over (ADR 0030)", status = "done", verify = ["unit"], task = "wave6-secrets" },
+  { id = "vars.keychain", area = "Desktop GUI", name = "Secrets in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service); scoped by project id (ADR 0030)", status = "done", verify = ["unit"], task = "wave6-secrets" },
   { id = "gui.history", area = "Desktop GUI", name = "History", status = "done", verify = ["unit"], task = "wave6-runner" },
   { id = "gui.cookies", area = "Desktop GUI", name = "Cookie manager", status = "done", verify = ["unit"], task = "wave7-cookies-compare" },
   { id = "gui.console", area = "Desktop GUI", name = "Console (network + script logs)", status = "done", verify = ["unit"], task = "wave6-runner" },
@@ -716,4 +715,4 @@ note = "docs/tasks/run-history-diff.md: stored responses, run diff, baselines (e
 
 [tasks.projects-envs]
 model = "opus-5.5"
-note = "docs/tasks/projects-envs-secrets.md lanes 1 and 3: project format, environments-only variables, migration, env ops, keychain scope by project id; desktop project and environment screens (ADR 0030)"
+note = "docs/tasks/projects-envs-secrets.md lanes 1 and 3: project format, environments-only variables, env ops, keychain scope by project id; desktop project and environment screens (ADR 0030)"

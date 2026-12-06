@@ -85,7 +85,7 @@ pub fn load_sources(recent: &[PathBuf], current: &Path) -> Vec<Source> {
             continue;
         }
         seen.push(c);
-        let Ok(list) = rigel_db::list_connections(root) else {
+        let Ok(list) = rigel_db::list_connections(&crate::project_ui::conns(root)) else {
             continue;
         };
         let list: Vec<_> = list

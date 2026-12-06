@@ -1,0 +1,10 @@
+# Moved from rigel.toml: variables live in environments (ADR 0030).
+name = "local"
+
+[[variables]]
+key = "base_url"
+value = "http://localhost:8080"
+
+[[variables]]
+key = "db_path"
+value = "app.db"

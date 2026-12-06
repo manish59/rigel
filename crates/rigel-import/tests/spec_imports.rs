@@ -196,13 +196,7 @@ fn raml_resources_and_folders() {
     assert_eq!(by_id.path_vars[0].key, "bookId");
     assert_eq!(by_id.path_vars[0].value, "42");
     assert_eq!(i.collection.meta.name, "Library API");
-    let base = i
-        .collection
-        .meta
-        .variables
-        .iter()
-        .find(|v| v.key == "baseUri")
-        .unwrap();
+    let base = i.variables.iter().find(|v| v.key == "baseUri").unwrap();
     assert_eq!(base.value, "https://api.example.com/v1");
 }
 

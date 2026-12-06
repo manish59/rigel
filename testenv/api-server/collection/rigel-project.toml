@@ -1,0 +1,3 @@
+name = "Rigel test API"
+id = "testenv-api-server"
+environment = "local"

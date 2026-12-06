@@ -5,7 +5,7 @@
 use gpui::prelude::*;
 use gpui::{Context, Entity, Window, div};
 use gpui_component::input::InputState;
-use rigel_model::{Extract, ExtractFrom, ExtractScope};
+use rigel_model::{Extract, ExtractFrom};
 
 use super::ResponseView;
 use crate::theme::{Palette, font, radius, s};
@@ -15,8 +15,6 @@ use crate::ui::{BtnKind, BtnSize, button, label};
 pub struct SetVarEvent {
     /// Variable name.
     pub name: String,
-    /// Scope to write.
-    pub scope: ExtractScope,
     /// The value now.
     pub value: String,
     /// Rule to add to the request, when "Keep for every send" is on.
@@ -29,7 +27,6 @@ pub struct SetVarForm {
     path: String,
     value: String,
     name: Entity<InputState>,
-    scope: ExtractScope,
     keep: bool,
     error: Option<String>,
 }
@@ -82,7 +79,6 @@ impl ResponseView {
             path,
             value,
             name,
-            scope: ExtractScope::Environment,
             keep: false,
             error: None,
         });
@@ -101,11 +97,9 @@ impl ResponseView {
             name: name.clone(),
             from: f.from,
             path: f.path.clone(),
-            scope: f.scope,
         });
         let ev = SetVarEvent {
             name,
-            scope: f.scope,
             value: f.value.clone(),
             rule,
         };

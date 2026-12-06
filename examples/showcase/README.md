@@ -65,7 +65,7 @@ and expects each to be refused (401, 403 or 404).
 
 ## Database (`10-database`)
 
-`databases/local.toml` is a SQLite connection (`database = "{{db_file}}"`). It is read-only unless
+`connections/databases/local.toml` is a SQLite connection (`database = "{{db_file}}"`). It is read-only unless
 you pass `--allow-writes`. `pm.db` inside scripts is not available yet (another lane is building
 it), so today the database is checked from the command line:
 

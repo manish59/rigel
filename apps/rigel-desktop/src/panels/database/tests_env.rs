@@ -99,9 +99,9 @@ async fn tabs_save_default_values_and_only_what_each_environment_overrides(
     assert_eq!(input_state(&view, vcx, Field::Database).0, "");
 
     view.update(vcx, |v, cx| v.form_save(cx));
-    let path = dir.path().join("databases/orders.toml");
+    let path = dir.path().join("connections/databases/orders.toml");
     wait_until(vcx, "saved", |_| path.exists());
-    let cfg = rigel_db::load_connection(dir.path(), "orders").unwrap();
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(dir.path()), "orders").unwrap();
     assert!(cfg.host.is_none(), "Default has no host");
     assert_eq!(cfg.database.as_deref(), Some("orders"));
     assert_eq!(cfg.env["local"]["host"].as_str(), Some("localhost"));
@@ -181,7 +181,11 @@ async fn test_uses_the_shown_tab_and_nothing_is_written(cx: &mut TestAppContext)
     wait_until(vcx, "Default tested", |c| {
         status(&view, c).0.starts_with("Connection works")
     });
-    assert!(!dir.path().join("databases/orders.toml").exists());
+    assert!(
+        !dir.path()
+            .join("connections/databases/orders.toml")
+            .exists()
+    );
     assert!(!missing.exists());
 }
 
@@ -206,9 +210,9 @@ async fn add_environment_tab_creates_the_environment_on_save(cx: &mut TestAppCon
         Some("qa".into())
     );
     view.update(vcx, |v, cx| v.form_save(cx));
-    let path = dir.path().join("databases/orders.toml");
+    let path = dir.path().join("connections/databases/orders.toml");
     wait_until(vcx, "saved", |_| path.exists());
-    let cfg = rigel_db::load_connection(dir.path(), "orders").unwrap();
+    let cfg = rigel_db::load_connection(&crate::project_ui::conns(dir.path()), "orders").unwrap();
     assert_eq!(cfg.env_sections(), ["qa"]);
     assert!(
         conn::load_envs(dir.path()).iter().any(|e| e.name == "qa"),

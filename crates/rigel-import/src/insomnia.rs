@@ -52,6 +52,7 @@ impl Importer for InsomniaImporter {
         Ok(Imported {
             collection,
             warnings: cx.warnings,
+            variables: cx.variables,
         })
     }
 }
@@ -75,6 +76,8 @@ fn parse(input: &str) -> Result<Value, ImportError> {
 #[derive(Default)]
 struct Cx {
     warnings: Vec<String>,
+    /// The base environment's values (into every environment).
+    variables: Vec<rigel_model::Variable>,
     warned_script_api: bool,
 }
 
@@ -636,7 +639,7 @@ impl Cx {
                 continue;
             }
             let Some(base) = base else { continue };
-            collection.meta.variables = self.env_vars(base.get("data"), "base environment");
+            self.variables = self.env_vars(base.get("data"), "base environment");
             let base_id = s(base, "_id");
             for sub in children.get(base_id).into_iter().flatten() {
                 if s(sub, "_type") != "environment" {
@@ -723,7 +726,7 @@ impl Cx {
         collection.meta.description = doc.get("meta").and_then(|m| opt(m, "description"));
         collection.root.items = self.v5_items(items);
         if let Some(env) = doc.get("environments").filter(|e| e.is_object()) {
-            collection.meta.variables = self.env_vars(env.get("data"), "base environment");
+            self.variables = self.env_vars(env.get("data"), "base environment");
             for sub in env
                 .get("subEnvironments")
                 .and_then(Value::as_array)

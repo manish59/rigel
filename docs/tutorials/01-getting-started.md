@@ -116,7 +116,7 @@ Start your own collection with `rigel new my-api`.
 
 **No folder at all.** **Just start** on the welcome screen (or "Just start" in the Cmd+K
 palette) opens a blank **Untitled** request with the cursor in the URL field and a sidebar that
-reads "Unsaved scratch requests". Send works and environments and globals apply as usual;
+reads "Unsaved scratch requests". Send works and environments apply as usual;
 nothing is written to a folder of yours. Scratch requests are kept in the app's own data
 directory, so quitting does not ask about them and they come back next time (the welcome card
 then reads **Resume scratch**). Press **Cmd+S** to keep them: Rigel asks for a new collection
@@ -127,10 +127,11 @@ it.
 **New collection…** on the welcome screen (also **File > New Collection…** or
 **New collection** in the Cmd+K palette, even with another collection open). Give it a name (default "My API") and a location (default
 `~/Documents/Rigel`, created if missing; imports made with no collection open go there
-too). Rigel creates `<location>/<name as a slug>/` holding
-only `rigel.toml` and a `.gitignore` for local state (`.rigel/`): no sample requests, no
-environments, no example data. (`rigel new` with the example or a starter template also
-writes `rigel-project.toml`: see [Projects and environments](../environments.md).) A folder that already exists and is not empty is refused, so
+too). Inside an open project the collection goes in its `collections/`; otherwise Rigel creates
+the project `<location>/<name as a slug>/` (`rigel-project.toml`, an empty `local`
+environment, a `.gitignore` for local state) with the collection in
+`collections/<name as a slug>/`: no sample requests, no example data. See
+[Projects and environments](../environments.md). A folder that already exists and is not empty is refused, so
 nothing is overwritten. Tick **Initialize git repository** to run `git init` and add a
 `.gitattributes` that keeps `*.toml` files at LF line endings on every OS.
 
@@ -145,11 +146,9 @@ a collection with two example requests instead.
 `base` and switch with `-e staging` (CLI) or the environment picker in the top bar (desktop).
 Override one value for a single run with `--env-var base=http://127.0.0.1:5000`.
 
-Lookup order for `{{name}}`: run values (set by scripts, or `--global-var`) > data file row >
-environment. Old `[[variables]]` in `rigel.toml` still work as defaults below the environment;
-`rigel migrate variables` moves them into the environments. In a project
-(`rigel-project.toml`), `rigel env use staging` selects the environment a run uses without
-`-e`. See [Projects and environments](../environments.md).
+Lookup order for `{{name}}`: run values (set by scripts) > data file row > environment.
+There are no collection variables or globals. `rigel env use staging` selects the environment
+a run uses without `-e` (saved in `rigel-project.toml`). See [Projects and environments](../environments.md).
 
 ## Secrets never land in git
 
