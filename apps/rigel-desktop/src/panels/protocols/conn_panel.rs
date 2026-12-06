@@ -205,7 +205,10 @@ impl ConnPanel {
     fn refresh_missing(&mut self) {
         self.missing = match (&self.selected, &self.scope.root) {
             (Some(name), Some(root)) => {
-                let path = root.join(self.family.dir()).join(format!("{name}.toml"));
+                // The project's connections folder (ADR 0030).
+                let path = crate::project_ui::conns(root)
+                    .join(self.family.dir())
+                    .join(format!("{name}.toml"));
                 let legacy = root
                     .join(rigel_stream::config::LEGACY_DIR)
                     .join(format!("{name}.kafka.toml"));

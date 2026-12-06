@@ -762,7 +762,7 @@ pub fn save(
     let name = d.name.trim();
     let create = d.original.is_none();
     if create
-        && root
+        && crate::project_ui::conns(root)
             .join(family.dir())
             .join(format!("{name}.toml"))
             .exists()
