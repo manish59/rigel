@@ -71,6 +71,10 @@ fn world() -> World {
     git(&seed, &["init", "--initial-branch=main"]);
     identity(&seed);
     let api = seed.join("api");
+    // The collection folder is its own project, so its environments sit beside it.
+    rigel_model::project::create_project(&api, "Team API").unwrap();
+    // No `.gitignore`: drafts and `.env` must be excluded even when git would show them.
+    std::fs::remove_file(api.join(".gitignore")).unwrap();
     save_collection_meta(&api, &meta()).unwrap();
     save_request(
         &api.join("list.req.toml"),
@@ -294,6 +298,7 @@ fn rejected_direct_push_falls_back_to_a_branch() {
 #[test]
 fn git_settings_round_trip_and_default_is_omitted() {
     let tmp = tempfile::tempdir().unwrap();
+    rigel_model::project::create_project(tmp.path(), "Team API").unwrap();
     save_collection_meta(tmp.path(), &meta()).unwrap();
     let text = std::fs::read_to_string(tmp.path().join("rigel.toml")).unwrap();
     assert!(!text.contains("[git]"), "{text}");

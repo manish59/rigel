@@ -70,6 +70,8 @@ fn world() -> World {
     std::fs::create_dir(&seed).unwrap();
     git(&seed, &["init", "--initial-branch=main"]);
     identity(&seed);
+    // The repository root is the project; the collection sits below it (ADR 0030).
+    rigel_model::project::create_project(&seed, "Team").unwrap();
     let api = seed.join("api");
     save_collection_meta(&api, &meta("Team API")).unwrap();
     save_request(
