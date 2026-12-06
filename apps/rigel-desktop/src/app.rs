@@ -1075,7 +1075,8 @@ impl AppView {
     }
 
     /// Select an environment. The choice switches every collection of the project and is
-    /// saved in `rigel-project.toml`; it cannot be cleared while there is an environment.
+    /// saved in `rigel-project.toml` only when it changes (picking the one already shown
+    /// writes nothing, so git stays clean); it cannot be cleared while there is an environment.
     pub fn set_env(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         let mut save = None;
         if let Some(ws) = &mut self.ws {
@@ -1084,11 +1085,17 @@ impl AppView {
                 cx.notify();
                 return;
             }
+            let name_at = |i: Option<usize>| i.and_then(|i| ws.envs.get(i)).map(|e| e.name.clone());
+            let before = name_at(ws.active_env);
+            let picked = name_at(ix);
             ws.active_env = ix;
-            if let Some(name) = ix.and_then(|i| ws.envs.get(i)).map(|e| e.name.clone()) {
+            if let Some(name) = picked {
                 self.project_envs
                     .insert(ws.project.project_root.clone(), name.clone());
-                save = Some((ws.project.project_root.clone(), name));
+                if before.as_deref() != Some(name.as_str()) {
+                    ws.project.meta.environment = Some(name.clone());
+                    save = Some((ws.project.project_root.clone(), name));
+                }
             }
         }
         if let Some((root, name)) = save {
