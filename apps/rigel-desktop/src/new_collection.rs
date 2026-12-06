@@ -787,7 +787,9 @@ mod tests {
         crate::e2e_tests::wait_until_opened(cx, &view, "the new collection to open", |v| {
             v.ws.is_some() && !v.tabs.is_empty()
         });
-        let root = rigel_model::portable::canonicalize(&dir.path().join("my-api/collections/my-api")).unwrap();
+        let root =
+            rigel_model::portable::canonicalize(&dir.path().join("my-api/collections/my-api"))
+                .unwrap();
         view.read_with(cx, |v, cx| {
             let ws = v.ws.as_ref().unwrap();
             assert_eq!(ws.root, root);
@@ -829,10 +831,7 @@ mod tests {
                 "rigel-project.toml"
             ]
         );
-        assert_eq!(
-            ls(&dir.path().join("my-api/environments")),
-            ["local.toml"]
-        );
+        assert_eq!(ls(&dir.path().join("my-api/environments")), ["local.toml"]);
         assert_eq!(ls(&root), [".gitattributes", ".gitignore", "rigel.toml"]);
     }
 
@@ -896,9 +895,9 @@ mod tests {
         crate::e2e_tests::wait_until(cx, "the template collection to open", |c| {
             view.read_with(c, |v, _| v.ws.is_some() && !v.tabs.is_empty())
         });
-        let root =
-            rigel_model::portable::canonicalize(
-            &dir.path().join("chained-crud-flow/collections/chained-crud-flow"),
+        let root = rigel_model::portable::canonicalize(
+            &dir.path()
+                .join("chained-crud-flow/collections/chained-crud-flow"),
         )
         .unwrap();
         view.read_with(cx, |v, _| {

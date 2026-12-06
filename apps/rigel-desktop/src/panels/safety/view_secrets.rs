@@ -100,7 +100,12 @@ fn key_of(r: &SecretRow) -> RowKey {
 impl SafetyView {
     pub(super) fn load_secrets(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let envs = &self.ctx.envs;
-        if self.secrets.scope.as_ref().is_none_or(|s| !envs.contains(s)) {
+        if self
+            .secrets
+            .scope
+            .as_ref()
+            .is_none_or(|s| !envs.contains(s))
+        {
             self.secrets.scope = self
                 .ctx
                 .env

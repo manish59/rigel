@@ -1179,7 +1179,8 @@ mod connection_tests {
     /// its kind, untagged, with no literal secret.
     #[test]
     fn testenv_messaging_files_load_unchanged() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testenv/collection/connections");
+        let root =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testenv/collection/connections");
         let mut n = 0;
         for c in rigel_model::connection::list(&root, rigel_model::connection::Family::Messaging) {
             let (conn, warnings) = load_connection(&root, &c.kind, &c.name).unwrap();

@@ -183,7 +183,10 @@ mod tests {
     #[test]
     fn scope_id_is_stable_and_distinct() {
         // The scope is the project's id: the same for every collection of a project.
-        let (a, b) = (crate::test_project::project(), crate::test_project::project());
+        let (a, b) = (
+            crate::test_project::project(),
+            crate::test_project::project(),
+        );
         let inner = a.path().join("collections/orders");
         std::fs::create_dir_all(&inner).unwrap();
         assert!(!scope_id(a.path()).is_empty());

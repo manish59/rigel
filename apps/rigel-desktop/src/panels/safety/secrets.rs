@@ -405,7 +405,10 @@ mod tests {
         let prod = Some("prod");
         set_keychain_value(&store, d.path(), prod, "api", "s3cr3t-value").unwrap();
         let text = std::fs::read_to_string(d.path().join("environments/prod.toml")).unwrap();
-        assert!(text.contains("api") && !text.contains("s3cr3t-value"), "{text}");
+        assert!(
+            text.contains("api") && !text.contains("s3cr3t-value"),
+            "{text}"
+        );
         let rows = list(d.path(), &store).unwrap();
         assert_eq!(rows[0].source, Source::Keychain { present: true });
         remove(&store, d.path(), prod, "api").unwrap();

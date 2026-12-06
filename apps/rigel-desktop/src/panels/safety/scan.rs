@@ -147,7 +147,10 @@ mod tests {
         );
         assert_eq!(store.get(&key).unwrap().as_deref(), Some(token().as_str()));
         let env = std::fs::read_to_string(d.path().join("environments/local.toml")).unwrap();
-        assert!(env.contains("GITHUB_TOKEN") && !env.contains(&token()), "{env}");
+        assert!(
+            env.contains("GITHUB_TOKEN") && !env.contains(&token()),
+            "{env}"
+        );
         // Without an environment nothing changes: the file keeps its value.
         let d3 = tempfile::tempdir().unwrap();
         collection(d3.path());
@@ -165,10 +168,26 @@ mod tests {
         let found = run(d.path()).unwrap();
         let store = MemoryStore::new();
         let local = Some("local");
-        assert!(apply(&store, d.path(), local, &found[0], &Fix::EnvRef("bad name".into())).is_err());
+        assert!(
+            apply(
+                &store,
+                d.path(),
+                local,
+                &found[0],
+                &Fix::EnvRef("bad name".into())
+            )
+            .is_err()
+        );
         // A failed fix leaves the file untouched.
         assert_eq!(run(d.path()).unwrap().len(), 1);
-        apply(&store, d.path(), local, &found[0], &Fix::EnvRef("GH".into())).unwrap();
+        apply(
+            &store,
+            d.path(),
+            local,
+            &found[0],
+            &Fix::EnvRef("GH".into()),
+        )
+        .unwrap();
         let env = std::fs::read_to_string(d.path().join("environments/local.toml")).unwrap();
         assert!(env.contains("env://GH"), "{env}");
         assert!(run(d.path()).unwrap().is_empty());
@@ -193,6 +212,15 @@ mod tests {
         let mut f = run(d.path()).unwrap().remove(0);
         f.file = "../outside.toml".into();
         let store = MemoryStore::new();
-        assert!(apply(&store, d.path(), Some("local"), &f, &Fix::EnvRef("X".into())).is_err());
+        assert!(
+            apply(
+                &store,
+                d.path(),
+                Some("local"),
+                &f,
+                &Fix::EnvRef("X".into())
+            )
+            .is_err()
+        );
     }
 }

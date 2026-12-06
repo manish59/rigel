@@ -76,7 +76,11 @@ async fn s3_put_get_head_list_exists_delete_round_trip() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "connections/storage/s3.toml", &s3_conn("S3_SECRET", true));
+    write(
+        dir.path(),
+        "connections/storage/s3.toml",
+        &s3_conn("S3_SECRET", true),
+    );
     let mut c = ctx(dir.path());
     c.vars
         .environment
@@ -175,7 +179,11 @@ async fn s3_wrong_secret_and_read_only_are_refused() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "connections/storage/s3.toml", &s3_conn("S3_SECRET", false));
+    write(
+        dir.path(),
+        "connections/storage/s3.toml",
+        &s3_conn("S3_SECRET", false),
+    );
     let mut c = ctx(dir.path());
     c.vars
         .environment
