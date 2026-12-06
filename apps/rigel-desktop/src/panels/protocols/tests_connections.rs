@@ -34,7 +34,7 @@ fn scope(root: &Path, env: &str, production: bool) -> Scope {
 
 #[gpui::test]
 fn picker_filters_and_asks_to_sign_in(cx: &mut gpui::TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_project::bare();
     let r = dir.path();
     write(
         r,

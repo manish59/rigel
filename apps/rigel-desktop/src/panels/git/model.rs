@@ -417,6 +417,8 @@ mod tests {
         git(&work, &["config", "user.name", "Dev One"]);
         git(&work, &["config", "user.email", "d@example.com"]);
         git(&work, &["config", "commit.gpgsign", "false"]);
+        // The repository root is the project, the collection below it (ADR 0030).
+        crate::test_project::make(&work);
         let api = work.join("api");
         save_collection_meta(&api, &meta(policy)).unwrap();
         save_request(&api.join("a.req.toml"), &Request::new("A", "GET", "/a")).unwrap();

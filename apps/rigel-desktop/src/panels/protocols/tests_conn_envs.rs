@@ -20,7 +20,9 @@ fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
+/// Make `root` a project with environments `dev` and `prod` (ADR 0030).
 fn envs(root: &Path) {
+    crate::test_project::make_bare(root);
     write(root, "environments/dev.toml", "name = \"dev\"\n");
     write(
         root,

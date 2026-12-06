@@ -182,7 +182,13 @@ mod tests {
 
     #[test]
     fn scope_id_is_stable_and_distinct() {
-        assert_eq!(scope_id(Path::new("/a")), scope_id(Path::new("/a")));
-        assert_ne!(scope_id(Path::new("/a")), scope_id(Path::new("/b")));
+        // The scope is the project's id: the same for every collection of a project.
+        let (a, b) = (crate::test_project::project(), crate::test_project::project());
+        let inner = a.path().join("collections/orders");
+        std::fs::create_dir_all(&inner).unwrap();
+        assert!(!scope_id(a.path()).is_empty());
+        assert_eq!(scope_id(a.path()), scope_id(a.path()));
+        assert_eq!(scope_id(a.path()), scope_id(&inner));
+        assert_ne!(scope_id(a.path()), scope_id(b.path()));
     }
 }

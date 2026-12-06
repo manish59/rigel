@@ -379,7 +379,7 @@ mod tests {
 
     #[test]
     fn environments_are_added_without_overwriting() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_project::bare();
         let root = dir.path();
         rigel_model::fs::save_environment(
             root,

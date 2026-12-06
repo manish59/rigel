@@ -273,7 +273,7 @@ mod tests {
 
     #[test]
     fn copies_files_secrets_and_env_values_and_renames_on_collision() {
-        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (crate::test_project::project(), crate::test_project::project());
         let (from, to) = (a.path(), b.path());
         let store = MemoryStore::new();
         // Source: postgres (secrets collection-wide and for dev), mysql (identical in the
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn a_value_set_differently_in_the_target_is_kept_and_reported() {
-        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (a, b) = (crate::test_project::project(), crate::test_project::project());
         let store = MemoryStore::new();
         rigel_db::save_connection(&crate::project_ui::conns(a.path()), "pg", &pg("h")).unwrap();
         store

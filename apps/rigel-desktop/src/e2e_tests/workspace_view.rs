@@ -12,8 +12,8 @@ use crate::app::AppView;
 use crate::model::SidebarView;
 use crate::ws_view::WsItem;
 
-/// A collection `name` in `dir` with `reqs` requests (`<prefix> <n>`) and environments.
-fn coll(dir: &Path, name: &str, prefix: &str, reqs: usize, envs: &[(&str, &str)]) -> PathBuf {
+/// A collection `name` in `dir` with `reqs` requests (`<prefix> <n>`).
+fn coll(dir: &Path, name: &str, prefix: &str, reqs: usize) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
         dir.join("rigel.toml"),
@@ -30,28 +30,23 @@ fn coll(dir: &Path, name: &str, prefix: &str, reqs: usize, envs: &[(&str, &str)]
         )
         .unwrap();
     }
-    for (env, base) in envs {
-        std::fs::create_dir_all(dir.join("environments")).unwrap();
+    rigel_model::portable::canonicalize(dir).unwrap()
+}
+
+/// A folder (not yet a project) with Alpha (2 requests) and Beta (3 requests), and the
+/// environments "dev" and "prod" its project will share (ADR 0030: "Create project here"
+/// keeps them).
+fn two(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let a = coll(&t.join("alpha"), "Alpha", "alpha", 2);
+    let b = coll(&t.join("beta"), "Beta", "beta", 3);
+    std::fs::create_dir_all(t.join("environments")).unwrap();
+    for (env, base) in [("dev", "b"), ("prod", "c")] {
         std::fs::write(
-            dir.join(format!("environments/{env}.toml")),
+            t.join(format!("environments/{env}.toml")),
             format!("name = \"{env}\"\n\n[[variables]]\nkey = \"base\"\nvalue = \"{base}\"\n"),
         )
         .unwrap();
     }
-    rigel_model::portable::canonicalize(dir).unwrap()
-}
-
-/// A workspace folder with Alpha (2 requests, env "Alpha dev") and Beta (3 requests,
-/// envs "Beta dev" and "Beta prod").
-fn two(t: &Path) -> (PathBuf, PathBuf, PathBuf) {
-    let a = coll(&t.join("alpha"), "Alpha", "alpha", 2, &[("Alpha dev", "a")]);
-    let b = coll(
-        &t.join("beta"),
-        "Beta",
-        "beta",
-        3,
-        &[("Beta dev", "b"), ("Beta prod", "c")],
-    );
     (rigel_model::portable::canonicalize(t).unwrap(), a, b)
 }
 
@@ -167,7 +162,7 @@ fn opening_a_workspace_shows_every_collection(cx: &mut TestAppContext) {
     let _ = b;
 }
 
-/// Alpha has an unsaved draft; clicking a request of Beta opens Beta (its
+/// Alpha has an unsaved draft; clicking a request of Beta opens Beta (the project's
 /// environments in the picker, its request in a tab, a title-bar tab), with no prompt;
 /// back in Alpha the draft is still there and the file on disk untouched.
 #[gpui::test]
@@ -209,7 +204,7 @@ fn a_request_of_another_collection_switches_and_keeps_drafts(cx: &mut TestAppCon
                 .iter()
                 .map(|e| e.name.as_str())
                 .collect();
-        assert_eq!(envs, ["Beta dev", "Beta prod"], "Beta's environments");
+        assert_eq!(envs, ["dev", "prod"], "Beta has the project's environments");
         assert!(v.ws_mode(), "still the workspace view");
         let tabs: Vec<PathBuf> = v
             .settings
@@ -224,7 +219,7 @@ fn a_request_of_another_collection_switches_and_keeps_drafts(cx: &mut TestAppCon
     click(cx, "env-switch");
     assert!(
         cx.debug_bounds("env-2").is_some(),
-        "the picker lists Beta's two environments"
+        "the picker lists the project's two environments"
     );
     cx.simulate_keystrokes("escape");
 
@@ -294,7 +289,6 @@ fn the_large_workspace_banner(cx: &mut TestAppContext) {
             &format!("C{i:02}"),
             "r",
             1,
-            &[],
         );
     }
     let folder = rigel_model::portable::canonicalize(t.path()).unwrap();
@@ -450,8 +444,11 @@ fn bulk_postman_import_opens_a_workspace(cx: &mut TestAppContext) {
 /// no workspace lines).
 #[gpui::test]
 fn a_single_collection_is_unchanged(cx: &mut TestAppContext) {
+    // A collection that is its own project (ADR 0030: a collection below a project root
+    // shows in Project view).
     let t = tempfile::tempdir().unwrap();
-    let (_, a, _) = two(t.path());
+    let a = coll(&t.path().join("alpha"), "Alpha", "alpha", 2);
+    crate::test_project::make(&a);
     let (view, cx) = open_app(cx, &a);
     redraw(cx);
     view.read_with(cx, |v, _| {
@@ -550,7 +547,6 @@ fn scale_30_collections_by_500_requests(cx: &mut TestAppContext) {
             &format!("Coll {i:02}"),
             "req",
             500,
-            &[],
         );
     }
     println!("generated in {:.1} s", t0.elapsed().as_secs_f64());
