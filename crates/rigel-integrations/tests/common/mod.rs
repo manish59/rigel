@@ -13,8 +13,12 @@ pub fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(p, text).unwrap();
 }
 
-/// A context over `root` with the test secrets set as environment variables.
+/// A context over `root` (made a project, so connections live in `connections/`) with the
+/// test secrets set as environment variables.
 pub fn ctx(root: &Path) -> Context {
+    if !root.join(rigel_model::project::PROJECT_FILE).exists() {
+        rigel_model::project::create_project(root, "test").unwrap();
+    }
     let mut vars = rigel_script::VariableScopes::default();
     vars.environment
         .insert("MINIO_SECRET".into(), "s3cr3t".into());

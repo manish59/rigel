@@ -76,7 +76,7 @@ async fn s3_put_get_head_list_exists_delete_round_trip() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "storage/s3.toml", &s3_conn("S3_SECRET", true));
+    write(dir.path(), "connections/storage/s3.toml", &s3_conn("S3_SECRET", true));
     let mut c = ctx(dir.path());
     c.vars
         .environment
@@ -175,7 +175,7 @@ async fn s3_wrong_secret_and_read_only_are_refused() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    write(dir.path(), "storage/s3.toml", &s3_conn("S3_SECRET", false));
+    write(dir.path(), "connections/storage/s3.toml", &s3_conn("S3_SECRET", false));
     let mut c = ctx(dir.path());
     c.vars
         .environment
@@ -228,7 +228,7 @@ async fn loki_query_finds_a_pushed_line_and_the_error_scan_flags_errors() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/loki.toml",
+        "connections/observability/loki.toml",
         &format!("kind = \"loki\"\nurl = \"{loki}\"\n"),
     );
     let h = hub(ctx(dir.path()));
@@ -301,7 +301,7 @@ async fn jaeger_finds_an_otlp_span_by_trace_id_and_by_service() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/jaeger.toml",
+        "connections/observability/jaeger.toml",
         &format!("kind = \"jaeger\"\nurl = \"{jaeger}\"\n"),
     );
     let h = hub(ctx(dir.path()));
@@ -381,7 +381,7 @@ async fn opensearch_query_and_error_scan_over_indexed_documents() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/os.toml",
+        "connections/observability/os.toml",
         &format!("kind = \"opensearch\"\nurl = \"{os}\"\nindex = \"rigel-live-logs-*\"\n"),
     );
     let h = hub(ctx(dir.path()));
