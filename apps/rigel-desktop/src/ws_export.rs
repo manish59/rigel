@@ -636,7 +636,8 @@ mod tests {
     fn write_coll(dir: &Path, c: &Collection) -> PathBuf {
         let root = dir.join(rigel_model::fs::slugify(&c.meta.name));
         std::fs::create_dir_all(&root).unwrap();
-        rigel_model::fs::save_collection(&root, c).unwrap();
+        // Each collection its own project, holding its environments (ADR 0030).
+        rigel_model::project::save_collection_in_project(&root, c).unwrap();
         root
     }
 

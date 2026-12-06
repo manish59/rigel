@@ -124,7 +124,7 @@ async fn setup(allow_writes: bool) -> (MockServer, FakeS3, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "storage/minio.toml",
+        "connections/storage/minio.toml",
         &format!(
             "kind = \"minio\"\nendpoint = \"{}\"\nregion = \"us-east-1\"\naccess_key = \"AKIDTEST\"\nsecret_key_var = \"MINIO_SECRET\"\nallow_writes = {allow_writes}\n",
             server.uri()
@@ -311,7 +311,7 @@ async fn bad_credentials_surface_the_stores_error_and_secrets_are_required() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "storage/s.toml",
+        "connections/storage/s.toml",
         &format!(
             "kind = \"minio\"\nendpoint = \"{}\"\naccess_key = \"A\"\nsecret_key_var = \"MINIO_SECRET\"\n",
             server.uri()
@@ -328,7 +328,7 @@ async fn bad_credentials_surface_the_stores_error_and_secrets_are_required() {
 
     write(
         dir.path(),
-        "storage/nosecret.toml",
+        "connections/storage/nosecret.toml",
         "kind = \"minio\"\nendpoint = \"http://localhost:1\"\naccess_key = \"A\"\nsecret_key_var = \"NOT_SET_ANYWHERE_XYZ\"\n",
     );
     let e = call(

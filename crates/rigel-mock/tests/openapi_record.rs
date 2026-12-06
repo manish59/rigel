@@ -258,7 +258,7 @@ async fn record_round_trip_redacts_and_serves_offline() {
     // On disk, so request paths are set (as `rigel mock record` loads it).
     let dir = tempfile::tempdir().unwrap();
     let c = upstream_collection(&upstream.uri());
-    rigel_model::fs::save_collection(dir.path(), &c).unwrap();
+    rigel_model::project::save_collection_in_project(dir.path(), &c).unwrap();
     let mut c = rigel_model::fs::load_collection(dir.path()).unwrap();
     let env = rigel_model::fs::load_environment(&dir.path().join("environments/dev.toml"))
         .map(|mut e| {
@@ -337,7 +337,7 @@ async fn record_warns_when_upstream_is_down() {
     let dir = tempfile::tempdir().unwrap();
     // Port 9 (discard) on loopback: connection refused, no network.
     let c = upstream_collection("http://127.0.0.1:9");
-    rigel_model::fs::save_collection(dir.path(), &c).unwrap();
+    rigel_model::project::save_collection_in_project(dir.path(), &c).unwrap();
     let c = rigel_model::fs::load_collection(dir.path()).unwrap();
     let opts = rigel_engine::RunOptions {
         environment: c.environments.first().cloned(),

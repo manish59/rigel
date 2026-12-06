@@ -303,7 +303,7 @@ fn round_trip_through_disk() {
     ] {
         let imp = load(name);
         let dir = tempfile::tempdir().unwrap();
-        fs::save_collection(dir.path(), &imp.collection).unwrap();
+        rigel_model::project::save_collection_in_project(dir.path(), &imp.collection).unwrap();
         let back = fs::load_collection(dir.path()).unwrap();
         let norm = |c: &Collection| {
             let mut v: Vec<Request> = c

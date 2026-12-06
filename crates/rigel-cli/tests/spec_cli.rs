@@ -121,7 +121,8 @@ fn docs_writes_a_site_from_a_spec_and_from_a_collection() {
     let out = rigel(&["new", &s(&coll)]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let site2 = dir.path().join("site2");
-    let out = rigel(&["docs", &s(&coll), "-o", &s(&site2)]);
+    // Outside a project `rigel new` makes `coll` the project, the collection below it.
+    let out = rigel(&["docs", &s(&coll.join("collections/coll")), "-o", &s(&site2)]);
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert!(site2.join("index.html").is_file());
 }

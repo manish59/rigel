@@ -36,7 +36,7 @@ async fn loki_query_sends_logql_a_window_and_the_tenant_header() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/loki.toml",
+        "connections/observability/loki.toml",
         &format!(
             "kind = \"loki\"\nurl = \"{}\"\ntoken_var = \"TOKEN\"\norg_id = \"tenant-a\"\n",
             server.uri()
@@ -74,7 +74,7 @@ async fn loki_error_scan_appends_an_error_filter_and_no_selector_is_an_error() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/loki.toml",
+        "connections/observability/loki.toml",
         &format!("kind = \"loki\"\nurl = \"{}\"\n", server.uri()),
     );
     let h = hub(ctx(dir.path()));
@@ -110,7 +110,7 @@ async fn elasticsearch_query_uses_simple_query_string_a_time_range_and_basic_aut
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/es.toml",
+        "connections/observability/es.toml",
         &format!(
             "kind = \"elasticsearch\"\nurl = \"{}\"\nindex = \"app-logs-*\"\nuser = \"elastic\"\npassword_var = \"ES_PASSWORD\"\n",
             server.uri()
@@ -145,7 +145,7 @@ async fn elasticsearch_accepts_a_query_dsl_object_and_opensearch_works_too() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/os.toml",
+        "connections/observability/os.toml",
         &format!(
             "kind = \"opensearch\"\nurl = \"{}\"\nindex = \"logs\"\n",
             server.uri()
@@ -182,7 +182,7 @@ async fn backend_errors_name_the_backend_and_status() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/loki.toml",
+        "connections/observability/loki.toml",
         &format!("kind = \"loki\"\nurl = \"{}\"\n", server.uri()),
     );
     let h = hub(ctx(dir.path()));
@@ -197,7 +197,7 @@ async fn backend_errors_name_the_backend_and_status() {
     // A trace backend is not a log backend.
     write(
         dir.path(),
-        "observability/jg.toml",
+        "connections/observability/jg.toml",
         &format!("kind = \"jaeger\"\nurl = \"{}\"\n", server.uri()),
     );
     let e = run(
@@ -234,7 +234,7 @@ async fn jaeger_finds_by_service_operation_tag_and_by_trace_id() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/jaeger.toml",
+        "connections/observability/jaeger.toml",
         &format!("kind = \"jaeger\"\nurl = \"{}\"\n", server.uri()),
     );
     let h = hub(ctx(dir.path()));
@@ -284,7 +284,7 @@ async fn tempo_searches_by_tags_then_loads_each_trace() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/tempo.toml",
+        "connections/observability/tempo.toml",
         &format!("kind = \"tempo\"\nurl = \"{}\"\n", server.uri()),
     );
     let h = hub(ctx(dir.path()));
@@ -330,12 +330,12 @@ async fn a_script_correlates_a_request_with_its_logs_and_spans_by_trace_id() {
     let dir = tempfile::tempdir().unwrap();
     write(
         dir.path(),
-        "observability/loki.toml",
+        "connections/observability/loki.toml",
         &format!("kind = \"loki\"\nurl = \"{}\"\n", server.uri()),
     );
     write(
         dir.path(),
-        "observability/jaeger.toml",
+        "connections/observability/jaeger.toml",
         &format!("kind = \"jaeger\"\nurl = \"{}\"\n", server.uri()),
     );
     let host = Arc::new(Host(hub(ctx(dir.path()))));

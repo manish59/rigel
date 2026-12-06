@@ -48,6 +48,8 @@ mod smoke;
 mod startup_error;
 mod sys;
 mod tabbar;
+#[cfg(test)]
+mod test_project;
 mod theme;
 mod trust;
 mod ui;

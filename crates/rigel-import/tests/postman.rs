@@ -404,7 +404,7 @@ fn v20_object_style_auth() {
 fn round_trip_through_disk() {
     let imported = PostmanImporter.import(V21).unwrap().collection;
     let dir = tempfile::tempdir().unwrap();
-    fs::save_collection(dir.path(), &imported).unwrap();
+    rigel_model::project::save_collection_in_project(dir.path(), &imported).unwrap();
     let loaded = fs::load_collection(dir.path()).unwrap();
 
     assert_eq!(loaded.meta, imported.meta);

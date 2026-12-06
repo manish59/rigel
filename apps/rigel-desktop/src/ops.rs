@@ -223,7 +223,7 @@ mod tests {
     use super::*;
 
     fn collection() -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
+        let d = crate::test_project::bare();
         let c = rigel_import::empty_collection("T");
         fs::save_collection(d.path(), &c).unwrap();
         d

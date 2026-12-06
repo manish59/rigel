@@ -39,6 +39,7 @@ components:
 "##;
 
 fn collection(root: &Path) -> rigel_model::Collection {
+    rigel_model::project::create_project(root, "c").unwrap();
     std::fs::write(root.join("rigel.toml"), "name = \"c\"\nformat = 1\n").unwrap();
     rigel_model::fs::load_collection(root).unwrap()
 }

@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn save_rename_delete_on_disk() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::test_project::bare();
         let st = MemoryStore::default();
         let env = Environment {
             color: Default::default(),

@@ -32,7 +32,8 @@ pub(super) struct State {
     pub(super) status: HashMap<RowKey, Status>,
     /// The row whose resolved value is on screen (explicit reveal).
     pub(super) revealed: Option<RowKey>,
-    /// Scope of the form: `None` = collection.
+    /// Environment the form saves into (ADR 0030: variables live only in environments);
+    /// the active one when the tab opens.
     pub(super) scope: Option<String>,
     /// `false`: save a reference; `true`: keep a typed value in the keychain.
     pub(super) keep_value: bool,
@@ -98,6 +99,20 @@ fn key_of(r: &SecretRow) -> RowKey {
 
 impl SafetyView {
     pub(super) fn load_secrets(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let envs = &self.ctx.envs;
+        if self
+            .secrets
+            .scope
+            .as_ref()
+            .is_none_or(|s| !envs.contains(s))
+        {
+            self.secrets.scope = self
+                .ctx
+                .env
+                .clone()
+                .filter(|e| envs.contains(e))
+                .or_else(|| envs.first().cloned());
+        }
         self.secrets.status.clear();
         self.secrets.summary = None;
         self.reload_secret_rows(cx);
@@ -563,18 +578,7 @@ impl SafetyView {
                 .bg(p.c(if on { p.raised } else { p.panel }))
                 .child(label)
         };
-        let mut scopes = vec![
-            chip(
-                "sf-collection".into(),
-                "collection".into(),
-                self.secrets.scope.is_none(),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.secrets.scope = None;
-                cx.notify();
-            }))
-            .into_any_element(),
-        ];
+        let mut scopes = vec![];
         for e in self.ctx.envs.clone() {
             let on = self.secrets.scope.as_deref() == Some(e.as_str());
             let name = e.clone();

@@ -357,21 +357,27 @@ mod tests {
         std::fs::write(root.join("rigel.toml"), "name = \"demo\"\n").unwrap();
         std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
         std::fs::create_dir_all(root.join("environments")).unwrap();
-        std::fs::write(
-            root.join("environments/prod.toml"),
-            "name = \"prod\"\n[[variables]]\nkey = \"x\"\nvalue = \"1\"\n",
-        )
-        .unwrap();
+        for env in ["dev", "prod"] {
+            std::fs::write(
+                root.join(format!("environments/{env}.toml")),
+                format!("name = \"{env}\"\n[[variables]]\nkey = \"x\"\nvalue = \"1\"\n"),
+            )
+            .unwrap();
+        }
     }
 
     #[test]
-    fn set_reference_validates_and_round_trips_through_the_collection() {
+    fn set_reference_validates_and_round_trips_through_the_environment() {
         let d = tempfile::tempdir().unwrap();
         collection(d.path());
         let store = MemoryStore::new();
-        assert!(set_reference(d.path(), None, "db", "hunter2").is_err());
-        assert!(set_reference(d.path(), None, "", "env://X").is_err());
-        set_reference(d.path(), None, "db", "env://DB_PASSWORD").unwrap();
+        let dev = Some("dev");
+        assert!(set_reference(d.path(), dev, "db", "hunter2").is_err());
+        assert!(set_reference(d.path(), dev, "", "env://X").is_err());
+        // Variables live only in environments (ADR 0030): no environment, nothing saved.
+        let err = set_reference(d.path(), None, "db", "env://DB_PASSWORD").unwrap_err();
+        assert!(err.contains("Choose an environment"), "{err}");
+        set_reference(d.path(), dev, "db", "env://DB_PASSWORD").unwrap();
         set_reference(d.path(), Some("prod"), "tok", "vault://secret/data/app#t").unwrap();
         let rows = list(d.path(), &store).unwrap();
         assert_eq!(rows.len(), 2, "{rows:?}");
@@ -382,11 +388,12 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(rows[0].scope_label(), "dev");
         assert_eq!(rows[1].scope_label(), "prod");
         // The reference is saved in the file; no literal secret is.
-        let text = std::fs::read_to_string(d.path().join("rigel.toml")).unwrap();
+        let text = std::fs::read_to_string(d.path().join("environments/dev.toml")).unwrap();
         assert!(text.contains("env://DB_PASSWORD"), "{text}");
-        remove(&store, d.path(), None, "db").unwrap();
+        remove(&store, d.path(), dev, "db").unwrap();
         assert_eq!(list(d.path(), &store).unwrap().len(), 1);
     }
 
@@ -395,15 +402,19 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         collection(d.path());
         let store = MemoryStore::new();
-        set_keychain_value(&store, d.path(), None, "api", "s3cr3t-value").unwrap();
-        let text = std::fs::read_to_string(d.path().join("rigel.toml")).unwrap();
-        assert!(!text.contains("s3cr3t-value"), "{text}");
+        let prod = Some("prod");
+        set_keychain_value(&store, d.path(), prod, "api", "s3cr3t-value").unwrap();
+        let text = std::fs::read_to_string(d.path().join("environments/prod.toml")).unwrap();
+        assert!(
+            text.contains("api") && !text.contains("s3cr3t-value"),
+            "{text}"
+        );
         let rows = list(d.path(), &store).unwrap();
         assert_eq!(rows[0].source, Source::Keychain { present: true });
-        remove(&store, d.path(), None, "api").unwrap();
+        remove(&store, d.path(), prod, "api").unwrap();
         assert!(
             store
-                .get(&SecretKey::new(scope_id(d.path()), None, "api"))
+                .get(&SecretKey::new(scope_id(d.path()), prod, "api"))
                 .unwrap()
                 .is_none()
         );

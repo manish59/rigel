@@ -255,7 +255,10 @@ pub fn export_environment(
             })
             .collect(),
     };
-    rigel_model::fs::save_environment(dir, &env).map_err(|e| e.to_string())
+    // Into `dir` itself, never the project's environments: the export must not replace
+    // the environment the run used.
+    rigel_model::fs::save_environment_in(&dir.join(rigel_model::fs::ENV_DIR), &env)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -366,5 +369,19 @@ mod tests {
         let p = export_environment(&summary, None, dir.path()).unwrap();
         let text = std::fs::read_to_string(p).unwrap();
         assert!(text.contains("token"), "{text}");
+
+        // Inside a project the export stays in the folder given (as the run writes it to
+        // `.rigel/exported/`): the project's environment of that name is untouched.
+        let proj = crate::test_project::project();
+        let local = proj.path().join("environments/local.toml");
+        let before = std::fs::read(&local).unwrap();
+        let out = proj.path().join(".rigel/exported");
+        let template = Environment {
+            name: "local".into(),
+            ..Default::default()
+        };
+        let p = export_environment(&summary, Some(&template), &out).unwrap();
+        assert_eq!(p, out.join("environments/local.toml"));
+        assert_eq!(std::fs::read(&local).unwrap(), before);
     }
 }

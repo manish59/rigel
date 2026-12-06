@@ -103,7 +103,7 @@ impl SafetyView {
             _ => Fix::Ignore,
         };
         let store = crate::panels::env::secrets::default_store();
-        match scan::apply(&*store, &root, &f, &fix) {
+        match scan::apply(&*store, &root, self.ctx.env.as_deref(), &f, &fix) {
             Ok(msg) => {
                 self.scan.note = Some((msg, false));
                 self.run_scan_keep_note(cx);

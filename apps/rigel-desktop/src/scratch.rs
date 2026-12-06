@@ -407,7 +407,10 @@ pub(crate) mod tests {
         });
         view.read_with(cx, |v, cx| {
             let ws = v.ws.as_ref().unwrap();
-            assert!(ws.index.requests().is_empty() && ws.envs.is_empty());
+            assert!(ws.index.requests().is_empty());
+            // The scratch project's one environment, `local`, empty.
+            assert_eq!(ws.envs.len(), 1);
+            assert!(ws.envs[0].variables.is_empty());
             assert!(!v.settings.recent.iter().any(|r| is_scratch_root(r)));
             assert_eq!(v.tabs.len(), 1);
             assert!(v.tabs[0].src.is_none());
@@ -472,7 +475,10 @@ pub(crate) mod tests {
                     && v.tabs.iter().any(|t| t.src.is_some())
             })
         });
-        let new_root = rigel_model::portable::canonicalize(&parent.path().join("my-api")).unwrap();
+        // Outside a project the new folder becomes one, the collection below it.
+        let new_root =
+            rigel_model::portable::canonicalize(&parent.path().join("my-api/collections/my-api"))
+                .unwrap();
         view.read_with(cx, |v, _| {
             assert_eq!(v.ws.as_ref().unwrap().root, new_root);
             assert_eq!(v.tabs.len(), 1);

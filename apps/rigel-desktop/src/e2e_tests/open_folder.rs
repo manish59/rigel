@@ -11,8 +11,9 @@ use super::{Collection, open_app, open_view, wait_until};
 use crate::app::AppView;
 use crate::open_ui::OpenState;
 
+/// A collection that is its own project (so it opens), in a folder that is not one.
 fn coll(dir: &Path, name: &str) {
-    std::fs::create_dir_all(dir).unwrap();
+    crate::test_project::make_bare(dir);
     std::fs::write(
         dir.join("rigel.toml"),
         format!("name = \"{name}\"\nformat = 1\n"),

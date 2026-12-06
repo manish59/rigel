@@ -61,7 +61,7 @@ fn input_state(
 async fn tabs_save_default_values_and_only_what_each_environment_overrides(
     cx: &mut TestAppContext,
 ) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_project::bare();
     write_env(dir.path(), "local", None, &[]);
     write_env(dir.path(), "production", Some("red"), &[]);
     let (view, vcx) = open_view(cx, DatabaseView::new);
@@ -156,7 +156,7 @@ async fn tabs_save_default_values_and_only_what_each_environment_overrides(
 
 #[gpui::test]
 async fn test_uses_the_shown_tab_and_nothing_is_written(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_project::bare();
     let file = seeded_file(dir.path());
     write_env(dir.path(), "local", None, &[]);
     write_env(dir.path(), "staging", None, &[]);
@@ -191,7 +191,7 @@ async fn test_uses_the_shown_tab_and_nothing_is_written(cx: &mut TestAppContext)
 
 #[gpui::test]
 async fn add_environment_tab_creates_the_environment_on_save(cx: &mut TestAppContext) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_project::bare();
     let file = seeded_file(dir.path());
     let (view, vcx) = open_view(cx, DatabaseView::new);
     view.update(vcx, |v, cx| v.set_context(context(dir.path()), cx));
@@ -222,7 +222,7 @@ async fn add_environment_tab_creates_the_environment_on_save(cx: &mut TestAppCon
 
 #[test]
 fn missing_value_says_which_variable_in_which_environment() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_project::bare();
     let mut ctx: DbContext = context(dir.path());
     ctx.env_name = Some("staging".into());
     let cfg =
@@ -240,7 +240,7 @@ fn missing_value_says_which_variable_in_which_environment() {
 
 #[test]
 fn resolve_follows_the_environment_and_never_falls_back() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::test_project::bare();
     let cfg = ConnectionConfig::from_toml(
         "kind = \"postgres\"\nport = 5432\n[env.local]\nhost = \"localhost\"\n\
          [env.production]\nhost = \"prod-db\"\n",

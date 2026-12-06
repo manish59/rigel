@@ -19,7 +19,8 @@ const DENY_EVIL: &str =
 fn collection() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     std::fs::write(d.path().join("rigel.toml"), "name = \"demo\"\n").unwrap();
-    std::fs::write(d.path().join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+    // A project with environment `local`, the active one (see `ctx`).
+    crate::test_project::make(d.path());
     for (n, host) in [("bad", "evil.example"), ("good", "good.example")] {
         std::fs::write(
             d.path().join(format!("{n}.req.toml")),
@@ -35,6 +36,8 @@ fn ctx(root: &Path, trusted: bool) -> Ctx {
         root: Some(root.to_owned()),
         collection: Some("demo".into()),
         trusted,
+        env: Some("local".into()),
+        envs: vec!["local".into()],
         ..Ctx::default()
     }
 }

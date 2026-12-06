@@ -54,11 +54,13 @@ async fn discovery_tools() {
         .iter()
         .find(|e| e["name"] == "dev")
         .unwrap();
+    // `base_url` comes first (the fixture's environments carry it, ADR 0030).
+    assert_eq!(dev["variables"][0]["key"], "base_url");
     assert_eq!(
-        dev["variables"][0],
+        dev["variables"][1],
         json!({"key": "api_token", "secret": true})
     );
-    assert_eq!(dev["variables"][1]["value"], "eu");
+    assert_eq!(dev["variables"][2]["value"], "eu");
 
     // describe: references only, literal credentials masked.
     let v = s
