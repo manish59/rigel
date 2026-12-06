@@ -45,10 +45,13 @@ pub fn valid_var(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Apply `fix` for `finding` under `root`. Returns a one-line summary (no secrets).
+/// Apply `fix` for `finding` under `root`; the secret variable goes into environment `env`
+/// (the active one: variables live only in environments, ADR 0030). Returns a one-line
+/// summary (no secrets).
 pub fn apply(
     store: &dyn SecretStore,
     root: &Path,
+    env: Option<&str>,
     finding: &Finding,
     fix: &Fix,
 ) -> Result<String, String> {
@@ -76,8 +79,8 @@ pub fn apply(
         .ok_or("This kind of secret cannot be replaced automatically; remove it by hand")?;
     std::fs::write(&path, &updated).map_err(|e| e.to_string())?;
     let done = match fix {
-        Fix::Keychain(_) => secrets::set_keychain_value(store, root, None, &var, &secret),
-        _ => secrets::set_reference(root, None, &var, &format!("env://{var}")),
+        Fix::Keychain(_) => secrets::set_keychain_value(store, root, env, &var, &secret),
+        _ => secrets::set_reference(root, env, &var, &format!("env://{var}")),
     };
     if let Err(e) = done {
         // Put the file back: nothing was moved.
@@ -102,7 +105,8 @@ mod tests {
 
     fn collection(root: &Path) {
         std::fs::write(root.join("rigel.toml"), "name = \"demo\"\n").unwrap();
-        std::fs::write(root.join("rigel-project.toml"), "name = \"t\"\n").unwrap();
+        // A project with environment `local`: fixes declare their variable there.
+        crate::test_project::make(root);
         std::fs::write(
             root.join("a.req.toml"),
             format!(
@@ -124,6 +128,7 @@ mod tests {
         let msg = apply(
             &store,
             d.path(),
+            Some("local"),
             &found[0],
             &Fix::Keychain(default_var_name(&found[0])),
         )
@@ -137,12 +142,20 @@ mod tests {
         assert!(run(d.path()).unwrap().is_empty());
         let key = SecretKey::new(
             crate::panels::env::secrets::scope_id(d.path()),
-            None,
+            Some("local"),
             "GITHUB_TOKEN",
         );
         assert_eq!(store.get(&key).unwrap().as_deref(), Some(token().as_str()));
-        let meta = std::fs::read_to_string(d.path().join("rigel.toml")).unwrap();
-        assert!(meta.contains("GITHUB_TOKEN") && !meta.contains(&token()));
+        let env = std::fs::read_to_string(d.path().join("environments/local.toml")).unwrap();
+        assert!(env.contains("GITHUB_TOKEN") && !env.contains(&token()), "{env}");
+        // Without an environment nothing changes: the file keeps its value.
+        let d3 = tempfile::tempdir().unwrap();
+        collection(d3.path());
+        let f3 = run(d3.path()).unwrap();
+        let fix = Fix::Keychain("GITHUB_TOKEN".into());
+        let err = apply(&store, d3.path(), None, &f3[0], &fix).unwrap_err();
+        assert!(err.contains("Choose an environment"), "{err}");
+        assert_eq!(run(d3.path()).unwrap().len(), 1);
     }
 
     #[test]
@@ -151,18 +164,19 @@ mod tests {
         collection(d.path());
         let found = run(d.path()).unwrap();
         let store = MemoryStore::new();
-        assert!(apply(&store, d.path(), &found[0], &Fix::EnvRef("bad name".into())).is_err());
+        let local = Some("local");
+        assert!(apply(&store, d.path(), local, &found[0], &Fix::EnvRef("bad name".into())).is_err());
         // A failed fix leaves the file untouched.
         assert_eq!(run(d.path()).unwrap().len(), 1);
-        apply(&store, d.path(), &found[0], &Fix::EnvRef("GH".into())).unwrap();
-        let meta = std::fs::read_to_string(d.path().join("rigel.toml")).unwrap();
-        assert!(meta.contains("env://GH"), "{meta}");
+        apply(&store, d.path(), local, &found[0], &Fix::EnvRef("GH".into())).unwrap();
+        let env = std::fs::read_to_string(d.path().join("environments/local.toml")).unwrap();
+        assert!(env.contains("env://GH"), "{env}");
         assert!(run(d.path()).unwrap().is_empty());
 
         let d2 = tempfile::tempdir().unwrap();
         collection(d2.path());
         let f2 = run(d2.path()).unwrap();
-        apply(&store, d2.path(), &f2[0], &Fix::Ignore).unwrap();
+        apply(&store, d2.path(), local, &f2[0], &Fix::Ignore).unwrap();
         assert!(run(d2.path()).unwrap().is_empty());
         // The secret itself is still in the file: ignore does not remove it.
         assert!(
@@ -179,6 +193,6 @@ mod tests {
         let mut f = run(d.path()).unwrap().remove(0);
         f.file = "../outside.toml".into();
         let store = MemoryStore::new();
-        assert!(apply(&store, d.path(), &f, &Fix::EnvRef("X".into())).is_err());
+        assert!(apply(&store, d.path(), Some("local"), &f, &Fix::EnvRef("X".into())).is_err());
     }
 }
