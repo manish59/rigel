@@ -48,7 +48,7 @@ Test API: `python3 testenv/api-server/server.py` (port 18080) and its collection
 - [ ] 16. Start the Inbox, then press Send on any request: no crash.
 
 ## Feel
-- [ ] 17. Resize the window narrow and wide: nothing overlaps or disappears; collection tabs shrink.
+- [ ] 17. Resize the window narrow and wide: nothing overlaps or disappears; the project switcher truncates.
 - [ ] 18. Light and dark theme both readable.
 - [ ] 19. Anything slow, confusing or ugly? Write it down: those are the most useful notes.
 
