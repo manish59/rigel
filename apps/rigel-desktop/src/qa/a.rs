@@ -42,14 +42,14 @@ pub fn cases() -> Vec<Case> {
         ),
         (
             "A3.1",
-            "Collection tabs: open three, switch, drafts survive, close",
+            "Project menu: open three, switch, drafts survive, close",
             a3_1
         ),
-        ("A3.2", "Collection tabs: the + menu", a3_2),
-        ("A3.3", "Collection tabs: restart restores them", a3_3),
+        ("A3.2", "Project menu: opens and Escape closes it", a3_2),
+        ("A3.3", "Open collections: restart restores them", a3_3),
         (
             "A3.4",
-            "Collection tabs: next/previous by keyboard, palette and tooltip",
+            "Open collections: next/previous by keyboard, palette and tooltip",
             a3_4
         ),
         (
@@ -232,11 +232,12 @@ async fn a1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
                 q.shot(cx, "first-template").await;
             }
         }
-        // Back to the welcome screen: close the collection tab (x on the strip).
+        // Back to the welcome screen: the project menu's x on the open collection.
         let open = q
             .read(cx, |v, _| v.settings.open_collections.len())
             .unwrap_or(0);
         if open > 0 {
+            q.click(cx, "proj-switch").await;
             q.click(cx, &format!("coll-close-{}", open - 1)).await;
         }
         q.wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
@@ -246,7 +247,8 @@ async fn a1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
 
 async fn a1_6(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.open_collection(cx).await;
-    q.click(cx, "coll-close-0").await;
+    q.click(cx, "proj-switch").await;
+    q.click(cx, "proj-close").await;
     q.wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
         .await;
     let recent = q
@@ -399,14 +401,17 @@ async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let n = q
         .read(cx, |v, _| v.settings.open_collections.len())
         .unwrap_or(0);
-    q.eq("collection tabs", n, 3);
+    q.eq("open collections", n, 3);
     // A draft in "users" (the open one).
     q.open(cx, "01-public/01-health.req.toml").await;
     q.set_url(cx, "{{base_url}}/health?draft=kept").await;
     q.shot(cx, "three-tabs").await;
+    q.click(cx, "proj-switch").await;
+    q.shot(cx, "project-menu").await;
     q.click(cx, "coll-tab-0").await;
     wait_root(q, cx, "orders").await;
     q.shot(cx, "switched").await;
+    q.click(cx, "proj-switch").await;
     q.click(cx, "coll-tab-2").await;
     wait_root(q, cx, "users").await;
     q.wait(cx, "the draft tab to come back", 10, |v, _| {
@@ -423,13 +428,14 @@ async fn a3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         url.as_deref().is_some_and(|u| u.contains("draft=kept")),
     );
     q.shot(cx, "draft-kept").await;
-    // Close "payments" (not the open one) with its x.
+    // Close "payments" (not the open one) with its x in the project menu.
+    q.click(cx, "proj-switch").await;
     q.click(cx, "coll-close-1").await;
     sleep(cx, 300).await;
     let n = q
         .read(cx, |v, _| v.settings.open_collections.len())
         .unwrap_or(0);
-    q.eq("collection tabs after closing one", n, 2);
+    q.eq("open collections after closing one", n, 2);
     q.shot(cx, "closed-one").await;
 }
 
@@ -477,18 +483,18 @@ async fn a3_4(q: &mut Qa, cx: &mut AsyncWindowContext) {
             .map(|c| c.keys);
         q.eq(&format!("palette keys of {title}"), shown, Some(keys));
     }
-    // The tab tooltip names the keys: hover a collection tab.
-    q.point_at(cx, "coll-tab-1").await;
+    // The project switcher's tooltip names the keys.
+    q.point_at(cx, "proj-switch").await;
     sleep(cx, 900).await;
     q.shot(cx, "tab-tooltip").await;
 }
 
 async fn a3_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     three(q, cx).await;
-    q.click(cx, "coll-add").await;
+    q.click(cx, "proj-switch").await;
     let open = q.read(cx, |v, _| v.colls.menu_open).unwrap_or(false);
-    q.check("+ opens the menu", open);
-    q.shot(cx, "plus-menu").await;
+    q.check("the project name opens the menu", open);
+    q.shot(cx, "project-menu").await;
     q.key(cx, "escape");
     sleep(cx, 150).await;
     let closed = q.read(cx, |v, _| !v.colls.menu_open).unwrap_or(false);
@@ -498,6 +504,7 @@ async fn a3_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
 async fn a3_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     if q.phase == 1 {
         three(q, cx).await;
+        q.click(cx, "proj-switch").await;
         q.click(cx, "coll-tab-1").await;
         wait_root(q, cx, "payments").await;
         q.open(cx, "03-auth/01-basic.req.toml").await;
@@ -510,7 +517,7 @@ async fn a3_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let n = q
         .read(cx, |v, _| v.settings.open_collections.len())
         .unwrap_or(0);
-    q.eq("collection tabs after restart", n, 3);
+    q.eq("open collections after restart", n, 3);
     q.wait(cx, "the request tab to come back", 10, |v, _| {
         v.tabs
             .iter()

@@ -2,7 +2,7 @@
 //! (`welcome`, `welcome-new` (the New collection dialog), `welcome-created` (a
 //! new empty collection, written under the temp directory), `welcome-scratch`
 //! (Just start), `request`,
-//! `palette`, `connections-list` / `connections-signin` / `connections-form` (named messaging
+//! `palette`, `rail-<section>` (the navigation rail), `connections-list` / `connections-signin` / `connections-form` (named messaging
 //! connections on a message item), `conn-window` (the Connections window after Test all)).
 //! Not used in normal runs.
 
@@ -76,14 +76,36 @@ pub async fn run(view: WeakEntity<AppView>, scene: String, cx: &mut AsyncWindowC
     if let Some(field) = scene.strip_prefix("autocomplete-") {
         autocomplete(&view, field, cx).await;
     }
+    if let Some(step) = scene.strip_prefix("rail-") {
+        rail(&view, step, cx).await;
+    }
+}
+
+/// `rail-<collections|environments|connections|history|more|collapsed|project-menu>`:
+/// the navigation rail (ADR 0032) on that section, the More menu open, the sidebar
+/// collapsed, or the title bar's project menu open.
+async fn rail(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowContext) {
+    use crate::rail::Section;
+    let _ = view.update_in(cx, |this, _, cx| {
+        match step {
+            "environments" => this.show_section(Section::Environments, cx),
+            "connections" => this.show_section(Section::Connections, cx),
+            "history" => this.show_section(Section::History, cx),
+            "more" => this.nav.more_open = true,
+            "collapsed" => this.sidebar_open = false,
+            "project-menu" => this.colls.menu_open = true,
+            _ => this.show_section(Section::Collections, cx),
+        }
+        cx.notify();
+    });
 }
 
 /// `autocomplete-<url|header|body|dynamic>`: the `{{` popup in that field.
 /// Named messaging connections on the demo's Redis item: the filtered list, the sign-in
 /// prompt, or the New connection form (filled, not saved; nothing touches the keychain).
-/// `coll-tabs` / `coll-tabs-menu`: collection tabs in the title bar. Opens the
-/// folders listed in `RIGEL_SCENE_COLLS` (platform path list) after the demo
-/// collection, then shows the demo again; `-menu` opens the "+" menu.
+/// `coll-tabs` / `coll-tabs-menu`: several open collections. Opens the folders listed in
+/// `RIGEL_SCENE_COLLS` (platform path list) after the demo collection, then shows the demo
+/// again; `-menu` opens the title bar's project menu (ADR 0032).
 async fn coll_tabs(view: &WeakEntity<AppView>, step: &str, cx: &mut AsyncWindowContext) {
     let dirs: Vec<std::path::PathBuf> = std::env::var_os("RIGEL_SCENE_COLLS")
         .map(|v| {

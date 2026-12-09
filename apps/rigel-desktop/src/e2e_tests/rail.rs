@@ -1,0 +1,322 @@
+//! Navigation rail (ADR 0032): the rail switches the sidebar sections and collapses the
+//! sidebar on the active item, opens tools and the Rigel settings, and the Collections
+//! section lists every collection of the project in one tree, from which a request of any
+//! collection opens.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+
+use super::{open_view, wait_until};
+use crate::app::AppView;
+use crate::panels::host::Tool;
+use crate::rail::Section;
+use crate::ws_view::WsItem;
+
+/// A project "Shop" with collections `orders` and `payments` under `collections/` (one
+/// request "Ping" each) and environments `local` and `staging`. Returns the project root
+/// and both collection roots (canonical).
+fn shop() -> (PathBuf, PathBuf, PathBuf) {
+    let d = tempfile::tempdir().unwrap().keep();
+    rigel_model::project::create_project(&d, "Shop").unwrap();
+    std::fs::write(
+        d.join("environments/staging.toml"),
+        "name = \"staging\"\n\n[[variables]]\nkey = \"base\"\nvalue = \"http://127.0.0.1:9\"\n",
+    )
+    .unwrap();
+    let mut roots = Vec::new();
+    for c in ["orders", "payments"] {
+        let r = d.join("collections").join(c);
+        std::fs::create_dir_all(&r).unwrap();
+        std::fs::write(r.join("rigel.toml"), format!("name = \"{c}\"\n")).unwrap();
+        std::fs::write(
+            r.join("ping.req.toml"),
+            format!("name = \"Ping {c}\"\nmethod = \"GET\"\nurl = \"http://127.0.0.1:9/{c}\"\n"),
+        )
+        .unwrap();
+        roots.push(rigel_model::portable::canonicalize(&r).unwrap());
+    }
+    (d, roots.remove(0), roots.remove(0))
+}
+
+fn welcome(cx: &mut TestAppContext) -> (Entity<AppView>, &mut VisualTestContext) {
+    open_view(cx, |window, cx| AppView::new(window, cx, None, true))
+}
+
+fn redraw(cx: &mut VisualTestContext) {
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+fn click(cx: &mut VisualTestContext, id: &str) {
+    redraw(cx);
+    let id: &'static str = Box::leak(id.to_owned().into_boxed_str());
+    let b = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} is not drawn"));
+    cx.simulate_click(b.center(), gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
+/// Open collection `root` and wait until the project tree lists every collection, indexed.
+fn open_project(view: &Entity<AppView>, cx: &mut VisualTestContext, root: &Path, n: usize) {
+    let r = root.to_owned();
+    cx.update(|window, app| view.update(app, |v, cx| v.open_workspace(r, window, cx)));
+    let want = root.to_owned();
+    wait_until(cx, "the project tree", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| w.root == want)
+                && v.ws_mode()
+                && v.wsh.view.as_ref().is_some_and(|w| {
+                    w.members.len() == n
+                        && w.members.iter().all(|m| {
+                            m.tree.is_some() || v.ws.as_ref().is_some_and(|x| x.root == m.root)
+                        })
+                })
+        })
+    });
+}
+
+fn section(view: &Entity<AppView>, cx: &mut VisualTestContext) -> (Section, bool) {
+    view.read_with(cx, |v, _| (v.nav.section, v.sidebar_open))
+}
+
+/// Each section item shows its section; clicking the active one collapses the sidebar,
+/// clicking it again brings it back; the shortcuts show a section and never collapse.
+#[gpui::test]
+fn rail_switches_sections_and_the_active_item_collapses(cx: &mut TestAppContext) {
+    let (_d, orders, _) = shop();
+    let (view, cx) = welcome(cx);
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("rail").is_none(),
+        "no rail on the welcome screen"
+    );
+    open_project(&view, cx, &orders, 2);
+    assert_eq!(section(&view, cx), (Section::Collections, true));
+    redraw(cx);
+    for id in [
+        "rail",
+        "rail-collections",
+        "rail-environments",
+        "rail-connections",
+        "rail-history",
+        "rail-runs",
+        "rail-load",
+        "rail-mocks",
+        "rail-more",
+        "rail-settings",
+    ] {
+        assert!(cx.debug_bounds(id).is_some(), "{id} drawn");
+    }
+    // The sidebar sits right of the rail.
+    let rail = cx.debug_bounds("rail").unwrap();
+    let coll = cx.debug_bounds("ws-coll-0").expect("the tree");
+    assert!(coll.left() >= rail.right());
+
+    click(cx, "rail-environments");
+    assert_eq!(section(&view, cx), (Section::Environments, true));
+    assert!(cx.debug_bounds("nav-env-0").is_some(), "local listed");
+    assert!(cx.debug_bounds("nav-env-1").is_some(), "staging listed");
+    // A click on an environment selects it for the project.
+    click(cx, "nav-env-1");
+    let env = view.read_with(cx, |v, _| {
+        let w = v.ws.as_ref().unwrap();
+        w.active_env.map(|i| w.envs[i].name.clone())
+    });
+    assert_eq!(env.as_deref(), Some("staging"));
+
+    // The active item again: the sidebar collapses; once more: it comes back.
+    click(cx, "rail-environments");
+    assert_eq!(section(&view, cx), (Section::Environments, false));
+    redraw(cx);
+    click(cx, "rail-environments");
+    assert_eq!(section(&view, cx), (Section::Environments, true));
+
+    click(cx, "rail-connections");
+    assert_eq!(section(&view, cx).0, Section::Connections);
+    wait_until(cx, "the connection list", |c| {
+        view.read_with(c, |v, _| v.nav.conns.is_some())
+    });
+    click(cx, "rail-history");
+    assert_eq!(section(&view, cx).0, Section::History);
+    // History lists what was sent; a click reopens it in a new tab.
+    view.update(cx, |v, cx| {
+        v.history.push(
+            1,
+            rigel_app_core::state::history::Source::User,
+            rigel_model::Request::new("Sent", "DELETE", "http://127.0.0.1:9/sent"),
+            "http://127.0.0.1:9/sent".into(),
+            None,
+            None,
+        );
+        cx.notify();
+    });
+    let tabs = view.read_with(cx, |v, _| v.tabs.len());
+    click(cx, "nav-hist-0");
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.tabs.len(), tabs + 1);
+        assert_eq!(v.tabs[v.active].method, "DELETE");
+    });
+
+    // ⌘B still toggles; the shortcuts show a section (and never collapse it).
+    cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-b"
+    } else {
+        "ctrl-b"
+    });
+    assert!(!section(&view, cx).1, "⌘B hides the sidebar");
+    let keys = crate::actions::SECTION_KEYS;
+    let ks = |k: &str| {
+        k.replace(
+            "secondary",
+            if cfg!(target_os = "macos") {
+                "cmd"
+            } else {
+                "ctrl"
+            },
+        )
+    };
+    cx.simulate_keystrokes(&ks(keys[0]));
+    assert_eq!(section(&view, cx), (Section::Collections, true));
+    cx.simulate_keystrokes(&ks(keys[0]));
+    assert_eq!(
+        section(&view, cx),
+        (Section::Collections, true),
+        "no collapse"
+    );
+    cx.simulate_keystrokes(&ks(keys[1]));
+    assert_eq!(section(&view, cx), (Section::Environments, true));
+}
+
+/// Runs, Load tests and Mocks open their tool windows (a second click closes); More lists
+/// the other tools and opens one; Settings opens the Rigel settings.
+#[gpui::test]
+fn rail_opens_tools_and_rigel_settings(cx: &mut TestAppContext) {
+    let (_d, orders, _) = shop();
+    let (view, cx) = welcome(cx);
+    open_project(&view, cx, &orders, 2);
+    let open = |view: &Entity<AppView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| v.tools.open)
+    };
+    click(cx, "rail-runs");
+    assert_eq!(open(&view, cx), Some(Tool::Runs));
+    click(cx, "rail-runs");
+    assert_eq!(open(&view, cx), None, "the active tool closes");
+    click(cx, "rail-mocks");
+    assert_eq!(open(&view, cx), Some(Tool::Mock));
+    view.update(cx, |v, cx| {
+        v.close_tool(cx);
+    });
+
+    click(cx, "rail-more");
+    assert!(view.read_with(cx, |v, _| v.nav.more_open));
+    redraw(cx);
+    for (_, id, ..) in crate::rail::MORE_ITEMS {
+        assert!(cx.debug_bounds(id).is_some(), "{id} in More");
+    }
+    // Escape closes the menu.
+    cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
+    cx.simulate_keystrokes("escape");
+    assert!(view.read_with(cx, |v, _| !v.nav.more_open));
+    click(cx, "rail-more");
+    click(cx, "more-database");
+    assert_eq!(open(&view, cx), Some(Tool::Database));
+    assert!(
+        view.read_with(cx, |v, _| !v.nav.more_open),
+        "the menu closed"
+    );
+    view.update(cx, |v, cx| {
+        v.close_tool(cx);
+    });
+
+    click(cx, "rail-settings");
+    assert_eq!(open(&view, cx), Some(Tool::AppSettings));
+    // The sidebar section is unchanged by tools.
+    assert_eq!(section(&view, cx), (Section::Collections, true));
+}
+
+/// The Collections section lists every collection of the project as a top-level node;
+/// a request of the second collection opens from the tree (the editor switches to it
+/// transparently); the gear opens the active collection's settings, and another
+/// collection's settings switch to it first.
+#[gpui::test]
+fn the_tree_lists_every_collection_and_opens_a_request_of_another(cx: &mut TestAppContext) {
+    let (_d, orders, payments) = shop();
+    let (view, cx) = welcome(cx);
+    open_project(&view, cx, &orders, 2);
+    let names = view.read_with(cx, |v, _| {
+        v.wsh
+            .view
+            .as_ref()
+            .unwrap()
+            .members
+            .iter()
+            .map(|m| m.name.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(names, ["orders", "payments"]);
+    redraw(cx);
+    assert!(cx.debug_bounds("ws-coll-0").is_some());
+    assert!(cx.debug_bounds("ws-coll-1").is_some());
+    assert!(cx.debug_bounds("coll-strip").is_none(), "no title-bar tabs");
+    assert!(cx.debug_bounds("proj-switch").is_some(), "the project name");
+
+    // Gear of the open collection: its settings.
+    click(cx, "ws-coll-settings-0");
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tools.open),
+        Some(Tool::Settings)
+    );
+    view.update(cx, |v, cx| {
+        v.close_tool(cx);
+    });
+
+    // Expand payments and click its request.
+    let pi = view.read_with(cx, |v, _| {
+        v.wsh.view.as_ref().unwrap().member(&payments).unwrap()
+    });
+    click(cx, &format!("ws-coll-{pi}"));
+    let ix = view.read_with(cx, |v, _| {
+        v.wsh
+            .items
+            .iter()
+            .position(
+                |it| matches!(it, WsItem::Row(m, r) if *m == pi && r.label == "Ping payments"),
+            )
+            .expect("payments' request listed")
+    });
+    click(cx, &format!("ws-row-{ix}"));
+    wait_until(cx, "payments' request", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| w.root == payments)
+                && v.tabs
+                    .get(v.active)
+                    .is_some_and(|t| t.src.as_deref() == Some("ping.req.toml"))
+        })
+    });
+    view.read_with(cx, |v, _| {
+        assert!(v.ws_mode(), "still the one project tree");
+        assert_eq!(v.nav.section, Section::Collections);
+    });
+
+    // Settings of the other collection (orders): it opens first, then its settings.
+    let oi = view.read_with(cx, |v, _| {
+        v.wsh.view.as_ref().unwrap().member(&orders).unwrap()
+    });
+    cx.update(|window, app| {
+        view.update(app, |v, cx| {
+            v.run_ws_act(crate::ws_view::WsAct::Settings(oi), window, cx)
+        })
+    });
+    wait_until(cx, "orders' settings", |c| {
+        view.read_with(c, |v, _| {
+            v.opening.is_none()
+                && v.ws.as_ref().is_some_and(|w| w.root == orders)
+                && v.tools.open == Some(Tool::Settings)
+        })
+    });
+}

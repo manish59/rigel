@@ -33,8 +33,9 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0023](0023-reusable-messaging-and-storage-connections.md) | Reusable messaging, storage and observability connections: same model as databases, Kafka in messaging/ | accepted; UX superseded by 0027 |
 | [0024](0024-cloud-queues-receive-n-and-release.md) | Cloud queues (SQS, Pub/Sub, Service Bus): "Receive N" and release at once, never watched; waits take only the match | accepted |
 | [0025](0025-open-folder-never-walks-unbounded.md) | Opening a folder never walks an unbounded tree: a bounded search shows a chooser; loading and errors show in place | accepted |
-| [0026](0026-collection-tabs-in-the-title-bar.md) | Collection tabs in the title bar reuse the one open path; drafts park in the session store, else the prompt | accepted |
+| [0026](0026-collection-tabs-in-the-title-bar.md) | Collection tabs in the title bar reuse the one open path; drafts park in the session store, else the prompt | accepted; title-bar strip superseded by 0032 |
 | [0027](0027-connections-default-values-and-environment-overrides.md) | Connections: Default values plus per-environment overrides; one editor and a grid for every kind | accepted |
 | [0028](0028-secret-sources-team-secrets-and-audit.md) | Secret source per environment, age-encrypted team secrets in the repo, local hash-chained audit log with SIEM forwarding, admin policy | Deferred |
 | [0029](0029-workspace-view-bulk-import-and-secret-free-exports.md) | Workspace view of a folder of collections, bulk Postman import, exports never carry credentials | accepted |
 | [0030](0030-projects-environments-only-and-secret-policy.md) | Project = one app = one repo; environments are the only place for variables; secrets by field, provider format, name and shape, kept out of git by a pre-commit hook; in-app git screens removed | accepted |
+| [0032](0032-left-navigation-rail.md) | A left navigation rail (Collections, Environments, Connections, History, tools, Settings) replaces the collection tabs in the title bar | accepted |

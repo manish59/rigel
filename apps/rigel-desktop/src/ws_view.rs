@@ -1351,7 +1351,7 @@ impl AppView {
         let Some(v) = &self.wsh.view else {
             return div().into_any_element();
         };
-        let ws_name = v.name();
+        let ws_name = self.project_name().unwrap_or_else(|| v.name());
         let colls = v.members.len();
         let truncated = v.truncated;
         let total = self.ws_request_total();
@@ -1429,7 +1429,7 @@ impl AppView {
                             .flex_basis(s(110.))
                             .max_w_full()
                             .min_w(s(110.))
-                            .child(label("Project", p).whitespace_nowrap())
+                            .child(label("Collections", p).whitespace_nowrap())
                             .child(
                                 crate::qa::idiv("ws-name")
                                     .truncate()
@@ -1798,6 +1798,27 @@ impl AppView {
                     )
                 }
             })
+            // Collection settings, one click away on every collection (ADR 0032): another
+            // collection opens first, then its settings.
+            .child(
+                crate::qa::idiv(("ws-coll-settings", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(s(20.))
+                    .rounded(s(radius::S))
+                    .invisible()
+                    .group_hover("ws-coll", |d| d.visible())
+                    .when(active || menu_target, |d| d.visible())
+                    .hover(move |h| h.bg(p.c(p.border)))
+                    .tooltip(crate::ui::tip(format!("Settings of {}", m.name)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.run_ws_act(WsAct::Settings(i), window, cx);
+                    }))
+                    .child(icon("settings", 13.0, p.c(p.muted))),
+            )
             .child(
                 crate::qa::idiv(("ws-coll-menu", i))
                     .flex()

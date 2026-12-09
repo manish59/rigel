@@ -40,6 +40,9 @@ src/
   exec.rs            request execution on tokio (off the UI thread)
   ops.rs             sidebar file operations via rigel_model::fs (unit tested)
   sidebar.rs tabbar.rs request_bar.rs chrome.rs palette.rs welcome.rs
+  rail.rs            navigation rail and its sidebar sections (ADR 0032)
+  coll_tabs.rs       open collections + the project switcher in the title bar
+  ws_view.rs         the Collections tree: every collection of the project
   ui.rs              shared widgets (icon_btn with tooltip + focus ring, pill, kbd)
   widgets/file_pick.rs   native file picker + copy-into-collection helper
   panels/
@@ -48,6 +51,42 @@ src/
                      body (read-only summary), scripts, settings, docs
     response/        viewer.rs (virtualized text viewer), headers, cookies, tests
 ```
+
+## Navigation (ADR 0032)
+
+```
++------------------------------------------------------------------------------+
+| *  Shop v                      (o) staging v   theme layout search gear       |  title bar
++----+--------------------+----------------------------------------------------+
+| Co | COLLECTIONS        | [GET List users] [POST Create user x]              |  request tabs
+| En | Shop               |----------------------------------------------------|
+| Cn | v orders     [g][.]|  URL bar, request panels, response                 |
+| Hi |     GET  List      |                                                    |
+| -- | > payments   [g][.]|                                                    |
+| Ru |                    |                                                    |
+| Lo |                    |                                                    |
+| Mo |                    |                                                    |
+| .. |                    |                                                    |
+|    |                    |                                                    |
+| Se |                    |                                                    |
++----+--------------------+----------------------------------------------------+
+ rail  section sidebar      [g] collection settings, [.] collection menu
+```
+
+- The **rail** (`rail.rs`): Collections, Environments, Connections, History switch the
+  sidebar (⌃⌘1–4 on macOS, Ctrl+Alt+1–4 elsewhere; View menu). Clicking the active one
+  collapses the sidebar (⌘B toggles it too). Runs, Load tests and Mocks open their tool
+  windows; More lists the other tools (Database, Kafka, Messaging, Realtime, gRPC, Proxy,
+  Capture inbox, Network checks and log, Safety, API design, Console, Compare); Settings at
+  the bottom opens the Rigel settings. Every item is a Tab stop with a tooltip.
+- **Collections** shows every collection of the open project in one tree, each with its gear
+  (Collection settings) and "…" menu. One collection is live at a time; opening a request of
+  another one switches to it through the ordinary open path (drafts kept), then opens it.
+- The **title bar** shows the project name; its menu lists the open collections (switch,
+  close), Open folder…, New collection…, templates, recents and Close.
+- **Request tabs** stay horizontal above the editor.
+- To open a tool from the rail, add it to `RAIL_TOOLS` or `MORE_ITEMS` in `rail.rs`; it
+  opens through `toggle_tool` (`panels/host.rs`) like every other entry point.
 
 ## Adding a request panel
 
@@ -145,6 +184,9 @@ spike had no inputs on screen). These are the first things to look at next.
 
 
 ## Screenshots
+
+Navigation rail (ADR 0032): `docs/screenshots/navigation-rail/` (Collections, Environments,
+Connections, More and the project menu; light and dark; scenes `--scene=rail-<step>`).
 
 `docs/desktop-welcome.png`, `docs/desktop-light.png`, `docs/desktop-dark.png`
 (same request and JSON response), `docs/desktop-palette.png`.
