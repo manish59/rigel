@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
+use crate::layer::deferred;
 use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, DismissEvent, Empty, Entity,
     EventEmitter, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement, Pixels,
     Point, Render, RenderOnce, SharedString, Styled, StyledText, Subscription, Window, canvas,
-    deferred, div, prelude::FluentBuilder, px, relative,
+    div, prelude::FluentBuilder, px, relative,
 };
 use lsp_types::{CompletionItem, CompletionTextEdit};
 

@@ -516,7 +516,7 @@ impl Render for ReportSheet {
                     ),
             );
 
-        gpui::deferred(
+        gpui_component::layer::deferred(
             div()
                 .absolute()
                 .inset_0()
@@ -650,7 +650,7 @@ impl AppView {
 
     fn render_crash_banner(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        gpui::deferred(
+        gpui_component::layer::deferred(
             div()
                 .absolute()
                 .top(s(46.))

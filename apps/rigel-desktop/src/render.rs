@@ -283,6 +283,12 @@ impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.hook_startup(window);
+        // Menu bar items are enabled only when their action has a handler on the focused
+        // element's path. When focus is lost (a dialog or field that had it closed), nothing
+        // is focused and macOS greys out every menu item; give focus back to the app view.
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus);
+        }
         self.demo_open_tool(window, cx);
         self.demo_open_item(window, cx);
         self.demo_hooks(window, cx);
@@ -562,7 +568,7 @@ impl Render for AppView {
             .child(var_complete)
             .children(self.toast.clone().map(|msg| {
                 let p = crate::theme::pal(cx);
-                gpui::deferred(
+                gpui_component::layer::deferred(
                     div()
                         .absolute()
                         .right(crate::theme::s(16.))

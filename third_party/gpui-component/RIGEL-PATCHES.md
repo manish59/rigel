@@ -25,3 +25,11 @@ Vendored from crates.io (Apache-2.0) and wired in through `[patch.crates-io]` in
    `input-<entity id>`. Rigel's desktop QA driver (`--qa`, `apps/rigel-desktop/src/qa/`) sets
    it to an invisible element that records where the field was laid out, so a QA step can
    click and type into the field the way a user does. Unset (and free) in normal runs.
+
+5. `src/layer.rs` (new) and every `deferred(` in `popover.rs`, `select.rs`, `color_picker.rs`,
+   `date_picker.rs`, `menu/context_menu.rs`, `menu/app_menu_bar.rs` and `input/popovers/*`:
+   a nesting-safe `deferred`. gpui panics with "cannot call defer_draw during deferred
+   drawing" when a deferred element (a dropdown, context menu, popover) is drawn inside
+   another deferred overlay (GitHub issue #13: Rigel crashed). `layer::deferred` defers at the
+   top level and draws in place when already inside a deferred layer. Rigel's own overlays use
+   it too (`gpui_component::layer::deferred`).

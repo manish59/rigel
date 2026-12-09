@@ -793,7 +793,7 @@ impl SettingsPanel {
                     )),
                 );
             }
-            gpui::deferred(list).with_priority(10)
+            gpui_component::layer::deferred(list).with_priority(10)
         });
         div()
             .relative()

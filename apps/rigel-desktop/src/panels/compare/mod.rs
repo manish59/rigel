@@ -558,7 +558,7 @@ impl AppView {
         let panel = self.compare_panel.clone()?;
         let p = pal(cx);
         Some(
-            gpui::deferred(
+            gpui_component::layer::deferred(
                 div()
                     .absolute()
                     .top(s(40.))

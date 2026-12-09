@@ -1,9 +1,9 @@
+use crate::layer::deferred;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, Context, DismissEvent, Edges, ElementId,
     Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, ParentElement, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, anchored, canvas, deferred,
-    div, prelude::FluentBuilder, px, rems,
+    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, anchored, canvas, div, prelude::FluentBuilder, px, rems,
 };
 use rust_i18n::t;
 

@@ -1,7 +1,8 @@
 use std::{ops::Range, rc::Rc};
 
+use crate::layer::deferred;
 use gpui::{
-    deferred, div, point, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _,
+    div, point, prelude::FluentBuilder as _, px, AnyElement, App, AppContext as _,
     AvailableSpace, Bounds, Element, ElementId, Entity, InteractiveElement, IntoElement,
     MouseDownEvent, ParentElement as _, Pixels, Render, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window,

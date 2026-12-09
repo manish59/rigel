@@ -25,6 +25,8 @@ mod e2e_tests;
 mod exec;
 mod json;
 #[cfg(test)]
+mod layer_tests;
+#[cfg(test)]
 mod menu_tests;
 mod model;
 mod new_collection;
@@ -78,6 +80,8 @@ fn menus() -> Vec<Menu> {
             name: "Rigel".into(),
             items: vec![
                 MenuItem::action("About Rigel", ShowAbout),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", OpenAppSettings),
                 MenuItem::separator(),
                 MenuItem::action("Quit Rigel", Quit),
             ],

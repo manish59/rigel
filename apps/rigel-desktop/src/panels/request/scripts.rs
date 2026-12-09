@@ -435,7 +435,7 @@ impl Render for ScriptsPanel {
                     })),
                 );
             }
-            gpui::deferred(list).with_priority(10)
+            gpui_component::layer::deferred(list).with_priority(10)
         });
         let side_on = layout != SideLayout::Hidden;
         let tools = div()

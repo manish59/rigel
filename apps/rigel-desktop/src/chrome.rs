@@ -4,8 +4,9 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Decorations, FontWeight, IntoElement, MouseButton, Window,
-    WindowControlArea, deferred, div, px,
+    WindowControlArea, div, px,
 };
+use gpui_component::layer::deferred;
 
 use crate::app::{AfterUnsaved, AppView, Confirm, CtxMenu, MenuTarget};
 use crate::theme::{font, pal, radius, s};
@@ -331,6 +332,17 @@ impl AppView {
                 )
                 .debug_selector(|| "open-palette".into())
                 .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx))),
+            )
+            .child(
+                icon_btn(
+                    "open-app-settings",
+                    "@settings",
+                    format!("Rigel settings ({},)", mod_key()),
+                    p,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_tool(crate::panels::host::Tool::AppSettings, window, cx)
+                })),
             )
             .children(self.window_buttons(window, p))
     }

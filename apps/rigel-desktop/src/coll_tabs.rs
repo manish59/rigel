@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, MouseButton, Window, deferred, div};
+use gpui::{AnyElement, Context, MouseButton, Window, div};
+use gpui_component::layer::deferred;
 
 use crate::app::{AfterUnsaved, AppView, Confirm};
 use crate::exec::runtime;

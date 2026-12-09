@@ -2,7 +2,8 @@
 //! "+ Req" in the sidebar and by the New Request shortcut.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, deferred, div};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, SharedString, Window, div};
+use gpui_component::layer::deferred;
 use rigel_model::{Body, Request, RequestKind};
 
 use super::messaging::model::Source;

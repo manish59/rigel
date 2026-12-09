@@ -19,9 +19,10 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EntityId, EntityInputHandler, EventEmitter, Global,
     KeystrokeEvent, MouseButton, Pixels, ScrollStrategy, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, anchored, deferred, div, point, px, uniform_list,
+    WeakEntity, Window, anchored, div, point, px, uniform_list,
 };
 use gpui_component::input::{InputEvent, InputState, RopeExt as _};
+use gpui_component::layer::deferred;
 use rigel_app_core::state::var_complete::{
     self as vc, BraceCtx, Edit, Hit, Item, ItemKind, QueryKind,
 };

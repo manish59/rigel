@@ -5,9 +5,10 @@ use gpui::Focusable as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, FontWeight, HighlightStyle, IntoElement, SharedString, StyledText,
-    UnderlineStyle, Window, deferred, div, px,
+    UnderlineStyle, Window, div, px,
 };
 use gpui_component::input::Input;
+use gpui_component::layer::deferred;
 
 use crate::app::AppView;
 use crate::panels::request::PANELS;

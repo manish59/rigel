@@ -6,9 +6,10 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, HighlightStyle, SharedString, StyledText,
-    Subscription, UnderlineStyle, Window, deferred, div, px,
+    Subscription, UnderlineStyle, Window, div, px,
 };
 use gpui_component::input::{Input, InputState};
+use gpui_component::layer::deferred;
 use rigel_model::{Request, RequestKind};
 
 use crate::app::AppView;

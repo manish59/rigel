@@ -654,7 +654,7 @@ impl crate::app::AppView {
         let panel = self.git_panel.clone()?;
         let p = pal(cx);
         Some(
-            gpui::deferred(
+            gpui_component::layer::deferred(
                 div()
                     .absolute()
                     .top(s(40.))

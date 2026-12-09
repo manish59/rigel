@@ -1,10 +1,9 @@
 //! Command palette (⌘K / ⌘⇧P): fuzzy search over every shell command.
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, KeyDownEvent, Subscription, Window, deferred, div,
-};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, KeyDownEvent, Subscription, Window, div};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::layer::deferred;
 
 use crate::app::AppView;
 use crate::model::fuzzy;

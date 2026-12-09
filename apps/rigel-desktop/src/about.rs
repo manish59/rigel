@@ -403,7 +403,7 @@ impl AppView {
             );
 
         Some(
-            gpui::deferred(
+            gpui_component::layer::deferred(
                 crate::qa::idiv("about-overlay")
                     .absolute()
                     .inset_0()

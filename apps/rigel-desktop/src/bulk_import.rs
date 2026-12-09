@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, deferred, div,
-};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, Window, div};
+use gpui_component::layer::deferred;
 use rigel_import::postman_bulk::{self, BulkPlan};
 
 use crate::app::AppView;

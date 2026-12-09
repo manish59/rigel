@@ -609,7 +609,7 @@ impl AppView {
                     d.child(div().text_size(s(10.)).text_color(p.c(p.warn)).child("●"))
                 })
         });
-        gpui::deferred(
+        gpui_component::layer::deferred(
             div()
                 .absolute()
                 .top(s(36.))

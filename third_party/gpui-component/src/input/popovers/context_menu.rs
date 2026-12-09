@@ -1,7 +1,7 @@
+use crate::layer::deferred;
 use gpui::{
     App, AppContext as _, Context, Corner, DismissEvent, Entity, IntoElement, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, Styled, Subscription, Window, anchored, deferred,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, Render, Styled, Subscription, Window, anchored, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 

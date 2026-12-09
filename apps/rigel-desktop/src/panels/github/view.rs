@@ -62,7 +62,7 @@ fn btn(id: &'static str, label: &str, p: Palette, primary: bool) -> gpui::Statef
 }
 
 fn sheet(p: Palette, w: f32, body: impl IntoElement) -> AnyElement {
-    gpui::deferred(
+    gpui_component::layer::deferred(
         div()
             .absolute()
             .inset_0()

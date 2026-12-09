@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, Subscription, Window, deferred, div};
+use gpui::{AnyElement, Context, Entity, Subscription, Window, div};
+use gpui_component::layer::deferred;
 
 use super::color::{self, EnvColor};
 use super::scope::{self, Layers};

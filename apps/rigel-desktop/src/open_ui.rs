@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, Window, deferred, div};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, Window, div};
+use gpui_component::layer::deferred;
 use rigel_workspace::FoundCollection;
 
 use crate::app::AppView;

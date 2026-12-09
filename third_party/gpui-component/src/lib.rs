@@ -40,6 +40,7 @@ pub mod history;
 pub mod input;
 pub mod kbd;
 pub mod label;
+pub mod layer;
 pub mod link;
 pub mod list;
 pub mod menu;

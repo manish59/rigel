@@ -13,9 +13,10 @@ use std::path::{Path, PathBuf};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, IntoElement, PathPromptOptions, Subscription, Window,
-    deferred, div,
+    div,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::layer::deferred;
 use rigel_workspace::scaffold::{self, Template};
 
 use crate::actions::Escape;

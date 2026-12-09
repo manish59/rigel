@@ -1,10 +1,11 @@
 use std::{cell::RefCell, rc::Rc};
 
+use crate::layer::deferred;
 use gpui::{
     AnyElement, App, Context, Corner, DismissEvent, Element, ElementId, Entity, Focusable,
     GlobalElementId, InspectorElementId, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, StyleRefinement, Styled, Subscription, Window,
-    anchored, deferred, div, prelude::FluentBuilder, px,
+    anchored, div, prelude::FluentBuilder, px,
 };
 
 use crate::menu::PopupMenu;

@@ -9,7 +9,8 @@ mod qa_access;
 use std::sync::Arc;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, Subscription, Window, deferred, div};
+use gpui::{AnyElement, Context, Entity, Subscription, Window, div};
+use gpui_component::layer::deferred;
 use rigel_app_core::state::history::{History, ResponseMeta, Source};
 use rigel_model::{Collection, Request};
 

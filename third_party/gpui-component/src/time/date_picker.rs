@@ -1,11 +1,12 @@
 use std::rc::Rc;
 
 use chrono::NaiveDate;
+use crate::layer::deferred;
 use gpui::{
     App, AppContext, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _,
     Render, RenderOnce, SharedString, StatefulInteractiveElement as _, StyleRefinement, Styled,
-    Subscription, Window, anchored, deferred, div, prelude::FluentBuilder as _, px,
+    Subscription, Window, anchored, div, prelude::FluentBuilder as _, px,
 };
 use rust_i18n::t;
 

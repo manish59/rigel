@@ -5,11 +5,12 @@ use crate::{
     h_flex,
     menu::PopupMenu,
 };
+use crate::layer::deferred;
 use gpui::{
     App, AppContext as _, ClickEvent, Context, DismissEvent, Entity, Focusable,
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, OwnedMenu, ParentElement,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, anchored,
-    deferred, div, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder, px,
 };
 
 const CONTEXT: &str = "AppMenuBar";

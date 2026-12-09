@@ -14,7 +14,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, deferred, div};
+use gpui::{AnyElement, Context, FontWeight, IntoElement, PathPromptOptions, div};
+use gpui_component::layer::deferred;
 use rigel_model::{Collection, Environment, Item, Request, RequestItem};
 
 use crate::app::AppView;
