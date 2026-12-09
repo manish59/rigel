@@ -177,6 +177,17 @@ pub fn validate(path: &Path) -> Report {
             }
         };
     }
+    // A folder inside a project (a test folder, `environments/`, ...): the project is checked
+    // and only the problems of files under the folder are reported.
+    if let Some(p) = project::find_project(&abs) {
+        let mut v = Validator::new(p.clone());
+        v.project_level(&p, true);
+        for c in project::find_collections(&p) {
+            v.collection(&c, true);
+        }
+        v.report_under = Some(format!("{}/", v.rel(&abs)));
+        return v.finish();
+    }
     let mut v = Validator::new(abs.clone());
     v.push(
         Level::Error,
@@ -206,7 +217,7 @@ fn validate_file(file: &Path) -> Report {
         v.collection(c, false);
     }
     let rel = v.rel(file);
-    v.report_on = Some(rel.clone());
+    v.report_on = vec![rel.clone()];
     v.files = 0;
     let name = file
         .file_name()
@@ -242,6 +253,12 @@ fn validate_file(file: &Path) -> Report {
 /// connections and the run values other items set are taken into account; only this item's
 /// problems are returned.
 pub fn check_item_text(collection: &Path, file: &Path, text: &str) -> Vec<Problem> {
+    check_items_text(collection, &[(file.to_path_buf(), text.to_owned())])
+}
+
+/// [`check_item_text`] for several new items written together (the steps of one test): the
+/// values each step's scripts set count for the others.
+pub fn check_items_text(collection: &Path, items: &[(PathBuf, String)]) -> Vec<Problem> {
     let project = project::find_project(collection);
     let base = project.clone().unwrap_or_else(|| collection.to_path_buf());
     let mut v = Validator::new(base);
@@ -249,9 +266,29 @@ pub fn check_item_text(collection: &Path, file: &Path, text: &str) -> Vec<Proble
         v.project_level(p, false);
     }
     v.collection(collection, false);
-    v.report_on = Some(v.rel(file));
-    v.check_item(file, text);
+    v.report_on = items.iter().map(|(f, _)| v.rel(f)).collect();
+    for (_, text) in items {
+        checks::script_sets(text, &mut v.run_set);
+        if let Ok(r) = toml::from_str::<Request>(text) {
+            v.run_set.extend(r.extract.into_iter().map(|x| x.name));
+        }
+    }
+    for (file, text) in items {
+        v.check_item(file, text);
+    }
     v.finish().problems
+}
+
+/// Problems that make a new item unusable (refused before writing): syntax, schema, unknown
+/// keys, script language, missing sections, SQL injection risk, parameter counts and literal
+/// secrets. A missing connection or variable is reported but does not block: the user may
+/// add it next.
+pub fn blocks_write(p: &Problem) -> bool {
+    p.level == Level::Error
+        && !matches!(
+            p.code,
+            code::MISSING_CONNECTION | code::MISSING_VARIABLE | code::PROJECT
+        )
 }
 
 fn read(path: &Path) -> Result<String, String> {
@@ -301,7 +338,7 @@ struct EnvInfo {
 /// Validation state: context (environments, connections, run values) and problems.
 struct Validator {
     base: PathBuf,
-    report_on: Option<String>,
+    report_on: Vec<String>,
     envs: Vec<EnvInfo>,
     envs_loaded: bool,
     db_conns: BTreeMap<String, String>,
@@ -310,13 +347,17 @@ struct Validator {
     uses: Vec<Use>,
     problems: Vec<Problem>,
     files: usize,
+    /// Files checked, relative to `base`.
+    checked: Vec<String>,
+    /// Report only problems of files under this folder (`rel/`).
+    report_under: Option<String>,
 }
 
 impl Validator {
     fn new(base: PathBuf) -> Self {
         Self {
             base,
-            report_on: None,
+            report_on: Vec::new(),
             envs: Vec::new(),
             envs_loaded: false,
             db_conns: BTreeMap::new(),
@@ -325,6 +366,8 @@ impl Validator {
             uses: Vec::new(),
             problems: Vec::new(),
             files: 0,
+            checked: Vec::new(),
+            report_under: None,
         }
     }
 
@@ -336,6 +379,12 @@ impl Validator {
             .collect::<Vec<_>>()
             .join("/");
         if s.is_empty() { ".".into() } else { s }
+    }
+
+    fn count(&mut self, file: &Path) {
+        self.files += 1;
+        let rel = self.rel(file);
+        self.checked.push(rel);
     }
 
     fn push(
@@ -360,8 +409,18 @@ impl Validator {
 
     fn finish(mut self) -> Report {
         self.check_variables();
-        if let Some(only) = &self.report_on {
-            self.problems.retain(|p| &p.file == only);
+        if !self.report_on.is_empty() {
+            let only = &self.report_on;
+            self.problems.retain(|p| only.contains(&p.file));
+        }
+        if let Some(prefix) = &self.report_under {
+            self.problems
+                .retain(|p| p.file.starts_with(prefix.as_str()));
+            self.files = self
+                .checked
+                .iter()
+                .filter(|f| f.starts_with(prefix.as_str()))
+                .count();
         }
         self.problems
             .sort_by(|a, b| (&a.file, a.line, b.level).cmp(&(&b.file, b.line, a.level)));
@@ -408,10 +467,28 @@ impl Validator {
     where
         T: Serialize + DeserializeOwned + PartialEq,
     {
-        let typed: T = match toml::from_str(text) {
+        self.typed_as(file, text, None, table)
+    }
+
+    /// [`Self::typed`], parsing `parse` instead of `text` when given (lines still refer to
+    /// `text`; an error in the substitute has no line).
+    fn typed_as<T>(
+        &mut self,
+        file: &Path,
+        text: &str,
+        parse: Option<&str>,
+        table: &toml::Table,
+    ) -> Option<T>
+    where
+        T: Serialize + DeserializeOwned + PartialEq,
+    {
+        let typed: T = match toml::from_str(parse.unwrap_or(text)) {
             Ok(t) => t,
             Err(e) => {
-                let line = e.span().map(|s| line_at(text, s.start));
+                let line = e
+                    .span()
+                    .filter(|_| parse.is_none())
+                    .map(|s| line_at(text, s.start));
                 self.push(
                     Level::Error,
                     code::SCHEMA,
@@ -423,7 +500,8 @@ impl Validator {
                 return None;
             }
         };
-        for path in unknown_keys(table, &typed) {
+        let patched: Option<toml::Table> = parse.and_then(|p| toml::from_str(p).ok());
+        for path in unknown_keys(patched.as_ref().unwrap_or(table), &typed) {
             let line = line_of_key(text, &path);
             self.push(
                 Level::Error,
@@ -464,12 +542,14 @@ impl Validator {
         }
     }
 
-    /// Script `lang` values in the `[scripts]` table of `t`; true when all are valid.
-    fn check_langs(&mut self, file: &Path, text: &str, t: &toml::Table) -> bool {
+    /// Report bad script `lang` values in the `[scripts]` table of `t`. When there is one,
+    /// returns the file text with every bad `lang` replaced by a valid one, to parse the rest.
+    fn check_langs(&mut self, file: &Path, text: &str, t: &toml::Table) -> Option<String> {
         let Some(toml::Value::Table(scripts)) = t.get("scripts") else {
-            return true;
+            return None;
         };
         let mut ok = true;
+        let mut fixed = scripts.clone();
         for hook in checks::HOOKS {
             let Some(toml::Value::Table(h)) = scripts.get(hook) else {
                 continue;
@@ -478,6 +558,9 @@ impl Validator {
                 let good = lang.as_str().is_some_and(|l| checks::LANGS.contains(&l));
                 if !good {
                     ok = false;
+                    if let Some(toml::Value::Table(fh)) = fixed.get_mut(hook) {
+                        fh.insert("lang".into(), toml::Value::String("js".into()));
+                    }
                     let path = [
                         Seg::Key("scripts".into()),
                         Seg::Key(hook.into()),
@@ -495,7 +578,12 @@ impl Validator {
                 }
             }
         }
-        ok
+        if ok {
+            return None;
+        }
+        let mut whole = t.clone();
+        whole.insert("scripts".into(), toml::Value::Table(fixed));
+        toml::to_string(&whole).ok()
     }
 
     // --------------------------------------------------------------- project level
@@ -520,7 +608,7 @@ impl Validator {
         let pf = root.join(PROJECT_FILE);
         let selected = match read(&pf) {
             Ok(text) => {
-                self.files += 1;
+                self.count(&pf);
                 self.check_project_file(&pf, &text)
             }
             Err(_) => None,
@@ -529,7 +617,7 @@ impl Validator {
         self.envs_loaded = true;
         for path in sorted_files(&env_dir, "toml") {
             if let Ok(text) = read(&path) {
-                self.files += 1;
+                self.count(&path);
                 self.check_env_file(&path, &text);
             }
         }
@@ -563,7 +651,7 @@ impl Validator {
         for family in project::CONNECTION_FOLDERS {
             for path in sorted_files(&croot.join(family), "toml") {
                 if let Ok(text) = read(&path) {
-                    self.files += 1;
+                    self.count(&path);
                     self.check_connection_file(&path, &text);
                 }
             }
@@ -779,7 +867,7 @@ impl Validator {
         }
         for f in &files {
             let Ok(text) = read(f) else { continue };
-            self.files += 1;
+            self.count(f);
             let name = f
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -799,10 +887,9 @@ impl Validator {
         let Some(t) = self.table(file, text) else {
             return;
         };
-        if !self.check_langs(file, text, &t) {
-            return;
-        }
-        let Some(meta) = self.typed::<CollectionMeta>(file, text, &t) else {
+        // A bad `lang` is reported; the rest of the file is still checked.
+        let patched = self.check_langs(file, text, &t);
+        let Some(meta) = self.typed_as::<CollectionMeta>(file, text, patched.as_deref(), &t) else {
             return;
         };
         self.auth_problems(file, text, &meta.auth, "auth");
@@ -814,10 +901,9 @@ impl Validator {
         let Some(t) = self.table(file, text) else {
             return;
         };
-        if !self.check_langs(file, text, &t) {
-            return;
-        }
-        let Some(meta) = self.typed::<FolderMeta>(file, text, &t) else {
+        // A bad `lang` is reported; the rest of the file is still checked.
+        let patched = self.check_langs(file, text, &t);
+        let Some(meta) = self.typed_as::<FolderMeta>(file, text, patched.as_deref(), &t) else {
             return;
         };
         self.auth_problems(file, text, &meta.auth, "auth");
@@ -863,10 +949,9 @@ impl Validator {
         let Some(t) = self.table(file, text) else {
             return;
         };
-        if !self.check_langs(file, text, &t) {
-            return;
-        }
-        let Some(r) = self.typed::<Request>(file, text, &t) else {
+        // A bad `lang` is reported; the rest of the file is still checked.
+        let patched = self.check_langs(file, text, &t);
+        let Some(r) = self.typed_as::<Request>(file, text, patched.as_deref(), &t) else {
             return;
         };
         checks::script_sets(text, &mut self.run_set);

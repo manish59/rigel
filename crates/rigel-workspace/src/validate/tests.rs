@@ -112,6 +112,18 @@ fn a_good_project_has_no_problems() {
     let one = validate(&d.path().join("collections/orders/checkout/02-row.req.toml"));
     assert!(one.problems.is_empty(), "{:#?}", one.problems);
     assert_eq!(one.files, 1);
+    // A folder inside the project reports only its own files.
+    write(
+        d.path(),
+        "collections/orders/other/x.req.toml",
+        "name = \"X\"\nkind = \"db\"\n[db]\nconnection = \"nope\"\nsql = \"SELECT 1\"\n",
+    );
+    let folder = validate(&d.path().join("collections/orders/checkout"));
+    assert!(folder.problems.is_empty(), "{:#?}", folder.problems);
+    assert_eq!(folder.files, 3);
+    let other = validate(&d.path().join("collections/orders/other"));
+    assert_eq!(other.errors, 1, "{:#?}", other.problems);
+    assert_eq!(other.problems[0].code, code::MISSING_CONNECTION);
 }
 
 #[test]

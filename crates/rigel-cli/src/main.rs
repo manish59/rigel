@@ -28,6 +28,7 @@ mod cmd_spec;
 mod cmd_test;
 mod cmd_trust;
 mod cmd_update;
+mod cmd_validate;
 mod cmd_ws;
 mod e2e_db;
 mod e2e_protocols;
@@ -132,6 +133,9 @@ enum Command {
     Policy(cmd_policy::PolicyArgs),
     /// Scan a directory for committed secrets (`rigel scan secrets <dir>`).
     Scan(cmd_scan::ScanArgs),
+    /// Check a project, collection or file: TOML, unknown keys, connections, SQL params,
+    /// variables, script languages and literal secrets, each with file:line and a fix hint.
+    Validate(cmd_validate::ValidateArgs),
     /// Serve a collection's saved examples (or an OpenAPI spec) as a mock HTTP server;
     /// `rigel mock record` saves real responses as examples.
     Mock(cmd_mock::MockArgs),
@@ -1491,6 +1495,7 @@ async fn main() -> ExitCode {
         Command::Mcp(a) => cmd_mcp::run(a).await,
         Command::Policy(a) => cmd_policy::run(a, json),
         Command::Scan(a) => cmd_scan::run(a, json),
+        Command::Validate(a) => cmd_validate::run(a, json),
         Command::Mock(a) => cmd_mock::run(a, json).await,
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
@@ -1551,6 +1556,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Mock(_) => "mock",
         Command::Policy(_) => "policy",
         Command::Scan(_) => "scan",
+        Command::Validate(_) => "validate",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
         Command::Spec(_) => "spec",
