@@ -152,6 +152,7 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
                         visualizer: None,
                         timeline: None,
                         vars: None,
+                        sent: None,
                     })),
                     cx,
                 )
@@ -215,7 +216,9 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
             let e = env.clone();
             set.spawn(async move {
                 let (h, _c) = exec::spawn(move || e, r, false);
-                h.await.map_err(|e| e.to_string()).and_then(|r| r)
+                h.await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|f| f.message))
             });
         }
         let mut ok = 0;

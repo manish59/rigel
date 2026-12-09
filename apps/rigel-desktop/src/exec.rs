@@ -49,8 +49,7 @@ pub struct Resp {
     /// Test results from the request's scripts.
     #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
     pub tests: Vec<TestResult>,
-    /// Script console output.
-    #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
+    /// Script console output (each line names its script; the Output tab).
     pub console: Vec<ConsoleLine>,
     /// `pm.visualizer.set` output, if a script set one.
     #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
@@ -59,6 +58,27 @@ pub struct Resp {
     pub timeline: Option<Box<crate::panels::response::timeline::Timeline>>,
     /// Variable scopes after extraction rules and scripts ran.
     pub vars: Option<Box<VariableScopes>>,
+    /// The request exactly as it went out (the Request tab).
+    pub sent: Option<Box<crate::panels::response::sent::Sent>>,
+}
+
+/// A send that ended without a response: why, and what its scripts printed
+/// before it stopped.
+#[derive(Debug)]
+pub struct Failed {
+    /// The error shown in the response pane.
+    pub message: String,
+    /// Script console lines, the error last.
+    pub console: Vec<ConsoleLine>,
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            console: Vec::new(),
+        }
+    }
 }
 
 /// Where a request is in its life.
@@ -198,7 +218,7 @@ fn engines() -> &'static Arc<Engines> {
 
 /// Send one request through the engine, then pretty-print and index the body
 /// on a blocking thread.
-pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, String> {
+pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, Failed> {
     let draft = request.clone();
     let (collection, request, mut opts) = prepare_send(&env, request);
     let hubs = Hubs::of(&env);
@@ -223,18 +243,26 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
     hubs.close().await;
     let out = out.map_err(|e| e.to_string())?;
     let mut console = out.result.console;
-    let Some(resp) = out.response else {
-        return Err(out
-            .result
-            .error
-            .unwrap_or_else(|| "request failed".to_owned()));
-    };
-    if let Some(e) = out.result.error {
+    if let Some(e) = &out.result.error {
         console.push(ConsoleLine {
             level: "error".to_owned(),
-            message: e,
+            message: e.clone(),
+            source: None,
         });
     }
+    let Some(resp) = out.response else {
+        let message = out
+            .result
+            .error
+            .unwrap_or_else(|| "request failed".to_owned());
+        return Err(Failed { message, console });
+    };
+    let sent = out.runtime.sent.map(|request| {
+        Box::new(crate::panels::response::sent::Sent {
+            request,
+            secrets: out.runtime.secrets,
+        })
+    });
     let looks_json = resp
         .headers
         .iter()
@@ -283,6 +311,7 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
         console,
         visualizer: out.visualizer,
         vars: Some(Box::new(out.variables)),
+        sent,
     })
 }
 
@@ -507,14 +536,14 @@ pub fn spawn(
     setup: impl FnOnce() -> Env + Send + 'static,
     request: Request,
     build_doc: bool,
-) -> (tokio::task::JoinHandle<Result<Resp, String>>, Cancel) {
+) -> (tokio::task::JoinHandle<Result<Resp, Failed>>, Cancel) {
     let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
     let handle = runtime().spawn_blocking(move || {
         let env = setup();
         tokio::runtime::Handle::current().block_on(async move {
             tokio::select! {
                 r = execute(env, request, build_doc) => r,
-                _ = &mut rx => Err("Cancelled".to_owned()),
+                _ = &mut rx => Err(Failed::from("Cancelled".to_owned())),
             }
         })
     });
@@ -693,5 +722,109 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let c = skeleton(dir.path(), None);
         assert!(c.root.items.is_empty());
+    }
+
+    /// A send to the in-process demo server with `token` and `id` set.
+    #[cfg(feature = "python")]
+    fn send_demo(request: Request) -> Result<Resp, Failed> {
+        let dir = tempfile::tempdir().unwrap();
+        let (listener, port) = crate::demo_server::bind().unwrap();
+        runtime().spawn(crate::demo_server::serve(listener));
+        let mut vars = VariableScopes::default();
+        vars.environment
+            .insert("base".into(), format!("http://127.0.0.1:{port}"));
+        vars.environment.insert("id".into(), "7".into());
+        vars.environment
+            .insert("token".into(), "tok-secret-123".into());
+        let env = Env {
+            client: HttpClient::new(None),
+            tokens: Arc::new(TokenCache::default()),
+            vars,
+            base_dir: dir.path().to_path_buf(),
+            inherited_auth: Auth::None,
+            allow_outside_files: false,
+            collection: None,
+            path: String::new(),
+            run_scripts: true,
+            trust: rigel_engine::Trust::Full,
+            environment: None,
+            guard: None,
+            secret_resolver: None,
+            capture: None,
+            seed: None,
+            netlog_key: None,
+        };
+        runtime().block_on(execute(env, request, true))
+    }
+
+    #[cfg(feature = "python")]
+    fn py(code: &str) -> Option<Script> {
+        Some(Script {
+            lang: ScriptLang::Python,
+            code: code.into(),
+        })
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn print_shows_in_output_and_request_tab_shows_what_was_sent() {
+        use crate::panels::response::output;
+        let mut r = Request::new("u", "GET", "{{base}}/users/{{id}}");
+        r.auth = Auth::Bearer {
+            token: "{{token}}".into(),
+        };
+        r.scripts.pre_request = py("print('hello from pre', 1 + 1)");
+        r.scripts.tests = py("print('status', pm.response.code)");
+        let resp = send_demo(r).unwrap();
+        let groups = output::groups(&resp.console);
+        let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(titles, ["Request · Pre-request", "Request · Tests"]);
+        assert_eq!(groups[0].lines[0].message, "hello from pre 2");
+        assert_eq!(groups[1].lines[0].message, "status 200");
+
+        // The Request tab: the resolved URL, Authorization masked until revealed.
+        let sent = resp.sent.as_deref().unwrap();
+        assert_eq!(sent.request.method, "GET");
+        assert!(
+            sent.request.url.ends_with("/users/7"),
+            "{}",
+            sent.request.url
+        );
+        let auth = sent
+            .request
+            .headers
+            .iter()
+            .find(|h| h.key.eq_ignore_ascii_case("authorization"))
+            .unwrap();
+        assert_eq!(auth.value, "Bearer tok-secret-123");
+        assert_ne!(sent.header_value(&auth.key, &auth.value, false), auth.value);
+        assert!(!sent.copy_text(false).contains("tok-secret-123"));
+        assert_eq!(
+            sent.header_value(&auth.key, &auth.value, true),
+            "Bearer tok-secret-123"
+        );
+        assert!(sent.curl().contains("/users/7"));
+    }
+
+    #[cfg(feature = "python")]
+    #[test]
+    fn a_failing_script_keeps_its_output_and_traceback() {
+        use crate::panels::response::output;
+        let mut r = Request::new("u", "GET", "{{base}}/users/1");
+        r.scripts.pre_request = py("print('before')\ndef f():\n    raise KeyError('id')\nf()\n");
+        let failed = send_demo(r).err().unwrap();
+        assert!(
+            failed.message.starts_with("pre-request script:"),
+            "{}",
+            failed.message
+        );
+        let groups = output::groups(&failed.console);
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].title, "Request · Pre-request");
+        assert_eq!(groups[0].lines[0].message, "before");
+        let err = &groups[0].lines[1];
+        assert_eq!(err.level, "error");
+        assert!(err.message.contains("KeyError"), "{}", err.message);
+        assert!(err.message.contains("line 3, in f"), "{}", err.message);
     }
 }

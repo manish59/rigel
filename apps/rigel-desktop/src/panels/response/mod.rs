@@ -23,7 +23,9 @@ pub mod cookies;
 pub mod curl;
 pub mod error;
 pub mod headers;
+pub mod output;
 pub mod preview;
+pub mod sent;
 pub mod setvar;
 pub mod tests;
 pub mod timeline;
@@ -52,6 +54,10 @@ pub enum RView {
     Tree,
     /// Phase timings, redirects and script steps.
     Timeline,
+    /// What this send's scripts printed, by script.
+    Output,
+    /// The request exactly as sent.
+    Request,
 }
 
 impl RView {
@@ -66,6 +72,8 @@ impl RView {
             RView::Preview => "preview",
             RView::Tree => "tree",
             RView::Timeline => "timeline",
+            RView::Output => "output",
+            RView::Request => "request",
         }
     }
 
@@ -80,20 +88,24 @@ impl RView {
             RView::Preview,
             RView::Tree,
             RView::Timeline,
+            RView::Output,
+            RView::Request,
         ]
         .into_iter()
         .find(|v| v.name() == n)
     }
 
-    pub(crate) const ALL: [(RView, &'static str); 8] = [
+    pub(crate) const ALL: [(RView, &'static str); 10] = [
         (RView::Pretty, "Pretty"),
         (RView::Tree, "Tree"),
         (RView::Raw, "Raw"),
         (RView::Headers, "Headers"),
         (RView::Cookies, "Cookies"),
         (RView::Tests, "Tests"),
+        (RView::Output, "Output"),
         (RView::Timeline, "Timeline"),
         (RView::Preview, "Preview"),
+        (RView::Request, "Request"),
     ];
 }
 
@@ -115,6 +127,12 @@ pub struct ResponseView {
     note: Option<String>,
     /// The "Set as variable" form, when open.
     setvar: Option<setvar::SetVarForm>,
+    /// Script output grouped by script (built once per response).
+    output: Vec<output::Group>,
+    /// Script output of a send that failed before a response.
+    failed_output: Vec<output::Group>,
+    /// The Request tab shows secret values.
+    reveal: bool,
     _tree_sub: Option<gpui::Subscription>,
 }
 
@@ -134,6 +152,9 @@ impl ResponseView {
             error_details: false,
             note: None,
             setvar: None,
+            output: Vec::new(),
+            failed_output: Vec::new(),
+            reveal: false,
             _tree_sub: None,
         }
     }
@@ -145,6 +166,12 @@ impl ResponseView {
         self.raw_building = false;
         self.preview = None;
         self.tree = None;
+        self.failed_output.clear();
+        self.reveal = false;
+        self.output = match &state {
+            RespState::Done(r) => output::groups(&r.console),
+            _ => Vec::new(),
+        };
         if let RespState::Done(r) = &state {
             let doc = r.doc.clone();
             self.pretty = Some(cx.new(|cx| Viewer::new(doc, cx)));
@@ -171,6 +198,97 @@ impl ResponseView {
         self.error_details = false;
         self.note = None;
         cx.notify();
+    }
+
+    /// What the scripts of a send that failed before a response printed
+    /// (shown under the error).
+    pub fn set_failed_output(
+        &mut self,
+        lines: Vec<rigel_script::ConsoleLine>,
+        cx: &mut Context<Self>,
+    ) {
+        self.failed_output = output::groups(&lines);
+        cx.notify();
+    }
+
+    /// Copy grouped script output (`failed`: the failed send's).
+    fn copy_output(&mut self, failed: bool, cx: &mut Context<Self>) {
+        let groups = if failed {
+            &self.failed_output
+        } else {
+            &self.output
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(output::copy_text(groups)));
+        self.note = Some("Copied".into());
+        cx.notify();
+    }
+
+    /// The Copy button of an output list.
+    fn output_copy_btn(
+        &self,
+        failed: bool,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        icon_btn("resp-output-copy", "Copy", "Copy all script output", p)
+            .on_click(cx.listener(move |this, _, _, cx| this.copy_output(failed, cx)))
+            .into_any_element()
+    }
+
+    /// Reveal toggle, Copy and Copy as cURL of the Request tab.
+    fn request_tools(
+        &self,
+        sent: &sent::Sent,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let reveal = self.reveal;
+        let (copy, curl) = (sent.copy_text(reveal), sent.curl());
+        div()
+            .flex()
+            .items_center()
+            .gap(s(2.))
+            .when(sent.has_secrets(), |d| {
+                d.child(
+                    icon_btn(
+                        "resp-request-reveal",
+                        if reveal { "@eye-off Hide" } else { "@eye Show" },
+                        if reveal {
+                            "Mask secret values again"
+                        } else {
+                            "Show the secret values that were sent"
+                        },
+                        p,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reveal = !this.reveal;
+                        cx.notify();
+                    })),
+                )
+            })
+            .child(
+                icon_btn("resp-request-copy", "Copy", "Copy the request as text", p).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        this.note = Some("Copied".into());
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                icon_btn(
+                    "resp-request-curl",
+                    "cURL",
+                    "Copy the request as sent as a cURL command (secrets included)",
+                    p,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(curl.clone()));
+                    this.note = Some("Copied as cURL".into());
+                    cx.notify();
+                })),
+            )
+            .into_any_element()
     }
 
     fn tests_view(&mut self, cx: &mut Context<Self>) -> Entity<tests::TestsView> {
@@ -421,6 +539,22 @@ impl ResponseView {
             }
             RView::Cookies => cookies::view(&r.headers, p),
             RView::Tests => self.tests_view(cx).into_any_element(),
+            RView::Output => {
+                let copy = self.output_copy_btn(false, p, cx);
+                output::view(&self.output, copy, p)
+            }
+            RView::Request => match &r.sent {
+                Some(sent) => {
+                    let tools = self.request_tools(sent, p, cx);
+                    sent::view(sent, self.reveal, tools, p)
+                }
+                None => empty_state(
+                    "No request details",
+                    "This response was restored, so what was sent is not known. Send again to see it.",
+                    p,
+                )
+                .into_any_element(),
+            },
             RView::Timeline => match &r.timeline {
                 Some(t) => timeline::view(t, p).into_any_element(),
                 None => empty_state(
@@ -480,7 +614,23 @@ impl Render for ResponseView {
             )),
             RespState::Error(e) => {
                 let e = e.clone();
-                shell.child(self.render_error(&e, p, cx))
+                let err = self.render_error(&e, p, cx);
+                if self.failed_output.is_empty() {
+                    shell.child(err)
+                } else {
+                    // What the scripts printed before the send stopped.
+                    let copy = self.output_copy_btn(true, p, cx);
+                    shell.child(div().flex_none().max_h(s(280.)).child(err)).child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .border_t_1()
+                            .border_color(p.c(p.border))
+                            .child(output::view(&self.failed_output, copy, p)),
+                    )
+                }
             }
             RespState::Done(resp) => {
                 let resp = resp.clone();
@@ -496,18 +646,21 @@ impl Render for ResponseView {
                 let previewable = preview::kind_of(&resp).is_some();
                 let text_view = matches!(self.view, RView::Pretty | RView::Raw);
                 let has_timeline = resp.timeline.is_some();
+                let has_sent = resp.sent.is_some();
+                let out_lines = output::count(&resp.console);
                 let is_text = !resp.doc.text.is_empty();
                 let switcher = RView::ALL
                     .iter()
                     .filter(|(v, _)| *v != RView::Preview || previewable)
                     .filter(|(v, _)| *v != RView::Timeline || has_timeline)
                     .filter(|(v, _)| *v != RView::Tree || resp.doc.is_json)
+                    .filter(|(v, _)| *v != RView::Request || has_sent)
                     .map(|&(v, name)| {
                         let on = self.view == v;
-                        let label = if v == RView::Headers {
-                            format!("Headers {}", resp.headers.len())
-                        } else {
-                            name.to_owned()
+                        let label = match v {
+                            RView::Headers => format!("Headers {}", resp.headers.len()),
+                            RView::Output if out_lines > 0 => format!("Output {out_lines}"),
+                            _ => name.to_owned(),
                         };
                         crate::qa::idiv(name)
                             .h(s(26.))

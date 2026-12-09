@@ -421,6 +421,7 @@ impl AppView {
         }
         theme::set_ui_scale(settings.ui_scale);
         theme::set_editor_px(settings.editor_px);
+        crate::panels::request::scripts::set_default_lang(settings.default_script_lang);
 
         // Before any field is created: fields attach to it as they are built.
         let var_complete = crate::widgets::var_complete::VarComplete::install(cx);
@@ -1520,6 +1521,7 @@ impl AppView {
                                 visualizer: None,
                                 timeline: None,
                                 vars: None,
+                                sent: None,
                             })),
                             cx,
                         );
@@ -1709,7 +1711,7 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             let res = match handle.await {
                 Ok(r) => r,
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(exec::Failed::from(e.to_string())),
             };
             this.update(cx, |this, cx| {
                 // A completion from a cancelled or superseded send is dropped.
@@ -1722,9 +1724,10 @@ impl AppView {
                 if !current {
                     return;
                 }
-                let state = match res {
-                    Ok(r) => RespState::Done(Arc::new(r)),
-                    Err(e) => RespState::Error(e),
+                // A send that failed keeps what its scripts printed (the Output panel).
+                let (state, failed_output) = match res {
+                    Ok(r) => (RespState::Done(Arc::new(r)), Vec::new()),
+                    Err(f) => (RespState::Error(f.message), f.console),
                 };
                 if let RespState::Done(r) = &state {
                     this.cache_response(id, r.clone(), cx);
@@ -1745,6 +1748,17 @@ impl AppView {
                 if let Some(g) = &policy_guard {
                     this.after_policy_send(g, cx);
                 }
+                // The Console gets the script lines; `after_send` logs the error itself.
+                let printed: Vec<_> = failed_output
+                    .iter()
+                    .filter(|l| l.source.is_some())
+                    .cloned()
+                    .collect();
+                if !printed.is_empty() {
+                    this.tools
+                        .console
+                        .update(cx, |c, cx| c.append_script_lines(&printed, cx));
+                }
                 this.after_send(sent, &state, cx);
                 if let Some(live) = this
                     .tabs
@@ -1752,7 +1766,10 @@ impl AppView {
                     .find(|t| t.id == id)
                     .and_then(|t| t.live.as_mut())
                 {
-                    live.resp.update(cx, |v, cx| v.set_state(state, cx));
+                    live.resp.update(cx, |v, cx| {
+                        v.set_state(state, cx);
+                        v.set_failed_output(failed_output, cx);
+                    });
                 }
                 cx.notify();
             })
