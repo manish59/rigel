@@ -19,7 +19,7 @@ pub mod selection;
 pub use buffer::{Buffer, Position};
 pub use document::{Change, Document, LineOp};
 pub use find::{FindCursor, FindError, FindOptions, FindQuery, Match, Matcher};
-pub use fold::{FoldBuilder, FoldIndex, FoldRange, FoldState};
+pub use fold::{FoldAnchor, FoldBuilder, FoldIndex, FoldRange, FoldState};
 pub use format::FormatError;
 pub use highlight::{Highlighter, Token, TokenClass};
 pub use history::History;
@@ -44,6 +44,8 @@ pub enum Language {
     GraphQl,
     /// Python (scripts).
     Python,
+    /// YAML (folds by indentation).
+    Yaml,
 }
 
 /// Indentation used when beautifying.
