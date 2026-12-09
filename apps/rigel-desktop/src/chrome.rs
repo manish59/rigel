@@ -177,7 +177,7 @@ impl AppView {
         } else {
             14.0
         };
-        let coll_strip = self.render_coll_strip(cx);
+        let project = self.render_project_switch(cx);
         let env_name = self.ws.as_ref().and_then(|w| {
             w.active_env
                 .and_then(|i| w.envs.get(i))
@@ -219,17 +219,21 @@ impl AppView {
                             .justify_center()
                             .child(icon("star", 13.0, p.c(p.on_accent))),
                     )
-                    .child(
-                        div()
-                            .text_size(s(font::M + 0.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.c(p.text))
-                            .child("Rigel"),
-                    ),
+                    // The app name only on the welcome screen; with a project open, its
+                    // name (and switcher) takes the place (ADR 0032).
+                    .when(project.is_none(), |d| {
+                        d.child(
+                            div()
+                                .text_size(s(font::M + 0.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.c(p.text))
+                                .child("Rigel"),
+                        )
+                    }),
             )
-            // Collection tabs (`coll_tabs.rs`): they shrink, then scroll; they
-            // never push the controls out.
-            .children(coll_strip)
+            // The project switcher (`coll_tabs.rs`): it shrinks and truncates; it
+            // never pushes the controls out.
+            .children(project)
             .child(
                 div()
                     .flex_1()

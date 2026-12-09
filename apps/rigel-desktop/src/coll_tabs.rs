@@ -1,18 +1,21 @@
-//! Collection tabs in the title bar (ADR 0026): a strip of the open
-//! collections, browser style, where the collection name used to be.
+//! Open collections and the project switcher in the title bar (ADR 0026, its strip
+//! replaced by the navigation rail in ADR 0032).
 //!
-//! Only one `Workspace` is ever live. The strip is an ordered list of roots
-//! (`settings.open_collections`, persisted like the recents); activating a tab
-//! goes through the ordinary open path (`AppView::open_workspace`), which saves
-//! the current collection's tabs and drafts to its per-collection session file
-//! and restores the target's from its own. The highlighted tab is derived: the
-//! collection being opened (or that failed to open), else the open one.
+//! Only one `Workspace` is ever live. The open collections are an ordered list of roots
+//! (`settings.open_collections`, persisted like the recents, restored at startup);
+//! switching goes through the ordinary open path (`AppView::open_workspace`), which saves
+//! the current collection's tabs and drafts to its per-collection session file and
+//! restores the target's from its own. The collections of the open project are all in
+//! the sidebar tree (`ws_view.rs`); the title bar shows the project's name, whose menu
+//! lists the open collections (switch, close), Open folder…, New collection…, templates
+//! and recents. The active entry is derived: the collection being opened (or that
+//! failed to open), else the open one.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, MouseButton, Window, div};
+use gpui::{AnyElement, Context, FontWeight, Window, div};
 use gpui_component::layer::deferred;
 
 use crate::app::{AfterUnsaved, AppView, Confirm};
@@ -20,26 +23,20 @@ use crate::exec::runtime;
 use crate::model::OpenCollection;
 use crate::open_ui::{OpenState, folder_name};
 use crate::theme::{font, pal, radius, s};
-use crate::ui::{icon, icon_btn, label, menu_item, menu_sep, mod_key};
+use crate::ui::{icon, label, menu_item, menu_sep, mod_key};
 
-/// Narrowest a collection tab gets before the strip scrolls (unscaled px).
-pub const TAB_MIN_W: f32 = 88.0;
-/// Widest a collection tab gets (unscaled px); longer names truncate.
-pub const TAB_MAX_W: f32 = 200.0;
-/// Recent collections offered in the "+" menu.
+/// Widest the project switcher gets (unscaled px); longer names truncate.
+pub const PROJECT_MAX_W: f32 = 260.0;
+/// Recent collections offered in the project menu.
 const MENU_RECENTS: usize = 8;
 
-/// Transient UI state of the strip (the list itself lives in the settings).
+/// Transient UI state of the project switcher (the list itself lives in the settings).
 #[derive(Default)]
 pub struct CollTabsUi {
-    /// The "+" menu is open.
+    /// The project menu is open.
     pub menu_open: bool,
-    /// Horizontal scroll of the strip.
-    pub scroll: gpui::ScrollHandle,
-    /// Roots whose last open failed (the tab shows a warning).
+    /// Roots whose last open failed (the switcher and the menu show a warning).
     pub failed: HashSet<PathBuf>,
-    /// Bring this tab into view on the next render.
-    reveal: Option<usize>,
     /// Newest activation (an older one still resolving is dropped).
     switch_gen: u64,
 }
@@ -91,7 +88,6 @@ impl AppView {
             }
         };
         self.settings.active_collection = ix;
-        self.colls.reveal = Some(ix);
     }
 
     /// Opening `root` failed: its tab (if any) shows a warning.
@@ -255,7 +251,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// The tab label: the open collection's live name, else the stored one.
+    /// The label of an open collection: its live name when open, else the stored one.
     fn coll_label(&self, c: &OpenCollection) -> String {
         match &self.ws {
             Some(ws) if ws.root == c.path => ws.index.collection_name.clone(),
@@ -264,137 +260,78 @@ impl AppView {
         }
     }
 
-    /// The strip and its "+" button, for the title bar (`None` when no
-    /// collection tab is open). Tabs shrink to [`TAB_MIN_W`], then the strip
-    /// scrolls; it never pushes the title-bar controls out.
-    pub fn render_coll_strip(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.settings.open_collections.is_empty() {
-            return None;
-        }
+    /// The project switcher of the title bar (ADR 0032): the open project's name; a click
+    /// opens the menu of open collections, Open folder…, New collection…, templates,
+    /// recents and Close. `None` on the welcome screen.
+    pub fn render_project_switch(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let name = self.project_name()?;
         let p = pal(cx);
-        if let Some(ix) = self.colls.reveal.take() {
-            self.colls.scroll.scroll_to_item(ix);
-        }
-        let active = self.coll_active();
-        let tabs: Vec<AnyElement> = self
-            .settings
-            .open_collections
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let on = active == Some(i);
-                let failed = self.colls.failed.contains(&c.path);
-                let name = self.coll_label(c);
-                crate::qa::idiv(("coll-tab", i))
-                    .flex()
-                    .flex_shrink()
-                    .items_center()
-                    .gap(s(6.))
-                    .min_w(s(TAB_MIN_W))
-                    .max_w(s(TAB_MAX_W))
-                    .h(s(28.))
-                    .pl(s(10.))
-                    .pr(s(4.))
-                    .rounded(s(radius::M))
-                    .border_1()
-                    .cursor_pointer()
-                    .text_size(s(font::M))
-                    .map(|d| {
-                        if on {
-                            d.bg(p.c(p.panel))
-                                .border_color(p.c(p.border))
-                                .text_color(p.c(p.text))
-                        } else {
-                            d.border_color(gpui::transparent_black())
-                                .text_color(p.c(p.muted))
-                                .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
-                        }
-                    })
-                    .tooltip(crate::ui::tip(format!(
-                        "{name} — {}\nNext collection {}, previous {}",
-                        c.path.display(),
-                        crate::actions::collection_keys_label(true),
-                        crate::actions::collection_keys_label(false),
-                    )))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.switch_collection(i, window, cx);
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Middle,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_collection(i, window, cx);
-                        }),
-                    )
-                    .children(failed.then(|| icon("triangle-alert", 12.0, p.c(p.err))))
-                    .child(div().flex_1().min_w_0().truncate().child(name))
-                    .child(
-                        crate::qa::idiv(("coll-close", i))
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .justify_center()
-                            .size(s(18.))
-                            .rounded(s(radius::S))
-                            .hover(move |h| h.bg(p.c(p.border)))
-                            .tooltip(crate::ui::tip("Close collection"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_collection(i, window, cx);
-                            }))
-                            .child(icon("x", 12.0, p.c(p.faint))),
-                    )
-                    .into_any_element()
-            })
-            .collect();
         let menu = self.colls.menu_open.then(|| self.coll_menu(cx));
+        let failed = self
+            .coll_active()
+            .and_then(|i| self.settings.open_collections.get(i))
+            .is_some_and(|c| self.colls.failed.contains(&c.path));
+        let on = self.colls.menu_open;
         Some(
             div()
+                .relative()
                 .flex()
                 .flex_shrink()
                 .min_w_0()
-                .items_center()
-                .gap(s(4.))
-                .child(icon("chevron-right", 13.0, p.c(p.faint)))
+                // Windows: clicks reach the button, not the drag area behind.
+                .occlude()
                 .child(
-                    crate::qa::idiv("coll-strip")
-                        .debug_selector(|| "coll-strip".into())
+                    crate::qa::idiv("proj-switch")
                         .flex()
                         .flex_shrink()
                         .min_w_0()
+                        .max_w(s(PROJECT_MAX_W))
                         .items_center()
-                        .gap(s(2.))
-                        .overflow_x_scroll()
-                        .track_scroll(&self.colls.scroll)
-                        // Windows: clicks reach the tabs, not the drag area behind.
-                        .occlude()
-                        .children(tabs),
+                        .gap(s(6.))
+                        .h(s(28.))
+                        .pl(s(8.))
+                        .pr(s(6.))
+                        .rounded(s(radius::M))
+                        .cursor_pointer()
+                        .border_1()
+                        .tab_index(0)
+                        .text_size(s(font::M))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.c(p.text))
+                        .focus(move |h| h.border_color(p.c(p.accent)))
+                        .map(|d| {
+                            if on {
+                                d.bg(p.c(p.raised)).border_color(p.c(p.border))
+                            } else {
+                                d.border_color(gpui::transparent_black())
+                                    .hover(move |h| h.bg(p.c(p.raised)))
+                            }
+                        })
+                        .tooltip(crate::ui::tip(format!(
+                            "Project {name}: switch, open or close\nNext collection {}, previous {}",
+                            crate::actions::collection_keys_label(true),
+                            crate::actions::collection_keys_label(false),
+                        )))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.colls.menu_open = !this.colls.menu_open;
+                            cx.notify();
+                        }))
+                        .children(failed.then(|| icon("triangle-alert", 12.0, p.c(p.err))))
+                        .child(div().min_w_0().truncate().child(name))
+                        .child(icon("chevrons-up-down", 12.0, p.c(p.faint))),
                 )
-                .child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .occlude()
-                        .child(
-                            icon_btn("coll-add", "@plus", "Open another collection", p)
-                                .debug_selector(|| "coll-add".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.colls.menu_open = !this.colls.menu_open;
-                                    cx.notify();
-                                })),
-                        )
-                        .children(menu),
-                )
+                .children(menu)
                 .into_any_element(),
         )
     }
 
-    /// The "+" menu: open, create, from a template, recent collections not open.
+    /// The project menu: open collections (switch, close), open, create, from a
+    /// template, recent folders not open, Close.
     fn coll_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let open = &self.settings.open_collections;
+        let active = self.coll_active();
         let recents: Vec<PathBuf> = self
             .settings
             .recent
@@ -405,7 +342,63 @@ impl AppView {
             .collect();
         let close = |this: &mut AppView| this.colls.menu_open = false;
         let open_key = format!("{}O", mod_key());
+        let opened: Vec<AnyElement> = open
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let on = active == Some(i);
+                let failed = self.colls.failed.contains(&c.path);
+                let name = self.coll_label(c);
+                crate::qa::idiv(("coll-tab", i))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .h(s(28.))
+                    .pl(s(8.))
+                    .pr(s(4.))
+                    .rounded(s(radius::S + 1.0))
+                    .cursor_pointer()
+                    .text_size(s(font::M))
+                    .text_color(if on { p.c(p.text) } else { p.c(p.muted) })
+                    .hover(move |h| h.bg(p.c(p.raised)).text_color(p.c(p.text)))
+                    .tooltip(crate::ui::tip(c.path.display().to_string()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.switch_collection(i, window, cx);
+                    }))
+                    .child(div().w(s(14.)).flex_none().map(|d| {
+                        if failed {
+                            d.child(icon("triangle-alert", 13.0, p.c(p.err)))
+                        } else {
+                            d.children(on.then(|| icon("check", 14.0, p.c(p.accent))))
+                        }
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(name))
+                    .child(
+                        crate::qa::idiv(("coll-close", i))
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .size(s(20.))
+                            .rounded(s(radius::S))
+                            .hover(move |h| h.bg(p.c(p.border)))
+                            .tooltip(crate::ui::tip("Close"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_collection(i, window, cx);
+                            }))
+                            .child(icon("x", 12.0, p.c(p.faint))),
+                    )
+                    .into_any_element()
+            })
+            .collect();
         let rows = div()
+            .when(!opened.is_empty(), |d| {
+                d.child(div().px(s(8.)).py(s(4.)).child(label("Open", p)))
+                    .children(opened)
+                    .child(menu_sep(p))
+            })
             .child(
                 menu_item(
                     "coll-open",
@@ -461,13 +454,23 @@ impl AppView {
                                 this.open_workspace(r.clone(), window, cx);
                             }))
                     }))
+            })
+            .when_some(active, |d, i| {
+                d.child(menu_sep(p)).child(
+                    menu_item("proj-close", Some("x"), "Close", None, false, p).on_click(
+                        cx.listener(move |this, _, window, cx| {
+                            close(this);
+                            this.close_collection(i, window, cx);
+                        }),
+                    ),
+                )
             });
         deferred(
             crate::qa::idiv("coll-menu")
                 .absolute()
                 .top(s(32.))
                 .left(s(0.))
-                .w(s(260.))
+                .w(s(280.))
                 .p(s(4.))
                 .rounded(s(radius::L))
                 .bg(p.c(p.panel))
@@ -789,26 +792,39 @@ mod tests {
         assert_eq!(view.read_with(cx, |v, _| v.coll_active()), Some(0));
     }
 
-    /// The "+" menu opens on a click at its drawn bounds and Escape closes it (QA A3.2).
+    /// The project switcher opens its menu on a click at its drawn bounds, the menu lists
+    /// the open collections and switches on a click, and Escape closes it (QA A3.2).
     #[gpui::test]
     fn escape_closes_the_collection_menu(cx: &mut TestAppContext) {
         let (view, cx) = app(cx, false);
         let (a, ra, _) = coll("Alpha");
+        let (b, rb, _) = coll("Beta");
         open(&view, cx, &a.dir);
         ws_is(&view, cx, &ra, "A to open");
+        open(&view, cx, &b.dir);
+        ws_is(&view, cx, &rb, "B to open");
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        let add = cx.debug_bounds("coll-add").expect("+ drawn");
-        cx.simulate_click(add.center(), gpui::Modifiers::none());
+        let sw = cx.debug_bounds("proj-switch").expect("switcher drawn");
+        cx.simulate_click(sw.center(), gpui::Modifiers::none());
         assert!(
             view.read_with(cx, |v, _| v.colls.menu_open),
-            "+ opens the menu"
+            "the switcher opens the menu"
         );
         cx.simulate_keystrokes("escape");
         assert!(
             view.read_with(cx, |v, _| !v.colls.menu_open),
             "Escape closes the menu"
         );
+        // Open it again and switch to Alpha from its row.
+        cx.simulate_click(sw.center(), gpui::Modifiers::none());
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let row = cx.debug_bounds("coll-tab-0").expect("Alpha listed");
+        assert!(cx.debug_bounds("coll-tab-1").is_some(), "Beta listed");
+        cx.simulate_click(row.center(), gpui::Modifiers::none());
+        ws_is(&view, cx, &ra, "Alpha from the menu");
+        assert!(view.read_with(cx, |v, _| !v.colls.menu_open));
     }
 
     /// ⌃⌘] / ⌃⌘[ (Ctrl+Alt+] / Ctrl+Alt+[ elsewhere) step through the collection tabs
@@ -888,30 +904,37 @@ mod tests {
         );
     }
 
-    /// At the minimum window width with many tabs the strip scrolls; the title-bar
-    /// controls stay inside the window.
+    /// At the minimum window width with several collections open and a long project name,
+    /// the switcher truncates and the title-bar controls stay inside the window; no
+    /// collection tabs are drawn (ADR 0032).
     #[gpui::test]
-    fn many_tabs_in_a_narrow_window_never_push_the_controls_out(cx: &mut TestAppContext) {
+    fn a_long_project_name_in_a_narrow_window_never_pushes_the_controls_out(
+        cx: &mut TestAppContext,
+    ) {
         let (view, cx) = app(cx, false);
         cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(600.)));
-        let colls: Vec<_> = (0..8).map(|i| coll(&format!("Collection {i}"))).collect();
+        let colls: Vec<_> = (0..4)
+            .map(|i| coll(&format!("A collection with a very long name number {i}")))
+            .collect();
         for (c, root, _) in &colls {
             open(&view, cx, &c.dir);
             ws_is(&view, cx, root, "a collection to open");
         }
-        assert_eq!(roots(&view, cx).len(), 8);
+        assert_eq!(roots(&view, cx).len(), 4);
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
         let palette = cx
             .debug_bounds("open-palette")
             .expect("palette button drawn");
-        let add = cx.debug_bounds("coll-add").expect("+ drawn");
-        let strip = cx.debug_bounds("coll-strip").expect("strip drawn");
+        let sw = cx.debug_bounds("proj-switch").expect("switcher drawn");
         let width = gpui::px(760.);
         assert!(palette.right() <= width, "palette button at {palette:?}");
-        assert!(add.right() <= palette.left(), "+ before the controls");
-        assert!(strip.right() <= add.left(), "strip before +");
-        // The strip shrank (8 tabs at their minimum would not fit).
-        assert!(strip.size.width < gpui::px(8. * TAB_MIN_W));
+        assert!(sw.right() <= palette.left(), "switcher before the controls");
+        assert!(sw.size.width <= gpui::px(PROJECT_MAX_W + 1.));
+        assert!(cx.debug_bounds("coll-strip").is_none(), "no tab strip");
+        assert!(
+            cx.debug_bounds("coll-tab-0").is_none(),
+            "no tabs in the title bar"
+        );
     }
 }
