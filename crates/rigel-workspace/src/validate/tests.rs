@@ -1,0 +1,345 @@
+use super::*;
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+/// A small, valid project: one collection with an HTTP item, a db item and a message item.
+fn good(root: &Path) {
+    write(
+        root,
+        "rigel-project.toml",
+        "name = \"Shop\"\nid = \"abc\"\nenvironment = \"local\"\n",
+    );
+    for env in ["local", "staging"] {
+        write(
+            root,
+            &format!("environments/{env}.toml"),
+            &format!(
+                "name = \"{env}\"\n\n[[variables]]\nkey = \"base_url\"\nvalue = \"http://localhost\"\n\n\
+                 [[variables]]\nkey = \"api_token\"\nvalue = \"\"\nsecret = true\n"
+            ),
+        );
+    }
+    write(
+        root,
+        "connections/databases/orders-db.toml",
+        "kind = \"postgres\"\nhost = \"localhost\"\ndatabase = \"orders\"\nuser = \"app\"\npassword_var = \"ORDERS_DB_PASSWORD\"\n",
+    );
+    write(
+        root,
+        "connections/messaging/events.toml",
+        "kind = \"kafka\"\nbrokers = \"localhost:9092\"\n",
+    );
+    write(root, "collections/orders/rigel.toml", "name = \"Orders\"\n");
+    write(
+        root,
+        "collections/orders/checkout/01-create.req.toml",
+        r#"name = "Create order"
+seq = 1
+method = "POST"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{api_token}}"
+
+[body]
+type = "json"
+text = '{"sku": "B-2"}'
+
+[scripts.tests]
+lang = "python"
+code = '''
+pm.test("created", lambda: pm.expect(pm.response.code).to.equal(201))
+pm.environment.set("order_id", pm.response.json()["id"])
+'''
+"#,
+    );
+    write(
+        root,
+        "collections/orders/checkout/02-row.req.toml",
+        r#"name = "Order row"
+seq = 2
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT status FROM orders WHERE id = $1"
+params = ["{{order_id}}"]
+"#,
+    );
+    write(
+        root,
+        "collections/orders/checkout/03-event.req.toml",
+        r#"name = "Order event"
+seq = 3
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 10000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{order_id}}"'
+"#,
+    );
+}
+
+fn codes(r: &Report) -> Vec<(&str, &str, Option<usize>)> {
+    r.problems
+        .iter()
+        .map(|p| (p.code, p.file.as_str(), p.line))
+        .collect()
+}
+
+#[test]
+fn a_good_project_has_no_problems() {
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    let r = validate(d.path());
+    assert!(r.problems.is_empty(), "{:#?}", r.problems);
+    assert_eq!(r.files, 9);
+    // The collection alone, and one file, validate the same way.
+    assert!(validate(&d.path().join("collections/orders")).ok());
+    let one = validate(&d.path().join("collections/orders/checkout/02-row.req.toml"));
+    assert!(one.problems.is_empty(), "{:#?}", one.problems);
+    assert_eq!(one.files, 1);
+}
+
+#[test]
+fn every_problem_has_file_line_and_hint() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    good(root);
+    let item = "collections/orders/checkout/04-bad.req.toml";
+    write(
+        root,
+        item,
+        r#"name = "Bad"
+kind = "db"
+
+[db]
+connection = "nope"
+sql = "SELECT * FROM orders WHERE id = {{order_id}}"
+query = "typo"
+
+[scripts.tests]
+lang = "ruby"
+code = "x"
+"#,
+    );
+    write(
+        root,
+        "collections/orders/checkout/05-params.req.toml",
+        "name = \"P\"\nkind = \"db\"\n[db]\nconnection = \"orders-db\"\nsql = \"SELECT 1 FROM t WHERE a = $1 AND b = $2\"\nparams = [\"1\"]\n",
+    );
+    write(
+        root,
+        "collections/orders/checkout/06-secret.req.toml",
+        "name = \"S\"\nmethod = \"GET\"\nurl = \"{{base_url}}/x/{{undefined_var}}\"\n[auth]\ntype = \"basic\"\nusername = \"bob\"\npassword = \"hunter2-literal\"\n",
+    );
+    write(
+        root,
+        "collections/orders/checkout/07-broken.req.toml",
+        "name = \"x\nurl = 1\n",
+    );
+    let r = validate(root);
+    let c = codes(&r);
+    let has = |code: &str, file: &str, line: Option<usize>| {
+        c.iter()
+            .any(|(cc, f, l)| *cc == code && f.ends_with(file) && *l == line)
+    };
+    assert!(
+        has(code::SCRIPT_LANG, "04-bad.req.toml", Some(10)),
+        "{c:#?}"
+    );
+    // With an unknown language the rest of the file is not typed-checked; fix it and look again.
+    std::fs::write(
+        root.join(item),
+        std::fs::read_to_string(root.join(item))
+            .unwrap()
+            .replace("ruby", "python"),
+    )
+    .unwrap();
+    let r = validate(root);
+    let c = codes(&r);
+    let has = |code: &str, file: &str, line: Option<usize>| {
+        c.iter()
+            .any(|(cc, f, l)| *cc == code && f.ends_with(file) && *l == line)
+    };
+    assert!(
+        has(code::MISSING_CONNECTION, "04-bad.req.toml", Some(5)),
+        "{c:#?}"
+    );
+    assert!(
+        has(code::SQL_VARIABLE, "04-bad.req.toml", Some(6)),
+        "{c:#?}"
+    );
+    assert!(has(code::UNKNOWN_KEY, "04-bad.req.toml", Some(7)), "{c:#?}");
+    assert!(
+        has(code::PARAMS_COUNT, "05-params.req.toml", Some(6)),
+        "{c:#?}"
+    );
+    assert!(has(code::SECRET, "06-secret.req.toml", Some(7)), "{c:#?}");
+    assert!(
+        has(code::MISSING_VARIABLE, "06-secret.req.toml", Some(3)),
+        "{c:#?}"
+    );
+    assert!(has(code::TOML, "07-broken.req.toml", Some(1)), "{c:#?}");
+    assert!(!r.ok());
+    for p in &r.problems {
+        assert!(!p.hint.is_empty(), "{p}");
+        assert!(!p.message.contains("hunter2-literal"), "{p}");
+        assert!(!p.hint.contains("hunter2-literal"), "{p}");
+    }
+    // `order_id` is set by step 1's script: not reported as missing.
+    assert!(
+        !r.problems
+            .iter()
+            .any(|p| p.code == code::MISSING_VARIABLE && p.message.contains("order_id")),
+        "{:#?}",
+        r.problems
+    );
+    let text = r.problems.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    assert!(
+        text.iter()
+            .any(|t| t.contains("04-bad.req.toml:6: error[sql-variable]")),
+        "{text:#?}"
+    );
+}
+
+#[test]
+fn environments_and_connections() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    good(root);
+    // A secret value in an environment, a credential-named literal, a missing key in one env.
+    write(
+        root,
+        "environments/staging.toml",
+        "name = \"staging\"\n\n[[variables]]\nkey = \"api_token\"\nvalue = \"live-value-123\"\nsecret = true\n\n\
+         [[variables]]\nkey = \"db_password\"\nvalue = \"pw-literal\"\n\n\
+         [[variables]]\nkey = \"session\"\nvalue = \"plain\"\nsecret = false\n",
+    );
+    write(
+        root,
+        "connections/databases/legacy.toml",
+        "kind = \"postgres\"\nhost = \"h\"\npassword = \"pw\"\n",
+    );
+    write(
+        root,
+        "rigel-project.toml",
+        "name = \"Shop\"\nenvironment = \"prod\"\n",
+    );
+    let r = validate(root);
+    let c = codes(&r);
+    assert!(
+        c.contains(&(code::SECRET, "environments/staging.toml", Some(4))),
+        "{c:#?}"
+    );
+    assert!(
+        c.contains(&(code::SECRET, "environments/staging.toml", Some(9))),
+        "{c:#?}"
+    );
+    // `secret = false` written by the user is respected.
+    assert!(
+        !c.contains(&(code::SECRET, "environments/staging.toml", Some(13))),
+        "{c:#?}"
+    );
+    assert!(
+        r.problems.iter().any(|p| p.code == code::MISSING_VARIABLE
+            && p.level == Level::Warning
+            && p.message.contains("base_url")
+            && p.message.contains("staging")),
+        "{:#?}",
+        r.problems
+    );
+    assert!(
+        c.iter()
+            .any(|(cc, f, _)| *cc == code::SECRET && *f == "connections/databases/legacy.toml"),
+        "{c:#?}"
+    );
+    assert!(
+        c.contains(&(code::PROJECT, "rigel-project.toml", Some(2))),
+        "{c:#?}"
+    );
+    for p in &r.problems {
+        let s = p.to_string();
+        assert!(
+            !s.contains("live-value-123") && !s.contains("pw-literal"),
+            "{s}"
+        );
+    }
+}
+
+#[test]
+fn document_statements_and_legacy_variables() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    good(root);
+    write(
+        root,
+        "connections/databases/cache.toml",
+        "kind = \"redis\"\nhost = \"localhost\"\n",
+    );
+    write(
+        root,
+        "collections/orders/checkout/04-cache.req.toml",
+        "name = \"Cache\"\nkind = \"db\"\n[db]\nconnection = \"cache\"\nsql = 'SELECT {\"op\": \"get\", \"target\": \"order:{{order_id}}\"}'\n",
+    );
+    write(
+        root,
+        "collections/orders/rigel.toml",
+        "name = \"Orders\"\n[[variables]]\nkey = \"x\"\nvalue = \"1\"\n",
+    );
+    let r = validate(root);
+    let c = codes(&r);
+    assert!(
+        !c.iter().any(|(_, f, _)| f.ends_with("04-cache.req.toml")),
+        "{c:#?}"
+    );
+    let legacy = r
+        .problems
+        .iter()
+        .find(|p| p.code == code::UNKNOWN_KEY && p.file.ends_with("rigel.toml"))
+        .unwrap();
+    assert_eq!(legacy.line, Some(2));
+    assert!(legacy.hint.contains("environments/"), "{legacy}");
+}
+
+#[test]
+fn not_a_project() {
+    let d = tempfile::tempdir().unwrap();
+    let r = validate(d.path());
+    assert!(!r.ok());
+    write(d.path(), "c/rigel.toml", "name = \"C\"\n");
+    let r = validate(&d.path().join("c"));
+    assert!(
+        r.problems[0].message.contains("no project"),
+        "{:#?}",
+        r.problems
+    );
+}
+
+#[test]
+fn check_item_text_before_writing() {
+    let d = tempfile::tempdir().unwrap();
+    good(d.path());
+    let coll = d.path().join("collections/orders");
+    let file = coll.join("checkout/09-new.req.toml");
+    let ok = "name = \"N\"\nkind = \"db\"\n[db]\nconnection = \"orders-db\"\nsql = \"SELECT 1 FROM t WHERE id = $1\"\nparams = [\"{{order_id}}\"]\n";
+    assert!(check_item_text(&coll, &file, ok).is_empty());
+    let bad = ok.replace("orders-db", "missing");
+    let p = check_item_text(&coll, &file, &bad);
+    assert_eq!(p.len(), 1, "{p:#?}");
+    assert_eq!(p[0].file, "collections/orders/checkout/09-new.req.toml");
+    assert_eq!(p[0].code, code::MISSING_CONNECTION);
+}

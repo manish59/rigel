@@ -19,6 +19,8 @@ postcard.workspace = true
 memmap2.workspace = true
 blake3.workspace = true
 directories.workspace = true
+rigel-secretscan = { path = "../rigel-secretscan" }
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

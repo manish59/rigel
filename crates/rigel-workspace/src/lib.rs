@@ -6,6 +6,7 @@
 //! * [`SessionState`]: restore tabs, drafts and scroll positions.
 //! * [`find_collections`]: bounded search for collections in a folder.
 //! * [`scaffold`]: create a new (empty or example) collection.
+//! * [`validate`]: check a project, collection or file (`rigel validate`, MCP authoring).
 //! * [`ResponseCache`]: content-addressed, memory-mapped response bodies.
 //!
 //! Everything here writes under a caller-supplied (or [`default_cache_dir`])
@@ -20,6 +21,7 @@ pub mod scaffold;
 mod session;
 mod trust;
 mod util;
+pub mod validate;
 mod walk;
 
 pub use error::WorkspaceError;
