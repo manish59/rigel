@@ -21,14 +21,20 @@ async fn lists_every_tool() {
     assert_eq!(
         names,
         [
+            "create_cross_test",
+            "create_item",
             "describe_request",
             "get_response",
             "history",
             "list_collections",
             "list_environments",
             "list_requests",
+            "project_overview",
+            "run",
             "run_collection",
-            "run_request"
+            "run_request",
+            "update_item",
+            "validate"
         ]
     );
 }
