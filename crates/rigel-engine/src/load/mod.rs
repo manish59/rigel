@@ -22,8 +22,8 @@ pub mod safety;
 pub mod store;
 pub mod threshold;
 
-pub use exec::{LoadSpec, Preflight, preflight, run};
-pub use metrics::{Delta, LiveStats, Merger, Recorder};
+pub use exec::{LoadSpec, Preflight, preflight, run, unresolved_variables};
+pub use metrics::{Delta, ErrorExample, LiveStats, Merger, Recorder, TopError};
 pub use report::{LoadReport, REPORT_SCHEMA};
 pub use threshold::{Threshold, ThresholdResult};
 

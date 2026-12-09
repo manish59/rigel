@@ -773,16 +773,14 @@ impl AppView {
                 d.path.clone()
             };
             let siblings = self.sibling_paths(&dest_parent);
-            let mut order: Vec<ops::Sibling> = siblings
-                .into_iter()
-                .filter(|(p, _)| *p != d.path && *p != moved)
-                .collect();
-            let at = order
-                .iter()
-                .position(|(p, _)| p == target)
-                .unwrap_or(order.len());
-            order.insert(at, (moved, d.is_folder));
-            ops::reorder(&root, &order)
+            let order = ops::drop_order(siblings, &d.path, &moved, d.is_folder, target);
+            let res = ops::reorder(&root, &order);
+            // A `seq` rewrite keeps the file length; make sure the index re-reads it.
+            if let Some(ws) = &mut self.ws {
+                let paths: Vec<&str> = order.iter().map(|(p, _)| p.as_str()).collect();
+                std::sync::Arc::make_mut(&mut ws.index).invalidate(&paths);
+            }
+            res
         })();
         // Open tabs follow the file (a failed reorder after a move still moved it).
         if let Some(to) = moved_to {

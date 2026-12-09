@@ -203,6 +203,26 @@ impl WorkspaceIndex {
         out
     }
 
+    /// Forget the file stamps of `paths` so the next [`revalidate`](Self::revalidate)
+    /// re-parses them. For writes the caller knows about (a sidebar reorder rewrites
+    /// `seq`, keeping the file length): a rewrite within one timestamp tick would
+    /// otherwise look unchanged.
+    pub fn invalidate(&mut self, paths: &[&str]) {
+        fn go(f: &mut IndexFolder, paths: &[&str]) {
+            for item in &mut f.items {
+                match item {
+                    IndexItem::Folder(sub) => go(sub, paths),
+                    IndexItem::Request(r) if paths.contains(&r.path.as_str()) => {
+                        r.mtime_ns = 0;
+                        r.len = 0;
+                    }
+                    IndexItem::Request(_) => {}
+                }
+            }
+        }
+        go(&mut self.root, paths);
+    }
+
     /// Number of requests, without collecting them (the status bar and the
     /// sidebar ask on every frame; [`requests`](Self::requests) allocates).
     pub fn request_count(&self) -> usize {

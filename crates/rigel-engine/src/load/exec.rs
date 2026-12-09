@@ -1,11 +1,12 @@
 //! Executors: closed (virtual users, iterations) and open (arrival rate).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use rigel_model::Collection;
 use rigel_model::load::{Executor, LoadProfile, parse_duration, parse_think};
+use rigel_model::{Collection, Folder, Item, RequestItem};
 use rigel_script::VarMap;
 use tokio::task::JoinSet;
 
@@ -76,12 +77,107 @@ pub fn preflight(
         });
     }
     let scopes = scopes_of(options);
-    let hosts = target_hosts(collection, profile, &scopes);
+    let mut hosts = target_hosts(collection, profile, &scopes);
+    if !profile.setup.is_empty() {
+        let setup = setup_profile(profile);
+        let n = collection
+            .flatten()
+            .iter()
+            .filter(|(anc, it)| super::matches_target(&setup.target.path, anc, it))
+            .count();
+        if n == 0 {
+            return Err(format!(
+                "no request or folder matches the setup step {:?}",
+                profile.setup
+            ));
+        }
+        for h in target_hosts(collection, &setup, &scopes) {
+            if !hosts.contains(&h) {
+                hosts.push(h);
+            }
+        }
+    }
     Ok(Preflight {
         needs_confirmation: needs_confirmation(profile, &hosts),
         hosts,
         peak: profile.peak(),
         requests,
+    })
+}
+
+/// `profile` aimed at its setup step (for host checks).
+fn setup_profile(profile: &LoadProfile) -> LoadProfile {
+    let mut p = profile.clone();
+    p.target.path = profile.setup.clone();
+    p
+}
+
+/// Variables the target (and its folders and the collection) use that would
+/// be empty in a load run: not in the environment, the overrides, the run
+/// values or the data rows, and not set by a script or extract rule of the
+/// target or of the setup step. For example `{{token}}` that only a login
+/// elsewhere sets. Sorted.
+pub fn unresolved_variables(
+    collection: &Collection,
+    options: &RunOptions,
+    profile: &LoadProfile,
+    data: &[VarMap],
+) -> Vec<String> {
+    let keep = |anc: &[&Folder], it: &RequestItem| {
+        super::matches_target(&profile.target.path, anc, it)
+            || (!profile.setup.is_empty() && super::matches_target(&profile.setup, anc, it))
+    };
+    let Some(root) = prune(&collection.root, &mut Vec::new(), &keep) else {
+        return Vec::new();
+    };
+    let sub = Collection {
+        meta: collection.meta.clone(),
+        root,
+        environments: Vec::new(),
+    };
+    let scopes = scopes_of(options);
+    let given = |k: &str| {
+        scopes.resolve(k).is_some_and(|v| !v.is_empty())
+            || data
+                .iter()
+                .any(|row| row.get(k).is_some_and(|v| !v.is_empty()))
+    };
+    rigel_model::env::used_variables(&sub)
+        .into_iter()
+        .filter(|k| !given(k))
+        .collect()
+}
+
+/// `f` with only the requests `keep` accepts (and the folders holding them).
+fn prune<'a>(
+    f: &'a Folder,
+    chain: &mut Vec<&'a Folder>,
+    keep: &dyn Fn(&[&Folder], &RequestItem) -> bool,
+) -> Option<Folder> {
+    chain.push(f);
+    let mut items = Vec::new();
+    for it in &f.items {
+        match it {
+            Item::Folder(sub) => {
+                if let Some(p) = prune(sub, chain, keep) {
+                    items.push(Item::Folder(p));
+                }
+            }
+            Item::Request(r) => {
+                if keep(chain, r) {
+                    items.push(Item::Request(r.clone()));
+                }
+            }
+        }
+    }
+    chain.pop();
+    (!items.is_empty()).then(|| Folder {
+        name: f.name.clone(),
+        seq: f.seq,
+        path: f.path.clone(),
+        auth: f.auth.clone(),
+        scripts: f.scripts.clone(),
+        items,
     })
 }
 
@@ -91,6 +187,8 @@ struct Ctx {
     runner: Runner,
     rec: Arc<Recorder>,
     active: AtomicU32,
+    /// Run values each virtual user's setup step left, by user id.
+    setup_vals: Mutex<HashMap<u64, Arc<VarMap>>>,
 }
 
 struct Rng(u64);
@@ -117,10 +215,55 @@ impl Rng {
 }
 
 impl Ctx {
-    /// One journey: a runner iteration over the target with this user's data.
-    async fn journey(&self, vu: u64, n: u64, row: usize, rng: &mut Rng) {
+    /// The run values of user `vu` after the profile's setup step, which runs
+    /// once per user (`None` without a setup step).
+    async fn setup(&self, vu: u64, row: usize) -> Option<Arc<VarMap>> {
+        let sh = &self.sh;
+        let only = sh.setup.as_ref()?;
+        if let Some(v) = self
+            .setup_vals
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&vu).cloned())
+        {
+            return Some(v);
+        }
+        let mut o = sh.template.clone();
+        o.only = Some(only.clone());
+        o.delay = None;
+        if !sh.data.is_empty() {
+            o.data = vec![sh.data[row % sh.data.len()].clone()];
+        }
+        o.seed = Some(sh.seed.wrapping_add(vu.wrapping_mul(1_000_003)) & MAX_SEED);
+        let rec = self.rec.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let f2 = failed.clone();
+        let summary = crate::netlog::scope(
+            sh.netlog.clone(),
+            self.runner.run(&sh.collection, &o, move |r| {
+                if !r.skipped && r.failed() {
+                    f2.store(true, Ordering::Relaxed);
+                }
+                rec.record_setup(r)
+            }),
+        )
+        .await;
+        self.rec.setup_done(failed.load(Ordering::Relaxed));
+        let vals = Arc::new(summary.variables.local);
+        if let Ok(mut m) = self.setup_vals.lock() {
+            m.insert(vu, vals.clone());
+        }
+        Some(vals)
+    }
+
+    /// One journey: a runner iteration over the target with this user's data
+    /// and the run values its setup step left (`vals`).
+    async fn journey(&self, vu: u64, n: u64, row: usize, rng: &mut Rng, vals: Option<&VarMap>) {
         let sh = &self.sh;
         let mut o = sh.template.clone();
+        if let Some(v) = vals {
+            o.run_values = v.clone();
+        }
         if !sh.data.is_empty() {
             o.data = vec![sh.data[row % sh.data.len()].clone()];
         }
@@ -188,6 +331,8 @@ struct Shared {
     runner: Runner,
     template: RunOptions,
     profile: LoadProfile,
+    /// The setup step's path or name, run once per virtual user.
+    setup: Option<String>,
     data: Vec<VarMap>,
     think: Option<(Duration, Duration)>,
     seed: u64,
@@ -305,6 +450,7 @@ pub async fn run(
         collection: collection.clone(),
         runner,
         template: options,
+        setup: (!profile.setup.is_empty()).then(|| profile.setup.clone()),
         profile: profile.clone(),
         data,
         think,
@@ -473,6 +619,7 @@ async fn worker_loop(sh: Arc<Shared>, idx: usize, tx: mpsc::Sender<Msg>) {
         runner,
         rec: rec.clone(),
         active: AtomicU32::new(0),
+        setup_vals: Mutex::new(HashMap::new()),
     });
     let send = |last: bool| {
         let _ = tx.send(Msg {
@@ -533,6 +680,11 @@ async fn worker_loop(sh: Arc<Shared>, idx: usize, tx: mpsc::Sender<Msg>) {
                         ctx.active.fetch_add(1, Ordering::Relaxed);
                         let mut rng = Rng::new(ctx.sh.seed ^ (id + 1));
                         let mut n = 0u64;
+                        let vals = if ctx.sh.stopping() {
+                            None
+                        } else {
+                            ctx.setup(id, id as usize).await
+                        };
                         loop {
                             if ctx.sh.stopping() || id >= u64::from(desired.load(Ordering::Relaxed))
                             {
@@ -547,7 +699,7 @@ async fn worker_loop(sh: Arc<Shared>, idx: usize, tx: mpsc::Sender<Msg>) {
                             } else {
                                 id as usize
                             };
-                            ctx.journey(id, n, row, &mut rng).await;
+                            ctx.journey(id, n, row, &mut rng, vals.as_deref()).await;
                             n += 1;
                             ctx.think_after(&mut rng).await;
                         }
@@ -580,7 +732,11 @@ async fn worker_loop(sh: Arc<Shared>, idx: usize, tx: mpsc::Sender<Msg>) {
                     let ctx = ctx.clone();
                     tasks.spawn_local(async move {
                         let mut rng = Rng::new(ctx.sh.seed ^ n);
-                        ctx.journey(n, 0, n as usize, &mut rng).await;
+                        // No lasting users in the open model: the setup runs once per
+                        // worker and its journeys share the values.
+                        let vals = ctx.setup(u64::MAX - idx as u64, idx).await;
+                        ctx.journey(n, 0, n as usize, &mut rng, vals.as_deref())
+                            .await;
                         ctx.sh.in_flight.fetch_sub(1, Ordering::Relaxed);
                     });
                 }

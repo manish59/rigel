@@ -4,7 +4,9 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, Stateful, Window, div};
 use gpui_component::input::{Input, InputState};
 use rigel_engine::load::LiveStats;
-use rigel_engine::load::report::{fmt_ms, human_bytes};
+use rigel_engine::load::report::{
+    example_request, example_response, fmt_ms, human_bytes, thousands,
+};
 use rigel_model::load::Executor;
 
 use super::chart::{Line, chart};
@@ -293,6 +295,209 @@ impl LoadView {
             .unwrap_or_else(|| self.target.clone())
     }
 
+    fn setup_label(&self) -> String {
+        if self.setup.is_empty() {
+            return "None".into();
+        }
+        self.targets
+            .iter()
+            .find(|t| t.path == self.setup)
+            .map(|t| t.label.trim().to_owned())
+            .unwrap_or_else(|| self.setup.clone())
+    }
+
+    fn pick_setup(&mut self, path: String, cx: &mut Context<Self>) {
+        self.setup = path;
+        self.picker = None;
+        self.missing = None;
+        cx.notify();
+    }
+
+    /// The setup step row and its list.
+    fn setup_rows(&self, mut col: Div, p: Palette, cx: &mut Context<Self>) -> Div {
+        let open = self.picker == Some(Picker::Setup);
+        col = col.child(row(
+            "Setup",
+            select_row("load-setup", self.setup_label(), open, p)
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_picker(Picker::Setup, cx))),
+            p,
+        ));
+        if !open {
+            return col;
+        }
+        let item = |id: (&'static str, usize)| {
+            crate::qa::idiv(id)
+                .flex_none()
+                .px(s(8.))
+                .h(s(26.))
+                .flex()
+                .items_center()
+                .gap(s(6.))
+                .rounded(s(radius::S))
+                .cursor_pointer()
+                .text_size(s(font::S))
+                .hover(move |st| st.bg(p.c(p.raised)))
+        };
+        let mut items: Vec<AnyElement> = vec![
+            item(("load-s-none", 0))
+                .on_click(cx.listener(|this, _, _, cx| this.pick_setup(String::new(), cx)))
+                .child("None (each journey starts from the environment)")
+                .into_any_element(),
+        ];
+        for (i, t) in self.targets.iter().enumerate() {
+            let path = t.path.clone();
+            items.push(
+                item(("load-s", i))
+                    .text_color(p.c(if t.folder { p.text } else { p.muted }))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_setup(path.clone(), cx)))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .child(t.label.replace("    ", "\u{2003}")),
+                    )
+                    .into_any_element(),
+            );
+        }
+        col.child(self.list_box("load-setup-list", items, p)).child(
+            div().text_size(s(font::XS)).text_color(p.c(p.faint)).child(
+                "Runs once per virtual user before its journeys (e.g. a login); \
+                     the values it sets stay with that user.",
+            ),
+        )
+    }
+
+    /// Unset variables found before starting, with the way out.
+    fn missing_banner(&self, p: Palette, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let m = self.missing.as_ref()?;
+        let text = super::missing_message(&m.names, !m.profile.setup.is_empty());
+        Some(
+            crate::qa::idiv("load-missing")
+                .flex()
+                .flex_col()
+                .flex_none()
+                .gap(s(8.))
+                .m(s(14.))
+                .mb(s(0.))
+                .p(s(12.))
+                .rounded(s(radius::L))
+                .border_1()
+                .border_color(p.c(p.warn))
+                .bg(p.c(p.panel))
+                .child(
+                    div()
+                        .flex()
+                        .gap(s(8.))
+                        .child(icon("triangle-alert", 14., p.c(p.warn)))
+                        .child(div().flex_1().text_size(s(font::S)).child(text)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(s(8.))
+                        .child(
+                            button(
+                                "load-missing-anyway",
+                                "Start anyway",
+                                None,
+                                BtnKind::Secondary,
+                                BtnSize::Md,
+                                false,
+                                p,
+                            )
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.start_anyway(window, cx)),
+                            ),
+                        )
+                        .child(
+                            button(
+                                "load-missing-setup",
+                                "Add a setup step",
+                                Some("plus"),
+                                BtnKind::Primary,
+                                BtnSize::Md,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.side = Side::Profile;
+                                this.picker = Some(Picker::Setup);
+                                cx.notify();
+                            })),
+                        ),
+                ),
+        )
+    }
+
+    /// The most frequent errors with one example each (`401 Unauthorized × 9,812`).
+    fn top_errors(st: &LiveStats, p: Palette) -> Option<Stateful<Div>> {
+        if st.top_errors.is_empty() {
+            return None;
+        }
+        let mut table = crate::qa::idiv("load-top-errors")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .rounded(s(radius::L))
+            .border_1()
+            .border_color(p.c(p.hairline))
+            .bg(p.c(p.panel))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(s(26.))
+                    .px(s(10.))
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.faint))
+                    .child("TOP ERRORS"),
+            );
+        for t in &st.top_errors {
+            table = table.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(s(2.))
+                    .px(s(10.))
+                    .py(s(6.))
+                    .border_t_1()
+                    .border_color(p.c(p.hairline))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(s(8.))
+                            .text_size(s(font::S + 0.5))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(p.c(p.err))
+                                    .child(t.key.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("\u{00d7} {}", thousands(t.count))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.muted))
+                            .child(format!(
+                                "e.g. {} \u{2192} {}",
+                                example_request(&t.example),
+                                example_response(&t.example)
+                            )),
+                    ),
+            );
+        }
+        Some(table)
+    }
+
     fn form(&mut self, p: Palette, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let _ = window;
         let f = &self.fields;
@@ -393,6 +598,7 @@ impl LoadView {
             }
             col = col.child(self.list_box("load-target-list", items, p));
         }
+        col = self.setup_rows(col, p, cx);
         if !self.env_names.is_empty() {
             let open = self.picker == Some(Picker::Env);
             col = col.child(row(
@@ -792,6 +998,7 @@ impl LoadView {
                 vscroll("load-results", window, cx, content).into_any_element()
             }
         };
+        let banner = self.missing_banner(p, cx);
         div()
             .flex()
             .flex_col()
@@ -799,6 +1006,7 @@ impl LoadView {
             .min_w_0()
             .h_full()
             .child(header)
+            .children(banner)
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -957,6 +1165,9 @@ impl LoadView {
             );
         }
         col = col.child(table);
+        if let Some(top) = Self::top_errors(st, p) {
+            col = col.child(top);
+        }
         let e = &st.errors;
         col.child(
             div()
@@ -964,7 +1175,7 @@ impl LoadView {
                 .text_size(s(font::S))
                 .text_color(p.c(p.muted))
                 .child(format!(
-                    "{} requests · {} · {} iterations · errors: http {}, timeout {}, connect {}, assertion {}, other {}{}",
+                    "{} requests · {} · {} iterations · errors: http {}, timeout {}, connect {}, assertion {}, other {}{}{}",
                     st.requests,
                     human_bytes(st.bytes_in),
                     st.iterations,
@@ -975,6 +1186,11 @@ impl LoadView {
                     e.other,
                     if st.dropped_iterations > 0 {
                         format!(" · dropped {}", st.dropped_iterations)
+                    } else {
+                        String::new()
+                    },
+                    if st.setup_runs > 0 {
+                        format!(" · setup {} run, {} failed", st.setup_runs, st.setup_failed)
                     } else {
                         String::new()
                     }
@@ -1067,7 +1283,13 @@ impl LoadView {
                                     )
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         if let Some(c) = this.confirm.take() {
-                                            this.start_profile(c.profile, true, window, cx);
+                                            this.start_with(
+                                                c.profile,
+                                                true,
+                                                c.skip_missing,
+                                                window,
+                                                cx,
+                                            );
                                         }
                                     })),
                                 ),

@@ -1886,8 +1886,13 @@ impl AppView {
         if let Some(why) = crate::panels::protocols::bind::plaintext_secret_refusal(&req) {
             return Err(why);
         }
+        let mut req = req;
         let path = match &tab.src {
-            Some(p) => p.clone(),
+            Some(p) => {
+                // The sidebar order may have changed since the tab was opened.
+                ops::keep_disk_seq(&root, p, &mut req);
+                p.clone()
+            }
             None => ops::new_request(&root, "", &req.name, 1, "")?,
         };
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;

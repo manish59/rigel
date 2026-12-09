@@ -61,6 +61,8 @@ pub enum Picker {
     Target,
     /// Environment.
     Env,
+    /// The per-user setup step.
+    Setup,
     /// Saved profiles.
     Profiles,
 }
@@ -133,6 +135,97 @@ pub struct Confirm {
     pub open_model: bool,
     /// The profile to run.
     pub profile: LoadProfile,
+    /// The user chose to start despite unset variables.
+    pub skip_missing: bool,
+}
+
+/// Variables the load target uses that would be empty in the run, found
+/// before starting (BUG-006: `{{token}}` set only by a login elsewhere).
+pub struct Missing {
+    /// The variable names.
+    pub names: Vec<String>,
+    /// The profile that was about to run ("Start anyway" runs it).
+    pub profile: LoadProfile,
+}
+
+/// Why a load run did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PrepError {
+    /// The profile, its environment or its data file is wrong.
+    Invalid(String),
+    /// Variables the target uses would be empty.
+    Missing(Vec<String>),
+}
+
+/// A load run made ready off the UI thread.
+pub struct Prepared {
+    /// The run options: environment with personal values and secrets filled.
+    pub opts: RunOptions,
+    /// Data rows.
+    pub data: Vec<rigel_script::VarMap>,
+    /// Hosts and the confirmation they need.
+    pub pre: load::Preflight,
+}
+
+/// Build the run options for `profile` as the Runner does (ADR 0030): the
+/// environment file, its `.local/` personal values and its keychain secrets.
+/// Then validate the profile and, unless `skip_missing`, stop when a variable
+/// the target (or its setup step) uses would be empty. Blocking (keychain, files).
+pub fn prepare(
+    ctx: &LoadContext,
+    collection: &Collection,
+    profile: &LoadProfile,
+    skip_missing: bool,
+) -> Result<Prepared, PrepError> {
+    let mut opts = RunOptions {
+        base_dir: ctx.root.clone(),
+        allow_outside_files: ctx.allow_outside,
+        trust: ctx.trust,
+        ..RunOptions::default()
+    };
+    let cfg = RunConfig {
+        environment: profile.environment.clone(),
+        data_file: profile.data_file.clone(),
+        ..RunConfig::default()
+    };
+    run_store::apply_config(&cfg, collection, &ctx.root, &mut opts).map_err(PrepError::Invalid)?;
+    // Secret values from the keychain and the personal overlay, as Send and the Runner.
+    crate::panels::env::host::fill_run_secrets(&ctx.root, &mut opts);
+    let data = std::mem::take(&mut opts.data);
+    let pre = load::preflight(collection, &opts, profile).map_err(PrepError::Invalid)?;
+    if !skip_missing {
+        let names = load::unresolved_variables(collection, &opts, profile, &data);
+        if !names.is_empty() {
+            return Err(PrepError::Missing(names));
+        }
+    }
+    Ok(Prepared { opts, data, pre })
+}
+
+/// The sentence for variables that would be empty in a load run.
+pub fn missing_message(names: &[String], has_setup: bool) -> String {
+    let list = names
+        .iter()
+        .map(|n| format!("{{{{{n}}}}}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (verb, it) = if names.len() == 1 {
+        ("has", "it")
+    } else {
+        ("have", "them")
+    };
+    if has_setup {
+        format!(
+            "{list} {verb} no value in this load test and the setup step does not set {it}. \
+             Pick a setup step that does (e.g. the login), or give {it} a value in the environment."
+        )
+    } else {
+        format!(
+            "{list} {verb} no value in this load test: only a request elsewhere sets {it} \
+             (a login?). Add a setup step that runs it once per virtual user, or give {it} a \
+             value in the environment."
+        )
+    }
 }
 
 /// A run in progress.
@@ -162,6 +255,8 @@ pub struct LoadView {
     pub(crate) fields: Fields,
     pub(crate) executor: Executor,
     pub(crate) target: String,
+    /// Setup step path (empty: none).
+    pub(crate) setup: String,
     pub(crate) env: Option<String>,
     pub(crate) stages: Vec<StageRow>,
     pub(crate) thresholds: Vec<ThrRow>,
@@ -172,6 +267,10 @@ pub struct LoadView {
     pub(crate) report: Option<LoadReport>,
     pub(crate) viewing_past: bool,
     pub(crate) confirm: Option<Confirm>,
+    /// Unset variables found before starting.
+    pub(crate) missing: Option<Missing>,
+    /// Getting a run ready (secrets, checks) off the UI thread.
+    pub(crate) preparing: bool,
     pub(crate) note: Option<SharedString>,
     pub(crate) planned_secs: usize,
     next_id: u64,
@@ -234,6 +333,7 @@ impl LoadView {
             fields,
             executor: Executor::Vus,
             target: String::new(),
+            setup: String::new(),
             env: None,
             stages: Vec::new(),
             thresholds: Vec::new(),
@@ -244,6 +344,8 @@ impl LoadView {
             report: None,
             viewing_past: false,
             confirm: None,
+            missing: None,
+            preparing: false,
             note: None,
             planned_secs: 30,
             next_id: 0,
@@ -266,6 +368,7 @@ impl LoadView {
             self.viewing_past = false;
             self.env = ctx.env_name.clone();
             self.target.clear();
+            self.setup.clear();
         } else if self.env.is_none() {
             self.env = ctx.env_name.clone();
         }
@@ -275,6 +378,7 @@ impl LoadView {
         }
         self.picker = None;
         self.confirm = None;
+        self.missing = None;
         let root = ctx.root;
         let job = runtime().spawn_blocking(move || {
             let profiles = rigel_model::load::list_profiles(&root);
@@ -348,6 +452,7 @@ impl LoadView {
             p.name = "Load test".into();
         }
         p.target.path = self.target.clone();
+        p.setup = self.setup.clone();
         match self.executor {
             Executor::Vus => {
                 p.vus = int(&f.vus, "Virtual users")?;
@@ -425,6 +530,7 @@ impl LoadView {
         );
         self.executor = p.executor;
         self.target = p.target.path.clone();
+        self.setup = p.setup.clone();
         self.env = p.environment.clone().or_else(|| self.env.clone());
         self.stages = p
             .stages
@@ -518,7 +624,7 @@ impl LoadView {
     /// Validate the form and start (asking for confirmation first when the
     /// target is not a local host).
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.running.is_some() {
+        if self.running.is_some() || self.preparing {
             return;
         }
         let profile = match self.read_profile(cx) {
@@ -528,41 +634,88 @@ impl LoadView {
         self.start_profile(profile, false, window, cx);
     }
 
+    /// Start `profile` (`confirmed`: the user approved its non-local hosts).
     pub(crate) fn start_profile(
         &mut self,
         profile: LoadProfile,
         confirmed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_with(profile, confirmed, false, window, cx);
+    }
+
+    /// Start despite unset variables ("Start anyway").
+    pub(crate) fn start_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(m) = self.missing.take() {
+            self.start_with(m.profile, false, true, window, cx);
+        }
+    }
+
+    pub(crate) fn start_with(
+        &mut self,
+        profile: LoadProfile,
+        confirmed: bool,
+        skip_missing: bool,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (Some(ctx), Some(collection)) = (self.ctx.clone(), self.collection.clone()) else {
             return self.note("The collection is still loading", cx);
         };
-        let mut opts = RunOptions {
-            base_dir: ctx.root.clone(),
-            allow_outside_files: ctx.allow_outside,
-            trust: ctx.trust,
-            ..RunOptions::default()
-        };
-        let cfg = RunConfig {
-            environment: profile.environment.clone(),
-            data_file: profile.data_file.clone(),
-            ..RunConfig::default()
-        };
-        if let Err(e) = run_store::apply_config(&cfg, &collection, &ctx.root, &mut opts) {
-            return self.note(e, cx);
+        if self.running.is_some() || self.preparing {
+            return;
         }
-        let data = std::mem::take(&mut opts.data);
-        let pre = match load::preflight(&collection, &opts, &profile) {
-            Ok(p) => p,
-            Err(e) => return self.note(e, cx),
-        };
+        self.preparing = true;
+        self.missing = None;
+        self.note = None;
+        cx.notify();
+        // Keychain and files: off the UI thread.
+        let job = runtime().spawn_blocking(move || {
+            let res = prepare(&ctx, &collection, &profile, skip_missing);
+            (ctx, collection, profile, res)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((ctx, collection, profile, res)) = job.await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.preparing = false;
+                match res {
+                    Ok(prep) => {
+                        this.launch(ctx, collection, profile, prep, confirmed, skip_missing, cx)
+                    }
+                    Err(PrepError::Invalid(e)) => this.note(e, cx),
+                    Err(PrepError::Missing(names)) => {
+                        this.missing = Some(Missing { names, profile });
+                        cx.notify();
+                    }
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn launch(
+        &mut self,
+        ctx: LoadContext,
+        collection: Arc<Collection>,
+        profile: LoadProfile,
+        prep: Prepared,
+        confirmed: bool,
+        skip_missing: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Prepared { opts, data, pre } = prep;
         if !confirmed && !pre.needs_confirmation.is_empty() {
             self.confirm = Some(Confirm {
                 hosts: pre.needs_confirmation,
                 peak: pre.peak,
                 open_model: profile.executor == Executor::ArrivalRate,
                 profile,
+                skip_missing,
             });
             cx.notify();
             return;

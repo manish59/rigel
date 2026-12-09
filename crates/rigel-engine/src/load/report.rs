@@ -16,7 +16,10 @@
 //!                      max_ms, error_pct, bytes_in } ],
 //!           per_request [ { name, path, method, requests, failed, errors,
 //!                           bytes_in, latency } ],
-//!           thresholds [ { expr, request?, metric, op, limit, value, unit, passed } ] } }
+//!           thresholds [ { expr, request?, metric, op, limit, value, unit, passed } ],
+//!           top_errors [ { key, count, example { name, path, method, url (no query),
+//!                          status?, status_text, size, error?, failed_tests[] } } ],
+//!           setup_runs, setup_failed } }
 //! ```
 
 use std::fmt::Write as _;
@@ -24,7 +27,7 @@ use std::fmt::Write as _;
 use rigel_model::load::LoadProfile;
 use serde::{Deserialize, Serialize};
 
-use super::metrics::{LiveStats, SeriesPoint};
+use super::metrics::{ErrorExample, LiveStats, SeriesPoint};
 use crate::report_html::esc;
 
 /// Version of the JSON report layout.
@@ -120,6 +123,49 @@ pub fn progress_line(s: &LiveStats) -> String {
     )
 }
 
+/// An error example's request in one line: `POST /orders (Create order)`.
+pub fn example_request(e: &ErrorExample) -> String {
+    let mut s = format!("{} {}", e.method, e.url);
+    if !e.name.is_empty() {
+        let _ = write!(s, " ({})", e.name);
+    }
+    s
+}
+
+/// An error example's response in one line: `401 Unauthorized, 52 B`, the
+/// transport error, or the failed tests.
+pub fn example_response(e: &ErrorExample) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(st) = e.status {
+        parts.push(
+            format!("{st} {}", e.status_text).trim_end().to_owned()
+                + &format!(", {}", human_bytes(e.size)),
+        );
+    }
+    if let Some(err) = &e.error {
+        parts.push(err.clone());
+    }
+    parts.extend(e.failed_tests.iter().cloned());
+    if parts.is_empty() {
+        "no response".into()
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// `n` with thousands separators (`9,812`).
+pub fn thousands(n: u64) -> String {
+    let d = n.to_string();
+    let mut out = String::with_capacity(d.len() + d.len() / 3);
+    for (i, c) in d.chars().enumerate() {
+        if i > 0 && (d.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// The final summary table as plain text.
 pub fn summary_text(r: &LoadReport) -> String {
     let s = &r.stats;
@@ -198,6 +244,19 @@ pub fn summary_text(r: &LoadReport) -> String {
                 fmt_ms(q.latency.p50_ms),
                 fmt_ms(q.latency.p95_ms),
                 fmt_ms(q.latency.p99_ms)
+            );
+        }
+    }
+    if !s.top_errors.is_empty() {
+        let _ = writeln!(o, "\n  top errors");
+        for t in &s.top_errors {
+            let _ = writeln!(
+                o,
+                "  {} x {}   e.g. {} -> {}",
+                t.key,
+                thousands(t.count),
+                example_request(&t.example),
+                example_response(&t.example)
             );
         }
     }
@@ -478,6 +537,27 @@ pub fn to_html(r: &LoadReport) -> String {
         "<h2>Errors</h2><p>HTTP ≥ 400: {} · timeouts: {} · connect: {} · assertions: {} · other: {}</p>",
         e.http, e.timeout, e.connect, e.assertion, e.other
     );
+    if s.setup_runs > 0 {
+        let _ = write!(
+            o,
+            "<p>Setup steps: {} run, {} failed</p>",
+            s.setup_runs, s.setup_failed
+        );
+    }
+    if !s.top_errors.is_empty() {
+        o.push_str("<h2>Top errors</h2><table><tr><th class=n>Count<th>Error<th>Example request<th>Example response</tr>");
+        for t in &s.top_errors {
+            let _ = write!(
+                o,
+                "<tr><td class=n>{}<td>{}<td>{}<td>{}</tr>",
+                t.count,
+                esc(&t.key),
+                esc(&example_request(&t.example)),
+                esc(&example_response(&t.example))
+            );
+        }
+        o.push_str("</table>");
+    }
     o.push_str("</main></body></html>");
     o
 }
