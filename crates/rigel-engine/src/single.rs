@@ -13,6 +13,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use rigel_model::{
     Collection, Environment, Folder, Item, NetworkSettings, Request, RequestSettings, Script,
+    Scripts,
 };
 use rigel_script::{
     CookieEntry, Engines, Header, HostRequest, Limits, NextRequest, Phase, ScriptError, ScriptHost,
@@ -205,6 +206,10 @@ pub struct RunRuntime {
     /// Notices for the user: restricted mode (skipped scripts, ignored network
     /// overrides), template errors, secrets sent empty. Deduplicated.
     pub warnings: Vec<String>,
+    /// A one-off send's request exactly as it went out last: the final
+    /// redirect hop's method, URL and headers, with the body when that hop
+    /// carried it. `None` in collection runs.
+    pub sent: Option<PreparedRequest>,
 }
 
 /// Most wire requests kept per run (headers are always kept, deduplicated).
@@ -220,6 +225,9 @@ pub(crate) struct RuntimeLog {
     /// Requests already checked by [`crate::diagnose`] (by address: the
     /// collection is shared and unchanged for the whole run).
     diagnosed: Mutex<std::collections::HashSet<usize>>,
+    /// Keep the request as sent (one-off sends; runs skip the copy).
+    keep_sent: bool,
+    sent: Mutex<Option<PreparedRequest>>,
 }
 
 impl RuntimeLog {
@@ -295,8 +303,36 @@ impl RuntimeLog {
         secrets.iter().cloned().collect()
     }
 
+    /// Wire requests recorded so far (mark before a send, see [`Self::note_sent`]).
+    pub(crate) fn wire_len(&self) -> usize {
+        self.wire.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    /// Remember `prepared` as sent, updated by the last wire hop recorded
+    /// since `mark` (a redirect may change method, URL and headers; a hop
+    /// that switched method dropped the body).
+    pub(crate) fn note_sent(&self, prepared: &PreparedRequest, mark: usize) {
+        if !self.keep_sent {
+            return;
+        }
+        let mut sent = prepared.clone();
+        {
+            let wire = self.wire.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(last) = wire.get(mark..).and_then(<[PreparedRequest]>::last) {
+                if last.method != prepared.method {
+                    sent.body = PreparedBody::None;
+                }
+                sent.method = last.method.clone();
+                sent.url = last.url.clone();
+                sent.headers = last.headers.clone();
+            }
+        }
+        *self.sent.lock().unwrap_or_else(|e| e.into_inner()) = Some(sent);
+    }
+
     pub(crate) fn finish(&self) -> RunRuntime {
         RunRuntime {
+            sent: self.sent.lock().unwrap_or_else(|e| e.into_inner()).take(),
             secrets: self
                 .secrets
                 .lock()
@@ -629,7 +665,10 @@ pub(crate) async fn single_setup<'a>(
         &opts.environment_overrides,
         &opts.run_values,
     );
-    let log = Arc::new(RuntimeLog::default());
+    let log = Arc::new(RuntimeLog {
+        keep_sent: true,
+        ..RuntimeLog::default()
+    });
     if let Some(resolver) = &opts.secret_resolver {
         let keys = secret_keys(opts.environment.as_ref());
         crate::secret_refs::resolve_in_scopes(
@@ -830,6 +869,7 @@ async fn execute_request_inner(
     }
 
     // ---- send
+    let wire_mark = p.log.wire_len();
     let (prepared, response) = 'send: {
         if !req.kind.is_http_like() {
             if p.trust == Trust::Restricted {
@@ -989,6 +1029,7 @@ async fn execute_request_inner(
         }
         (prepared, response)
     };
+    p.log.note_sent(&prepared, wire_mark);
     result.status = Some(response.status);
     result.status_text = response.status_text.clone();
     result.time_ms = response.timing.total_ms;
@@ -1010,6 +1051,7 @@ async fn execute_request_inner(
                 Err(why) => result.console.push(rigel_script::ConsoleLine {
                     level: "warn".into(),
                     message: format!("extract {}: {why}", e.name),
+                    source: None,
                 }),
             }
         }
@@ -1037,12 +1079,8 @@ async fn execute_request_inner(
     }
 
     // ---- test scripts: collection -> folders -> request
-    let tests: Vec<&Script> = if p.run_scripts {
-        ancestors
-            .iter()
-            .filter_map(|f| f.scripts.tests.as_ref())
-            .chain(req.scripts.tests.as_ref())
-            .collect()
+    let tests = if p.run_scripts {
+        script_chain(ancestors, req, |s| s.tests.as_ref())
     } else {
         vec![]
     };
@@ -1064,7 +1102,7 @@ async fn execute_request_inner(
             response: Some(response_view),
             info: info.clone(),
         });
-        for script in tests {
+        for (owner, script) in tests {
             // The previous script's Arc clone is gone, so this never copies.
             let i = Arc::make_mut(&mut input);
             i.variables = vars.clone();
@@ -1073,7 +1111,7 @@ async fn execute_request_inner(
                 Ok(out) => {
                     *vars = out.variables;
                     p.log.note_secrets(&p.secret_keys, vars);
-                    result.console.extend(out.console);
+                    tag_console(&mut result.console, out.console, &owner, "tests");
                     result.tests.extend(out.tests);
                     if out.next_request.is_some() {
                         next = out.next_request;
@@ -1082,12 +1120,12 @@ async fn execute_request_inner(
                         result.visualizer = out.visualizer;
                     }
                     if let Some(e) = out.error {
-                        result.error = Some(format!("test script: {e}"));
+                        result.error = Some(script_error("test", &owner, e));
                         break;
                     }
                 }
                 Err(e) => {
-                    result.error = Some(format!("test script: {e}"));
+                    result.error = Some(script_error("test", &owner, e));
                     break;
                 }
             }
@@ -1129,12 +1167,8 @@ pub(crate) async fn run_pre_request(
 ) -> PreOutcome {
     let mut skip = false;
     let mut next = None;
-    let pre: Vec<&Script> = ancestors
-        .iter()
-        .filter_map(|f| f.scripts.pre_request.as_ref())
-        .chain(req.scripts.pre_request.as_ref())
-        .collect();
-    for script in pre {
+    let pre = script_chain(ancestors, req, |s| s.pre_request.as_ref());
+    for (owner, script) in pre {
         let input = Arc::new(ScriptInput {
             phase: Phase::PreRequest,
             variables: vars.clone(),
@@ -1147,7 +1181,7 @@ pub(crate) async fn run_pre_request(
                 *vars = out.variables;
                 p.log.note_secrets(&p.secret_keys, vars);
                 view = out.request;
-                result.console.extend(out.console);
+                tag_console(&mut result.console, out.console, &owner, "pre-request");
                 result.tests.extend(out.tests);
                 skip |= out.skip_request;
                 if out.next_request.is_some() {
@@ -1157,17 +1191,69 @@ pub(crate) async fn run_pre_request(
                     result.visualizer = out.visualizer;
                 }
                 if let Some(e) = out.error {
-                    result.error = Some(format!("pre-request script: {e}"));
+                    result.error = Some(script_error("pre-request", &owner, e));
                     break;
                 }
             }
             Err(e) => {
-                result.error = Some(format!("pre-request script: {e}"));
+                result.error = Some(script_error("pre-request", &owner, e));
                 break;
             }
         }
     }
     PreOutcome { view, skip, next }
+}
+
+/// The scripts `pick` selects from the collection, each folder and the
+/// request, in run order, with their owner: `collection`, `folder "Name"`
+/// or `request`.
+fn script_chain<'a>(
+    ancestors: &[&'a Folder],
+    req: &'a Request,
+    pick: impl Fn(&'a Scripts) -> Option<&'a Script>,
+) -> Vec<(String, &'a Script)> {
+    let mut out = Vec::new();
+    for (i, f) in ancestors.iter().enumerate() {
+        if let Some(s) = pick(&f.scripts) {
+            let owner = if i == 0 {
+                "collection".to_owned()
+            } else {
+                format!("folder {:?}", f.name)
+            };
+            out.push((owner, s));
+        }
+    }
+    if let Some(s) = pick(&req.scripts) {
+        out.push(("request".to_owned(), s));
+    }
+    out
+}
+
+/// Append a script's console lines, each marked with the script that printed it.
+fn tag_console(
+    into: &mut Vec<rigel_script::ConsoleLine>,
+    lines: Vec<rigel_script::ConsoleLine>,
+    owner: &str,
+    phase: &str,
+) {
+    if lines.is_empty() {
+        return;
+    }
+    let source = format!("{owner} {phase}");
+    into.extend(lines.into_iter().map(|mut l| {
+        l.source = Some(source.clone());
+        l
+    }));
+}
+
+/// The request's error for a failed script; a collection or folder script
+/// is named so the error points at the right file.
+fn script_error(phase: &str, owner: &str, e: impl std::fmt::Display) -> String {
+    if owner == "request" {
+        format!("{phase} script: {e}")
+    } else {
+        format!("{phase} script ({owner}): {e}")
+    }
 }
 
 /// Add `traceparent` (W3C Trace Context) and `x-rigel-run-id` unless the request sets them.

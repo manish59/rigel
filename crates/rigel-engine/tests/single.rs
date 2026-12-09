@@ -242,6 +242,90 @@ async fn json_summary_includes_visualizer() {
     assert_eq!(v["results"][0]["visualizer"]["data"]["name"], "ada");
 }
 
+#[tokio::test]
+async fn console_lines_name_their_script_and_the_sent_request_is_kept() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/old"))
+        .respond_with(ResponseTemplate::new(307).insert_header("location", "/new"))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/new"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"ok": true})))
+        .mount(&server)
+        .await;
+    let dir = project_dir();
+    let mut collection = write_collection(dir.path(), &server.uri());
+    collection.root.scripts.pre_request = js("console.log('from collection');");
+    let mut req = Request::new("Post", "POST", format!("{}/old", server.uri()));
+    req.body = rigel_model::Body::Json {
+        text: r#"{"a":1}"#.into(),
+    };
+    req.scripts.pre_request = js("console.log('from request');");
+    req.scripts.tests = js("console.warn('checked');");
+
+    let out = send_one(
+        &HttpClient::default(),
+        &engines(),
+        &collection,
+        REQ_PATH,
+        &req,
+        &SendOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.error, None, "{:#?}", out.result);
+    let tagged: Vec<(&str, Option<&str>)> = out
+        .result
+        .console
+        .iter()
+        .map(|l| (l.message.as_str(), l.source.as_deref()))
+        .collect();
+    assert_eq!(
+        tagged,
+        [
+            ("from collection", Some("collection pre-request")),
+            ("from request", Some("request pre-request")),
+            ("checked", Some("request tests")),
+        ]
+    );
+    // The final hop of the 307 redirect, with the folder's auth and the body.
+    let sent = out.runtime.sent.unwrap();
+    assert_eq!(sent.method, "POST");
+    assert_eq!(sent.url, format!("{}/new", server.uri()));
+    assert!(
+        sent.headers.iter().any(
+            |h| h.key.eq_ignore_ascii_case("authorization") && h.value == "Bearer folder-token"
+        )
+    );
+    assert!(matches!(&sent.body, rigel_engine::PreparedBody::Bytes(b) if &b[..] == br#"{"a":1}"#));
+
+    // A folder script's error names the folder.
+    let mut collection = write_collection(dir.path(), &server.uri());
+    for item in &mut collection.root.items {
+        if let rigel_model::Item::Folder(f) = item {
+            f.scripts.pre_request = js("throw new Error('boom');");
+        }
+    }
+    let out = send_one(
+        &HttpClient::default(),
+        &engines(),
+        &collection,
+        REQ_PATH,
+        &Request::new("x", "GET", format!("{}/new", server.uri())),
+        &SendOptions::default(),
+    )
+    .await
+    .unwrap();
+    let err = out.result.error.unwrap();
+    assert!(
+        err.starts_with("pre-request script (folder \"Api\"): "),
+        "{err}"
+    );
+    assert!(out.runtime.sent.is_none());
+}
+
 /// A temporary folder that is a Rigel project (bare `rigel-project.toml`; ADR 0030), so
 /// collections saved in it load.
 fn project_dir() -> tempfile::TempDir {

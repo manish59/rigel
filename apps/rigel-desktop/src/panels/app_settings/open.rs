@@ -29,6 +29,7 @@ impl AppView {
             outside_files: self.settings.outside_files,
             updater: self.updater.clone(),
             open_updates: updates,
+            script_lang: self.settings.default_script_lang,
         };
         let view = cx.new(|cx| AppSettingsView::new(init, window, cx));
         self.tools.sub = Some(cx.subscribe_in(
@@ -54,6 +55,11 @@ impl AppView {
                 AppSettingsEvent::OutsideFiles(m) => {
                     // The app's observer persists it.
                     cx.set_global(crate::outside_files::OutsideFilesPref(*m));
+                }
+                AppSettingsEvent::ScriptLang(l) => {
+                    this.settings.default_script_lang = *l;
+                    crate::panels::request::scripts::set_default_lang(*l);
+                    this.save_settings();
                 }
                 AppSettingsEvent::ReportProblem => {
                     this.close_tool(cx);

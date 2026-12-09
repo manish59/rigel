@@ -46,6 +46,8 @@ struct Entry {
 pub struct AllowList {
     path: Option<PathBuf>,
     map: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
+    /// The app's own list: obeys the app-wide ephemeral switch ([`set_ephemeral`]).
+    app_wide: bool,
 }
 
 /// `path` canonical, or as given when it cannot be resolved.
@@ -67,6 +69,7 @@ impl AllowList {
         Self {
             path: Some(path.to_owned()),
             map,
+            app_wide: false,
         }
     }
 
@@ -108,7 +111,7 @@ impl AllowList {
         let Some(path) = &self.path else {
             return Ok(());
         };
-        if !PERSIST.load(Ordering::Relaxed) {
+        if self.app_wide && !PERSIST.load(Ordering::Relaxed) {
             return Ok(());
         }
         let doc = Doc {
@@ -144,7 +147,11 @@ fn store_path() -> PathBuf {
 
 fn store() -> &'static Mutex<AllowList> {
     static STORE: OnceLock<Mutex<AllowList>> = OnceLock::new();
-    STORE.get_or_init(|| Mutex::new(AllowList::load(&store_path())))
+    STORE.get_or_init(|| {
+        let mut list = AllowList::load(&store_path());
+        list.app_wide = true;
+        Mutex::new(list)
+    })
 }
 
 fn with<T>(f: impl FnOnce(&mut AllowList) -> T) -> T {

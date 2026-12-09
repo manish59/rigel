@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use gpui::prelude::*;
 use gpui::{Context, Entity, EventEmitter, IntoElement, SharedString, Subscription, Window, div};
 use gpui_component::input::{Input, InputEvent, InputState};
-use rigel_model::{ProxyMode, TlsVersion};
+use rigel_model::{ProxyMode, ScriptLang, TlsVersion};
 
 use super::request::settings::form::parse_timeout;
 use crate::model::{EDITOR_PX_RANGE, OutsideFiles, ThemeMode};
@@ -44,6 +44,8 @@ pub enum AppSettingsEvent {
     OutsideFiles(OutsideFiles),
     /// Open the "Report a problem" sheet.
     ReportProblem,
+    /// Language of new scripts.
+    ScriptLang(ScriptLang),
 }
 
 /// The values shown when the window opens.
@@ -61,6 +63,8 @@ pub struct AppSettingsInit {
     pub updater: Entity<crate::updater::Updater>,
     /// Open on the Updates section.
     pub open_updates: bool,
+    /// Language of new scripts.
+    pub script_lang: ScriptLang,
 }
 
 /// Which text input a field is.
@@ -86,6 +90,7 @@ pub struct AppSettingsView {
     theme: ThemeMode,
     editor_px: f32,
     outside_files: OutsideFiles,
+    script_lang: ScriptLang,
     inputs: Vec<(Field, Entity<InputState>, Subscription)>,
     proxy_err: Option<String>,
     timeout_err: Option<String>,
@@ -110,6 +115,7 @@ impl AppSettingsView {
             theme: init.theme,
             editor_px: init.editor_px,
             outside_files: init.outside_files,
+            script_lang: init.script_lang,
             inputs: Vec::new(),
             proxy_err: None,
             timeout_err: None,
@@ -322,6 +328,7 @@ fn menu_options(key: &str) -> &'static [&'static str] {
         "proxy" => &["System", "No proxy", "Custom"],
         "channel" => &["Stable", "Beta"],
         "outside" => &["Ask", "Copy into collection", "Use in place"],
+        "script_lang" => &["Python", "JavaScript"],
         _ => &["Default (1.2)", "1.2", "1.3"],
     }
 }
@@ -344,6 +351,12 @@ impl AppSettingsView {
                 let m = OUTSIDE_MODES[ix];
                 self.outside_files = m;
                 cx.emit(AppSettingsEvent::OutsideFiles(m));
+                cx.notify();
+            }
+            "script_lang" => {
+                let l = [ScriptLang::Python, ScriptLang::Js][ix];
+                self.script_lang = l;
+                cx.emit(AppSettingsEvent::ScriptLang(l));
                 cx.notify();
             }
             _ => {
@@ -951,14 +964,23 @@ impl Render for AppSettingsView {
         } else {
             "This build has no Python support. Rebuild with the `python` feature to run Python scripts."
         };
-        let body: gpui::AnyElement = match self.section {
-            Section::Appearance => self.appearance(p, cx).into_any_element(),
-            Section::Network => self.proxy_group(p, cx).into_any_element(),
-            Section::Security => self.tls_group(p, cx).into_any_element(),
-            Section::Requests => self.requests_group(p, cx).into_any_element(),
-            Section::Updates => self.updates_section(p, cx).into_any_element(),
-            Section::Scripting => {
-                settings_group("Scripting", "Script languages available in this build.", p)
+        let body: gpui::AnyElement =
+            match self.section {
+                Section::Appearance => self.appearance(p, cx).into_any_element(),
+                Section::Network => self.proxy_group(p, cx).into_any_element(),
+                Section::Security => self.tls_group(p, cx).into_any_element(),
+                Section::Requests => self.requests_group(p, cx).into_any_element(),
+                Section::Updates => self.updates_section(p, cx).into_any_element(),
+                Section::Scripting => {
+                    let lang_ix = usize::from(self.script_lang == ScriptLang::Js);
+                    settings_group("Scripting", "Script languages available in this build.", p)
+                    .child(settings_card(p).child(settings_row(
+                        "Default script language",
+                        Some("New scripts start in this language. Existing scripts keep theirs."),
+                        true,
+                        div().w(s(200.)).child(self.select("script_lang", lang_ix, p, cx)),
+                        p,
+                    )))
                     .child(settings_card(p).child(settings_row(
                         "Languages",
                         Some(python),
@@ -973,8 +995,8 @@ impl Render for AppSettingsView {
                         p,
                     )))
                     .into_any_element()
-            }
-        };
+                }
+            };
         let content = div()
             .flex()
             .flex_col()

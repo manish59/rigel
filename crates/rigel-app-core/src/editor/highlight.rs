@@ -64,6 +64,7 @@ pub(crate) fn lex_line(lang: Language, state: u32, line: &str, emit: Sink<'_>) -
         Language::Xml | Language::Html => lex_xml(line, state, emit),
         Language::JavaScript => lex_js(line, state, emit),
         Language::GraphQl => lex_gql(line, state, emit),
+        Language::Python => lex_py(line, state, emit),
         Language::Text => 0,
     }
 }
@@ -165,7 +166,8 @@ impl Highlighter {
             }
         }
         if memchr::memmem::find(text.as_bytes(), b"{{").is_some() {
-            toks = carve_variables(&text[..cut], toks, self.lang == Language::JavaScript);
+            let strings_only = matches!(self.lang, Language::JavaScript | Language::Python);
+            toks = carve_variables(&text[..cut], toks, strings_only);
         }
         toks
     }
@@ -973,4 +975,272 @@ fn lex_gql(line: &str, mut st: u32, emit: Sink<'_>) -> u32 {
         }
     }
     st
+}
+
+// --------------------------------------------------------------- Python ---
+
+const PY_KEYWORDS: &[&str] = &[
+    "and", "as", "assert", "async", "await", "break", "case", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is",
+    "lambda", "match", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with",
+    "yield",
+];
+
+/// Python state: bits 0-1 the open triple-quoted string (1 double, 2 single
+/// quotes), bit 2 that string is raw (backslashes do not escape).
+const PY_TRIPLE_DQ: u32 = 1;
+const PY_TRIPLE_SQ: u32 = 2;
+const PY_RAW: u32 = 4;
+
+fn is_py_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+}
+
+fn is_py_ident(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+/// End (exclusive) of the triple quote closing a string, scanning from `from`.
+fn py_triple_end(b: &[u8], from: usize, q: u8, raw: bool) -> Option<usize> {
+    let mut j = from;
+    while j < b.len() {
+        if b[j] == b'\\' && !raw {
+            j += 2;
+            continue;
+        }
+        if b[j] == q && b.get(j + 1) == Some(&q) && b.get(j + 2) == Some(&q) {
+            return Some(j + 3);
+        }
+        j += 1;
+    }
+    None
+}
+
+/// String prefixes (`r`, `b`, `f`, `rb`, ...): `(raw, f-string)` when `w` is one.
+fn py_prefix(w: &str) -> Option<(bool, bool)> {
+    if w.len() > 2 {
+        return None;
+    }
+    match w.to_ascii_lowercase().as_str() {
+        "r" | "rb" | "br" => Some((true, false)),
+        "u" | "b" => Some((false, false)),
+        "f" => Some((false, true)),
+        "rf" | "fr" => Some((true, true)),
+        _ => None,
+    }
+}
+
+fn lex_py(line: &str, state: u32, emit: Sink<'_>) -> u32 {
+    let b = line.as_bytes();
+    let n = b.len();
+    let mut i = 0;
+    if state & 3 != 0 {
+        let q = if state & 3 == PY_TRIPLE_DQ {
+            b'"'
+        } else {
+            b'\''
+        };
+        match py_triple_end(b, 0, q, state & PY_RAW != 0) {
+            Some(e) => {
+                emit(0, e, TokenClass::String);
+                i = e;
+            }
+            None => {
+                if n > 0 {
+                    emit(0, n, TokenClass::String);
+                }
+                return state;
+            }
+        }
+    }
+    // The name after `def` / `class` is shown as a definition.
+    let mut defines = false;
+    while i < n {
+        let c = b[i];
+        match c {
+            b' ' | b'\t' | b'\r' => i += 1,
+            b'#' => {
+                emit(i, n, TokenClass::Comment);
+                return 0;
+            }
+            b'@' if line[..i].trim().is_empty() => {
+                let s = i;
+                i += 1;
+                while i < n && (is_py_ident(b[i]) || b[i] == b'.') {
+                    i += 1;
+                }
+                emit(s, i, TokenClass::Attr);
+            }
+            b'"' | b'\'' => {
+                let (end, st) = py_string(line, i, i, false, false, emit);
+                if let Some(st) = st {
+                    return st;
+                }
+                i = end;
+                defines = false;
+            }
+            b'0'..=b'9' => {
+                let s = i;
+                i += 1;
+                if c == b'0' && b.get(i).is_some_and(|x| b"xXoObB".contains(x)) {
+                    i += 1;
+                    while i < n && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                        i += 1;
+                    }
+                } else {
+                    while i < n
+                        && (b[i].is_ascii_digit()
+                            || matches!(b[i], b'_' | b'.' | b'e' | b'E' | b'j' | b'J')
+                            || (matches!(b[i], b'+' | b'-') && matches!(b[i - 1], b'e' | b'E')))
+                    {
+                        i += 1;
+                    }
+                }
+                emit(s, i, TokenClass::Number);
+                defines = false;
+            }
+            b'.' if b.get(i + 1).is_some_and(u8::is_ascii_digit) => {
+                let s = i;
+                i += 1;
+                while i < n
+                    && (b[i].is_ascii_digit() || matches!(b[i], b'_' | b'e' | b'E' | b'j' | b'J'))
+                {
+                    i += 1;
+                }
+                emit(s, i, TokenClass::Number);
+            }
+            c if is_py_ident_start(c) => {
+                let s = i;
+                while i < n && is_py_ident(b[i]) {
+                    i += 1;
+                }
+                let w = &line[s..i];
+                if i < n
+                    && matches!(b[i], b'"' | b'\'')
+                    && let Some((raw, fstr)) = py_prefix(w)
+                {
+                    let (end, st) = py_string(line, s, i, raw, fstr, emit);
+                    if let Some(st) = st {
+                        return st;
+                    }
+                    i = end;
+                    defines = false;
+                    continue;
+                }
+                if matches!(w, "True" | "False" | "None") {
+                    emit(s, i, TokenClass::Literal);
+                } else if PY_KEYWORDS.contains(&w) {
+                    emit(s, i, TokenClass::Keyword);
+                    defines = matches!(w, "def" | "class");
+                    continue;
+                } else if defines {
+                    emit(s, i, TokenClass::Tag);
+                } else if w == "pm" || w == "self" {
+                    emit(s, i, TokenClass::Key);
+                }
+                defines = false;
+            }
+            _ => {
+                emit(i, i + 1, TokenClass::Punct);
+                i += 1;
+                defines = false;
+            }
+        }
+    }
+    0
+}
+
+/// Lex a string literal starting at `s` (prefix included) whose opening quote
+/// is at `q_at`. Returns its end and, when a triple-quoted string runs past
+/// the line, the state to carry to the next line.
+fn py_string(
+    line: &str,
+    s: usize,
+    q_at: usize,
+    raw: bool,
+    fstr: bool,
+    emit: Sink<'_>,
+) -> (usize, Option<u32>) {
+    let b = line.as_bytes();
+    let n = b.len();
+    let q = b[q_at];
+    if b.get(q_at + 1) == Some(&q) && b.get(q_at + 2) == Some(&q) {
+        return match py_triple_end(b, q_at + 3, q, raw) {
+            Some(e) => {
+                emit(s, e, TokenClass::String);
+                (e, None)
+            }
+            None => {
+                emit(s, n, TokenClass::String);
+                let mut st = if q == b'"' {
+                    PY_TRIPLE_DQ
+                } else {
+                    PY_TRIPLE_SQ
+                };
+                if raw {
+                    st |= PY_RAW;
+                }
+                (n, Some(st))
+            }
+        };
+    }
+    let mut seg = s;
+    let mut j = q_at + 1;
+    while j < n {
+        match b[j] {
+            b'\\' => j += 2,
+            x if x == q => {
+                j += 1;
+                emit(seg, j, TokenClass::String);
+                return (j, None);
+            }
+            b'{' if fstr && b.get(j + 1) == Some(&b'{') => j += 2,
+            b'{' if fstr => {
+                if j > seg {
+                    emit(seg, j, TokenClass::String);
+                }
+                emit(j, j + 1, TokenClass::Punct);
+                // The replacement field runs to its matching `}`.
+                let start = j + 1;
+                let mut depth = 0usize;
+                let mut k = start;
+                let mut inner_q: Option<u8> = None;
+                while k < n {
+                    let ch = b[k];
+                    match inner_q {
+                        Some(iq) => {
+                            if ch == iq {
+                                inner_q = None;
+                            }
+                        }
+                        None if ch == q => break,
+                        None if ch == b'"' || ch == b'\'' => inner_q = Some(ch),
+                        None if matches!(ch, b'{' | b'[' | b'(') => depth += 1,
+                        None if matches!(ch, b'}' | b']' | b')') => {
+                            if depth == 0 && ch == b'}' {
+                                break;
+                            }
+                            depth = depth.saturating_sub(1);
+                        }
+                        None => {}
+                    }
+                    k += 1;
+                }
+                let mut shifted = |a: usize, e: usize, c: TokenClass| emit(a + start, e + start, c);
+                lex_py(&line[start..k], 0, &mut shifted);
+                if k < n && b[k] == b'}' {
+                    emit(k, k + 1, TokenClass::Punct);
+                    k += 1;
+                }
+                j = k;
+                seg = k;
+            }
+            _ => j += 1,
+        }
+    }
+    let j = j.min(n);
+    if j > seg {
+        emit(seg, j, TokenClass::String);
+    }
+    (j, None)
 }

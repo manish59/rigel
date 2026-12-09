@@ -110,7 +110,7 @@ impl FoldBuilder {
                     i += 1;
                 }
             }
-            Language::JavaScript => {
+            Language::JavaScript | Language::Python => {
                 let mut order: Vec<(usize, u8)> = Vec::new();
                 let mut sink = |s: usize, e: usize, c: TokenClass| {
                     if c == TokenClass::Punct && e == s + 1 {

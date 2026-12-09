@@ -277,6 +277,7 @@ mod tests {
             console: vec![rigel_script::ConsoleLine {
                 level: "log".into(),
                 message: "pw=hunter2-secret".into(),
+                source: None,
             }],
             error: Some("bad hunter2-secret".into()),
             skipped: false,

@@ -221,6 +221,7 @@ pub fn resp_of(ex: &Exchange) -> Option<Arc<Resp>> {
         visualizer: None,
         timeline: Some(Box::new(timeline_of(ex))),
         vars: None,
+        sent: None,
     }))
 }
 
