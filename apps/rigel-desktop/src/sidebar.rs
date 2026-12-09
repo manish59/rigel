@@ -655,7 +655,7 @@ impl AppView {
             ops::rename_request(&root, &r.path, &name)
         };
         match res {
-            Ok(()) => {
+            Ok(to) => {
                 if !r.is_folder {
                     for t in self
                         .tabs
@@ -667,6 +667,11 @@ impl AppView {
                             l.draft.update(cx, |d, _| d.request.name = name.clone());
                         }
                     }
+                }
+                // The file (or folder) now has the new name's slug: tabs, drafts and
+                // saved references follow it (BUG-010).
+                if let Err(e) = self.follow_move(&r.path, &to, cx) {
+                    self.toast(e, cx);
                 }
                 self.revalidate(cx);
             }
@@ -782,9 +787,12 @@ impl AppView {
             }
             res
         })();
-        // Open tabs follow the file (a failed reorder after a move still moved it).
-        if let Some(to) = moved_to {
-            self.remap_tabs(&d.path, &to);
+        // Open tabs and saved references follow the file (a failed reorder after a
+        // move still moved it).
+        if let Some(to) = moved_to
+            && let Err(e) = self.follow_move(&d.path, &to, cx)
+        {
+            self.toast(e, cx);
         }
         match res {
             Ok(()) => self.revalidate(cx),

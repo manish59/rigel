@@ -97,13 +97,62 @@ pub fn new_folder(root: &Path, parent: &str, name: &str, seq: u32) -> Res<String
     Ok(child(parent, &slug))
 }
 
-/// Rename a request (its display name; the file keeps its name).
-pub fn rename_request(root: &Path, rel: &str, name: &str) -> Res<()> {
+/// [`free_name_in_dir`](rigel_model::portable::free_name_in_dir) that ignores
+/// the entry `except` (the item being renamed must not collide with itself).
+fn free_name_except(dir: &Path, stem: &str, ext: &str, except: &str) -> String {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| !n.eq_ignore_ascii_case(except))
+                .collect()
+        })
+        .unwrap_or_default();
+    rigel_model::portable::free_name(names.iter().map(String::as_str), stem, ext)
+}
+
+/// Move the entry `current` of the folder `parent` to the free name for
+/// `stem` + `ext`. A name that differs only in case (or not at all) stays:
+/// same slug, no disk rename. Returns the entry's relative path.
+fn rename_to_slug(root: &Path, parent: &str, current: &str, stem: &str, ext: &str) -> Res<String> {
+    let dir = join(root, parent);
+    let wanted = free_name_except(&dir, stem, ext, current);
+    if wanted.eq_ignore_ascii_case(current) {
+        return Ok(child(parent, current));
+    }
+    rename_no_replace(&dir.join(current), &dir.join(&wanted)).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("{wanted} already exists")
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(child(parent, &wanted))
+}
+
+/// Rename a request: its display name, then its file to the new name's slug
+/// (`<slug>.req.toml`, `<slug>-2.req.toml` on a clash). Returns the new
+/// relative path; the caller updates open tabs and calls
+/// [`retarget_references`].
+pub fn rename_request(root: &Path, rel: &str, name: &str) -> Res<String> {
     guard(rel)?;
     let p = join(root, rel);
     let mut req = rigel_workspace::load_request(&p).map_err(|e| e.to_string())?;
     req.name = name.to_owned();
-    fs::save_request(&p, &req).map_err(|e| e.to_string())
+    fs::save_request(&p, &req).map_err(|e| e.to_string())?;
+    let file = rel.rsplit('/').next().unwrap_or(rel);
+    // A legacy `*.ws.toml` was just saved as `*.req.toml` beside it.
+    let current = match file.strip_suffix(fs::LEGACY_WS_EXT) {
+        Some(stem) => format!("{stem}{REQUEST_EXT}"),
+        None => file.to_owned(),
+    };
+    rename_to_slug(
+        root,
+        parent_of(rel),
+        &current,
+        &fs::slugify(name),
+        REQUEST_EXT,
+    )
 }
 
 /// Read `folder.toml`: a missing file is the default, anything else (I/O or
@@ -117,13 +166,75 @@ fn read_folder_meta(dir: &Path) -> Res<FolderMeta> {
     }
 }
 
-/// Rename a folder (its display name in `folder.toml`).
-pub fn rename_folder(root: &Path, rel: &str, name: &str) -> Res<()> {
+/// Rename a folder: its display name in `folder.toml`, then its directory to
+/// the new name's slug (`-2`... on a clash). Returns the new relative path;
+/// everything under it moves along (see [`retarget_references`]).
+pub fn rename_folder(root: &Path, rel: &str, name: &str) -> Res<String> {
     guard(rel)?;
+    if rel.is_empty() {
+        return Err("the collection root cannot be renamed here".into());
+    }
     let dir = join(root, rel);
     let mut meta = read_folder_meta(&dir)?;
     meta.name = Some(name.to_owned());
-    fs::save_folder_meta(&dir, &meta).map_err(|e| e.to_string())
+    fs::save_folder_meta(&dir, &meta).map_err(|e| e.to_string())?;
+    let current = rel.rsplit('/').next().unwrap_or(rel);
+    rename_to_slug(root, parent_of(rel), current, &fs::slugify(name), "")
+}
+
+/// Point every saved reference to `from` at `to` after a rename or move (a
+/// folder takes everything under it along): load profiles (`target`, `setup`,
+/// `data_file`) under `load/` and run configurations (`selection`,
+/// `data_file`, `before_all`, `after_all`) under `runs/`. A file is rewritten
+/// in place, and only when it changes. Returns how many were rewritten; files
+/// that cannot be written are reported once the others are done.
+pub fn retarget_references(root: &Path, from: &str, to: &str) -> Res<usize> {
+    if from == to {
+        return Ok(0);
+    }
+    let fix = |s: &mut String| match crate::model::remap_path(s, from, to) {
+        Some(n) => {
+            *s = n;
+            true
+        }
+        None => false,
+    };
+    let fix_opt = |s: &mut Option<String>| s.as_mut().is_some_and(fix);
+    let mut changed = 0;
+    let mut errors = Vec::new();
+    let mut write = |path: &Path, text: Result<String, toml::ser::Error>| {
+        let res = text
+            .map_err(|e| e.to_string())
+            .and_then(|t| fs::atomic_write(path, t.as_bytes()).map_err(|e| e.to_string()));
+        match res {
+            Ok(()) => changed += 1,
+            Err(e) => errors.push(format!("{}: {e}", path.display())),
+        }
+    };
+    for (path, mut p) in rigel_model::load::list_profiles(root) {
+        // `|`, not `||`: every field is updated.
+        if fix(&mut p.target.path) | fix(&mut p.setup) | fix_opt(&mut p.data_file) {
+            write(&path, toml::to_string_pretty(&p));
+        }
+    }
+    for (path, mut c) in rigel_model::run_config::list_run_configs(root) {
+        let mut hit = false;
+        for s in &mut c.selection {
+            hit |= fix(s);
+        }
+        if hit | fix_opt(&mut c.data_file) | fix_opt(&mut c.before_all) | fix_opt(&mut c.after_all)
+        {
+            write(&path, toml::to_string_pretty(&c));
+        }
+    }
+    if errors.is_empty() {
+        Ok(changed)
+    } else {
+        Err(format!(
+            "Could not update the references to {to}: {}",
+            errors.join("; ")
+        ))
+    }
 }
 
 /// Duplicate a request next to the original. Returns the new path.
@@ -305,11 +416,14 @@ mod tests {
         let r2 = new_request(root, &f, "Get user", 2, "").unwrap();
         assert_eq!(r2, "users/get-user-2.req.toml");
 
-        rename_request(root, &r, "Fetch user").unwrap();
+        let r = rename_request(root, &r, "Fetch user").unwrap();
+        assert_eq!(r, "users/fetch-user.req.toml");
         let loaded = rigel_workspace::load_request(&root.join(&r)).unwrap();
         assert_eq!(loaded.name, "Fetch user");
 
-        rename_folder(root, &f, "People").unwrap();
+        let f = rename_folder(root, &f, "People").unwrap();
+        assert_eq!(f, "people");
+        let r = "people/fetch-user.req.toml".to_owned();
         let col = fs::load_collection(root).unwrap();
         assert!(
             col.flatten()
@@ -322,7 +436,7 @@ mod tests {
         delete(root, &dup).unwrap();
         assert!(!root.join(&dup).exists());
         delete(root, &f).unwrap();
-        assert!(!root.join("users").exists());
+        assert!(!root.join("people").exists());
         assert!(delete(root, "").is_err());
         assert!(delete(root, "../x").is_err());
     }
@@ -481,5 +595,112 @@ mod tests {
         assert!(rename_folder(root, &f, "G").is_err());
         assert!(reorder(root, &[(f.clone(), true)]).is_err());
         assert_eq!(std::fs::read(&toml).unwrap(), before);
+    }
+
+    /// BUG-010: a rename gives the file the new name's slug; clashes get `-2`, a
+    /// same-slug or case-only rename keeps the file, and no old file is left.
+    #[test]
+    fn rename_moves_the_file_to_the_new_slug() {
+        let d = collection();
+        let root = d.path();
+        let a = new_request(root, "", "Login", 1, "").unwrap();
+        let b = new_request(root, "", "Logout", 2, "").unwrap();
+        // Same slug, other case: the file stays.
+        assert_eq!(rename_request(root, &a, "LOGIN").unwrap(), a);
+        let a = rename_request(root, &a, "Sign in").unwrap();
+        assert_eq!(a, "sign-in.req.toml");
+        assert!(!root.join("login.req.toml").exists());
+        // Taken by another request: the next free name.
+        let b = rename_request(root, &b, "Sign in").unwrap();
+        assert_eq!(b, "sign-in-2.req.toml");
+        assert!(!root.join("logout.req.toml").exists());
+        assert_eq!(
+            rigel_workspace::load_request(&root.join(&b)).unwrap().name,
+            "Sign in"
+        );
+        // A legacy `*.ws.toml` becomes `<slug>.req.toml`.
+        std::fs::write(
+            root.join("old.ws.toml"),
+            "name = \"Old\"\nmethod = \"GET\"\nurl = \"ws://h/\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            rename_request(root, "old.ws.toml", "Feed").unwrap(),
+            "feed.req.toml"
+        );
+        assert!(!root.join("old.ws.toml").exists());
+        assert!(!root.join("old.req.toml").exists());
+        // Folders: everything inside moves along.
+        let f = new_folder(root, "", "Users", 3).unwrap();
+        let r = new_request(root, &f, "Get", 1, "").unwrap();
+        new_folder(root, "", "People", 4).unwrap();
+        let f2 = rename_folder(root, &f, "People").unwrap();
+        assert_eq!(f2, "people-2");
+        assert!(!root.join("users").exists());
+        assert!(root.join(f2.clone() + "/get.req.toml").exists());
+        assert_eq!(
+            crate::model::remap_path(&r, &f, &f2).unwrap(),
+            "people-2/get.req.toml"
+        );
+        assert!(rename_folder(root, "", "X").is_err());
+    }
+
+    /// BUG-010: after renaming a request and a folder, a load profile and a run
+    /// configuration that pointed at them are rewritten and still resolve.
+    #[test]
+    fn rename_keeps_load_profiles_and_run_targets_resolving() {
+        let d = collection();
+        let root = d.path();
+        let f = new_folder(root, "", "Auth", 1).unwrap();
+        let login = new_request(root, &f, "Login", 1, "http://h/login").unwrap();
+        let other = new_request(root, "", "Health", 2, "http://h/health").unwrap();
+        std::fs::write(root.join(&f).join("users.csv"), "id\n1\n").unwrap();
+
+        let mut lp = rigel_model::load::LoadProfile::named("Soak");
+        lp.target.path = f.clone();
+        lp.setup = login.clone();
+        lp.data_file = Some(format!("{f}/users.csv"));
+        rigel_model::load::save_profile(root, &lp).unwrap();
+        let mut by_path = rigel_model::load::LoadProfile::named("Health");
+        by_path.target.path = other.clone();
+        rigel_model::load::save_profile(root, &by_path).unwrap();
+        let mut rc = rigel_model::run_config::RunConfig::named("Smoke");
+        rc.selection = vec![login.clone(), other.clone(), "Auth".into()];
+        rigel_model::run_config::save_run_config(root, &rc).unwrap();
+
+        // Rename the request, then its folder: references follow both.
+        let login2 = rename_request(root, &login, "Sign in").unwrap();
+        assert_eq!(retarget_references(root, &login, &login2).unwrap(), 2);
+        let f2 = rename_folder(root, &f, "Identity").unwrap();
+        assert_eq!(retarget_references(root, &f, &f2).unwrap(), 2);
+        let login3 = crate::model::remap_path(&login2, &f, &f2).unwrap();
+        assert_eq!(login3, "identity/sign-in.req.toml");
+        assert!(root.join(&login3).exists());
+        // Unrelated profiles are not rewritten.
+        assert_eq!(retarget_references(root, "nope", "nope-2").unwrap(), 0);
+
+        let profiles = rigel_model::load::list_profiles(root);
+        let soak = &profiles.iter().find(|(_, p)| p.name == "Soak").unwrap().1;
+        assert_eq!(soak.target.path, "identity");
+        assert_eq!(soak.setup, login3);
+        assert_eq!(soak.data_file.as_deref(), Some("identity/users.csv"));
+        let health = &profiles.iter().find(|(_, p)| p.name == "Health").unwrap().1;
+        assert_eq!(health.target.path, other);
+        let runs = rigel_model::run_config::list_run_configs(root);
+        assert_eq!(runs[0].1.selection, [login3.clone(), other, "Auth".into()]);
+
+        // They resolve against the collection as the load runner and runner match them.
+        let col = fs::load_collection(root).unwrap();
+        let flat = col.flatten();
+        let hits = |sel: &str| -> Vec<String> {
+            flat.iter()
+                .filter(|(anc, it)| rigel_engine::load::matches_target(sel, anc, it))
+                .map(|(_, it)| it.path.clone())
+                .collect()
+        };
+        assert_eq!(hits(&soak.target.path), std::slice::from_ref(&login3));
+        assert_eq!(hits(&soak.setup), std::slice::from_ref(&login3));
+        assert_eq!(hits(&runs[0].1.selection[0]), [login3]);
+        assert!(root.join(soak.data_file.as_deref().unwrap()).exists());
     }
 }

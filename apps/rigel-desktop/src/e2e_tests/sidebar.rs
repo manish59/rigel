@@ -318,3 +318,116 @@ fn wheel_scrolls_the_sidebar(cx: &mut TestAppContext) {
     });
     assert!(y < gpui::px(0.), "the list scrolled ({y:?})");
 }
+
+/// Rename the sidebar row at `path` to `name` through the inline field.
+fn rename_row(
+    view: &gpui::Entity<crate::app::AppView>,
+    cx: &mut gpui::VisualTestContext,
+    path: &str,
+    name: &str,
+) {
+    let p = path.to_owned();
+    cx.update(|window, app| view.update(app, |v, cx| v.start_rename(&p, window, cx)));
+    cx.run_until_parked();
+    let input = view
+        .read_with(cx, |v, _| v.rename.as_ref().map(|r| r.input.clone()))
+        .expect("the rename field");
+    let n = name.to_owned();
+    cx.update(|window, app| input.update(app, |s, cx| s.set_value(n, window, cx)));
+    view.update(cx, |v, cx| v.commit_rename(cx));
+    cx.run_until_parked();
+}
+
+/// BUG-010: renaming a request and its folder renames the file and the directory; the
+/// open tab (with unsaved edits) follows, saves to the new file, and a load profile and
+/// a run configuration that pointed at them are rewritten.
+#[gpui::test]
+fn rename_moves_files_and_the_open_tab_follows(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    c.file("users/folder.toml", "name = \"Users\"\nseq = 1\n");
+    c.file(
+        "users/get.req.toml",
+        "name = \"Get\"\nseq = 1\nmethod = \"GET\"\nurl = \"http://h/\"\n",
+    );
+    c.file(
+        "load/soak.load.toml",
+        "name = \"Soak\"\nsetup = \"users/get.req.toml\"\n\n[target]\npath = \"users\"\n",
+    );
+    c.file(
+        "runs/smoke.run.toml",
+        "name = \"Smoke\"\nselection = [\"users/get.req.toml\"]\n",
+    );
+    let (view, cx) = open_app(cx, &c.dir);
+    wait_until(cx, "the tree", |c| {
+        view.read_with(c, |v, _| {
+            v.rows
+                .iter()
+                .any(|r| r.path.as_ref() == "users/get.req.toml")
+        })
+    });
+    cx.update(|window, app| {
+        view.update(app, |v, cx| {
+            v.open_request("users/get.req.toml", window, cx)
+        })
+    });
+    wait_until(cx, "the request tab", |c| {
+        view.read_with(c, |v, _| v.active_live().is_some())
+    });
+    // An unsaved edit in the open tab.
+    view.update(cx, |v, cx| {
+        let draft = v.active_live().map(|l| l.draft.clone()).unwrap();
+        draft.update(cx, |d, _| {
+            d.request.url = "http://h/edited".into();
+            d.dirty = true;
+        });
+        let ix = v.active;
+        v.tabs[ix].dirty = true;
+    });
+
+    rename_row(&view, cx, "users/get.req.toml", "Fetch user");
+    assert!(c.dir.join("users/fetch-user.req.toml").exists());
+    assert!(!c.dir.join("users/get.req.toml").exists());
+    let src =
+        |cx: &mut gpui::VisualTestContext| view.read_with(cx, |v, _| v.tabs[v.active].src.clone());
+    assert_eq!(src(cx).as_deref(), Some("users/fetch-user.req.toml"));
+    wait_until(cx, "the renamed row", |c| {
+        view.read_with(c, |v, _| {
+            v.rows
+                .iter()
+                .any(|r| r.path.as_ref() == "users/fetch-user.req.toml")
+        })
+    });
+
+    rename_row(&view, cx, "users", "People");
+    assert!(c.dir.join("people/fetch-user.req.toml").exists());
+    assert!(!c.dir.join("users").exists());
+    assert_eq!(src(cx).as_deref(), Some("people/fetch-user.req.toml"));
+    assert!(view.read_with(cx, |v, _| v.expanded.contains("people")));
+    wait_until(cx, "the renamed folder", |c| {
+        view.read_with(c, |v, _| {
+            v.rows
+                .iter()
+                .any(|r| r.path.as_ref() == "people/fetch-user.req.toml")
+                && v.rows.iter().any(|r| r.label.as_ref() == "People")
+        })
+    });
+    // The tab kept its edit and its title, and saves to the new file.
+    assert!(view.read_with(cx, |v, _| v.tabs[v.active].dirty));
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tabs[v.active].title.clone()),
+        "Fetch user"
+    );
+    cx.update(|window, app| view.update(app, |v, cx| v.save(window, cx)));
+    cx.run_until_parked();
+    let saved = rigel_workspace::load_request(&c.dir.join("people/fetch-user.req.toml")).unwrap();
+    assert_eq!(saved.name, "Fetch user");
+    assert_eq!(saved.url, "http://h/edited");
+    assert!(!c.dir.join("users").exists());
+
+    // Saved references point at the new paths.
+    let lp = rigel_model::load::load_profile(&c.dir.join("load/soak.load.toml")).unwrap();
+    assert_eq!(lp.target.path, "people");
+    assert_eq!(lp.setup, "people/fetch-user.req.toml");
+    let rc = rigel_model::run_config::load_run_config(&c.dir.join("runs/smoke.run.toml")).unwrap();
+    assert_eq!(rc.selection, ["people/fetch-user.req.toml"]);
+}
