@@ -47,7 +47,6 @@ enum Msg {
 pub struct RunnerView {
     collection: Arc<Collection>,
     base_dir: PathBuf,
-    allow_outside_files: bool,
     trust: rigel_engine::Trust,
     config: RunConfig,
     folders: Vec<model::FolderChoice>,
@@ -104,7 +103,6 @@ impl RunnerView {
     pub fn new(
         collection: Arc<Collection>,
         base_dir: PathBuf,
-        allow_outside_files: bool,
         trust: rigel_engine::Trust,
         default_env: Option<String>,
     ) -> Self {
@@ -113,7 +111,6 @@ impl RunnerView {
         Self {
             collection,
             base_dir,
-            allow_outside_files,
             trust,
             config: RunConfig {
                 environment: default_env,
@@ -289,7 +286,6 @@ impl RunnerView {
         let config = self.config.clone();
         let data_file = self.data_file.clone();
         let base_dir = self.base_dir.clone();
-        let allow = self.allow_outside_files;
         let trust = self.trust;
         let iterations = config.iterations;
         let combos = config.matrix_combos(&collection);
@@ -315,7 +311,7 @@ impl RunnerView {
             let _ = tx.send(Msg::Started(
                 model::expected_results(per_iter, iterations, data.len()) * groups,
             ));
-            let mut base = config.to_options(&collection, data, &base_dir, allow, trust);
+            let mut base = config.to_options(&collection, data, &base_dir, trust);
             if let Err(e) = options.apply(&mut base) {
                 let _ = tx.send(Msg::Error(e));
                 return;

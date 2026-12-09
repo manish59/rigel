@@ -29,14 +29,15 @@ use rigel_app_core::state::bulk::{
 use rigel_model::{Body, KeyValue, MultipartPart};
 
 use self::plan::{
-    Placed, RAW_LANGUAGES, add_file, base_name, can_beautify, editor_language, finish_outside,
-    graphql_variables, language_label, part_files, place_file, set_raw_text, split_files,
-    unresolved_files, validate_raw,
+    Placed, RAW_LANGUAGES, add_file, base_name, blocked_file, can_beautify, editor_language,
+    finish_outside, graphql_variables, language_label, part_files, place_file, set_raw_text,
+    split_files, unresolved_files, validate_raw,
 };
 use super::{PanelCtx, PanelDef};
-use crate::model::{Draft, DraftEvent, human_size};
+use crate::model::{Draft, DraftEvent, OutsideFiles, human_size};
+use crate::outside_files::OutsideFilesPref;
 use crate::theme::{Palette, font, pal, radius, s};
-use crate::ui::{KvCol, empty_state, icon_btn, kv_col, label};
+use crate::ui::{BtnKind, BtnSize, KvCol, button, empty_state, icon_btn, kv_col, label, switch};
 use crate::widgets::editor::{CodeEditor, Edited as EditorEdited};
 use crate::widgets::file_pick::{Placement, file_size_label, pick_files};
 
@@ -119,6 +120,11 @@ pub struct BodyPanel {
     /// with the files still to place after it.
     ask: Option<(FileTarget, PathBuf)>,
     ask_rest: VecDeque<PathBuf>,
+    /// "Remember my choice" is ticked in the prompt.
+    remember: bool,
+    /// A file the body reads outside the collection that this user has not
+    /// allowed (a cloned collection's path): sending it is refused until allowed.
+    blocked: Option<PathBuf>,
     note: Option<String>,
     summary: String,
     ed_subs: Vec<Subscription>,
@@ -162,6 +168,8 @@ impl BodyPanel {
             bin_suggest: false,
             ask: None,
             ask_rest: VecDeque::new(),
+            remember: false,
+            blocked: None,
             note: None,
             summary: String::new(),
             ed_subs: Vec::new(),
@@ -357,6 +365,15 @@ impl BodyPanel {
             }
             _ => String::new(),
         };
+        self.blocked = blocked_file(body, &self.base());
+    }
+
+    /// The folder sends resolve files against: the collection root, or the
+    /// scratch folder when no collection is open (as `model::base_dir_for`).
+    fn base(&self) -> PathBuf {
+        self.root
+            .clone()
+            .unwrap_or_else(|| crate::model::base_dir_for(None, &crate::paths::cache_dir()))
     }
 
     /// Mutate the draft's body and mark the tab dirty.
@@ -681,45 +698,111 @@ impl BodyPanel {
         while let Some(path) = rest.pop_front() {
             match place_file(self.root.as_deref(), &path) {
                 Placed::Relative(rel) => self.assign_file(target, rel, cx),
-                Placed::Absolute(abs) => {
-                    self.note = Some(OUTSIDE_NOTE.to_owned());
-                    self.assign_file(target, abs, cx);
+                // No collection: the user picked it, so use it where it is.
+                Placed::Absolute(p) => {
+                    return self.place_outside(target, p, Placement::AbsoluteReference, rest, cx);
                 }
+                // The setting answers for the user, or the prompt asks.
                 Placed::Ask(p) => {
-                    self.ask = Some((target, p));
-                    self.ask_rest = rest;
+                    let mode = cx.try_global::<OutsideFilesPref>().map(|g| g.0);
+                    match mode.unwrap_or_default() {
+                        OutsideFiles::Ask => {
+                            self.ask = Some((target, p));
+                            self.ask_rest = rest;
+                        }
+                        OutsideFiles::Copy => {
+                            self.place_outside(target, p, Placement::CopyIntoCollection, rest, cx)
+                        }
+                        OutsideFiles::InPlace => {
+                            self.place_outside(target, p, Placement::AbsoluteReference, rest, cx)
+                        }
+                    }
                     return;
                 }
             }
         }
     }
 
+    /// The prompt's answer: place the waiting file, and remember the choice when asked.
     fn choose_placement(&mut self, how: Placement, cx: &mut Context<Self>) {
         let Some((target, picked)) = self.ask.take() else {
             return;
         };
         let rest = std::mem::take(&mut self.ask_rest);
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        let task = cx.background_spawn(async move { finish_outside(&root, &picked, how) });
+        if std::mem::take(&mut self.remember) {
+            let mode = match how {
+                Placement::CopyIntoCollection => OutsideFiles::Copy,
+                Placement::AbsoluteReference => OutsideFiles::InPlace,
+            };
+            // The app persists it (Rigel settings > Requests).
+            cx.set_global(OutsideFilesPref(mode));
+        }
+        self.place_outside(target, picked, how, rest, cx);
+    }
+
+    /// Copy `picked` into the collection or allow it in place (off the UI thread),
+    /// store the path, then place the files after it.
+    fn place_outside(
+        &mut self,
+        target: FileTarget,
+        picked: PathBuf,
+        how: Placement,
+        rest: VecDeque<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let root = self.root.clone();
+        let base = self.base();
+        let task = cx.background_spawn(async move {
+            match &root {
+                Some(root) => finish_outside(root, &picked, how),
+                None => {
+                    // The scratch folder sends resolve against (created by the send too).
+                    let _ = std::fs::create_dir_all(&base);
+                    crate::outside_files::allow(&base, &picked)
+                        .map(|_| (picked.to_string_lossy().into_owned(), true))
+                }
+            }
+        });
         cx.spawn(async move |this, cx| {
             let res = task.await;
             this.update(cx, |this, cx| {
                 match res {
-                    Ok((stored, opt_in)) => {
-                        this.note = opt_in.then(|| OUTSIDE_NOTE.to_owned());
+                    Ok((stored, in_place)) => {
+                        this.note = in_place.then(|| OUTSIDE_NOTE.to_owned());
                         this.assign_file(target, stored, cx);
                     }
-                    Err(e) => this.note = Some(format!("Could not copy the file: {e}")),
+                    Err(e) => this.note = Some(format!("Could not use the file: {e}")),
                 }
                 this.place_queue(target, rest, cx);
+                this.refresh_summary(cx);
                 cx.notify();
             })
             .ok();
         })
         .detach();
         cx.notify();
+    }
+
+    /// "Allow this file": let this collection send the blocked file from where it is.
+    fn allow_blocked(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.blocked.clone() else {
+            return;
+        };
+        let base = self.base();
+        let task = cx.background_spawn(async move { crate::outside_files::allow(&base, &file) });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            this.update(cx, |this, cx| {
+                this.note = match res {
+                    Ok(_) => Some(OUTSIDE_NOTE.to_owned()),
+                    Err(e) => Some(format!("Could not allow the file: {e}")),
+                };
+                this.refresh_summary(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn assign_file(&mut self, target: FileTarget, stored: String, cx: &mut Context<Self>) {
@@ -1298,9 +1381,17 @@ impl BodyPanel {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let hint = |t: &str| {
+            div()
+                .text_size(s(font::S))
+                .text_color(p.c(p.faint))
+                .child(t.to_owned())
+        };
+        let remember = self.remember;
         Some(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(s(8.))
                 .p(s(8.))
@@ -1309,41 +1400,103 @@ impl BodyPanel {
                 .border_color(p.c(p.warn))
                 .text_size(s(font::S))
                 .text_color(p.c(p.text))
+                .child(div().child(format!("{name} is outside the collection.")))
                 .child(
-                    div()
-                        .flex_1()
-                        .child(format!("{name} is outside the collection.")),
-                )
-                .child(
-                    icon_btn(
+                    button(
                         "body-copy-in",
-                        "Copy into collection (recommended)",
-                        "Keeps the request portable",
+                        "Copy into collection",
+                        None,
+                        BtnKind::Primary,
+                        BtnSize::Sm,
+                        false,
                         p,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.choose_placement(Placement::CopyIntoCollection, cx)
                     })),
                 )
+                .child(hint("recommended: teammates and CI get it"))
+                .child(hint("·"))
                 .child(
-                    icon_btn(
-                        "body-abs",
-                        "Reference absolute path",
-                        "Needs the outside-files opt-in",
+                    button(
+                        "body-in-place",
+                        "Use from where it is",
+                        None,
+                        BtnKind::Secondary,
+                        BtnSize::Sm,
+                        false,
                         p,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.choose_placement(Placement::AbsoluteReference, cx)
                     })),
                 )
+                .child(hint("this computer only"))
+                .child(
+                    crate::qa::idiv("body-remember")
+                        .flex()
+                        .items_center()
+                        .gap(s(6.))
+                        .cursor_pointer()
+                        .child(switch("body-remember-switch", remember, p))
+                        .child("Remember my choice")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.remember = !this.remember;
+                            cx.notify();
+                        })),
+                )
                 .child(
                     icon_btn("body-ask-cancel", "✕", "Cancel", p).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.ask = None;
                             this.ask_rest.clear();
+                            this.remember = false;
                             cx.notify();
                         },
                     )),
+                ),
+        )
+    }
+
+    /// A file outside the collection this user never allowed (e.g. from a cloned
+    /// collection): sending it is refused until "Allow this file".
+    fn blocked_bar(&self, p: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        if self.ask.is_some() {
+            return None;
+        }
+        let path = self.blocked.as_ref()?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Some(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(s(8.))
+                .p(s(8.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.warn))
+                .text_size(s(font::S))
+                .text_color(p.c(p.text))
+                .child(div().flex_1().child(format!(
+                    "{name} is outside the collection and not allowed on this computer, \
+                     so sending it is refused. Allow it only if you trust this collection."
+                )))
+                .child(
+                    button(
+                        "body-allow-file",
+                        "Allow this file",
+                        None,
+                        BtnKind::Secondary,
+                        BtnSize::Sm,
+                        false,
+                        p,
+                    )
+                    .tooltip(crate::ui::tip(path.display().to_string()))
+                    .on_click(cx.listener(|this, _, _, cx| this.allow_blocked(cx))),
                 ),
         )
     }
@@ -1397,7 +1550,7 @@ impl TRow {
 const TYPE_W: f32 = 92.0;
 const CT_W: f32 = 210.0;
 
-const OUTSIDE_NOTE: &str = "References a file by absolute path: sending needs the outside-files opt-in. Copying it into the collection keeps the request portable.";
+const OUTSIDE_NOTE: &str = "Uses the file from where it is: it sends from this computer only. Copy it into the collection so teammates and CI get it.";
 
 /// A selectable segment.
 fn chip(id: impl Into<ElementId>, text: &str, on: bool, p: Palette) -> Stateful<Div> {
@@ -1647,6 +1800,9 @@ impl Render for BodyPanel {
             BodyMode::Binary => col = col.child(self.binary_view(p, cx)),
         }
         if let Some(bar) = self.ask_bar(p, cx) {
+            col = col.child(bar);
+        }
+        if let Some(bar) = self.blocked_bar(p, cx) {
             col = col.child(bar);
         }
         if let Some(n) = &self.note {

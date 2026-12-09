@@ -178,3 +178,90 @@ async fn binary_and_raw_modes(cx: &mut TestAppContext) {
         assert!(p.raw_status.is_none() || p.raw_status.as_ref().is_some_and(|s| !s.1.is_empty()))
     });
 }
+
+/// BUG-011: a file outside the collection is copied in or used in place (then allowed for
+/// this collection only), "Remember my choice" sets the setting that skips the prompt,
+/// and a path the user never picked stays blocked until "Allow this file".
+#[gpui::test]
+async fn outside_files_copy_use_in_place_remember_and_allow(cx: &mut TestAppContext) {
+    use crate::model::{DraftEvent, OutsideFiles};
+    use crate::outside_files::{OutsideFilesPref, allowed, is_allowed};
+    use crate::widgets::file_pick::Placement;
+
+    let (f, cx) = open(cx);
+    let root = f.dir.path().to_owned();
+    let other = tempfile::tempdir().unwrap();
+    let file = |name: &str| {
+        let p = other.path().join(name);
+        std::fs::write(&p, name.as_bytes()).unwrap();
+        p
+    };
+    let binary_path = |cx: &mut VisualTestContext| match body(&f, cx) {
+        Body::Binary { path, .. } => path,
+        b => panic!("not binary: {b:?}"),
+    };
+    f.panel
+        .update_in(cx, |p, w, cx| p.set_mode(BodyMode::Binary, w, cx));
+
+    // Ask (the default): the prompt waits; "Use from where it is" + "Remember my choice".
+    let report = file("report.pdf");
+    f.panel
+        .update(cx, |p, cx| p.drop_on_binary(vec![report.clone()], cx));
+    f.panel.read_with(cx, |p, _| assert!(p.ask.is_some()));
+    f.panel.update(cx, |p, cx| {
+        p.remember = true;
+        p.choose_placement(Placement::AbsoluteReference, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(binary_path(cx), report.to_string_lossy());
+    assert!(is_allowed(&root, &report));
+    // Sends pass exactly this file to the engine.
+    let canon = std::fs::canonicalize(&report).unwrap();
+    assert!(allowed(&root).contains(&canon));
+    assert_eq!(
+        cx.update(|_, cx| cx.global::<OutsideFilesPref>().0),
+        OutsideFiles::InPlace
+    );
+    f.panel.read_with(cx, |p, _| assert!(p.blocked.is_none()));
+
+    // The remembered setting skips the prompt.
+    let second = file("second.bin");
+    f.panel
+        .update(cx, |p, cx| p.drop_on_binary(vec![second.clone()], cx));
+    cx.run_until_parked();
+    f.panel.read_with(cx, |p, _| assert!(p.ask.is_none()));
+    assert_eq!(binary_path(cx), second.to_string_lossy());
+    assert!(is_allowed(&root, &second));
+
+    // Setting "Copy": copied into files/ (collision-safe), stored relative, no prompt.
+    cx.update(|_, cx| cx.set_global(OutsideFilesPref(OutsideFiles::Copy)));
+    for want in ["files/report.pdf", "files/report-2.pdf"] {
+        f.panel
+            .update(cx, |p, cx| p.drop_on_binary(vec![report.clone()], cx));
+        cx.run_until_parked();
+        f.panel.read_with(cx, |p, _| assert!(p.ask.is_none()));
+        assert_eq!(binary_path(cx), want);
+        assert!(root.join(want).is_file());
+    }
+
+    // A path the user never picked (a cloned collection): blocked until allowed.
+    let cloned = file("id_rsa");
+    f.draft.update(cx, |d, cx| {
+        d.request.body = Body::Multipart {
+            parts: vec![rigel_model::MultipartPart::file(
+                "k",
+                cloned.to_string_lossy(),
+            )],
+        };
+        cx.emit(DraftEvent::Edited);
+    });
+    cx.run_until_parked();
+    let canon = std::fs::canonicalize(&cloned).unwrap();
+    f.panel
+        .read_with(cx, |p, _| assert_eq!(p.blocked.as_ref(), Some(&canon)));
+    assert!(!allowed(&root).contains(&canon));
+    f.panel.update(cx, |p, cx| p.allow_blocked(cx));
+    cx.run_until_parked();
+    f.panel.read_with(cx, |p, _| assert!(p.blocked.is_none()));
+    assert!(allowed(&root).contains(&canon));
+}

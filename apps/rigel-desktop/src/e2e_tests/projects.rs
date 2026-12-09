@@ -185,13 +185,7 @@ fn run_asks_when_the_environment_leaves_a_value_empty(cx: &mut TestAppContext) {
     let (_dir, a, _b) = project(&app.url());
     let coll = Arc::new(rigel_model::fs::load_collection(&a).unwrap());
     let (view, cx) = open_view(cx, move |_, _| {
-        RunnerView::new(
-            coll,
-            a,
-            false,
-            rigel_engine::Trust::Full,
-            Some("staging".into()),
-        )
+        RunnerView::new(coll, a, rigel_engine::Trust::Full, Some("staging".into()))
     });
     view.update(cx, |v, cx| {
         v.e2e_configure(None, Some("staging"), 1, 0, false, None);

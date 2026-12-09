@@ -421,6 +421,10 @@ impl AppView {
         }
         theme::set_ui_scale(settings.ui_scale);
         theme::set_editor_px(settings.editor_px);
+        crate::outside_files::set_ephemeral(ephemeral);
+        cx.set_global(crate::outside_files::OutsideFilesPref(
+            settings.outside_files,
+        ));
 
         // Before any field is created: fields attach to it as they are built.
         let var_complete = crate::widgets::var_complete::VarComplete::install(cx);
@@ -511,6 +515,16 @@ impl AppView {
             },
         ));
         subs.push(cx.observe(&updater, |_, _, cx| cx.notify()));
+        // "Files outside the collection" changed (Settings, or "Remember my choice").
+        subs.push(cx.observe_global::<crate::outside_files::OutsideFilesPref>(
+            |this: &mut Self, cx| {
+                let mode = cx.global::<crate::outside_files::OutsideFilesPref>().0;
+                if this.settings.outside_files != mode {
+                    this.settings.outside_files = mode;
+                    this.save_settings();
+                }
+            },
+        ));
         subs.push(
             cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                 this.window_activation_changed(window, cx)
@@ -631,14 +645,6 @@ impl AppView {
             crate::model::ThemeMode::Dark => "Dark",
         };
         self.toast(format!("Theme: {name}"), cx);
-    }
-
-    /// Set the engine's outside-files opt-in (persisted). Used by panels.
-    #[allow(dead_code)]
-    pub fn set_allow_outside_files(&mut self, on: bool, cx: &mut Context<Self>) {
-        self.settings.allow_outside_files = on;
-        self.save_settings();
-        cx.notify();
     }
 
     /// Called once per render: records time to first frame.

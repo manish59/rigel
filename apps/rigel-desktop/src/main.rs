@@ -32,6 +32,7 @@ mod model;
 mod new_collection;
 mod open_ui;
 mod ops;
+mod outside_files;
 mod palette;
 mod panels;
 mod paths;

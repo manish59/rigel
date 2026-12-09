@@ -86,8 +86,8 @@ pub struct Env {
     pub base_dir: std::path::PathBuf,
     /// Auth inherited from folders/collection when the request says inherit.
     pub inherited_auth: Auth,
-    /// Permit file parts outside the collection (explicit opt-in).
-    pub allow_outside_files: bool,
+    /// Files outside the collection this user allowed (see `outside_files.rs`).
+    pub allowed_outside_files: rigel_engine::AllowedFiles,
     /// Collection skeleton (folder chain with auth and scripts) for the
     /// request; see [`skeleton`]. When `None`, `inherited_auth` stands in.
     pub collection: Option<Arc<Collection>>,
@@ -333,7 +333,7 @@ fn send_options(env: &Env) -> SendOptions {
         // Run values (extracted, set by scripts or by hand) beat the environment (ADR 0030).
         run_values: env.vars.local.clone(),
         base_dir: env.base_dir.clone(),
-        allow_outside_files: env.allow_outside_files,
+        allowed_outside_files: env.allowed_outside_files.clone(),
         interactive: false,
         run_scripts: env.run_scripts,
         trust: env.trust,

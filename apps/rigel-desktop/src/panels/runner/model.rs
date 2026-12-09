@@ -68,7 +68,6 @@ impl RunConfig {
         collection: &Collection,
         data: Vec<VarMap>,
         base_dir: &Path,
-        allow_outside_files: bool,
         trust: rigel_engine::Trust,
     ) -> RunOptions {
         let environment = self
@@ -89,7 +88,8 @@ impl RunConfig {
             bail: self.bail,
             delay: (self.delay_ms > 0).then(|| Duration::from_millis(self.delay_ms)),
             base_dir: base_dir.to_path_buf(),
-            allow_outside_files,
+            // Files outside the collection this user allowed (BUG-011).
+            allowed_outside_files: crate::outside_files::allowed(base_dir),
             trust,
             contract: crate::panels::spec::logic::contract::current(base_dir),
             ..RunOptions::default()

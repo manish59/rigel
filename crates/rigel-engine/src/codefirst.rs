@@ -280,6 +280,7 @@ impl Runner {
             run_values: opts.run_values.clone(),
             base_dir: opts.base_dir.clone(),
             allow_outside_files: opts.allow_outside_files,
+            allowed_outside_files: opts.allowed_outside_files.clone(),
             script_limits: opts.script_limits,
             interactive: opts.interactive,
             run_scripts: true,

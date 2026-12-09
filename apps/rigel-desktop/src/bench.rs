@@ -191,7 +191,7 @@ pub async fn run(view: WeakEntity<AppView>, port: u16, cx: &mut Cx) -> Option<()
             vars: Default::default(),
             base_dir: std::path::PathBuf::from("."),
             inherited_auth: rigel_model::Auth::None,
-            allow_outside_files: false,
+            allowed_outside_files: Default::default(),
             collection: None,
             path: String::new(),
             run_scripts: false,

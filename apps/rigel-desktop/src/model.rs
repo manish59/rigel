@@ -71,8 +71,8 @@ pub struct Settings {
     pub recent: Vec<PathBuf>,
     /// Appearance.
     pub theme: ThemeMode,
-    /// Allow file parts outside the collection folder (engine opt-in).
-    pub allow_outside_files: bool,
+    /// What picking a file outside the collection does (ask, copy, use in place).
+    pub outside_files: OutsideFiles,
     /// Index of the active collection tab in `open_collections`.
     pub active_collection: usize,
     /// Update preferences (channel, automatic check and download, last check).
@@ -85,6 +85,19 @@ pub struct Settings {
     pub projects: Vec<WorkspacePref>,
     /// Offer Collection view when a workspace is large ("Don't ask again" clears it).
     pub ask_large_workspace: bool,
+}
+
+/// What picking a file outside the collection does (Rigel settings, BUG-011).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OutsideFiles {
+    /// Ask each time: copy it in, or use it from where it is.
+    #[default]
+    Ask,
+    /// Copy it into the collection's `files/` folder.
+    Copy,
+    /// Use it from where it is (allowed for this user on this computer only).
+    InPlace,
 }
 
 /// How the sidebar shows a workspace of collections.
@@ -134,7 +147,7 @@ impl Default for Settings {
             split_ratio: 0.55,
             recent: Vec::new(),
             theme: ThemeMode::System,
-            allow_outside_files: false,
+            outside_files: OutsideFiles::Ask,
             active_collection: 0,
             updates: rigel_update::UserSettings::default(),
             open_collections: Vec::new(),

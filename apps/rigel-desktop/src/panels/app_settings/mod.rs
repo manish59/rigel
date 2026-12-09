@@ -1,5 +1,5 @@
 //! App settings window: appearance, proxy, TLS and client certificates,
-//! default timeout and redirects, outside-file opt-in, scripting info, updates.
+//! default timeout and redirects, files outside the collection, scripting info, updates.
 //!
 //! The view edits a [`prefs::NetPrefs`] copy and emits events; `AppView`
 //! persists them and applies them to sends (see `host.rs`).
@@ -12,7 +12,7 @@ use gpui_component::input::{Input, InputEvent, InputState};
 use rigel_model::{ProxyMode, TlsVersion};
 
 use super::request::settings::form::parse_timeout;
-use crate::model::{EDITOR_PX_RANGE, ThemeMode};
+use crate::model::{EDITOR_PX_RANGE, OutsideFiles, ThemeMode};
 use crate::theme::{font, pal, radius, s};
 use crate::ui::{
     BtnKind, BtnSize, button, field_box, icon, menu_item, reset_link, select_trigger,
@@ -40,8 +40,8 @@ pub enum AppSettingsEvent {
     Theme(ThemeMode),
     /// New editor font size in px.
     EditorPx(f32),
-    /// Allow files outside the collection.
-    AllowOutside(bool),
+    /// What picking a file outside the collection does.
+    OutsideFiles(OutsideFiles),
     /// Open the "Report a problem" sheet.
     ReportProblem,
 }
@@ -55,8 +55,8 @@ pub struct AppSettingsInit {
     pub theme: ThemeMode,
     /// Editor font size.
     pub editor_px: f32,
-    /// Files outside the collection allowed.
-    pub allow_outside: bool,
+    /// What picking a file outside the collection does.
+    pub outside_files: OutsideFiles,
     /// The app's update controller (Settings > Updates).
     pub updater: Entity<crate::updater::Updater>,
     /// Open on the Updates section.
@@ -85,7 +85,7 @@ pub struct AppSettingsView {
     prefs: NetPrefs,
     theme: ThemeMode,
     editor_px: f32,
-    allow_outside: bool,
+    outside_files: OutsideFiles,
     inputs: Vec<(Field, Entity<InputState>, Subscription)>,
     proxy_err: Option<String>,
     timeout_err: Option<String>,
@@ -109,7 +109,7 @@ impl AppSettingsView {
             prefs: init.prefs,
             theme: init.theme,
             editor_px: init.editor_px,
-            allow_outside: init.allow_outside,
+            outside_files: init.outside_files,
             inputs: Vec::new(),
             proxy_err: None,
             timeout_err: None,
@@ -311,12 +311,17 @@ impl Section {
     }
 }
 
+/// The "Files outside the collection" choices, in menu order.
+const OUTSIDE_MODES: [OutsideFiles; 3] =
+    [OutsideFiles::Ask, OutsideFiles::Copy, OutsideFiles::InPlace];
+
 /// Options of the select menus, by menu key.
 fn menu_options(key: &str) -> &'static [&'static str] {
     match key {
         "theme" => &["System", "Light", "Dark"],
         "proxy" => &["System", "No proxy", "Custom"],
         "channel" => &["Stable", "Beta"],
+        "outside" => &["Ask", "Copy into collection", "Use in place"],
         _ => &["Default (1.2)", "1.2", "1.3"],
     }
 }
@@ -335,6 +340,12 @@ impl AppSettingsView {
                 cx,
             ),
             "channel" => self.choose_channel(ix, cx),
+            "outside" => {
+                let m = OUTSIDE_MODES[ix];
+                self.outside_files = m;
+                cx.emit(AppSettingsEvent::OutsideFiles(m));
+                cx.notify();
+            }
             _ => {
                 self.prefs.min_tls = [None, Some(TlsVersion::V1_2), Some(TlsVersion::V1_3)][ix];
                 self.commit(cx);
@@ -832,28 +843,11 @@ impl AppSettingsView {
                     },
                 )),
             );
-        let outside_ctl = div()
-            .flex()
-            .items_center()
-            .gap(s(8.))
-            .when(self.allow_outside, |d| {
-                d.child(
-                    reset_link("outside-reset", p).on_click(cx.listener(|this, _, _, cx| {
-                        this.allow_outside = false;
-                        cx.emit(AppSettingsEvent::AllowOutside(false));
-                        cx.notify();
-                    })),
-                )
-            })
-            .child(
-                switch("allow-outside", self.allow_outside, p).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.allow_outside = !this.allow_outside;
-                        cx.emit(AppSettingsEvent::AllowOutside(this.allow_outside));
-                        cx.notify();
-                    },
-                )),
-            );
+        let outside_ix = OUTSIDE_MODES
+            .iter()
+            .position(|m| *m == self.outside_files)
+            .unwrap_or(0);
+        let outside_ctl = self.select("outside", outside_ix, p, cx);
         let timeout_help = self.timeout_err.clone().unwrap_or_else(|| {
             "Applies to requests that do not set their own. Empty means no limit.".to_owned()
         });
@@ -874,8 +868,11 @@ impl AppSettingsView {
                     p,
                 ))
                 .child(settings_row(
-                    "Allow files outside the collection",
-                    Some("Uploads and certificates may then be read from any path."),
+                    "Files outside the collection",
+                    Some(
+                        "When you pick one: ask, copy it into the collection (teammates and \
+                         CI get it), or use it from where it is (this computer only).",
+                    ),
                     false,
                     outside_ctl,
                     p,

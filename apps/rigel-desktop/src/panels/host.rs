@@ -503,7 +503,6 @@ impl AppView {
         let Some(ws) = self.ws.as_ref() else { return };
         let ctx = RunsContext {
             root: ws.root.clone(),
-            allow_outside: self.settings.allow_outside_files,
             trust: ws.trust.level(),
             env_name: ws
                 .active_env
@@ -533,7 +532,6 @@ impl AppView {
         let Some(ws) = self.ws.as_ref() else { return };
         let ctx = LoadContext {
             root: ws.root.clone(),
-            allow_outside: self.settings.allow_outside_files,
             trust: ws.trust.level(),
             env_name: ws
                 .active_env
@@ -882,7 +880,6 @@ impl AppView {
             .as_ref()
             .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
             .map(|e| e.name.clone());
-        let allow = self.settings.allow_outside_files;
         let trust = self
             .ws
             .as_ref()
@@ -908,7 +905,7 @@ impl AppView {
                 this.close_tool(cx);
                 if tool == Tool::Runner {
                     let c = Arc::new(c);
-                    let view = cx.new(|_| RunnerView::new(c, root, allow, trust, env_name));
+                    let view = cx.new(|_| RunnerView::new(c, root, trust, env_name));
                     if folder.is_some() {
                         view.update(cx, |v, cx| v.select_path(folder, cx));
                     }

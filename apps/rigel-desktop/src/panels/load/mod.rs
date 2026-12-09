@@ -37,8 +37,6 @@ use crate::panels::runs::{PickItem, pick_items};
 pub struct LoadContext {
     /// Collection root.
     pub root: PathBuf,
-    /// Allow uploads outside the collection (app setting).
-    pub allow_outside: bool,
     /// Workspace trust level.
     pub trust: Trust,
     /// Environment active in the app; the default for a new profile.
@@ -179,7 +177,7 @@ pub fn prepare(
 ) -> Result<Prepared, PrepError> {
     let mut opts = RunOptions {
         base_dir: ctx.root.clone(),
-        allow_outside_files: ctx.allow_outside,
+        allowed_outside_files: crate::outside_files::allowed(&ctx.root),
         trust: ctx.trust,
         ..RunOptions::default()
     };

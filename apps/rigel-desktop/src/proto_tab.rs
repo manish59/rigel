@@ -332,7 +332,6 @@ impl AppView {
         let root = crate::model::base_dir_for(self.root(), &self.cache_dir);
         let client = self.client.clone();
         let tokens = self.tokens.clone();
-        let allow_outside_files = self.settings.allow_outside_files;
         let trust = self
             .ws
             .as_ref()
@@ -353,13 +352,14 @@ impl AppView {
             }
             let ctxinfo = crate::exec::read_context(&root, src.as_deref());
             let vars = scopes;
+            let allowed_outside_files = crate::outside_files::allowed(&root);
             let env = crate::exec::Env {
                 client,
                 tokens,
                 vars,
                 base_dir: root,
                 inherited_auth: ctxinfo.auth,
-                allow_outside_files,
+                allowed_outside_files,
                 collection: Some(ctxinfo.collection),
                 path: src.unwrap_or_default(),
                 run_scripts: true,

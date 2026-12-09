@@ -26,7 +26,7 @@ impl AppView {
             prefs: prefs::current(),
             theme: self.settings.theme,
             editor_px: self.settings.editor_px,
-            allow_outside: self.settings.allow_outside_files,
+            outside_files: self.settings.outside_files,
             updater: self.updater.clone(),
             open_updates: updates,
         };
@@ -51,7 +51,10 @@ impl AppView {
                     this.save_settings();
                     cx.notify();
                 }
-                AppSettingsEvent::AllowOutside(on) => this.set_allow_outside_files(*on, cx),
+                AppSettingsEvent::OutsideFiles(m) => {
+                    // The app's observer persists it.
+                    cx.set_global(crate::outside_files::OutsideFilesPref(*m));
+                }
                 AppSettingsEvent::ReportProblem => {
                     this.close_tool(cx);
                     this.open_report(rigel_diag::issue::Kind::Bug, false, window, cx);

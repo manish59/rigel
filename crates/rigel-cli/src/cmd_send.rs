@@ -747,6 +747,7 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             .clone()
             .unwrap_or_else(|| PathBuf::from(".")),
         allow_outside_files: false,
+        allowed_outside_files: Default::default(),
         script_limits: Limits {
             timeout: Duration::from_millis(args.timeout_script),
             ..Default::default()

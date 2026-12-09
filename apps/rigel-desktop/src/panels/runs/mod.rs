@@ -43,8 +43,6 @@ const HISTORY_LIMIT: usize = 300;
 pub struct RunsContext {
     /// Collection root.
     pub root: PathBuf,
-    /// Allow uploads outside the collection (app setting).
-    pub allow_outside: bool,
     /// Workspace trust level.
     pub trust: Trust,
     /// Environment active in the app; the default for new configurations.
@@ -795,7 +793,6 @@ impl RunsView {
             overrides,
             seed,
             rerun_of,
-            allow_outside_files: ctx.allow_outside,
             trust: ctx.trust,
         };
         // The engine future is not `Send`: drive it on a blocking thread.

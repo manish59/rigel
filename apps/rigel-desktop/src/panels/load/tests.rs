@@ -11,7 +11,6 @@ use super::{LoadContext, LoadView, set};
 fn ctx(root: &std::path::Path) -> LoadContext {
     LoadContext {
         root: root.to_path_buf(),
-        allow_outside: false,
         trust: rigel_engine::Trust::Full,
         // The demo project's selected environment (holds `base_url`).
         env_name: Some("local".into()),

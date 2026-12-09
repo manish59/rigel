@@ -388,13 +388,9 @@ impl RunnerView {
         let (ctx, mut crx) = tokio::sync::oneshot::channel::<()>();
         self.cancel = Some(ctx);
         let collection = self.collection.clone();
-        let mut base = self.config.to_options(
-            &collection,
-            Vec::new(),
-            &self.base_dir,
-            self.allow_outside_files,
-            self.trust,
-        );
+        let mut base = self
+            .config
+            .to_options(&collection, Vec::new(), &self.base_dir, self.trust);
         if let Err(e) = self.options.apply(&mut base) {
             self.state.fail(e);
             self.cancel = None;

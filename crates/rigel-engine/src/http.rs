@@ -224,13 +224,67 @@ pub fn substitute_path_vars(url: &str, vars: &[KeyValue], i: &dyn Fn(&str) -> St
     out
 }
 
+/// Files outside the collection that the user allowed a send to read: exact
+/// canonical paths (the desktop records a file when the user picks it "in place").
+/// Unlike `allow_outside_files`, nothing else outside the collection becomes
+/// readable. Cheap to clone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AllowedFiles(Arc<[PathBuf]>);
+
+impl AllowedFiles {
+    /// An allow-list of these canonical paths.
+    pub fn new(paths: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self(paths.into_iter().collect())
+    }
+
+    /// True when `canonical` is on the list.
+    pub fn contains(&self, canonical: &Path) -> bool {
+        self.0.iter().any(|p| p == canonical)
+    }
+
+    /// True when no file is allowed.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The allowed paths.
+    pub fn paths(&self) -> &[PathBuf] {
+        &self.0
+    }
+}
+
+/// Text before the path in the refusal of an existing file outside the collection.
+const OUTSIDE_REFUSED: &str = "file outside the collection is not allowed: ";
+/// Text after that path.
+const OUTSIDE_HINT: &str = " (allow this file in the desktop app, copy it into the collection, or use --allow-files-outside-collection)";
+
+/// The canonical path named by an upload refusal (an existing file outside the
+/// collection that is not allowed), so a UI can offer to allow exactly that
+/// file. `None` for any other error text.
+pub fn refused_outside_file(error: &str) -> Option<PathBuf> {
+    let start = error.find(OUTSIDE_REFUSED)? + OUTSIDE_REFUSED.len();
+    let rest = &error[start..];
+    let end = rest.rfind(OUTSIDE_HINT)?;
+    Some(PathBuf::from(&rest[..end]))
+}
+
+/// The refusal of `resolved`, an existing file outside the collection (read
+/// back by [`refused_outside_file`]).
+fn refused(resolved: &Path) -> HttpError {
+    HttpError::Invalid(format!(
+        "{OUTSIDE_REFUSED}{}{OUTSIDE_HINT}",
+        resolved.display()
+    ))
+}
+
 /// Resolve an upload path against `base_dir`. Unless `allow_outside` is set,
 /// absolute paths, `..` components and symlinks leading outside `base_dir`
-/// are rejected.
+/// are rejected, except a file whose canonical path is in `allowed`.
 async fn resolve_upload(
     base_dir: &Path,
     rel: &str,
     allow_outside: bool,
+    allowed: &AllowedFiles,
 ) -> Result<PathBuf, HttpError> {
     // A path saved on Windows (`files\a.txt`) works on macOS and Linux too.
     let portable;
@@ -253,10 +307,15 @@ async fn resolve_upload(
             )
         });
     if bad {
-        return Err(HttpError::Invalid(format!(
-            "file path {rel:?} must be relative to the collection and contain no '..' \
-             (use --allow-files-outside-collection to override)"
-        )));
+        // An existing file: allowed exactly, or refused by name (the UI offers to allow it).
+        return match tokio::fs::canonicalize(&joined).await {
+            Ok(resolved) if allowed.contains(&resolved) => Ok(resolved),
+            Ok(resolved) => Err(refused(&resolved)),
+            Err(_) => Err(HttpError::Invalid(format!(
+                "file path {rel:?} must be relative to the collection and contain no '..' \
+                 (use --allow-files-outside-collection to override)"
+            ))),
+        };
     }
     let canon = |path: PathBuf| async move {
         tokio::fs::canonicalize(&path)
@@ -266,10 +325,10 @@ async fn resolve_upload(
     let resolved = canon(joined).await?;
     let base = canon(base_dir.to_owned()).await?;
     if !resolved.starts_with(&base) {
-        return Err(HttpError::Invalid(format!(
-            "file path {rel:?} resolves outside the collection directory \
-             (use --allow-files-outside-collection to override)"
-        )));
+        if allowed.contains(&resolved) {
+            return Ok(resolved);
+        }
+        return Err(refused(&resolved));
     }
     Ok(resolved)
 }
@@ -287,6 +346,28 @@ pub async fn prepare(
     vars: &VariableScopes,
     base_dir: &Path,
     allow_outside_files: bool,
+) -> Result<(PreparedRequest, String), HttpError> {
+    prepare_allowing(
+        req,
+        view,
+        auth,
+        vars,
+        base_dir,
+        allow_outside_files,
+        &AllowedFiles::default(),
+    )
+    .await
+}
+
+/// [`prepare`], also reading the files outside the collection in `allowed`.
+pub async fn prepare_allowing(
+    req: &Request,
+    view: &ScriptRequest,
+    auth: &Auth,
+    vars: &VariableScopes,
+    base_dir: &Path,
+    allow_outside_files: bool,
+    allowed: &AllowedFiles,
 ) -> Result<(PreparedRequest, String), HttpError> {
     let i = |s: &str| interpolate(s, vars);
 
@@ -457,7 +538,8 @@ pub async fn prepare(
                 }
                 let override_name = p.file_name.as_deref().map(&i).filter(|n| !n.is_empty());
                 for file in files {
-                    let path = resolve_upload(base_dir, &i(file), allow_outside_files).await?;
+                    let path =
+                        resolve_upload(base_dir, &i(file), allow_outside_files, allowed).await?;
                     let len = tokio::fs::metadata(&path)
                         .await
                         .map_err(|e| {
@@ -481,7 +563,7 @@ pub async fn prepare(
             PreparedBody::Multipart(out)
         }
         Body::Binary { path, content_type } => {
-            let path = resolve_upload(base_dir, &i(path), allow_outside_files).await?;
+            let path = resolve_upload(base_dir, &i(path), allow_outside_files, allowed).await?;
             let ct = content_type
                 .as_deref()
                 .map(&i)
@@ -1178,7 +1260,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("files")).unwrap();
         std::fs::write(d.path().join("files").join("a.txt"), "x").unwrap();
-        let p = resolve_upload(d.path(), r"files\a.txt", false)
+        let p = resolve_upload(d.path(), r"files\a.txt", false, &AllowedFiles::default())
             .await
             .unwrap();
         assert!(
@@ -1186,7 +1268,7 @@ mod tests {
             "{}",
             p.display()
         );
-        let p2 = resolve_upload(d.path(), "files/a.txt", false)
+        let p2 = resolve_upload(d.path(), "files/a.txt", false, &AllowedFiles::default())
             .await
             .unwrap();
         assert_eq!(p, p2);
@@ -1197,7 +1279,9 @@ mod tests {
             r"C:\Windows\win.ini",
         ] {
             assert!(
-                resolve_upload(d.path(), bad, false).await.is_err(),
+                resolve_upload(d.path(), bad, false, &AllowedFiles::default())
+                    .await
+                    .is_err(),
                 "{bad} was allowed"
             );
         }

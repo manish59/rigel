@@ -15,7 +15,7 @@ fn init(cx: &mut gpui::App) -> AppSettingsInit {
         prefs: NetPrefs::default(),
         theme: ThemeMode::System,
         editor_px: 13.0,
-        allow_outside: false,
+        outside_files: crate::model::OutsideFiles::Ask,
         updater: cx.new(|cx| {
             crate::updater::Updater::new(rigel_update::UserSettings::default(), true, cx)
         }),
@@ -73,6 +73,14 @@ async fn edits_emit_events_and_invalid_input_is_held_back(cx: &mut TestAppContex
     assert!(matches!(
         seen.borrow().last(),
         Some(AppSettingsEvent::EditorPx(px)) if *px <= 28.0
+    ));
+    // Files outside the collection: Ask / Copy / Use in place, reported as chosen.
+    view.update(vcx, |v, cx| v.choose("outside", 2, cx));
+    assert!(matches!(
+        seen.borrow().last(),
+        Some(AppSettingsEvent::OutsideFiles(
+            crate::model::OutsideFiles::InPlace
+        ))
     ));
     // Rendering the window does not panic.
     vcx.run_until_parked();

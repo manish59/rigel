@@ -26,8 +26,6 @@ pub struct RunJob {
     pub seed: Option<u64>,
     /// Record this run repeated.
     pub rerun_of: Option<String>,
-    /// Allow uploads from outside the collection.
-    pub allow_outside_files: bool,
     /// Trust level of the collection.
     pub trust: Trust,
 }
@@ -90,7 +88,7 @@ pub fn execute(
     };
     let mut opts = RunOptions {
         base_dir: job.root.clone(),
-        allow_outside_files: job.allow_outside_files,
+        allowed_outside_files: crate::outside_files::allowed(&job.root),
         trust: job.trust,
         seed: job.seed,
         contract: crate::panels::spec::logic::contract::current(&job.root),

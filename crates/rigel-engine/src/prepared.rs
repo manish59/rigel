@@ -18,7 +18,9 @@ use rigel_script::{ConsoleLine, Engines, Header, ScriptInfo, ScriptRequest, Vari
 use serde::Serialize;
 
 use crate::auth::{self, AuthContext};
-use crate::http::{HttpClient, PreparedBody, PreparedRequest, prepare, script_view};
+use crate::http::{
+    AllowedFiles, HttpClient, PreparedBody, PreparedRequest, prepare_allowing, script_view,
+};
 use crate::runner::RequestResult;
 use crate::single::{ItemStage, SendOptions, Trust, restricted_file_use};
 use crate::template::{TemplateCtx, TemplateError};
@@ -55,17 +57,19 @@ pub(crate) async fn build_http(
     vars: &VariableScopes,
     base_dir: &Path,
     allow_outside_files: bool,
+    allowed_files: &AllowedFiles,
     auth_ctx: &AuthContext<'_>,
     correlate: Option<&str>,
     mode: BuildMode,
 ) -> Result<Built, String> {
-    let (mut prepared, display_url) = prepare(
+    let (mut prepared, display_url) = prepare_allowing(
         req,
         view,
         effective_auth,
         vars,
         base_dir,
         allow_outside_files,
+        allowed_files,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -364,6 +368,7 @@ pub async fn preview_one(
                 &vars,
                 &opts.base_dir,
                 opts.allow_outside_files,
+                &opts.allowed_outside_files,
                 &auth_ctx,
                 None,
                 BuildMode::Preview,

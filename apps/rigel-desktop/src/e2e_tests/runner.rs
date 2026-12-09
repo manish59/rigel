@@ -34,13 +34,7 @@ fn run(
     let coll = Arc::new(rigel_model::fs::load_collection(&c.dir).unwrap());
     let dir = c.dir.clone();
     let (view, vcx) = open_view(cx, move |_, _| {
-        RunnerView::new(
-            coll,
-            dir,
-            false,
-            rigel_engine::Trust::Full,
-            Some("dev".into()),
-        )
+        RunnerView::new(coll, dir, rigel_engine::Trust::Full, Some("dev".into()))
     });
     let only = only.map(str::to_owned);
     view.update(vcx, |v, cx| {

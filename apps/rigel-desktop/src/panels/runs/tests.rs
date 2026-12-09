@@ -52,7 +52,6 @@ async fn run_saved_config_twice_compare_and_rerun(cx: &mut TestAppContext) {
         v.set_context(
             RunsContext {
                 root: dir.path().to_path_buf(),
-                allow_outside: false,
                 trust: rigel_engine::Trust::Full,
                 env_name: None,
             },
@@ -164,7 +163,6 @@ async fn baseline_pin_diff_and_stored_response(cx: &mut TestAppContext) {
         v.set_context(
             RunsContext {
                 root: dir.path().to_path_buf(),
-                allow_outside: false,
                 trust: rigel_engine::Trust::Full,
                 env_name: None,
             },
@@ -271,7 +269,6 @@ async fn editor_creates_duplicates_and_deletes_configs(cx: &mut TestAppContext) 
         v.set_context(
             RunsContext {
                 root: dir.path().to_path_buf(),
-                allow_outside: false,
                 trust: rigel_engine::Trust::Full,
                 env_name: Some("local".into()),
             },

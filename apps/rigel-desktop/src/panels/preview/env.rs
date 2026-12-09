@@ -83,7 +83,6 @@ impl AppView {
         // No collection: an empty private dir, never the process cwd.
         let root = base_dir_for(self.root(), &self.cache_dir);
         let client = self.client.clone();
-        let allow_outside_files = self.settings.allow_outside_files;
         let tokens = self.tokens.clone();
         let trust = self
             .ws
@@ -117,13 +116,14 @@ impl AppView {
             }
             let ctxinfo = exec::read_context(&root, src.as_deref());
             let vars = scopes;
+            let allowed_outside_files = crate::outside_files::allowed(&root);
             Env {
                 client,
                 tokens,
                 vars,
                 base_dir: root,
                 inherited_auth: ctxinfo.auth,
-                allow_outside_files,
+                allowed_outside_files,
                 collection: Some(ctxinfo.collection),
                 path: src.unwrap_or_default(),
                 run_scripts: true,

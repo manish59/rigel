@@ -58,6 +58,8 @@ pub struct RunOptions {
     pub base_dir: PathBuf,
     /// Allow upload paths that are absolute or resolve outside `base_dir`.
     pub allow_outside_files: bool,
+    /// Files outside `base_dir` the user allowed one by one (canonical paths).
+    pub allowed_outside_files: crate::http::AllowedFiles,
     /// Cap on executed requests per iteration (guards `setNextRequest` loops).
     pub max_steps_per_iteration: usize,
     /// Allow auth flows that need a human (browser login, device code).
@@ -180,6 +182,7 @@ impl Default for RunOptions {
             script_limits: Limits::default(),
             base_dir: PathBuf::from("."),
             allow_outside_files: false,
+            allowed_outside_files: Default::default(),
             max_steps_per_iteration: MAX_STEPS_PER_ITERATION,
             interactive: false,
             network: None,
@@ -564,6 +567,7 @@ impl Runner {
             script_limits: opts.script_limits,
             base_dir: &opts.base_dir,
             allow_outside_files: opts.allow_outside_files,
+            allowed_outside_files: &opts.allowed_outside_files,
             interactive: opts.interactive,
             run_scripts: opts.trust == Trust::Full,
             trust: opts.trust,

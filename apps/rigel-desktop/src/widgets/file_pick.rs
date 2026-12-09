@@ -5,8 +5,8 @@
 //! path through [`plan`]. A file inside the collection folder is stored as a
 //! collection-relative path. A file outside offers two choices:
 //! [`Placement::CopyIntoCollection`] (recommended: portable and git-friendly)
-//! or [`Placement::AbsoluteReference`] (needs the engine's "allow outside
-//! files" opt-in, see `Settings::allow_outside_files`).
+//! or [`Placement::AbsoluteReference`] ("use from where it is": this user
+//! allows that exact file, see `outside_files.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ pub fn pick_files(
 pub enum Placement {
     /// Copy into `<collection>/files/` and reference it relatively.
     CopyIntoCollection,
-    /// Keep the absolute path (requires the outside-files opt-in).
+    /// Keep the absolute path (sent only once this user allowed the file).
     AbsoluteReference,
 }
 
@@ -50,12 +50,12 @@ pub enum Plan {
 }
 
 /// Result of applying a placement: the string to store in the request and
-/// whether the outside-files opt-in is needed to send it.
+/// whether the file stays outside the collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     /// Path to store (relative to the collection, or absolute).
     pub stored: String,
-    /// The engine needs `allow_outside_files` to read it.
+    /// The file stays outside: sending needs this user's allowance for it.
     pub needs_opt_in: bool,
 }
 

@@ -137,16 +137,16 @@ pub fn graphql_variables(text: &str) -> Option<String> {
 pub enum Placed {
     /// Inside the collection: store this relative path.
     Relative(String),
-    /// Outside: ask the user (copy into the collection or reference).
+    /// Outside: ask the user (copy into the collection or use it in place).
     Ask(PathBuf),
-    /// No collection folder is open: only an absolute reference is possible.
-    Absolute(String),
+    /// No collection folder is open: only using it in place is possible.
+    Absolute(PathBuf),
 }
 
 /// Classify a picked file against the collection root.
 pub fn place_file(root: Option<&Path>, picked: &Path) -> Placed {
     match root {
-        None => Placed::Absolute(picked.to_string_lossy().into_owned()),
+        None => Placed::Absolute(picked.to_owned()),
         Some(r) => match file_pick::plan(r, picked) {
             Plan::Inside(rel) => Placed::Relative(rel),
             Plan::NeedsChoice(p) => Placed::Ask(p),
@@ -155,14 +155,40 @@ pub fn place_file(root: Option<&Path>, picked: &Path) -> Placed {
 }
 
 /// Apply the user's choice for an outside file. Returns the stored path and
-/// whether sending it needs the outside-files opt-in. Does file I/O.
+/// whether it is used in place. "Use from where it is" records the file as
+/// allowed for this collection on this computer (`outside_files.rs`), so sends
+/// read exactly that file. Does file I/O.
 pub fn finish_outside(
     root: &Path,
     picked: &Path,
     how: Placement,
 ) -> Result<(String, bool), String> {
     let r = file_pick::resolve(root, picked, how)?;
+    if r.needs_opt_in {
+        crate::outside_files::allow(root, picked)?;
+    }
     Ok((r.stored, r.needs_opt_in))
+}
+
+/// The first file `body` reads that lies outside `base` (the collection root, or the
+/// scratch folder when none is open) and that this user has not allowed: sending it
+/// would be refused. Missing files are skipped (the send reports them). Does file I/O.
+pub fn blocked_file(body: &Body, base: &Path) -> Option<PathBuf> {
+    let files: Vec<&str> = match body {
+        Body::Binary { path, .. } => vec![path.as_str()],
+        Body::Multipart { parts } => parts
+            .iter()
+            .filter(|p| p.enabled)
+            .flat_map(|p| p.all_files().map(String::as_str))
+            .collect(),
+        _ => return None,
+    };
+    let canon_base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_owned());
+    files
+        .into_iter()
+        .filter(|f| !f.is_empty() && !f.contains("{{"))
+        .filter_map(|f| std::fs::canonicalize(base.join(f)).ok())
+        .find(|c| !c.starts_with(&canon_base) && !crate::outside_files::is_allowed(base, c))
 }
 
 /// Number of enabled parts whose file is missing or unset (sending would fail).

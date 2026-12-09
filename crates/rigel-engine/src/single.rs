@@ -22,7 +22,8 @@ use rigel_script::{
 
 use crate::auth::{self, AuthContext, TokenCache};
 use crate::http::{
-    HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest, Timing, script_view,
+    AllowedFiles, HttpClient, HttpError, HttpResponse, PreparedBody, PreparedRequest, Timing,
+    script_view,
 };
 use crate::runner::RequestResult;
 
@@ -56,6 +57,8 @@ pub struct SendOptions {
     pub base_dir: PathBuf,
     /// Allow upload paths that are absolute or resolve outside `base_dir`.
     pub allow_outside_files: bool,
+    /// Files outside `base_dir` the user allowed one by one (canonical paths).
+    pub allowed_outside_files: AllowedFiles,
     /// Limits applied to every script.
     pub script_limits: Limits,
     /// Allow auth flows that need a human (browser login, device code).
@@ -98,6 +101,7 @@ impl Default for SendOptions {
             run_values: VarMap::new(),
             base_dir: PathBuf::from("."),
             allow_outside_files: false,
+            allowed_outside_files: AllowedFiles::default(),
             script_limits: Limits::default(),
             interactive: false,
             run_scripts: true,
@@ -419,6 +423,7 @@ pub(crate) struct ExecParams<'a> {
     pub script_limits: Limits,
     pub base_dir: &'a std::path::Path,
     pub allow_outside_files: bool,
+    pub allowed_outside_files: &'a AllowedFiles,
     pub interactive: bool,
     pub run_scripts: bool,
     pub trust: Trust,
@@ -642,6 +647,7 @@ pub(crate) async fn single_setup<'a>(
         script_limits: opts.script_limits,
         base_dir: &opts.base_dir,
         allow_outside_files: opts.allow_outside_files,
+        allowed_outside_files: &opts.allowed_outside_files,
         interactive: opts.interactive,
         run_scripts: opts.run_scripts && opts.trust == Trust::Full,
         trust: opts.trust,
@@ -928,6 +934,7 @@ async fn execute_request_inner(
             vars,
             p.base_dir,
             p.allow_outside_files,
+            p.allowed_outside_files,
             &auth_ctx,
             correlate,
             crate::prepared::BuildMode::Send,
