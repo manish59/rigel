@@ -27,6 +27,7 @@ mod qa_messaging;
 mod qa_protocols;
 mod qa_traffic;
 mod qa_ui;
+mod rail;
 mod runner;
 mod safety;
 mod saving;
