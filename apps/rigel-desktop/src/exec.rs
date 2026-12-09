@@ -352,6 +352,8 @@ pub struct ItemRun {
     pub tests: Vec<TestResult>,
     /// A failed script or setup.
     pub error: Option<String>,
+    /// Variables after the scripts ran (environment and run values they set).
+    pub variables: Option<VariableScopes>,
 }
 
 /// Run one stage of a protocol item's scripts (see [`rigel_engine::ItemStage`]).
@@ -380,10 +382,12 @@ pub async fn run_item_stage(env: Env, request: Request, stage: rigel_engine::Ite
         Ok(out) => ItemRun {
             tests: out.result.tests,
             error: out.result.error,
+            variables: Some(out.variables),
         },
         Err(e) => ItemRun {
             tests: Vec::new(),
             error: Some(e.to_string()),
+            variables: None,
         },
     }
 }

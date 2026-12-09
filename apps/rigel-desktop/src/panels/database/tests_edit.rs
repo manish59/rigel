@@ -128,7 +128,9 @@ async fn edit_prefills_from_the_file_and_saves_back(cx: &mut TestAppContext) {
     set_field(&view, vcx, Field::Host, "db.internal");
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
-        status(&view, c).0.starts_with("Saved databases/pg.toml")
+        status(&view, c)
+            .0
+            .starts_with("Saved connections/databases/pg.toml")
     });
     let cfg = rigel_db::load_connection(&crate::project_ui::conns(d.path()), "pg").unwrap();
     assert_eq!(cfg.host.as_deref(), Some("db.internal"));
@@ -178,7 +180,7 @@ async fn edit_keeps_legacy_per_environment_variables(cx: &mut TestAppContext) {
     wait_until(vcx, "saved", |c| {
         status(&view, c)
             .0
-            .starts_with("Saved databases/orders.toml")
+            .starts_with("Saved connections/databases/orders.toml")
     });
     let cfg = rigel_db::load_connection(&crate::project_ui::conns(d.path()), "orders").unwrap();
     assert_eq!(cfg.host.as_deref(), Some("{{orders_db_host}}"));

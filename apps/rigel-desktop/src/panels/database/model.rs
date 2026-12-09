@@ -148,7 +148,9 @@ pub fn guard(
         if let SqlClass::Write(reason) = classify(s, dialect) {
             if !allow_writes {
                 return Guard::Refused(format!(
-                    "{reason}. Turn on \"Allow writes\" for this session to run it"
+                    "{reason}. {} for this session. Click \"{}\" to run it",
+                    super::WRITES_OFF,
+                    super::ALLOW_WRITES
                 ));
             }
             if production && !confirmed {

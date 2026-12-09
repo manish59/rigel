@@ -472,7 +472,7 @@ async fn i1_8(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "db-writes").await;
     let on = read_db(q, cx, |d| d.qa_status())
         .flatten()
-        .is_some_and(|(m, _)| m.starts_with("Writes allowed"));
+        .is_some_and(|(m, _)| m.starts_with("Writes: on"));
     q.check("Writes allowed for the session", on);
     run(q, cx, "orders", "DELETE FROM who").await;
     let asks = read_db(q, cx, |d| d.qa_confirming()).unwrap_or(false);
