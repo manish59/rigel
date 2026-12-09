@@ -326,3 +326,35 @@ fn jsonpath_errors() {
     let e = filter(STORE, "$.a..").unwrap_err();
     assert_eq!(e.line, 1);
 }
+
+#[test]
+fn python_tokens_strings_fstrings_decorators() {
+    let src = "@pytest.fixture\ndef check(resp):  # look\n    x = f\"id={resp['id']:>4} {{lit}}\"\n    pm.test(\"ok\", lambda: pm.expect(0x1F + 1.5e3).to.be.above(None))\ns = r'''raw\nstill \\n''' + b\"{{host}}\"\nif True and not x: return self";
+    let t = toks(Language::Python, src);
+    assert!(has(&t[0], "@pytest.fixture", Attr));
+    assert!(has(&t[1], "def", Keyword));
+    assert!(has(&t[1], "check", Tag));
+    assert!(has(&t[1], "# look", Comment));
+    // f-string: text segments are strings, the replacement field is code.
+    assert!(has(&t[2], "f\"id=", Str));
+    assert!(has(&t[2], "{", Punct));
+    assert!(has(&t[2], "'id'", Str));
+    assert!(has(&t[2], "4", Number));
+    assert!(has(&t[3], "pm", Key));
+    assert!(has(&t[3], "lambda", Keyword));
+    assert!(has(&t[3], "\"ok\"", Str));
+    assert!(has(&t[3], "0x1F", Number));
+    assert!(has(&t[3], "1.5e3", Number));
+    assert!(has(&t[3], "None", Literal));
+    // A triple-quoted raw string spans lines.
+    assert!(has(&t[4], "r'''raw", Str));
+    assert!(has(&t[5], "still \\n'''", Str));
+    assert!(has(&t[5], "{{host}}", Variable));
+    assert!(has(&t[6], "if", Keyword));
+    assert!(has(&t[6], "True", Literal));
+    assert!(has(&t[6], "not", Keyword));
+    assert!(has(&t[6], "self", Key));
+    // `{{...}}` outside strings is code, not a variable.
+    let code = toks(Language::Python, "d = {{1: 2}}");
+    assert!(!code[0].iter().any(|(_, k)| *k == Variable));
+}

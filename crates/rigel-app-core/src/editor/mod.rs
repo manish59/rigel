@@ -42,6 +42,8 @@ pub enum Language {
     JavaScript,
     /// GraphQL.
     GraphQl,
+    /// Python (scripts).
+    Python,
 }
 
 /// Indentation used when beautifying.

@@ -114,6 +114,11 @@ impl CodegenView {
                         Target::JavascriptFetch | Target::JavascriptAxios | Target::NodeHttps
                     ) {
                         Language::JavaScript
+                    } else if matches!(
+                        this.target,
+                        Target::PythonRequests | Target::PythonHttpClient
+                    ) {
+                        Language::Python
                     } else {
                         Language::Text
                     };
