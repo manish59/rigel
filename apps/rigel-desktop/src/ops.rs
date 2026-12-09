@@ -180,6 +180,43 @@ pub fn reorder(root: &Path, ordered: &[Sibling]) -> Res<()> {
     Ok(())
 }
 
+/// Sibling order after dropping a row onto the request `target` in the same list.
+/// `dragged` is the row's path before the drop and `moved` its path now (they
+/// differ when it came from another folder). The row takes the target's place:
+/// after the target when it moves down within the list, before it otherwise
+/// (placing "before" on a downward drag left the row where it was).
+pub fn drop_order(
+    siblings: Vec<Sibling>,
+    dragged: &str,
+    moved: &str,
+    is_folder: bool,
+    target: &str,
+) -> Vec<Sibling> {
+    let is_row = |p: &str| p == dragged || p == moved;
+    let from = siblings.iter().position(|(p, _)| is_row(p));
+    let to = siblings.iter().position(|(p, _)| p == target);
+    let mut order: Vec<Sibling> = siblings.into_iter().filter(|(p, _)| !is_row(p)).collect();
+    let at = match order.iter().position(|(p, _)| p == target) {
+        Some(i) if matches!((from, to), (Some(f), Some(t)) if f < t) => i + 1,
+        Some(i) => i,
+        None => order.len(),
+    };
+    order.insert(at, (moved.to_owned(), is_folder));
+    order
+}
+
+/// Set `req.seq` to the one in its file at `rel`, if the file exists. The
+/// sidebar owns the order: an open tab holds the `seq` it was opened with, and
+/// saving it must not undo a reorder made since.
+pub fn keep_disk_seq(root: &Path, rel: &str, req: &mut Request) {
+    if guard(rel).is_err() {
+        return;
+    }
+    if let Ok(disk) = rigel_workspace::load_request(&join(root, rel)) {
+        req.seq = disk.seq;
+    }
+}
+
 /// Rename without replacing an existing destination. Files use hard-link +
 /// unlink (atomic, fails with `AlreadyExists`); directories fall back to
 /// check-then-rename (POSIX rename only replaces empty directories).
@@ -314,6 +351,123 @@ mod tests {
         let moved = move_into(root, &a, &f).unwrap();
         assert_eq!(moved, "f/a.req.toml");
         assert!(move_into(root, &f, &f).is_err());
+    }
+
+    fn index_siblings(idx: &rigel_workspace::WorkspaceIndex) -> Vec<Sibling> {
+        idx.root
+            .items
+            .iter()
+            .map(|i| match i {
+                rigel_workspace::IndexItem::Folder(f) => (f.path.clone(), true),
+                rigel_workspace::IndexItem::Request(r) => (r.path.clone(), false),
+            })
+            .collect()
+    }
+
+    fn index_names(idx: &rigel_workspace::WorkspaceIndex) -> Vec<String> {
+        idx.root
+            .items
+            .iter()
+            .map(|i| match i {
+                rigel_workspace::IndexItem::Folder(f) => f.name.clone(),
+                rigel_workspace::IndexItem::Request(r) => r.name.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn drop_takes_the_targets_place() {
+        let sib =
+            |v: &[&str]| -> Vec<Sibling> { v.iter().map(|p| ((*p).to_owned(), false)).collect() };
+        let paths = |v: Vec<Sibling>| -> Vec<String> { v.into_iter().map(|(p, _)| p).collect() };
+        // Down by one: A onto B gives B, A, C (it used to stay A, B, C).
+        assert_eq!(
+            paths(drop_order(sib(&["a", "b", "c"]), "a", "a", false, "b")),
+            ["b", "a", "c"]
+        );
+        // Down to the end.
+        assert_eq!(
+            paths(drop_order(sib(&["a", "b", "c"]), "a", "a", false, "c")),
+            ["b", "c", "a"]
+        );
+        // Up: before the target.
+        assert_eq!(
+            paths(drop_order(sib(&["a", "b", "c"]), "c", "c", false, "a")),
+            ["c", "a", "b"]
+        );
+        // From another folder (already moved in): before the target.
+        assert_eq!(
+            paths(drop_order(sib(&["a", "b", "x"]), "f/x", "x", false, "b")),
+            ["a", "x", "b"]
+        );
+    }
+
+    /// BUG-004: a reorder in an ADR 0030 project (`<project>/collections/<name>`)
+    /// is kept on disk, in the sidebar index (even when the rewrite keeps each
+    /// file's length and lands in the same timestamp tick) and in runner order.
+    #[test]
+    fn reorder_sticks_on_disk_in_the_index_and_in_the_runner() {
+        let project = crate::test_project::project();
+        let root = project.path().join("collections").join("api");
+        std::fs::create_dir_all(&root).unwrap();
+        fs::save_collection(&root, &rigel_import::empty_collection("Api")).unwrap();
+        let a = new_request(&root, "", "A", 1, "").unwrap();
+        let b = new_request(&root, "", "B", 2, "").unwrap();
+        let c = new_request(&root, "", "C", 3, "").unwrap();
+        let f = new_folder(&root, "", "F", 4).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (mut idx, _) = rigel_workspace::WorkspaceIndex::open(&root, cache.path()).unwrap();
+        assert_eq!(index_names(&idx), ["A", "B", "C", "F"]);
+
+        // Drag A down onto B, then the folder F up onto A.
+        let order = drop_order(index_siblings(&idx), &a, &a, false, &b);
+        reorder(&root, &order).unwrap();
+        let paths: Vec<&str> = order.iter().map(|(p, _)| p.as_str()).collect();
+        idx.invalidate(&paths);
+        let (new, delta) = idx.revalidate(&root).unwrap();
+        assert!(!delta.is_empty());
+        idx = new;
+        assert_eq!(index_names(&idx), ["B", "A", "C", "F"]);
+
+        let order = drop_order(index_siblings(&idx), &f, &f, true, &a);
+        reorder(&root, &order).unwrap();
+        let paths: Vec<&str> = order.iter().map(|(p, _)| p.as_str()).collect();
+        idx.invalidate(&paths);
+        idx = idx.revalidate(&root).unwrap().0;
+        assert_eq!(index_names(&idx), ["B", "F", "A", "C"]);
+
+        // On disk: each file holds its new `seq`, the folder's in folder.toml.
+        let seq = |rel: &str| rigel_workspace::load_request(&root.join(rel)).unwrap().seq;
+        assert_eq!((seq(&b), seq(&a), seq(&c)), (1, 3, 4));
+        assert_eq!(read_folder_meta(&root.join(&f)).unwrap().seq, 2);
+
+        // A fresh open (no cache) and the runner's collection see the same order.
+        let fresh = tempfile::tempdir().unwrap();
+        let (reopened, _) = rigel_workspace::WorkspaceIndex::open(&root, fresh.path()).unwrap();
+        assert_eq!(index_names(&reopened), ["B", "F", "A", "C"]);
+        let col = fs::load_collection(&root).unwrap();
+        let top: Vec<String> = col
+            .root
+            .items
+            .iter()
+            .map(|i| match i {
+                rigel_model::Item::Folder(f) => f.name.clone(),
+                rigel_model::Item::Request(r) => r.request.name.clone(),
+            })
+            .collect();
+        assert_eq!(top, ["B", "F", "A", "C"]);
+        let run: Vec<String> = col
+            .flatten()
+            .iter()
+            .map(|(_, r)| r.request.name.clone())
+            .collect();
+        assert_eq!(run, ["B", "A", "C"]);
+
+        // Saving a tab opened before the reorder keeps the new `seq`.
+        let mut stale = rigel_workspace::load_request(&root.join(&a)).unwrap();
+        stale.seq = 1;
+        keep_disk_seq(&root, &a, &mut stale);
+        assert_eq!(stale.seq, 3);
     }
 
     #[test]
