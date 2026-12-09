@@ -83,6 +83,23 @@ pub(crate) fn resolve(req: &Request, vars: &VariableScopes) -> Result<Request, S
     Ok(out)
 }
 
+/// The statement and parameter values of a `[db]` item, resolved exactly as a run resolves
+/// them: `{{variables}}` in SQL text refused (see [`db_statement`]), each param interpolated.
+/// Callers that own their connection (the desktop query tab) bind these, so a tab Run and a
+/// collection run send the same thing.
+pub fn db_bind(
+    spec: &rigel_model::DbSpec,
+    vars: &VariableScopes,
+) -> Result<(String, Vec<String>), String> {
+    let sql = db_statement(&spec.sql, vars)?;
+    let params = spec
+        .params
+        .iter()
+        .map(|p| crate::vars::interpolate(p, vars))
+        .collect();
+    Ok((sql, params))
+}
+
 /// Resolve `{{variables}}` in a `[db]` statement without letting a value change its meaning.
 ///
 /// SQL statements must bind values through `params` (`$1`, `?`, `@P1`): a `{{variable}}`
@@ -589,6 +606,17 @@ mod tests {
             .unwrap()
             .sql;
         assert!(serde_json::from_str::<Value>(out.trim_start_matches("SELECT ")).is_err());
+    }
+
+    #[test]
+    fn db_bind_matches_the_run_path() {
+        let r = db_item("SELECT * FROM users WHERE email = $1", &["{{id}}"]);
+        let spec = r.db.clone().unwrap();
+        let (sql, params) = db_bind(&spec, &vars("ada@x.io")).unwrap();
+        let ran = resolve(&r, &vars("ada@x.io")).unwrap().db.unwrap();
+        assert_eq!((sql, params), (ran.sql, ran.params));
+        let bad = db_item("SELECT * FROM users WHERE email = {{id}}", &[]);
+        assert!(db_bind(&bad.db.unwrap(), &vars("x")).is_err());
     }
 
     #[test]

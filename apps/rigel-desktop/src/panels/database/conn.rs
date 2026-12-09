@@ -328,22 +328,22 @@ pub enum Msg {
     Error(String),
 }
 
-/// Run `stmts` in order, streaming messages. Stops at the first error.
-/// `max_rows` overrides the connection's cap (used by "load more").
+/// Run `stmts` in order, each with its bound parameter values, streaming messages. Stops
+/// at the first error. `max_rows` overrides the connection's cap (used by "load more").
 pub async fn run_statements(
     db: Arc<Database>,
     kind: String,
-    stmts: Vec<String>,
+    stmts: Vec<(String, Vec<DbValue>)>,
     max_rows: Option<usize>,
     tx: UnboundedSender<Msg>,
 ) {
     let dialect = Dialect::for_kind(&kind);
     let total = stmts.len();
-    for (index, sql) in stmts.iter().enumerate() {
+    for (index, (sql, params)) in stmts.iter().enumerate() {
         let _ = tx.send(Msg::Start { index, total });
         let t = Instant::now();
         if classify(sql, dialect).is_write() {
-            match db.execute(sql, &[]).await {
+            match db.execute(sql, params).await {
                 Ok(rows) => {
                     let _ = tx.send(Msg::Affected {
                         rows,
@@ -361,7 +361,7 @@ pub async fn run_statements(
         if let Some(m) = max_rows {
             opts.max_rows = m;
         }
-        let mut stream = match db.stream(sql, &[], Some(opts)).await {
+        let mut stream = match db.stream(sql, params, Some(opts)).await {
             Ok(s) => s,
             Err(e) => {
                 let _ = tx.send(Msg::Error(e.to_string()));

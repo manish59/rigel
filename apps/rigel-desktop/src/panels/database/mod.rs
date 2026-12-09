@@ -3,7 +3,7 @@
 //! A connection tree (from the collection's `databases/*.toml`) with a lazy
 //! schema browser, a SQL editor with completion from the loaded schema, a
 //! virtualized results grid, and the same safety rules as the CLI and
-//! `pm.db`: read-only by default, a per-session "Allow writes" switch, a typed
+//! `pm.db`: read-only by default, a per-session "Writes: off / on" switch, a typed
 //! confirmation for production writes. All I/O runs on the shared tokio
 //! runtime; this file only draws and applies messages.
 
@@ -13,6 +13,7 @@ mod copy;
 mod edit;
 pub mod model;
 pub mod ops;
+mod params;
 mod qa_hooks;
 mod tab;
 
@@ -50,6 +51,12 @@ const ROW_H: f32 = 24.0;
 const TREE_H: f32 = 24.0;
 /// Rows added by "Load more".
 const PAGE: usize = 10_000;
+/// The writes switch, as the toolbar and the refusal message name it.
+pub(crate) const WRITES_OFF: &str = "Writes: off";
+/// The writes switch when on.
+pub(crate) const WRITES_ON: &str = "Writes: on";
+/// The button inside a refusal.
+pub(crate) const ALLOW_WRITES: &str = "Allow writes for this session";
 
 /// Per-connection session state.
 struct Session {
@@ -150,6 +157,11 @@ pub enum DbEvent {
         /// Name after.
         new: String,
     },
+    /// Run of a query item: run its pre-request scripts, then call
+    /// [`DatabaseView::item_pre_done`] with the variables they leave.
+    RunItem,
+    /// "Reveal file": show this file in the platform file manager.
+    Reveal(std::path::PathBuf),
 }
 
 impl gpui::EventEmitter<DbEvent> for DatabaseView {}
@@ -222,6 +234,48 @@ fn save_plan(root: &std::path::Path, plan: SavePlan, create: bool) -> Result<(),
     rigel_db::save_connection(&crate::project_ui::conns(root), &plan.name, &plan.config)
         .map_err(|e| undo(format!("Cannot save databases/{}.toml: {e}", plan.name)))?;
     Ok(())
+}
+
+/// Beside a credential field whose value is in the OS keychain.
+pub(crate) const KEYCHAIN_MARK: &str = "stored in keychain ✓";
+
+/// Where database connection files are, as messages show it (project-relative).
+const CONN_DIR_SHOWN: &str = "connections/databases";
+
+/// The Save message: the file written and which credentials went to the keychain, e.g.
+/// "Saved connections/databases/auth_db.toml; user and password in the keychain".
+fn saved_message(
+    name: &str,
+    config: &ConnectionConfig,
+    secrets: &[(Option<String>, String, String)],
+) -> String {
+    let mut msg = format!("Saved {CONN_DIR_SHOWN}/{name}.toml");
+    let stored = |var: &Option<String>| {
+        var.as_ref()
+            .is_some_and(|v| secrets.iter().any(|(_, n, _)| n == v))
+    };
+    let parts: Vec<&str> = [
+        (stored(&config.user_var), "user"),
+        (stored(&config.password_var), "password"),
+        (stored(&config.url_var), "URL"),
+    ]
+    .into_iter()
+    .filter_map(|(on, what)| on.then_some(what))
+    .collect();
+    match parts.as_slice() {
+        [] => {}
+        [one] => msg.push_str(&format!("; {one} in the keychain")),
+        [init @ .., last] => {
+            msg.push_str(&format!("; {} and {last} in the keychain", init.join(", ")))
+        }
+    }
+    if !config.env.is_empty() {
+        msg.push_str(&format!(
+            "; own values in {}",
+            crate::model::count_noun(config.env.len(), "environment", "environments")
+        ));
+    }
+    msg
 }
 
 /// A SQLite `database` value that names a real file (not `:memory:` or a `{{var}}`).
@@ -300,6 +354,22 @@ pub struct DatabaseView {
     /// Show this form tab on the next frame (a Save error on another tab; "Add <env>
     /// values"). `Some(None)` is Default.
     pending_tab: Option<Option<String>>,
+    /// Hosted: the item's Params rows (`$1`, `?`, `@P1`), bound in order at run time.
+    params: Vec<Entity<InputState>>,
+    _param_subs: Vec<gpui::Subscription>,
+    /// Hosted in an app tab: the host runs the item's pre-request scripts before a Run
+    /// and hands back their variables ([`DatabaseView::item_pre_done`]).
+    pub(crate) host_scripts: bool,
+    /// Statements waiting for the item's pre-request scripts.
+    awaiting_pre: Option<Vec<String>>,
+    /// Values bound to the statements of the current item run (empty for a raw run).
+    bound: Vec<String>,
+    /// The connection the running (or last) statements were sent to.
+    run_conn: Option<String>,
+    /// The last run was refused because writes are off: `(connection, statements)`.
+    refused: Option<(String, Vec<String>)>,
+    /// After Save: what was written where (`message`, file), shown until the next form.
+    saved_note: Option<(String, std::path::PathBuf)>,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -396,6 +466,14 @@ impl DatabaseView {
             reconnect_after_reload: None,
             copy: None,
             pending_tab: None,
+            params: Vec::new(),
+            _param_subs: Vec::new(),
+            host_scripts: false,
+            awaiting_pre: None,
+            bound: Vec::new(),
+            run_conn: None,
+            refused: None,
+            saved_note: None,
             _subs: vec![sub, sub2, sub3, sub4],
         }
     }
@@ -776,7 +854,9 @@ impl DatabaseView {
                         }
                         this.rebuild_tree();
                         if let Some(stmts) = then {
-                            this.launch(stmts, false, cx);
+                            // The connection this run was started for, whatever is
+                            // selected now (BUG-001).
+                            this.launch(&name, stmts, false, cx);
                         }
                     }
                     Ok(Err(OpenErr::SignIn(vars))) => {
@@ -942,6 +1022,8 @@ impl DatabaseView {
     /// Run the selection or the statement at the caret (or every statement).
     pub fn run(&mut self, all: bool, cx: &mut Context<Self>) {
         let stmts = self.statements(all, cx);
+        // Ad-hoc text: nothing is bound.
+        self.bound.clear();
         self.run_stmts(stmts, false, cx);
     }
 
@@ -975,6 +1057,7 @@ impl DatabaseView {
         if let Some(s) = self.sessions.get(&name) {
             s.confirmed.store(confirmed, Ordering::SeqCst);
         }
+        self.refused = None;
         match model::guard(
             &stmts,
             &kind,
@@ -985,6 +1068,8 @@ impl DatabaseView {
             Guard::Run => {}
             Guard::Refused(why) => {
                 self.set_status(format!("Refused: {why}"), Level::Error);
+                // The error offers "Allow writes for this session" for this connection.
+                self.refused = Some((name, stmts));
                 cx.notify();
                 return;
             }
@@ -997,17 +1082,17 @@ impl DatabaseView {
         }
         let connected = self.sessions.get(&name).is_some_and(|s| s.db.is_some());
         if connected {
-            self.launch(stmts, false, cx);
+            self.launch(&name, stmts, false, cx);
         } else {
             self.connect(&name, Some(stmts), cx);
         }
     }
 
     /// Start streaming. `extend` raises the cap and keeps the loaded rows.
-    fn launch(&mut self, stmts: Vec<String>, extend: bool, cx: &mut Context<Self>) {
-        let Some(name) = self.active.clone() else {
-            return;
-        };
+    /// `name` is the connection the run was started for (never re-read from the selection:
+    /// a run that waited for its connection still goes there).
+    fn launch(&mut self, name: &str, stmts: Vec<String>, extend: bool, cx: &mut Context<Self>) {
+        let name = name.to_owned();
         let Some(db) = self.sessions.get(&name).and_then(|s| s.db.clone()) else {
             return;
         };
@@ -1026,6 +1111,21 @@ impl DatabaseView {
         }
         let sql_text = stmts.join(";\n");
         self.set_status("Running…", Level::Info);
+        let style = params::style(&kind);
+        let bound: Vec<DbValue> = self.bound.iter().cloned().map(DbValue::Text).collect();
+        let stmts: Vec<(String, Vec<DbValue>)> = stmts
+            .into_iter()
+            .map(|s| {
+                let p = match style {
+                    Some(st) if !bound.is_empty() && params::has_placeholder(&s, st) => {
+                        bound.clone()
+                    }
+                    _ => Vec::new(),
+                };
+                (s, p)
+            })
+            .collect();
+        self.run_conn = Some(name.clone());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let job = runtime().spawn(conn::run_statements(db, kind, stmts, max_rows, tx));
         self.running = Some(job);
@@ -1094,7 +1194,7 @@ impl DatabaseView {
                         this.set_status(format!("{summary} in {last_ms} ms"), Level::Ok)
                     }
                 }
-                if let Some(sess) = this.active.clone().and_then(|n| this.sessions.get_mut(&n)) {
+                if let Some(sess) = this.sessions.get_mut(&name) {
                     sess.confirmed.store(false, Ordering::SeqCst);
                     if !extend {
                         model::push_history(
@@ -1121,8 +1221,8 @@ impl DatabaseView {
         };
         job.abort();
         self.run_gen += 1;
-        if let Some(db) = self
-            .active
+        let on = self.run_conn.clone().or_else(|| self.active.clone());
+        if let Some(db) = on
             .as_ref()
             .and_then(|n| self.sessions.get(n))
             .and_then(|s| s.db.clone())
@@ -1131,7 +1231,7 @@ impl DatabaseView {
                 let _ = db.cancel().await;
             });
         }
-        if let Some(s) = self.active.clone().and_then(|n| self.sessions.get_mut(&n)) {
+        if let Some(s) = on.and_then(|n| self.sessions.get_mut(&n)) {
             s.confirmed.store(false, Ordering::SeqCst);
         }
         self.set_status(
@@ -1143,8 +1243,12 @@ impl DatabaseView {
 
     fn load_more(&mut self, cx: &mut Context<Self>) {
         let stmts = self.last_run.clone();
-        if stmts.len() == 1 && self.grid.truncated && self.running.is_none() {
-            self.launch(stmts, true, cx);
+        if stmts.len() == 1
+            && self.grid.truncated
+            && self.running.is_none()
+            && let Some(name) = self.run_conn.clone()
+        {
+            self.launch(&name, stmts, true, cx);
         }
     }
 
@@ -1239,15 +1343,50 @@ impl DatabaseView {
             let on = s.allow_writes;
             self.set_status(
                 if on {
-                    "Writes allowed for this session. Production writes still ask first"
+                    "Writes: on for this session. Production writes still ask first"
                 } else {
-                    "Read-only again"
+                    "Writes: off again (read-only)"
                 },
                 if on { Level::Info } else { Level::Ok },
             );
         }
+        self.refused = None;
         self.reset_connection(cx);
         cx.notify();
+    }
+
+    /// "Allow writes for this session" in a refusal: turn writes on for the connection the
+    /// refused statements were sent to (not whatever is selected now) and run them again.
+    /// Production still asks for the typed confirmation.
+    pub(crate) fn allow_writes_and_rerun(&mut self, cx: &mut Context<Self>) {
+        let Some((name, stmts)) = self.refused.take() else {
+            return;
+        };
+        let Some(s) = self.sessions.get_mut(&name) else {
+            return;
+        };
+        s.allow_writes = true;
+        // The open connection was made read-only: the next run reconnects with writes on.
+        if let Some(db) = s.db.take() {
+            runtime().spawn(async move {
+                let _ = db.close().await;
+            });
+        }
+        self.states.remove(&name);
+        if self.active.as_deref() != Some(name.as_str()) {
+            self.active = Some(name);
+        }
+        self.run_stmts(stmts, false, cx);
+    }
+
+    /// The editor's Run / Run all: an item tab runs the item (scripts, params); the
+    /// Database window runs the text as it is.
+    fn run_button(&mut self, all: bool, cx: &mut Context<Self>) {
+        if self.hosted {
+            self.item_run(all, cx);
+        } else {
+            self.run(all, cx);
+        }
     }
 
     fn toggle_prod(&mut self, cx: &mut Context<Self>) {
@@ -1278,6 +1417,43 @@ impl DatabaseView {
     }
 
     // ---- new connection form ------------------------------------------------------------------
+
+    /// "Saved connections/databases/x.toml; user and password in the keychain" with a link
+    /// that reveals the file: shown in the Connection sub-tab after a Save.
+    pub(super) fn saved_callout(&self, p: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (msg, file) = self.saved_note.clone()?;
+        Some(
+            crate::ui::id_div("db-saved-note")
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .p(s(8.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.ok).opacity(0.5))
+                .bg(p.c(p.ok).opacity(0.06))
+                .child(crate::ui::icon("circle-check", 14.0, p.c(p.ok)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.text))
+                        .child(msg),
+                )
+                .child(
+                    crate::ui::id_div("db-saved-reveal")
+                        .cursor_pointer()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.accent))
+                        .on_click(
+                            cx.listener(move |_, _, _, cx| cx.emit(DbEvent::Reveal(file.clone()))),
+                        )
+                        .child("Reveal file"),
+                )
+                .into_any_element(),
+        )
+    }
 
     pub(super) fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         const ALL: [Field; 11] = [
@@ -1358,6 +1534,7 @@ impl DatabaseView {
         self.copy = None;
         self.mode = Mode::NewConn;
         self.status = None;
+        self.saved_note = None;
         self.load_form_envs(cx);
         cx.notify();
     }
@@ -1820,8 +1997,8 @@ impl DatabaseView {
         let create = self.form.as_ref().is_some_and(|f| f.create_file);
         let root = ctx.root.clone();
         let name = plan.name.clone();
-        let has_secret = !plan.secrets.is_empty();
-        let envs = plan.config.env.len();
+        let saved = saved_message(&name, &plan.config, &plan.secrets);
+        let file = rigel_db::config::connection_path(&crate::project_ui::conns(&root), &name);
         self.set_status(format!("Saving {name}…"), Level::Info);
         let job = runtime().spawn_blocking(move || save_plan(&root, plan, create));
         cx.spawn(async move |this, cx| {
@@ -1831,19 +2008,10 @@ impl DatabaseView {
                     Ok(Ok(())) => {
                         this.mode = Mode::Main;
                         this.form = None;
-                        let mut msg = format!("Saved databases/{name}.toml");
-                        if envs > 0 {
-                            msg.push_str(&format!(
-                                " with its own values in {}",
-                                crate::model::count_noun(envs, "environment", "environments")
-                            ));
-                        }
-
-                        if has_secret {
-                            msg.push_str(" (secrets are in the OS keychain, not in files)");
-                        }
-                        msg.push_str(". Connecting…");
-                        this.set_status(msg, Level::Ok);
+                        // Where the file went and where the credentials are (BUG-005);
+                        // the Connection sub-tab keeps it after the status line moves on.
+                        this.saved_note = Some((saved.clone(), file));
+                        this.set_status(saved, Level::Ok);
                         this.select_after_reload = Some(name);
                         this.reload(cx);
                         connections_changed(cx);
@@ -1867,12 +2035,28 @@ impl DatabaseView {
     /// After Save: select the new connection, give it a starter query, focus the editor
     /// and connect, so Run works right away (or the status says why it cannot).
     fn open_saved(&mut self, name: &str, cx: &mut Context<Self>) {
+        // A query tab keeps the connection it runs on: a connection created from it is
+        // only chosen when the query has none (or names one that does not exist). Creating
+        // connections never re-binds the query to the newest one (BUG-001).
+        if self.hosted && self.active.is_some() && self.missing_connection().is_none() {
+            let on = self.active.clone().unwrap_or_default();
+            let saved = self.saved_note.as_ref().map(|(m, _)| m.clone());
+            self.set_status(
+                format!(
+                    "{}. This query still runs on {on}: pick {name} in the connection list to \
+                     use it",
+                    saved.unwrap_or_else(|| format!("Saved {name}"))
+                ),
+                Level::Ok,
+            );
+            return;
+        }
         if !self.trusted() {
             // Saved (files only); connecting waits until the collection is trusted.
             self.active = Some(name.to_owned());
             self.rebuild_tree();
             self.set_status(
-                format!("Saved databases/{name}.toml. {}", conn::UNTRUSTED),
+                format!("Saved {}/{name}.toml. {}", CONN_DIR_SHOWN, conn::UNTRUSTED),
                 Level::Info,
             );
             return;
@@ -2004,11 +2188,7 @@ impl DatabaseView {
             .child(
                 Self::btn(
                     "db-writes",
-                    if writes {
-                        "Writes allowed"
-                    } else {
-                        "Read-only"
-                    },
+                    if writes { WRITES_ON } else { WRITES_OFF },
                     "Allow statements that write, for this session only",
                     false,
                     p,
@@ -2197,12 +2377,12 @@ impl DatabaseView {
             .child(
                 Self::btn("db-run", "Run", run_tip, true, p)
                     .when(!has, |d| d.opacity(0.45).cursor_default())
-                    .on_click(cx.listener(|t, _, _, cx| t.run(false, cx))),
+                    .on_click(cx.listener(|t, _, _, cx| t.run_button(false, cx))),
             )
             .child(
                 Self::btn("db-run-all", "Run all", all_tip, false, p)
                     .when(!has, |d| d.opacity(0.45).cursor_default())
-                    .on_click(cx.listener(|t, _, _, cx| t.run(true, cx))),
+                    .on_click(cx.listener(|t, _, _, cx| t.run_button(true, cx))),
             )
             .when(running, |d| {
                 d.child(
@@ -2528,7 +2708,7 @@ impl DatabaseView {
                     .whitespace_nowrap()
                     .text_size(s(font::S))
                     .text_color(color)
-                    .child(msg),
+                    .child(msg.clone()),
             )
             .child(
                 div()
@@ -2599,6 +2779,30 @@ impl DatabaseView {
                         }),
                     ),
                 );
+        }
+        // A refused write: the way out is in the error itself (BUG-002).
+        if self.refused.is_some() && lvl == Level::Error && self.running.is_none() {
+            bar = bar.child(
+                Self::btn(
+                    "db-allow-writes",
+                    ALLOW_WRITES,
+                    "Turn writes on for this connection until the tab closes, and run the \
+                     statement again (production still asks for the typed name)",
+                    true,
+                    p,
+                )
+                .on_click(cx.listener(|t, _, _, cx| t.allow_writes_and_rerun(cx))),
+            );
+        }
+        if lvl == Level::Error {
+            let text = msg.clone();
+            bar = bar.child(
+                icon_btn("db-copy-error", "Copy", "Copy the error", p).on_click(cx.listener(
+                    move |_, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
+                    },
+                )),
+            );
         }
         let _ = sel;
         bar.into_any_element()
@@ -2909,6 +3113,16 @@ impl DatabaseView {
                         )
                         .on_click(cx.listener(|t, _, _, cx| t.new_sqlite_file(cx))),
                     );
+            }
+            // An edited connection's credential that is stored: say where (BUG-005).
+            if !on_env && edit::keeps_saved(f, field, existing) {
+                body = body.child(
+                    crate::ui::id_div(("db-in-keychain", field as usize))
+                        .flex_none()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.ok))
+                        .child(KEYCHAIN_MARK),
+                );
             }
             let text = model::field_label(&kind, field, existing);
             // On an environment tab, a typed value is an override (empty inherits).
@@ -3860,6 +4074,8 @@ impl DatabaseView {
 
 #[cfg(test)]
 mod e2e_hooks;
+#[cfg(test)]
+mod tests_bugs;
 #[cfg(test)]
 mod tests_edit;
 #[cfg(test)]

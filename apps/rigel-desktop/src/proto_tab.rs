@@ -163,8 +163,15 @@ impl AppView {
                     crate::panels::database::DbEvent::Renamed { old, new } => {
                         this.proto_db_renamed(id, old, new, cx)
                     }
+                    // A query item runs like any item: pre-request scripts first, then the
+                    // view binds its params from the variables they leave.
+                    crate::panels::database::DbEvent::RunItem => this.proto_db_pre(id, cx),
+                    crate::panels::database::DbEvent::Reveal(p) => {
+                        this.reveal_in_file_manager(p.clone(), cx)
+                    }
                 },
             ));
+            v.update(cx, |v, _| v.host_scripts = true);
         }
         // `{{` autocomplete in targets, message fields and payload editors
         // (database tabs keep their own SQL completion).
@@ -208,6 +215,22 @@ impl AppView {
             d.connection = new.to_owned();
         }
         self.proto_refresh(id, cx);
+    }
+
+    /// A query item's Run: clear its tests and run its pre-request scripts; their result
+    /// goes back to the view (see `proto_run_scripts`).
+    fn proto_db_pre(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(pr) = self
+            .tabs
+            .iter_mut()
+            .find(|t| t.id == id)
+            .and_then(|t| t.live.as_mut())
+            .and_then(|l| l.proto.as_mut())
+        {
+            pr.pre_tests.clear();
+            pr.tests.update(cx, |t, cx| t.set_results(&[], cx));
+        }
+        self.proto_run_scripts(id, rigel_engine::ItemStage::Pre, cx);
     }
 
     /// The hosted state of the active tab.
@@ -357,6 +380,7 @@ impl AppView {
                 Err(e) => crate::exec::ItemRun {
                     tests: Vec::new(),
                     error: Some(e.to_string()),
+                    variables: None,
                 },
             };
             this.update(cx, |this, cx| {
@@ -370,6 +394,11 @@ impl AppView {
                     return;
                 };
                 pr.script_busy = false;
+                // A query item waits for its pre-request scripts before it runs.
+                if !is_post && let ProtoView::Db(v) = &pr.view {
+                    let (vars, err) = (run.variables.clone(), run.error.clone());
+                    v.clone().update(cx, |v, cx| v.item_pre_done(vars, err, cx));
+                }
                 let mut shown = if is_post {
                     pr.pre_tests.clone()
                 } else {
@@ -434,7 +463,12 @@ impl AppView {
         }
         let starting = !view.bar(cx).busy;
         let id = self.tabs.get(self.active).map(|t| t.id);
-        if starting && let Some(id) = id {
+        // Query items start their pre-request scripts themselves (`DbEvent::RunItem`).
+        let db = matches!(view, ProtoView::Db(_));
+        if starting
+            && !db
+            && let Some(id) = id
+        {
             if let Some(pr) = self
                 .tabs
                 .get_mut(self.active)

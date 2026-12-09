@@ -237,7 +237,8 @@ impl Tools {
             |this: &mut AppView, view, ev: &super::database::DbEvent, cx| match ev {
                 super::database::DbEvent::TrustRequested => this.trust_from_db(view, cx),
                 // The window is not an item: nothing to follow.
-                super::database::DbEvent::Renamed { .. } => {}
+                super::database::DbEvent::Renamed { .. } | super::database::DbEvent::RunItem => {}
+                super::database::DbEvent::Reveal(p) => this.reveal_in_file_manager(p.clone(), cx),
             },
         );
         let conns = cx.new(|cx| super::conn_window::ConnWindow::new(window, cx));

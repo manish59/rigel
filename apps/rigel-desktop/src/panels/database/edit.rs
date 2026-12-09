@@ -80,7 +80,7 @@ pub(super) fn form_hint(fi: &FormInputs, f: Field, existing: bool) -> String {
 }
 
 /// `f` is a credential with a saved value in the edited connection.
-fn keeps_saved(fi: &FormInputs, f: Field, existing: bool) -> bool {
+pub(super) fn keeps_saved(fi: &FormInputs, f: Field, existing: bool) -> bool {
     let Some(e) = &fi.edit else {
         return false;
     };
@@ -502,7 +502,7 @@ impl DatabaseView {
                     Ok((uses, warnings)) => {
                         this.mode = Mode::Main;
                         this.form = None;
-                        let mut msg = format!("Saved databases/{new}.toml");
+                        let mut msg = format!("Saved {}/{new}.toml", super::CONN_DIR_SHOWN);
                         if new != old {
                             msg = format!(
                                 "Renamed {old} to {new} ({} updated)",

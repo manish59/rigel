@@ -67,7 +67,10 @@ async fn seed(ctx: &DbContext) {
 
 async fn collect(db: Arc<Database>, stmts: &[&str], max_rows: Option<usize>) -> Vec<Msg> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let stmts = stmts.iter().map(|s| (*s).to_owned()).collect();
+    let stmts = stmts
+        .iter()
+        .map(|s| ((*s).to_owned(), Vec::new()))
+        .collect();
     conn::run_statements(db, "sqlite".into(), stmts, max_rows, tx).await;
     let mut out = Vec::new();
     while let Ok(m) = rx.try_recv() {

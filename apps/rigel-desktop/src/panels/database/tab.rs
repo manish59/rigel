@@ -4,7 +4,9 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, MouseButton, Window, div};
+use gpui_component::input::{InputEvent, InputState};
 use rigel_model::{DbSpec, Request};
+use rigel_script::VariableScopes;
 
 use super::conn::DbContext;
 use super::{DatabaseView, Level};
@@ -12,27 +14,227 @@ use crate::panels::protocols::tab::{Bar, Status, SubTab, Tone, Watch, page};
 use crate::theme::{font, pal, s};
 
 impl DatabaseView {
-    /// Fill the tab from a saved `[db]` item: its connection and SQL.
-    pub fn load_request(&mut self, req: &Request, _window: &mut Window, cx: &mut Context<Self>) {
+    /// Fill the tab from a saved `[db]` item: its connection, SQL and params.
+    pub fn load_request(&mut self, req: &Request, window: &mut Window, cx: &mut Context<Self>) {
         let d = req.db.clone().unwrap_or_default();
         self.hosted = true;
         if !d.connection.is_empty() {
             self.active = Some(d.connection.clone());
         }
         self.editor.update(cx, |e, cx| e.set_text(&d.sql, cx));
+        self.params.clear();
+        self._param_subs.clear();
+        for v in &d.params {
+            self.push_param(v.clone(), window, cx);
+        }
         cx.notify();
     }
 
-    /// The saved item the tab currently describes (on top of `base`).
+    /// The saved item the tab currently describes (on top of `base`): the selected
+    /// connection, the SQL and the Params rows.
     pub fn to_request(&self, base: &Request, cx: &App) -> Request {
         let mut d = base.db.clone().unwrap_or_default();
         if let Some(c) = &self.active {
             d.connection = c.clone();
         }
         d.sql = self.editor.read(cx).text();
+        d.params = self.param_values(cx);
         let mut r = base.clone();
         r.db = Some(DbSpec { ..d });
         r
+    }
+
+    /// The Params rows' values, in order.
+    pub(crate) fn param_values(&self, cx: &App) -> Vec<String> {
+        self.params
+            .iter()
+            .map(|i| i.read(cx).value().to_string())
+            .collect()
+    }
+
+    /// Add a Params row holding `value`.
+    fn push_param(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Value, or {{variable}}")
+                .default_value(value)
+        });
+        crate::widgets::var_complete::attach_input(&input, window, cx);
+        // An edited value marks the tab dirty (the host observes this view).
+        let sub = cx.subscribe(&input, |_: &mut Self, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        self.params.push(input);
+        self._param_subs.push(sub);
+    }
+
+    /// "+ Add param".
+    pub(crate) fn add_param(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_param(String::new(), window, cx);
+        cx.notify();
+    }
+
+    /// Remove Params row `ix`.
+    pub(crate) fn remove_param(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if ix < self.params.len() {
+            self.params.remove(ix);
+            drop(self._param_subs.remove(ix));
+            cx.notify();
+        }
+    }
+
+    /// The placeholder style of the selected connection (`None`: a document store).
+    pub(crate) fn param_style(&self) -> Option<super::params::Style> {
+        let kind = self
+            .active
+            .as_deref()
+            .map(|n| self.kind_of(n))
+            .unwrap_or_default();
+        super::params::style(&kind)
+    }
+
+    /// `{{variables}}` written in the SQL that "Turn into a parameter" can convert (SQL
+    /// connections only: document statements take variables escaped).
+    pub(crate) fn convertible_vars(&self, cx: &App) -> Vec<String> {
+        if self.param_style().is_none() {
+            return Vec::new();
+        }
+        super::params::sql_variables(&self.editor.read(cx).text())
+    }
+
+    /// "Turn {{name}} into a parameter": the SQL gets the driver's placeholder, the Params
+    /// table a `{{name}}` row (resolved and bound at run time).
+    pub(crate) fn turn_into_param(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(style) = self.param_style() else {
+            return;
+        };
+        let mut values = self.param_values(cx);
+        let sql = self.editor.read(cx).text();
+        let Some(new_sql) = super::params::to_parameter(&sql, name, style, &mut values) else {
+            return;
+        };
+        self.editor.update(cx, |e, cx| e.set_text(&new_sql, cx));
+        self.params.clear();
+        self._param_subs.clear();
+        for v in values {
+            self.push_param(v, window, cx);
+        }
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|(m, l)| *l == Level::Error && m.contains("{{"))
+        {
+            self.status = None;
+        }
+        cx.notify();
+    }
+
+    /// Run of the item (Run button, Cmd+Enter): pre-request scripts (by the host), then
+    /// the statement with its Params resolved from the variables and bound, then the tests
+    /// (the host runs them on the result). Ad-hoc text in the Database window uses
+    /// [`DatabaseView::run`] instead.
+    pub(crate) fn item_run(&mut self, all: bool, cx: &mut Context<Self>) {
+        let stmts = self.statements(all, cx);
+        if self.active.is_none() {
+            self.set_status("Select a connection first", Level::Info);
+            cx.notify();
+            return;
+        }
+        if stmts.is_empty() {
+            self.set_status("Nothing to run", Level::Info);
+            cx.notify();
+            return;
+        }
+        self.refused = None;
+        if self.host_scripts {
+            self.awaiting_pre = Some(stmts);
+            self.set_status("Running pre-request scripts…", Level::Info);
+            cx.emit(super::DbEvent::RunItem);
+            cx.notify();
+            return;
+        }
+        let vars = self
+            .ctx
+            .as_ref()
+            .map(|c| c.scopes.clone())
+            .unwrap_or_default();
+        self.run_bound(stmts, &vars, cx);
+    }
+
+    /// The host ran the item's pre-request scripts: `vars` are the variables they left
+    /// (environment, run values), `error` a failed script (the statement is not sent, as
+    /// in a collection run).
+    pub(crate) fn item_pre_done(
+        &mut self,
+        vars: Option<VariableScopes>,
+        error: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(stmts) = self.awaiting_pre.take() else {
+            return;
+        };
+        if let Some(e) = error {
+            self.set_status(format!("Pre-request script failed: {e}"), Level::Error);
+            cx.notify();
+            return;
+        }
+        let vars = vars
+            .or_else(|| self.ctx.as_ref().map(|c| c.scopes.clone()))
+            .unwrap_or_default();
+        self.run_bound(stmts, &vars, cx);
+    }
+
+    /// Resolve the statements and Params the way a collection run does
+    /// ([`rigel_engine::protocol::db_bind`]), then run them on the selected connection.
+    fn run_bound(&mut self, stmts: Vec<String>, vars: &VariableScopes, cx: &mut Context<Self>) {
+        let params = self.param_values(cx);
+        let mut out = Vec::with_capacity(stmts.len());
+        let mut bound = Vec::new();
+        for sql in stmts {
+            let spec = DbSpec {
+                connection: String::new(),
+                sql,
+                params: params.clone(),
+            };
+            match rigel_engine::protocol::db_bind(&spec, vars) {
+                Ok((sql, p)) => {
+                    out.push(sql);
+                    bound = p;
+                }
+                Err(e) => {
+                    let names = super::params::sql_variables(&spec.sql);
+                    let msg = match (names.first(), self.param_style()) {
+                        (Some(n), Some(_)) => format!(
+                            "{{{{{n}}}}} in SQL text is not sent (pasting values into SQL \
+                             allows SQL injection). Click \"Turn {{{{{n}}}}} into a \
+                             parameter\" under the editor"
+                        ),
+                        _ => e,
+                    };
+                    self.set_status(msg, Level::Error);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if let Some((ix, v)) = bound.iter().enumerate().find(|(_, v)| v.contains("{{")) {
+            let env = self.env_name().unwrap_or("this environment").to_owned();
+            self.set_status(
+                format!("Param {} is {v}: no value in {env}", ix + 1),
+                Level::Error,
+            );
+            cx.notify();
+            return;
+        }
+        self.bound = bound;
+        self.run_stmts(out, false, cx);
     }
 
     /// Point the tab at the collection and environment. Sessions reset only when
@@ -87,6 +289,124 @@ impl DatabaseView {
     pub fn tab_set_sql(&mut self, sql: &str, cx: &mut Context<Self>) {
         self.editor.update(cx, |e, cx| e.set_text(sql, cx));
         cx.notify();
+    }
+
+    /// The Params table under the SQL editor: one row per placeholder, values may use
+    /// `{{variables}}`; "Turn {{name}} into a parameter" for variables written in the SQL.
+    pub(crate) fn params_pane(
+        &self,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use gpui_component::input::Input;
+        let style = self.param_style();
+        let mut col = crate::ui::id_div("db-params")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(s(4.))
+            .px(s(12.))
+            .py(s(6.))
+            .border_t_1()
+            .border_color(p.c(p.border));
+        let Some(style) = style else {
+            return col
+                .child(div().text_size(s(font::XS)).text_color(p.c(p.faint)).child(
+                    "This connection takes {{variables}} in the statement itself \
+                             (escaped as JSON strings); it has no params.",
+                ))
+                .into_any_element();
+        };
+        let example = super::params::placeholder(style, 1);
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .child(
+                    div()
+                        .text_size(s(font::S))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Params"),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child(format!(
+                            "Bound to {example}… in order at run time; values may use \
+                             {{{{variables}}}}"
+                        )),
+                )
+                .child(
+                    Self::btn(
+                        "db-param-add",
+                        "+ Add param",
+                        "Add a parameter row",
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|t, _, w, cx| t.add_param(w, cx))),
+                ),
+        );
+        for (ix, input) in self.params.iter().enumerate() {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        div()
+                            .w(s(48.))
+                            .text_size(s(font::S))
+                            .text_color(p.c(p.muted))
+                            .child(super::params::row_label(style, ix + 1)),
+                    )
+                    .child(
+                        crate::ui::field_box(p)
+                            .flex_1()
+                            .child(Input::new(input).appearance(false).bordered(false)),
+                    )
+                    .child(
+                        crate::ui::icon_btn(("db-param-remove", ix), "×", "Remove this param", p)
+                            .on_click(cx.listener(move |t, _, _, cx| t.remove_param(ix, cx))),
+                    ),
+            );
+        }
+        let vars = self.convertible_vars(cx);
+        if !vars.is_empty() {
+            let mut row = div().flex().flex_wrap().items_center().gap(s(6.)).child(
+                div()
+                    .text_size(s(font::XS))
+                    .text_color(p.c(p.warn))
+                    .child("Variables in SQL text are not sent (SQL injection):"),
+            );
+            for (ix, n) in vars.into_iter().enumerate() {
+                let name = n.clone();
+                row = row.child(
+                    crate::ui::id_div(("db-to-param", ix))
+                        .px(s(8.))
+                        .h(s(22.))
+                        .flex()
+                        .items_center()
+                        .rounded(s(crate::theme::radius::M))
+                        .border_1()
+                        .border_color(p.c(p.accent))
+                        .text_color(p.c(p.accent))
+                        .text_size(s(font::S))
+                        .cursor_pointer()
+                        .tooltip(crate::ui::tip(format!(
+                            "Replace {{{{{n}}}}} with {example}-style placeholders and add a \
+                             Params row {{{{{n}}}}}"
+                        )))
+                        .on_click(cx.listener(move |t, _, w, cx| t.turn_into_param(&name, w, cx)))
+                        .child(format!("Turn {{{{{n}}}}} into a parameter")),
+                );
+            }
+            col = col.child(row);
+        }
+        col.into_any_element()
     }
 
     pub(crate) fn tab_bar(&self, cx: &App) -> Bar {
@@ -170,6 +490,7 @@ impl DatabaseView {
                         .size_full()
                         .min_h_0()
                         .child(self.editor_pane(p, cx))
+                        .child(self.params_pane(p, cx))
                         .children(overlay)
                         .into_any_element(),
                 )
@@ -191,6 +512,7 @@ impl DatabaseView {
                 let trust = self.trust_callout(p, cx);
                 let sign_in = self.sign_in_panel(p, cx);
                 let missing = self.missing_callout(p, cx);
+                let saved = self.saved_callout(p, cx);
                 let mut list = div().flex().flex_col().gap(s(4.));
                 list = list.child(
                     div().flex().child(
@@ -259,6 +581,7 @@ impl DatabaseView {
                 parts.extend(trust);
                 parts.extend(sign_in);
                 parts.extend(missing);
+                parts.extend(saved);
                 let any = !visible.is_empty();
                 parts.push(list.into_any_element());
                 parts.extend(any.then(|| {
@@ -470,7 +793,7 @@ impl DatabaseView {
         if self.running.is_some() {
             self.cancel(cx);
         } else {
-            self.run(false, cx);
+            self.item_run(false, cx);
         }
     }
 

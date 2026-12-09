@@ -368,7 +368,9 @@ async fn untrusted_collections_never_connect(cx: &mut TestAppContext) {
     refused(&view, vcx);
     view.update(vcx, |v, cx| v.form_save(cx));
     wait_until(vcx, "saved", |c| {
-        status(&view, c).0.starts_with("Saved databases/other.toml")
+        status(&view, c)
+            .0
+            .starts_with("Saved connections/databases/other.toml")
     });
     assert!(dir.path().join("connections/databases/other.toml").exists());
     refused_no_session(&view, vcx);
