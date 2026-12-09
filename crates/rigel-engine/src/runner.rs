@@ -121,6 +121,9 @@ pub struct RunOptions {
     /// Keeps each request's response (status, headers, body) for run history;
     /// see [`crate::run_store::RunWriter::response_sink`].
     pub responses: Option<Arc<dyn crate::run_store::responses::ResponseSink>>,
+    /// Attach a [`crate::load::sample::FailureSample`] to the first failures of each
+    /// distinct error (load tests); `None` never copies a response.
+    pub failure_sampling: Option<Arc<crate::load::sample::FailureSampling>>,
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -210,6 +213,7 @@ impl Default for RunOptions {
             protocols: None,
             contract: None,
             responses: None,
+            failure_sampling: None,
         }
     }
 }
@@ -255,6 +259,14 @@ pub struct RequestResult {
     /// request's scripts performed, in order (the e2e timeline).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<crate::steps::Step>,
+    /// Response sample of a failure (load tests with failure sampling only; never set
+    /// for a passing request).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::load::sample::arc_opt"
+    )]
+    pub failure: Option<Arc<crate::load::sample::FailureSample>>,
 }
 
 fn one() -> u32 {
@@ -464,6 +476,9 @@ impl Runner {
         result.quarantined = quarantine && failed;
         if let Some(sink) = &opts.responses {
             sink.record(&result, response.as_ref(), &p.log.secret_values());
+        }
+        if let Some(fs) = &opts.failure_sampling {
+            fs.sample(&mut result, response.as_ref(), || p.log.secret_values());
         }
         (result, flow)
     }
@@ -1041,6 +1056,7 @@ fn blank_result(iteration: u32, ancestors: &[&Folder], item: &RequestItem) -> Re
         flaky: false,
         quarantined: false,
         steps: vec![],
+        failure: None,
     }
 }
 

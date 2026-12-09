@@ -217,6 +217,7 @@ mod tests {
             flaky,
             quarantined: false,
             steps: vec![],
+            failure: None,
         }
     }
 

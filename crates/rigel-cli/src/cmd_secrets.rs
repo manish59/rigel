@@ -285,6 +285,7 @@ mod tests {
             attempts: 1,
             flaky: false,
             quarantined: false,
+            failure: None,
             steps: vec![rigel_engine::Step {
                 kind: "db".into(),
                 name: "query".into(),

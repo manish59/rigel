@@ -10,6 +10,7 @@
 //! * [`metrics`]: the recorder and the live / series types.
 //! * [`threshold`]: pass/fail rules (`p95<300ms`).
 //! * [`safety`]: non-local host confirmation and the runtime host gate.
+//! * [`sample`]: full examples (response, script output) of the first failures per error.
 //! * [`exec`]: the executors and [`run`].
 //! * [`store`]: past runs under `.rigel/load-runs/`.
 //! * [`report`]: the JSON report and the self-contained HTML report.
@@ -19,6 +20,7 @@ pub mod hist;
 pub mod metrics;
 pub mod report;
 pub mod safety;
+pub mod sample;
 pub mod store;
 pub mod threshold;
 

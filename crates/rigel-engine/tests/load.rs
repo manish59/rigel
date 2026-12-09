@@ -844,7 +844,9 @@ async fn top_errors_count_and_show_one_example() {
     assert_eq!(top.len(), 1, "{top:?}");
     assert!(top[0].key.starts_with("401"), "{}", top[0].key);
     assert_eq!(top[0].count, 12);
-    let ex = &top[0].example;
+    let ex = top[0].example().unwrap();
+    // The first failures carry the response (headers and body) for debugging.
+    assert!(ex.sample.as_ref().is_some_and(|s| !s.headers.is_empty()), "{ex:?}");
     assert_eq!((ex.method.as_str(), ex.status), ("POST", Some(401)));
     // The query string (it may hold keys) is left out of the example.
     assert!(ex.url.ends_with("/products"), "{}", ex.url);

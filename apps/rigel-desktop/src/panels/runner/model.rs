@@ -523,6 +523,7 @@ mod tests {
             flaky: false,
             quarantined: false,
             steps: vec![],
+            failure: None,
         }
     }
 
