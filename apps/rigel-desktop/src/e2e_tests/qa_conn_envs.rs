@@ -324,7 +324,7 @@ async fn qa_conn_v2_old_format_saves_back_unchanged(cx: &mut TestAppContext) {
     });
     click(vcx, "db-form-save");
     wait_until(vcx, "saved", |c| {
-        status(&db, c).0.starts_with("Saved databases/orders.toml")
+        status(&db, c).0.starts_with("Saved connections/databases/orders.toml")
     });
     let after = rigel_db::load_connection(&crate::project_ui::conns(&c.dir), "orders").unwrap();
     assert_eq!(after, before);
