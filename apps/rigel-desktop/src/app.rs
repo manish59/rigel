@@ -1234,6 +1234,7 @@ impl AppView {
     /// active again, so an idle background window does no work.
     pub fn window_activation_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if window.is_window_active() {
+            self.revalidate(cx); // Pick up files an agent or editor wrote while we were away.
             if let Some(h) = self.parked_focus.take()
                 && window.focused(cx).is_none()
             {

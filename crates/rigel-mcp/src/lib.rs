@@ -5,6 +5,7 @@
 //! and observable (JSONL audit log of every call).
 
 pub mod audit;
+pub mod authoring;
 pub mod policy;
 pub mod redact;
 pub mod server;

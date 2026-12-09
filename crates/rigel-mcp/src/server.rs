@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::audit::{Audit, AuditEntry, now_ms};
+use crate::authoring;
 use crate::policy::{Decision, EffectivePolicy, Origin, RateLimiter, default_advisory};
 use crate::redact::{Redactor, is_sensitive_header};
 use crate::shape;
@@ -216,6 +217,71 @@ pub struct HistoryArgs {
     pub limit: Option<usize>,
     /// Include calls from other agents (default: only this agent).
     pub all_agents: Option<bool>,
+}
+
+/// Arguments for `create_item`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CreateItemArgs {
+    /// Collection: a served collection's name or path, or a collection folder relative to the
+    /// project root (e.g. `collections/orders`). Optional when only one is served.
+    pub collection: Option<String>,
+    /// Folder inside the collection, `/`-separated (`checkout` or `checkout/happy-path`);
+    /// created when missing. Omit for the collection root.
+    pub folder: Option<String>,
+    /// File name without `.req.toml` (default: the item's name, slugified).
+    pub file: Option<String>,
+    /// The item file as TOML text (see the guide `rigel://docs/file-format`). Give this or `item`.
+    pub toml: Option<String>,
+    /// The item as a JSON object with the same keys as the TOML file. Give this or `toml`.
+    pub item: Option<Value>,
+}
+
+/// Arguments for `update_item`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct UpdateItemArgs {
+    /// Collection (as for create_item).
+    pub collection: Option<String>,
+    /// Item path inside the collection, e.g. `checkout/01-login.req.toml`.
+    pub path: String,
+    /// The whole new item file as TOML text. Give this or `item`.
+    pub toml: Option<String>,
+    /// The whole new item as a JSON object. Give this or `toml`.
+    pub item: Option<Value>,
+}
+
+/// Arguments for `create_cross_test`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct CrossTestArgs {
+    /// Collection (as for create_item).
+    pub collection: Option<String>,
+    /// New folder for the test inside the collection, e.g. `checkout-flow`.
+    pub folder: String,
+    /// Display name of the test folder (default: the folder name).
+    pub name: Option<String>,
+    /// Ordered steps. Values saved by a step (`save`) are `{{var}}` in later steps.
+    pub steps: Vec<crate::authoring::Step>,
+}
+
+/// Arguments for `validate`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct ValidateArgs {
+    /// Collection whose project to check (optional when only one is served).
+    pub collection: Option<String>,
+    /// File or folder relative to the project root (default: the whole project).
+    pub path: Option<String>,
+}
+
+/// Arguments for `run`.
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct RunArgs {
+    /// Collection name or path.
+    pub collection: Option<String>,
+    /// Item or folder path inside the collection (or its name); whole collection if omitted.
+    pub path: Option<String>,
+    /// Environment name (default: the project's selected one).
+    pub env: Option<String>,
+    /// Variable overrides (literal values).
+    pub vars: Option<BTreeMap<String, String>>,
 }
 
 /// Human confirmation prompt shape.
@@ -766,6 +832,11 @@ fn important_headers(h: &[rigel_script::Header]) -> Value {
 fn text_of(r: Result<Value, String>) -> (String, bool) {
     match r {
         Ok(v) => (json_text(&v), false),
+        // A structured refusal (authoring problems) is passed through as it is.
+        Err(e) if e.starts_with('{') => match serde_json::from_str::<Value>(&e) {
+            Ok(v) if v.get("error").is_some() => (json_text(&v), true),
+            _ => (json_text(&json!({"error": e})), true),
+        },
         Err(e) => (json_text(&json!({"error": e})), true),
     }
 }
@@ -1241,6 +1312,168 @@ impl RigelMcp {
         self.finish(&peer, started, call, r).await
     }
 
+    /// Names-only project view for authoring.
+    #[tool(
+        description = "Overview of the project for writing tests: environments with variable NAMES (never values), connections (name, kind, family: databases, messaging, storage, observability), collections with folders and items (path, name, kind, method/url or connection/source). Read the guide rigel://docs/file-format before writing files."
+    )]
+    async fn project_overview(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CollectionArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("project_overview");
+        let r = async {
+            let root = self.resolve_write_root(a.collection.as_deref())?;
+            let project = authoring::project_root(&root);
+            let served = self.inner.cfg.collections.clone();
+            let (v, red) = tokio::task::spawn_blocking(move || {
+                let red = project_redactor(&project);
+                (authoring::overview(&project, &served, redact_url), red)
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            call.redactor = red;
+            Ok(v)
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Write a new item file.
+    #[tool(
+        description = "Create one item file (HTTP request, db query, message publish/wait, kafka) in a collection folder, from TOML text or a JSON object with the same keys (format: rigel://docs/file-format). It is validated first: syntax, unknown keys, SQL {{variables}}, params count, script lang and literal secrets refuse the write; missing connections/variables are returned as problems. Never put secret values in items: use {{name}}. Returns the written path."
+    )]
+    async fn create_item(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CreateItemArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("create_item");
+        let r = self
+            .do_write_item(
+                &mut call,
+                a.collection.as_deref(),
+                WriteTarget::New {
+                    folder: a.folder.unwrap_or_default(),
+                    file: a.file,
+                },
+                a.toml,
+                a.item,
+            )
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Replace an existing item file.
+    #[tool(
+        description = "Replace an existing item file (by its path inside the collection, from project_overview) with new TOML text or a JSON object. Validated like create_item; nothing is written when a problem blocks."
+    )]
+    async fn update_item(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<UpdateItemArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("update_item");
+        call.request = Some(a.path.clone());
+        let r = self
+            .do_write_item(
+                &mut call,
+                a.collection.as_deref(),
+                WriteTarget::Existing(a.path),
+                a.toml,
+                a.item,
+            )
+            .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Generate a cross-service test folder.
+    #[tool(
+        description = "Create a cross-service test as a folder of numbered items with Python test scripts: steps of type http (method, url, headers, json, expect_status), db (connection, sql with $1/?/@P1 placeholders, params, expect_rows), message (source like kafka:order-events, connection, match {key, body_contains, json_path, equals}, timeout_ms) and redis (connection, key). Each step may `expect` [{path, equals | equals_var | contains | exists}] and `save` [{var, path}] values that later steps use as {{var}}. Returns the paths and any problems; the user sees the files in the Rigel app and runs them."
+    )]
+    async fn create_cross_test(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<CrossTestArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("create_cross_test");
+        call.request = Some(a.folder.clone());
+        let r = self.do_cross_test(&mut call, a).await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// `rigel validate` over MCP.
+    #[tool(
+        description = "Validate the project (or one file/folder of it): every problem with file, line, code and a fix hint (TOML errors, unknown keys, missing connections, {{var}} in SQL, params count, script lang, variables no environment defines, literal secrets). Values are never quoted."
+    )]
+    async fn validate(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<ValidateArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("validate");
+        call.request = a.path.clone();
+        let r = async {
+            let root = self.resolve_write_root(a.collection.as_deref())?;
+            let project = authoring::project_root(&root);
+            let target = match a.path.as_deref().filter(|p| !p.trim().is_empty()) {
+                None => project.clone(),
+                Some(p) => {
+                    let t = project.join(p.trim_start_matches(['/', '\\']));
+                    if !rigel_model::portable::is_within(&t, &project) {
+                        return Err(format!("`{p}` is not a file or folder of the project"));
+                    }
+                    t
+                }
+            };
+            let (report, red) = tokio::task::spawn_blocking(move || {
+                (
+                    rigel_workspace::validate::validate(&target),
+                    project_redactor(&project),
+                )
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+            call.redactor = red;
+            serde_json::to_value(&report).map_err(|e| e.to_string())
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
+    /// Run an item or folder with a per-step result.
+    #[tool(
+        description = "Run an item or folder (path from project_overview) in an environment, with its scripts, database and message steps, and return one compact entry per step: ok, status, what was sent, failing assertions, script output lines and the end-to-end timeline (db queries, message waits). Policy (allowed hosts, production guard) applies; production writes and publishes are refused."
+    )]
+    async fn run(
+        &self,
+        peer: Peer<RoleServer>,
+        Parameters(a): Parameters<RunArgs>,
+    ) -> CallToolResult {
+        let started = Instant::now();
+        let mut call = Call::new("run");
+        call.request = a.path.clone();
+        call.env = a.env.clone();
+        let args = RunCollectionArgs {
+            collection: a.collection,
+            folder: a.path,
+            env: a.env,
+            iterations: Some(1),
+            vars: a.vars,
+        };
+        let r = async {
+            let ex = self.execute(&peer, &mut call, &args).await?;
+            Ok(run_view(&ex))
+        }
+        .await;
+        self.finish(&peer, started, call, r).await
+    }
+
     /// The agent's recent calls.
     #[tool(
         description = "Show your last N tool calls (all_agents=true also shows other agents' calls; agent names are self-reported) (tool, request, status, duration, bytes returned, policy decision)."
@@ -1629,12 +1862,100 @@ impl RigelMcp {
         Ok(out)
     }
 
-    async fn do_run_collection(
+    /// A served collection by name/path, or a collection folder of a served collection's
+    /// project given relative to the project root.
+    fn resolve_write_root(&self, name: Option<&str>) -> Result<PathBuf, String> {
+        let first = self.resolve_root(name);
+        let (Err(e), Some(n)) = (&first, name) else {
+            return first;
+        };
+        for served in &self.inner.cfg.collections {
+            let project = authoring::project_root(served);
+            let cand = project.join(n.trim_matches(['/', '\\']));
+            if !n.contains("..")
+                && cand.join(rigel_model::fs::COLLECTION_FILE).is_file()
+                && rigel_model::portable::is_within(&cand, &project)
+            {
+                return Ok(cand);
+            }
+        }
+        Err(e.clone())
+    }
+
+    async fn do_write_item(
+        &self,
+        call: &mut Call,
+        collection: Option<&str>,
+        target: WriteTarget,
+        toml_text: Option<String>,
+        item: Option<Value>,
+    ) -> Result<Value, String> {
+        let root = self.resolve_write_root(collection)?;
+        let project = authoring::project_root(&root);
+        let r = tokio::task::spawn_blocking(move || {
+            let red = project_redactor(&project);
+            let text = authoring::item_text(toml_text.as_deref(), item.as_ref())?;
+            let path = match target {
+                WriteTarget::New { folder, file } => {
+                    let stem = file
+                        .or_else(|| authoring::name_of(&text))
+                        .filter(|s| !s.trim().is_empty())
+                        // Unparsable text still gets a path, so validation can report why.
+                        .unwrap_or_else(|| "new-item".into());
+                    let p = authoring::new_item_path(&root, &folder, &stem)?;
+                    if p.exists() {
+                        return Err(format!(
+                            "an item already exists at `{}`; use update_item to change it",
+                            p.strip_prefix(&root).unwrap_or(&p).display()
+                        ));
+                    }
+                    p
+                }
+                WriteTarget::Existing(rel) => authoring::existing_item_path(&root, &rel)?,
+            };
+            Ok((authoring::write_items(&root, &[(path, text)], None), red))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        call.redactor = r.1;
+        r.0.map_err(|v| v.to_string())
+    }
+
+    async fn do_cross_test(&self, call: &mut Call, a: CrossTestArgs) -> Result<Value, String> {
+        let root = self.resolve_write_root(a.collection.as_deref())?;
+        let project = authoring::project_root(&root);
+        let r = tokio::task::spawn_blocking(move || {
+            let red = project_redactor(&project);
+            let name = a.name.clone().unwrap_or_else(|| a.folder.clone());
+            let (files, folder_file) =
+                authoring::cross_test_files(&root, &a.folder, &name, &a.steps)?;
+            let unset = authoring::unset_before_use(&root, &a.steps);
+            let mut out = authoring::write_items(&root, &files, Some(folder_file));
+            if let Ok(v) = &mut out
+                && !unset.is_empty()
+            {
+                v["unset_variables"] = json!(unset
+                    .iter()
+                    .map(|(step, var)| json!({"step": step, "variable": var,
+                        "hint": format!("add `{var}` to every environment, or `save` it in an earlier step")}))
+                    .collect::<Vec<_>>());
+            }
+            Ok::<_, String>((out, red))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        call.redactor = r.1;
+        r.0.map_err(|v| v.to_string())
+    }
+
+    /// Run a folder, an item or the collection with policy checks, the run's `pm.db` /
+    /// `pm.messages` backends and masking set up; shared by `run_collection` and `run`.
+    async fn execute(
         &self,
         peer: &Peer<RoleServer>,
         call: &mut Call,
         a: &RunCollectionArgs,
-    ) -> Result<Value, String> {
+    ) -> Result<Executed, String> {
         let root = self.resolve_root(a.collection.as_deref())?;
         let c = self.load(&root).await?;
         let agent_vars = a.vars.clone().unwrap_or_default();
@@ -1688,7 +2009,8 @@ impl RigelMcp {
             match policy.decide_url(a.env.as_deref(), &method, &url) {
                 Decision::Allow => {}
                 d @ Decision::Deny(_) => {
-                    return self.enforce(peer, call, d).await.map(|()| Value::Null);
+                    self.enforce(peer, call, d).await?;
+                    return Err("blocked by agent policy".into());
                 }
                 Decision::Confirm(p) => {
                     approved.insert(p.clone());
@@ -1700,7 +2022,8 @@ impl RigelMcp {
             for u in auth_urls(&resolved) {
                 let d = policy.decide_url(a.env.as_deref(), "POST", &u);
                 if let d @ Decision::Deny(_) = d {
-                    return self.enforce(peer, call, d).await.map(|()| Value::Null);
+                    self.enforce(peer, call, d).await?;
+                    return Err("blocked by agent policy".into());
                 }
             }
         }
@@ -1739,8 +2062,46 @@ impl RigelMcp {
         };
         let runner = Runner::new(self.inner.http.clone(), Engines::default());
         let c2 = c.clone();
-        let (summary, runtime) =
-            off_thread(move || async move { runner.run_full(&c2, &opts, |_| {}).await }).await?;
+        let hub_env = scopes.env.clone();
+        let hub_overrides = scopes.env_overrides.clone();
+        let hub_root = root.clone();
+        let hub_guard: Arc<dyn SendGuard> = guard.clone();
+        let (summary, runtime) = off_thread(move || async move {
+            let mut opts = opts;
+            // `pm.db`, `pm.messages` and db/message items: the same backends as `rigel run`.
+            // Production stays guarded: writes and publishes there are never allowed here.
+            // Only trusted (`--trust`) projects reach their databases and brokers: a cloned
+            // repository must not point an agent at the user's credentials.
+            let trusted = matches!(opts.trust, Trust::Full);
+            let (db, msgs) = if !trusted {
+                (None, None)
+            } else {
+                rigel_hubs::build_hubs(&rigel_hubs::HubInputs {
+                    dir: &hub_root,
+                    environment: hub_env.as_ref(),
+                    overrides: &hub_overrides,
+                    run_values: &VarMap::new(),
+                    production: false,
+                    allow_prod_writes: false,
+                    allow_prod_publish: false,
+                    guard: Some(hub_guard),
+                    store: None,
+                })
+            };
+            opts.db = db.clone().map(|h| h as Arc<dyn rigel_script::DbService>);
+            opts.messages = msgs
+                .clone()
+                .map(|h| h as Arc<dyn rigel_script::MessageService>);
+            let out = runner.run_full(&c2, &opts, |_| {}).await;
+            if let Some(d) = db {
+                d.close_all().await;
+            }
+            if let Some(m) = msgs {
+                m.close_all().await;
+            }
+            out
+        })
+        .await?;
         let denials = std::mem::take(&mut *guard.denials.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some(first) = denials.first() {
             call.decision = format!("deny: {first}");
@@ -1779,6 +2140,24 @@ impl RigelMcp {
             }
         }
 
+        Ok(Executed {
+            summary,
+            denials,
+            warnings: runtime.warnings,
+        })
+    }
+
+    async fn do_run_collection(
+        &self,
+        peer: &Peer<RoleServer>,
+        call: &mut Call,
+        a: &RunCollectionArgs,
+    ) -> Result<Value, String> {
+        let Executed {
+            summary,
+            denials,
+            warnings,
+        } = self.execute(peer, call, a).await?;
         let all_failed: Vec<_> = summary.results.iter().filter(|r| r.failed()).collect();
         let failures: Vec<Value> = all_failed
             .iter()
@@ -1799,7 +2178,7 @@ impl RigelMcp {
             })
             .collect();
         let s = &summary.stats;
-        let restricted_notes = runtime.warnings.clone();
+        let restricted_notes = warnings;
         let mut out = json!({
             "collection": summary.collection,
             "environment": summary.environment,
@@ -1821,6 +2200,116 @@ impl RigelMcp {
         }
         Ok(out)
     }
+}
+
+/// Where `create_item` / `update_item` write.
+enum WriteTarget {
+    New {
+        folder: String,
+        file: Option<String>,
+    },
+    Existing(String),
+}
+
+/// A masker holding every secret value the project's environment files hold (secret
+/// variables and credential-named ones), for authoring results.
+fn project_redactor(project: &Path) -> Redactor {
+    let mut r = Redactor::new();
+    let dir = project.join(rigel_model::fs::ENV_DIR);
+    for d in [dir.clone(), dir.join(rigel_model::project::LOCAL_ENV_DIR)] {
+        for (e, _) in rigel_model::fs::environment_files(&d).unwrap_or_default() {
+            for v in &e.variables {
+                if (v.secret || is_secret_key(&v.key)) && literal(&v.value) {
+                    r.add(&v.value);
+                }
+            }
+        }
+    }
+    r
+}
+
+/// One entry per executed item: what was sent, whether it passed, why not, and its output.
+fn run_view(ex: &Executed) -> Value {
+    let s = &ex.summary;
+    let steps: Vec<Value> = s
+        .results
+        .iter()
+        .take(200)
+        .enumerate()
+        .map(|(i, r)| {
+            let failed: Vec<Value> = r
+                .tests
+                .iter()
+                .filter(|t| t.status == TestStatus::Failed)
+                .take(20)
+                .map(|t| {
+                    json!({"test": shape::head(&t.name, 200),
+                           "error": t.error.as_deref().map(|e| shape::head(e, 400))})
+                })
+                .collect();
+            let passed = r
+                .tests
+                .iter()
+                .filter(|t| t.status == TestStatus::Passed)
+                .count();
+            let output: Vec<String> = r
+                .console
+                .iter()
+                .rev()
+                .take(20)
+                .rev()
+                .map(|c| shape::head(&format!("{}: {}", c.level, c.message), 300).to_owned())
+                .collect();
+            let timeline: Vec<Value> = r
+                .steps
+                .iter()
+                .take(20)
+                .map(|st| {
+                    json!({"kind": st.kind, "name": st.name, "target": shape::head(&redact_url(&st.target), 300),
+                           "ok": st.ok, "outcome": shape::head(&st.outcome, 200)})
+                })
+                .collect();
+            let sent = if r.method.is_empty() {
+                redact_url(&r.url)
+            } else {
+                format!("{} {}", r.method, redact_url(&r.url))
+            };
+            json!({
+                "step": i + 1,
+                "path": r.path,
+                "name": r.name,
+                "ok": !r.failed(),
+                "skipped": r.skipped,
+                "sent": shape::head(&sent, 400),
+                "status": r.status,
+                "time_ms": r.time_ms,
+                "tests": {"passed": passed, "failed": r.tests.len() - passed},
+                "failed": failed,
+                "error": r.error.as_deref().map(|e| shape::head(e, 500)),
+                "output": output,
+                "timeline": timeline,
+            })
+        })
+        .collect();
+    let mut out = json!({
+        "ok": s.success(),
+        "environment": s.environment,
+        "steps": steps,
+        "duration_ms": s.duration_ms,
+        "policy_denials": ex.denials.iter().take(10).collect::<Vec<_>>(),
+    });
+    if !ex.warnings.is_empty() {
+        out["incomplete"] = json!(true);
+        out["warnings"] = json!(ex.warnings);
+    }
+    out
+}
+
+/// What [`RigelMcp::execute`] returns.
+struct Executed {
+    summary: rigel_engine::RunSummary,
+    denials: Vec<String>,
+    warnings: Vec<String>,
 }
 
 /// Checks every send a run makes (including script-driven ones) against the
@@ -2042,11 +2531,94 @@ fn parse_range(s: &str, total: usize) -> Result<(usize, usize), String> {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for RigelMcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Rigel API client. Workflow: list_requests -> run_request (compact result + response_id) \
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_prompts()
+                .build(),
+        )
+        .with_instructions(
+            "Rigel API client. Explore: list_requests -> run_request (compact result + response_id) \
              -> get_response with a jsonpath/grep/range to fetch only the fields you need. \
-             Credentials are applied inside Rigel and never shown; refer to variables as {{name}}. \
-             Calls are subject to the user's agent policy and are logged.",
+             Write tests: read the resource rigel://docs/file-format (or the prompt \
+             write_rigel_tests), call project_overview, then create_item or create_cross_test \
+             (HTTP -> database -> Kafka/Redis steps passing values), validate, and run. The user \
+             sees and edits the files in the Rigel app. Credentials are applied inside Rigel and \
+             never shown; refer to variables as {{name}} and never write secret values. Calls are \
+             subject to the user's agent policy and are logged.",
+        )
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let r = rmcp::model::Resource::new(authoring::GUIDE_URI, "rigel-file-format")
+            .with_title("Rigel file format for AI agents")
+            .with_description(
+                "Every file an agent may write in a Rigel project, with a cross-service example",
+            )
+            .with_mime_type("text/markdown");
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![r]))
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        if request.uri != authoring::GUIDE_URI {
+            return Err(rmcp::ErrorData::resource_not_found(
+                format!("unknown resource {}", request.uri),
+                None,
+            ));
+        }
+        Ok(rmcp::model::ReadResourceResult::new(vec![
+            rmcp::model::ResourceContents::text(authoring::GUIDE, authoring::GUIDE_URI)
+                .with_mime_type("text/markdown"),
+        ])
+        .into())
+    }
+
+    async fn list_prompts(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        _context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListPromptsResult, rmcp::ErrorData> {
+        let p = rmcp::model::Prompt::new(
+            "write_rigel_tests",
+            Some("How to write Rigel test files (the full file-format guide)"),
+            None,
+        );
+        Ok(rmcp::model::ListPromptsResult::with_all_items(vec![p]))
+    }
+
+    async fn get_prompt(
+        &self,
+        request: rmcp::model::GetPromptRequestParams,
+        _context: rmcp::service::RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetPromptResponse, rmcp::ErrorData> {
+        if request.name != "write_rigel_tests" {
+            return Err(rmcp::ErrorData::invalid_params(
+                format!("unknown prompt {}", request.name),
+                None,
+            ));
+        }
+        let text = format!(
+            "You write tests for a Rigel project as plain files the user reviews and runs. \
+             Follow this guide exactly; use project_overview first, then create_item or \
+             create_cross_test, then validate and run.\n\n{}",
+            authoring::GUIDE
+        );
+        Ok(
+            rmcp::model::GetPromptResult::new(vec![rmcp::model::PromptMessage::new_text(
+                rmcp::model::Role::User,
+                text,
+            )])
+            .with_description("Rigel file format for AI agents")
+            .into(),
         )
     }
 }

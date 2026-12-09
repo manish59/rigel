@@ -1,0 +1,574 @@
+# Rigel file format (for AI agents and people)
+
+Every file an agent may write in a Rigel project, with examples. Rigel's main job is
+**cross-service testing**: call an API, use its result to query the database, then use those
+results to check Kafka or Redis. You (Claude Code, any MCP client, a person) write these tests
+as plain TOML files; the user sees them in the Rigel app, edits them, runs them and commits
+them with their own git tool.
+
+Check what you wrote with `rigel validate .` (or the MCP tool `validate`): every problem comes
+back as `file:line: level[code]: message` with a fix hint, and the exit code is 1 when there is
+an error.
+
+## Rules that are never negotiable
+
+1. **No secret values in any file.** Files hold names, not values (ADR 0030). Write `{{name}}`
+   and add `name` to every environment with `secret = true` and an empty value; the user puts
+   the value in the OS keychain (Rigel's environment editor) or `RIGEL_SECRET_<NAME>` in CI.
+   Connection files name their secrets with `*_var` keys (`password_var = "ORDERS_DB_PASSWORD"`).
+   `rigel validate` and the MCP write tools refuse literal secrets.
+2. **SQL values go in `params`.** Use the driver's placeholder (`$1` PostgreSQL, `?` MySQL and
+   SQLite, `@P1` SQL Server) and list values in `params = ["{{order_id}}"]`. A `{{variable}}`
+   inside `sql` is SQL injection; the run refuses it.
+3. **Variables come from one place.** A `{{name}}` is looked up in: run values (what earlier
+   steps set with `pm.environment.set` or `[[extract]]`), then the CSV/JSON data row, then the
+   selected environment. There are no collection variables or globals. A variable you use must
+   be in **every** environment file (values may differ) unless an earlier step sets it.
+4. **Connections are referenced by file name.** `connection = "orders-db"` means
+   `connections/databases/orders-db.toml`. Create the file if it does not exist.
+5. **Prefer Python** for scripts (`lang = "python"`), unless the project already uses JavaScript.
+
+## Layout
+
+```text
+shop/                                  project root = one app = one git repository
+  rigel-project.toml                   name, id, selected environment
+  AGENTS.md                            short notes for agents (points here)
+  environments/                        the only place for variables
+    local.toml
+    staging.toml
+    .local/                            personal values, git-ignored (never write here)
+  connections/
+    databases/orders-db.toml           postgres, mysql, sqlite, mssql, mongodb, redis, dynamodb
+    databases/cache.toml
+    messaging/events.toml              kafka, amqp, redis, sqs, sns, nats, mqtt, ...
+    storage/  observability/           s3/minio; loki, jaeger, ...
+  collections/
+    orders/                            one service = one collection
+      rigel.toml                       collection name, shared auth and scripts
+      checkout/                        a folder = a test (steps run in `seq` order)
+        folder.toml                    optional: display name, setup/teardown
+        01-login.req.toml              one item per file
+        02-create-order.req.toml
+      data/orders.csv                  optional test data rows (columns become variables)
+```
+
+Never write under `.rigel/` or `environments/.local/`.
+
+## `rigel-project.toml`
+
+```toml
+name = "Shop"
+id = "0c4b1e5a2f3d4e6f8a9b0c1d2e3f4a5b"   # random, created once; keep it as it is
+environment = "local"                     # the selected environment
+```
+
+## Environments: `environments/<name>.toml`
+
+```toml
+name = "staging"
+# color = "red"        # red (or a name containing "prod") marks production: writes and
+#                      # publishes are refused there unless the user allows them
+
+[[variables]]
+key = "base_url"
+value = "https://staging.shop.example"
+
+[[variables]]
+key = "user_email"
+value = "qa@shop.example"
+
+[[variables]]
+key = "user_password"
+value = ""              # never the value: the user stores it in the keychain
+secret = true
+```
+
+Optional per variable: `description = "..."`, `enabled = false`, `choices = ["a", "b"]`.
+Keep the same keys in every environment file.
+
+## Connections: `connections/<family>/<name>.toml`
+
+The file name (without `.toml`) is the connection's name. No credentials: name them with
+`*_var` keys, which resolve from variables, the OS keychain, then `RIGEL_SECRET_<NAME>`.
+
+```toml
+# connections/databases/orders-db.toml
+kind = "postgres"                 # postgres, mysql, mariadb, sqlite, mssql, mongodb, redis, dynamodb
+host = "{{orders_db_host}}"       # {{variables}} come from the selected environment
+port = 5432
+database = "orders"
+user = "app"                      # or user_var = "ORDERS_DB_USER"
+password_var = "ORDERS_DB_PASSWORD"
+# allow_writes = true             # read-only by default
+# environments = ["local", "staging"]   # where it exists (absent: everywhere)
+
+[env.staging]                     # per-environment overrides of the values above
+host = "orders-db.staging.internal"
+```
+
+```toml
+# connections/databases/cache.toml
+kind = "redis"
+host = "localhost"
+port = 6379
+# password_var = "CACHE_PASSWORD"
+```
+
+```toml
+# connections/databases/local.toml (SQLite: database is the file path)
+kind = "sqlite"
+database = "./data/app.db"
+```
+
+```toml
+# connections/messaging/events.toml
+kind = "kafka"
+brokers = "localhost:9092"
+# sasl_mechanism = "scram-sha-256"
+# sasl_username = "app"
+# sasl_password_var = "KAFKA_PASSWORD"
+```
+
+```toml
+# connections/messaging/rabbit.toml
+kind = "amqp"
+url = "amqp://app@{{rabbit_host}}:5672"   # only the user in the URL
+password_var = "RABBIT_PASSWORD"
+```
+
+## Collection: `collections/<service>/rigel.toml`
+
+```toml
+name = "Orders"
+format = 1
+description = "Order service: create, pay, ship"
+
+# Optional: auth every item inherits (items may override with their own [auth]).
+[auth]
+type = "bearer"
+token = "{{token}}"
+```
+
+## Folder: `folder.toml` (optional)
+
+```toml
+name = "Checkout flow"
+seq = 1                   # order among sibling folders
+
+[scripts.setup]           # once before the folder's items; teardown runs even after failures
+lang = "python"
+code = '''
+pm.environment.set("order_ref", "it-" + pm.faker.uuid())
+'''
+```
+
+## Items: `*.req.toml`
+
+Common keys: `name` (required), `seq` (run order inside the folder), `kind` (`http` when
+absent; `db`, `message`, `kafka`, `graphql`, `websocket`, `grpc`, ...), `docs`, `[scripts.*]`,
+`[[extract]]`.
+
+### HTTP
+
+```toml
+name = "Create order"
+seq = 2
+method = "POST"
+url = "{{base_url}}/orders"
+
+[[params]]                 # query string (already URL-encoded)
+key = "notify"
+value = "false"
+
+[[headers]]
+key = "Idempotency-Key"
+value = "{{order_ref}}"
+
+[auth]                     # bearer | basic | api_key | oauth2 | aws_sigv4 | digest | ... | none
+type = "bearer"
+token = "{{token}}"        # always a {{variable}}, never the token itself
+
+[body]                     # json | raw | form_urlencoded | multipart | graphql | binary
+type = "json"
+text = '''
+{"sku": "B-2", "quantity": 1, "ref": "{{order_ref}}"}
+'''
+
+[[extract]]                # no-code: response value -> run value for later steps
+name = "order_id"
+from = "json"              # json | header | regex | status
+path = "id"                # data.items[0].id style
+```
+
+Other auth shapes: `type = "basic"` with `username`, `password = "{{password}}"`;
+`type = "api_key"` with `key = "X-Api-Key"`, `value = "{{api_key}}"`, `location = "header"`.
+
+### Database query: `kind = "db"`
+
+```toml
+name = "Order row is NEW"
+seq = 3
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT status, total_cents FROM orders WHERE id = $1"
+params = ["{{order_id}}"]
+```
+
+`params` are strings with `{{variables}}`; one per placeholder, in order. Statements that
+write (`INSERT`, `UPDATE`, `DELETE`, ...) need `allow_writes = true` on the connection and are
+refused in production.
+
+NoSQL connections (MongoDB, Redis, DynamoDB) take a JSON document after `SELECT`; a
+`{{variable}}` inside it is inserted as an escaped JSON string:
+
+```toml
+[db]
+connection = "cache"
+sql = 'SELECT {"op": "get", "target": "order:{{order_id}}"}'          # Redis GET
+# sql = 'SELECT {"op": "hgetall", "target": "cart:{{user_id}}"}'      # Redis hash
+# sql = 'SELECT {"op": "find", "target": "orders", "args": {"filter": {"ref": "{{order_ref}}"}}}'  # MongoDB
+```
+
+The item's response is `{"kind": "db", "rows": [{...}, ...], "count": N}` (or `"affected"`
+for writes).
+
+### Message wait or publish: `kind = "message"`
+
+```toml
+name = "OrderCreated event"
+seq = 4
+kind = "message"
+
+[message]
+source = "kafka:order-events"     # kafka:<topic>, sqs:<queue url>, redis:channel:<name>,
+                                  # redis:stream:<name>, amqp:<queue>, nats:<subject>, mqtt:<topic>
+connection = "events"             # connections/messaging/events.toml
+
+[message.wait]
+from = "earliest"                 # kafka: read from the start of the topic, filtered below
+timeout_ms = 10000
+
+[message.wait.filter]             # any combination
+json_path = "$.order_id"
+json_value = '"{{order_id}}"'     # JSON text: a string in quotes, a number without
+# key = "{{order_id}}"
+# body_contains = "OrderCreated"
+```
+
+To publish instead of waiting:
+
+```toml
+[message.publish]
+value = '{"type": "order.paid", "order_id": "{{order_id}}"}'
+key = "{{order_id}}"
+```
+
+The response is `{"kind": "message", "messages": [{"key", "body", "json", "headers"}], "count": N}`.
+Pub/sub sources (Redis channels, NATS, MQTT) drop messages nobody listens to: call
+`pm.messages.listen("<source>")` in the pre-request script of the step that triggers the event.
+
+### Kafka produce or consume: `kind = "kafka"`
+
+```toml
+name = "Consume the order record"
+kind = "kafka"
+
+[kafka]
+topic = "orders"
+connection = "events"
+
+[kafka.consume]
+from = "earliest"
+limit = 1
+timeout_ms = 15000
+
+[kafka.consume.filter]
+key = "{{order_id}}"
+```
+
+For producing, set `key` and `value` under `[kafka]` and leave out `[kafka.consume]`.
+
+## Scripts
+
+```toml
+[scripts.pre_request]      # before the item runs
+lang = "python"
+code = '''
+pm.environment.set("order_ref", "it-" + pm.faker.uuid())
+'''
+
+[scripts.tests]            # after it ran: assertions and values for later steps
+lang = "python"
+code = '''
+@pm.test("returns 201 Created")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+
+body = pm.response.json()
+pm.environment.set("order_id", body["id"])   # run value: {{order_id}} in later steps
+'''
+```
+
+Hooks: `pre_request` and `tests` on items; `setup` and `teardown` on folders and the
+collection. `lang` is `"python"` or `"js"`. Use `'''...'''` (literal multi-line strings) for
+code so backslashes and quotes stay as written.
+
+Python API (JavaScript has the same in camelCase, with `await` for `pm.db` and `pm.messages`):
+
+| Call | What it does |
+|---|---|
+| `@pm.test("name")` / `pm.test("name", fn)` | Record a passing or failing check; use plain `assert` inside. |
+| `pm.expect(x).to.equal(y)` | Chai-style assertions (`.to.include`, `.to.be.above`, ...). |
+| `pm.response.code`, `.json()`, `.text()`, `.headers.get("x")`, `.response_time` | The item's result (HTTP response, or the db/message JSON above). |
+| `pm.environment.set("k", v)` | Set a run value for later steps (never written to a file). |
+| `pm.variables.get("k")` | Read a value through the normal lookup. |
+| `pm.db.query(conn, sql, params)` / `.one(...)` / `.exec(...)` | Rows as dicts; `one` fails unless exactly one row. |
+| `pm.db.get(conn, key)` / `pm.db.find(conn, collection, filter)` | Redis GET / MongoDB find. |
+| `pm.messages.listen(source)` | Start buffering a source now (call before the trigger). |
+| `pm.messages.wait_for(source=..., match={...}, timeout=10000, profile="events")` | Wait for a matching message; `match` keys: `key`, `body_contains`, `json: {"path": "$.x", "value": ...}`, `header`. Returns `{key, body, json, headers}`. |
+| `pm.eventually(fn, timeout=5000, interval=250)` | Retry `fn` until it stops raising. |
+| `pm.faker.email()`, `.uuid()`, `.name()`, `.int(lo, hi)`, `.word()` | Seeded fake data. |
+| `pm.run.email("buyer")` | An address unique to this run. |
+| `print(...)` | Script output (shown in the app and in `run` results). |
+
+## A complete cross-service test (Python)
+
+Login, create an order (saves `order_id`), check the row in PostgreSQL with a bound
+parameter, wait for the Kafka event, then check the Redis cache. Files under
+`collections/orders/checkout/`; the project has `connections/databases/orders-db.toml`
+(postgres), `connections/databases/cache.toml` (redis), `connections/messaging/events.toml`
+(kafka), and every environment has `base_url`, `user_email` and secret `user_password`.
+
+`folder.toml`:
+
+```toml
+name = "Checkout: API -> DB -> Kafka -> Redis"
+```
+
+`01-login.req.toml`:
+
+```toml
+name = "Log in"
+seq = 1
+method = "POST"
+url = "{{base_url}}/auth/login"
+
+[body]
+type = "json"
+text = '{"email": "{{user_email}}", "password": "{{user_password}}"}'
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+# Buffer order events from now on, so the wait in step 4 cannot miss them.
+pm.messages.listen("kafka:order-events")
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+@pm.test("login succeeds")
+def _():
+    assert pm.response.code == 200, "status " + str(pm.response.code)
+
+pm.environment.set("token", pm.response.json()["access_token"])
+'''
+```
+
+`02-create-order.req.toml`:
+
+```toml
+name = "Create order"
+seq = 2
+method = "POST"
+url = "{{base_url}}/orders"
+
+[auth]
+type = "bearer"
+token = "{{token}}"
+
+[body]
+type = "json"
+text = '{"sku": "B-2", "quantity": 2, "ref": "{{order_ref}}"}'
+
+[scripts.pre_request]
+lang = "python"
+code = '''
+pm.environment.set("order_ref", "it-" + pm.faker.uuid())
+'''
+
+[scripts.tests]
+lang = "python"
+code = '''
+body = pm.response.json()
+
+@pm.test("order is created")
+def _():
+    assert pm.response.code == 201, pm.response.text()
+    assert body["status"] == "NEW"
+
+pm.environment.set("order_id", body["id"])
+'''
+```
+
+`03-order-row.req.toml`:
+
+```toml
+name = "Order row in the database"
+seq = 3
+kind = "db"
+
+[db]
+connection = "orders-db"
+sql = "SELECT id, status, quantity, ref FROM orders WHERE id = $1"
+params = ["{{order_id}}"]
+
+[scripts.tests]
+lang = "python"
+code = '''
+rows = pm.response.json()["rows"]
+
+@pm.test("exactly one row, as created")
+def _():
+    assert len(rows) == 1, "rows: " + str(len(rows))
+    assert rows[0]["status"] == "NEW"
+    assert rows[0]["quantity"] == 2
+    assert rows[0]["ref"] == pm.variables.get("order_ref")
+'''
+```
+
+`04-order-event.req.toml`:
+
+```toml
+name = "OrderCreated on Kafka"
+seq = 4
+kind = "message"
+
+[message]
+source = "kafka:order-events"
+connection = "events"
+
+[message.wait]
+from = "earliest"
+timeout_ms = 10000
+
+[message.wait.filter]
+json_path = "$.order_id"
+json_value = '"{{order_id}}"'
+
+[scripts.tests]
+lang = "python"
+code = '''
+msgs = pm.response.json()["messages"]
+
+@pm.test("the event carries the order")
+def _():
+    assert len(msgs) == 1, "no OrderCreated event"
+    event = msgs[0]["json"]
+    assert event["type"] == "order.created"
+    assert event["quantity"] == 2
+'''
+```
+
+`05-cache.req.toml`:
+
+```toml
+name = "Order cached in Redis"
+seq = 5
+kind = "db"
+
+[db]
+connection = "cache"
+sql = 'SELECT {"op": "get", "target": "order:{{order_id}}"}'
+
+[scripts.tests]
+lang = "python"
+code = '''
+import json
+
+rows = pm.response.json()["rows"]
+
+@pm.test("the cache holds the new order")
+def _():
+    assert len(rows) == 1 and rows[0] is not None, "key order:" + pm.variables.get("order_id") + " not found"
+    assert "NEW" in json.dumps(rows[0])
+'''
+```
+
+Run it: `rigel run collections/orders -e local` (or the MCP tool `run` with
+`path = "checkout"`). Each step shows pass/fail, the failing assertion, its output and an
+end-to-end timeline (database queries and message waits).
+
+The same checks fit in one HTTP item's tests when you prefer fewer files:
+
+```python
+order_id = pm.response.json()["id"]
+row = pm.db.one("orders-db", "SELECT status FROM orders WHERE id = $1", [order_id])
+assert row["status"] == "NEW"
+event = pm.messages.wait_for(source="kafka:order-events", profile="events",
+                             match={"json": {"path": "$.order_id", "value": order_id}}, timeout=10000)
+assert event["json"]["type"] == "order.created"
+cached = pm.db.get("cache", "order:" + str(order_id))
+assert cached is not None
+```
+
+## Over MCP
+
+`rigel mcp <project root> --trust <project root>` serves these tools (secret-blind: names only,
+never values; without `--trust`, `run` executes no scripts and reaches no database or broker):
+
+| Tool | Use |
+|---|---|
+| `project_overview` | Environments (variable names), connections (name, kind, family), collections, folders and items. Start here. |
+| `create_item` | Write one item from TOML text (`toml`) or a JSON object (`item`) into `folder`. Validated first. |
+| `update_item` | Replace an existing item by its `path`. |
+| `create_cross_test` | Write a folder of numbered steps (`http`, `db`, `message`, `redis`) with Python scripts; `save: [{var, path}]` passes values to later steps, `expect: [{path, equals}]` checks them. |
+| `validate` | The `rigel validate` report. |
+| `run` | Run an item or folder; per step: ok, status, what was sent, failing assertions, output, timeline. |
+
+A `create_cross_test` call for the example above:
+
+```json
+{
+  "folder": "checkout",
+  "name": "Checkout: API -> DB -> Kafka -> Redis",
+  "steps": [
+    {"type": "http", "name": "Log in", "method": "POST", "url": "{{base_url}}/auth/login",
+     "json": {"email": "{{user_email}}", "password": "{{user_password}}"},
+     "expect_status": 200, "save": [{"var": "token", "path": "access_token"}]},
+    {"type": "http", "name": "Create order", "method": "POST", "url": "{{base_url}}/orders",
+     "headers": {"Authorization": "Bearer {{token}}"}, "json": {"sku": "B-2", "quantity": 2},
+     "expect_status": 201, "save": [{"var": "order_id", "path": "id"}]},
+    {"type": "db", "name": "Order row", "connection": "orders-db",
+     "sql": "SELECT status FROM orders WHERE id = $1", "params": ["{{order_id}}"],
+     "expect_rows": 1, "expect": [{"path": "status", "equals": "NEW"}]},
+    {"type": "message", "name": "OrderCreated", "source": "kafka:order-events", "connection": "events",
+     "match": {"json_path": "$.order_id", "equals": "{{order_id}}"},
+     "expect": [{"path": "type", "equals": "order.created"}]},
+    {"type": "redis", "name": "Order cached", "connection": "cache", "key": "order:{{order_id}}",
+     "expect": [{"contains": "NEW"}]}
+  ]
+}
+```
+
+Paths in `expect` and `save`: HTTP looks into the JSON body, `db` and `redis` into the first
+row, `message` into the JSON payload (`$key` and `$body` for the key and raw body).
+
+## What `rigel validate` reports
+
+| Code | Meaning |
+|---|---|
+| `toml` | Not valid TOML (line of the error). |
+| `schema` | A value of the wrong type or an unknown variant (`kind`, `type`, `from`). |
+| `unknown-key` | A key Rigel does not read, usually a typo (`query` for `sql`). |
+| `script-lang` | `lang` other than `python` or `js`. |
+| `kind` | A kind without its section or a required field (`[db]` without `sql`). |
+| `missing-connection` | An item names a connection with no file in `connections/`. |
+| `sql-variable` | `{{variable}}` inside SQL text. |
+| `params-count` | Placeholders and `params` disagree, or the wrong placeholder style for the driver. |
+| `missing-variable` | A `{{name}}` no environment defines and no earlier step sets (error), or one some environments lack (warning). |
+| `secret` | A literal credential in a file. |
+| `project` | No project, no environment, or the selected environment does not exist. |

@@ -17,6 +17,7 @@ rigel-script.workspace = true
 rigel-policy.workspace = true
 rigel-secrets.workspace = true
 rigel-secretscan = { path = "../rigel-secretscan" }
+rigel-hubs = { path = "../rigel-hubs" }
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal", "io-util", "net", "sync"] }
@@ -36,3 +37,5 @@ schemars = "1.2.3"
 wiremock.workspace = true
 tempfile.workspace = true
 reqwest.workspace = true
+# Python scripts in the authoring round trip (the `rigel` binary enables it by default).
+rigel-script = { workspace = true, features = ["python"] }
