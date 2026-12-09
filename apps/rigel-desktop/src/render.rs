@@ -286,7 +286,9 @@ impl Render for AppView {
         // Menu bar items are enabled only when their action has a handler on the focused
         // element's path. When focus is lost (a dialog or field that had it closed), nothing
         // is focused and macOS greys out every menu item; give focus back to the app view.
-        if window.focused(cx).is_none() {
+        // Not in a background window, which parks its text focus on purpose (no cursor blink).
+        if window.is_window_active() && self.parked_focus.is_none() && window.focused(cx).is_none()
+        {
             window.focus(&self.focus);
         }
         self.demo_open_tool(window, cx);
