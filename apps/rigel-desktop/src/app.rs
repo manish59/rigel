@@ -2094,6 +2094,45 @@ impl AppView {
         }
     }
 
+    /// A request or folder was renamed or moved on disk from `from` to `to`
+    /// (the same path when only its name inside changed): open tabs and their
+    /// drafts, expanded folders, the Load test form, saved load profiles and run
+    /// configurations follow it (a folder takes everything under it along), the
+    /// sidebar index re-reads it and the session is saved. Call
+    /// [`revalidate`](Self::revalidate) afterwards. An error names references
+    /// that could not be rewritten.
+    pub fn follow_move(
+        &mut self,
+        from: &str,
+        to: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        // A same-length rewrite in one timestamp tick would look unchanged.
+        if let Some(ws) = &mut self.ws {
+            Arc::make_mut(&mut ws.index).invalidate(&[to]);
+        }
+        if from == to {
+            return Ok(());
+        }
+        self.remap_tabs(from, to);
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .map(|p| remap_path(&p, from, to).unwrap_or(p))
+            .collect();
+        self.tools.load.update(cx, |v, _| {
+            for s in [&mut v.target, &mut v.setup] {
+                if let Some(n) = remap_path(s, from, to) {
+                    *s = n;
+                }
+            }
+        });
+        self.schedule_session_save(cx);
+        let Some(root) = self.root().map(|r| r.to_owned()) else {
+            return Ok(());
+        };
+        crate::ops::retarget_references(&root, from, to).map(|_| ())
+    }
+
     // ---- session -------------------------------------------------------------
 
     /// Copy what must survive a restart (cheap, UI thread); `None` when there
