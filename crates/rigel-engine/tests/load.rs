@@ -743,3 +743,150 @@ fn project_dir() -> tempfile::TempDir {
     .unwrap();
     dir
 }
+
+/// BUG-006: a Bearer-protected POST whose `{{token}}` only a login sets. Returns the
+/// server (POST /login issues `tok-<n>`; POST /products wants a `tok-` bearer) and the
+/// collection folder.
+async fn bearer_api() -> (MockServer, tempfile::TempDir) {
+    struct Products;
+    impl Respond for Products {
+        fn respond(&self, r: &WReq) -> ResponseTemplate {
+            let ok = r
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("Bearer tok-"));
+            ResponseTemplate::new(if ok { 201 } else { 401 })
+        }
+    }
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/login"))
+        .respond_with(Login(AtomicU64::new(0)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/products"))
+        .respond_with(Products)
+        .mount(&server)
+        .await;
+    let mut login = Request::new("Login", "POST", format!("{}/login", server.uri()));
+    login.seq = 1;
+    login.scripts.tests = js("pm.environment.set('token', pm.response.json().token);");
+    let mut create = Request::new(
+        "Create product",
+        "POST",
+        format!("{}/products?api_key=k", server.uri()),
+    );
+    create.seq = 2;
+    create.auth = Auth::Bearer {
+        token: "{{token}}".into(),
+    };
+    let dir = project_dir();
+    std::fs::create_dir_all(dir.path().join("auth")).unwrap();
+    write_collection(
+        dir.path(),
+        vec![
+            ("auth/login.req.toml", login),
+            ("create-product.req.toml", create),
+        ],
+    );
+    (server, dir)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn setup_step_runs_once_per_virtual_user_and_keeps_its_values() {
+    let (server, dir) = bearer_api().await;
+    let report = go(
+        dir.path(),
+        profile(|p| {
+            p.executor = Executor::Iterations;
+            p.vus = 3;
+            p.iterations = 30;
+            p.workers = 2;
+            p.target.path = "create-product.req.toml".into();
+            p.setup = "auth".into();
+        }),
+    )
+    .await;
+    // Setup requests are not load figures; every journey was authorised.
+    assert_eq!(report.stats.requests, 30);
+    assert_eq!(report.stats.failed, 0, "{:?}", report.stats.top_errors);
+    assert_eq!(report.stats.setup_runs, 3);
+    assert_eq!(report.stats.setup_failed, 0);
+    assert!(report.stats.top_errors.is_empty());
+    let reqs = server.received_requests().await.unwrap();
+    assert_eq!(reqs.iter().filter(|r| r.url.path() == "/login").count(), 3);
+    // Each user kept its own token: three distinct bearers.
+    let mut by_token = std::collections::BTreeMap::<String, usize>::new();
+    for r in reqs.iter().filter(|r| r.url.path() == "/products") {
+        let v = r.headers.get("authorization").unwrap().to_str().unwrap();
+        *by_token.entry(v.to_owned()).or_default() += 1;
+    }
+    assert_eq!(by_token.len(), 3, "{by_token:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn top_errors_count_and_show_one_example() {
+    let (_server, dir) = bearer_api().await;
+    let report = go(
+        dir.path(),
+        profile(|p| {
+            p.executor = Executor::Iterations;
+            p.vus = 2;
+            p.iterations = 12;
+            p.target.path = "create-product.req.toml".into();
+        }),
+    )
+    .await;
+    assert_eq!(report.stats.failed, 12);
+    let top = &report.stats.top_errors;
+    assert_eq!(top.len(), 1, "{top:?}");
+    assert!(top[0].key.starts_with("401"), "{}", top[0].key);
+    assert_eq!(top[0].count, 12);
+    let ex = &top[0].example;
+    assert_eq!((ex.method.as_str(), ex.status), ("POST", Some(401)));
+    // The query string (it may hold keys) is left out of the example.
+    assert!(ex.url.ends_with("/products"), "{}", ex.url);
+    let text = rigel_engine::load::report::summary_text(&report);
+    assert!(
+        text.contains("top errors") && text.contains("x 12"),
+        "{text}"
+    );
+    let html = rigel_engine::load::report::to_html(&report);
+    assert!(html.contains("Top errors") && !html.contains("api_key"));
+}
+
+#[test]
+fn unset_variables_are_found_before_the_run() {
+    let dir = project_dir();
+    let mut login = Request::new("Login", "POST", "http://127.0.0.1:1/login");
+    login.scripts.tests = js("pm.environment.set('token', pm.response.json().token);");
+    let mut create = Request::new("Create product", "POST", "http://127.0.0.1:1/{{path}}");
+    create.auth = Auth::Bearer {
+        token: "{{token}}".into(),
+    };
+    std::fs::create_dir_all(dir.path().join("auth")).unwrap();
+    write_collection(
+        dir.path(),
+        vec![
+            ("auth/login.req.toml", login),
+            ("create-product.req.toml", create),
+        ],
+    );
+    let col = load_collection(dir.path()).unwrap();
+    let mut opts = RunOptions::default();
+    opts.run_values.insert("path".into(), "products".into());
+    let mut p = profile(|p| p.target.path = "create-product.req.toml".into());
+    // The login elsewhere sets `token`, but the load target alone does not.
+    assert_eq!(
+        rigel_engine::load::unresolved_variables(&col, &opts, &p, &[]),
+        ["token"]
+    );
+    // A data column fills it.
+    let row: VarMap = [("token".to_owned(), "x".to_owned())].into_iter().collect();
+    assert!(rigel_engine::load::unresolved_variables(&col, &opts, &p, &[row]).is_empty());
+    // A setup step that sets it.
+    p.setup = "auth".into();
+    assert!(rigel_engine::load::unresolved_variables(&col, &opts, &p, &[]).is_empty());
+}

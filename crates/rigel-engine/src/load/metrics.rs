@@ -132,6 +132,150 @@ fn classify(r: &RequestResult) -> Option<ErrKind> {
     None
 }
 
+/// Most distinct error kinds a recorder or the merger keeps; more are counted
+/// under [`OTHER_ERRORS`].
+const MAX_ERROR_KINDS: usize = 32;
+
+/// Key of the errors past [`MAX_ERROR_KINDS`].
+pub const OTHER_ERRORS: &str = "Other errors";
+
+/// How many of the most frequent errors a snapshot lists.
+pub const TOP_ERRORS: usize = 5;
+
+/// One request and its response, as an example of an error.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ErrorExample {
+    /// Request name.
+    pub name: String,
+    /// Request path in the collection.
+    pub path: String,
+    /// HTTP method (or protocol kind).
+    pub method: String,
+    /// The URL that was sent, without its query string (it may hold keys).
+    pub url: String,
+    /// Response status, when there was a response.
+    pub status: Option<u16>,
+    /// Response status text.
+    pub status_text: String,
+    /// Response size in bytes.
+    pub size: u64,
+    /// The transport or script error, if any.
+    pub error: Option<String>,
+    /// Failed tests: `name: message`.
+    pub failed_tests: Vec<String>,
+}
+
+/// One kind of error with its count and one example.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TopError {
+    /// What failed: `401 Unauthorized`, an error message or `Test failed: name`;
+    /// `Setup: ` in front for the setup step.
+    pub key: String,
+    /// How often it happened.
+    pub count: u64,
+    /// The first request it happened to.
+    pub example: ErrorExample,
+}
+
+/// What failed in `r`, as a short grouping key (`None` when it passed).
+fn error_key(r: &RequestResult) -> Option<String> {
+    if let Some(e) = &r.error {
+        let line = e.lines().next().unwrap_or_default();
+        return Some(match line.char_indices().nth(160) {
+            Some((i, _)) => format!("{}…", &line[..i]),
+            None => line.to_owned(),
+        });
+    }
+    if let Some(s) = r.status.filter(|s| *s >= 400) {
+        return Some(format!("{s} {}", r.status_text).trim_end().to_owned());
+    }
+    r.tests
+        .iter()
+        .find(|t| t.status == TestStatus::Failed)
+        .map(|t| format!("Test failed: {}", t.name))
+}
+
+fn example_of(r: &RequestResult) -> ErrorExample {
+    let url = r.url.split(['?', '#']).next().unwrap_or_default();
+    ErrorExample {
+        name: r.name.clone(),
+        path: r.path.clone(),
+        method: r.method.clone(),
+        url: url.to_owned(),
+        status: r.status,
+        status_text: r.status_text.clone(),
+        size: r.size,
+        error: r.error.clone(),
+        failed_tests: r
+            .tests
+            .iter()
+            .filter(|t| t.status == TestStatus::Failed)
+            .map(|t| match &t.error {
+                Some(m) => format!("{}: {m}", t.name),
+                None => t.name.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// Error kinds with counts, bounded to [`MAX_ERROR_KINDS`] entries.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ErrorTally(IndexMap<String, (u64, ErrorExample)>);
+
+impl ErrorTally {
+    fn add(&mut self, key: String, n: u64, example: impl FnOnce() -> ErrorExample) {
+        if let Some(e) = self.0.get_mut(&key) {
+            e.0 += n;
+            return;
+        }
+        let key = if self.0.len() >= MAX_ERROR_KINDS {
+            if let Some(e) = self.0.get_mut(OTHER_ERRORS) {
+                e.0 += n;
+                return;
+            }
+            OTHER_ERRORS.to_owned()
+        } else {
+            key
+        };
+        self.0.insert(key, (n, example()));
+    }
+
+    fn record(&mut self, r: &RequestResult, prefix: &str) {
+        if let Some(k) = error_key(r) {
+            let key = if prefix.is_empty() {
+                k
+            } else {
+                format!("{prefix}{k}")
+            };
+            self.add(key, 1, || example_of(r));
+        }
+    }
+
+    fn merge(&mut self, o: ErrorTally) {
+        for (k, (n, ex)) in o.0 {
+            self.add(k, n, || ex);
+        }
+    }
+
+    /// The `n` most frequent, most frequent first.
+    fn top(&self, n: usize) -> Vec<TopError> {
+        let mut v: Vec<TopError> = self
+            .0
+            .iter()
+            .map(|(k, (c, ex))| TopError {
+                key: k.clone(),
+                count: *c,
+                example: ex.clone(),
+            })
+            .collect();
+        v.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+        v.truncate(n);
+        v
+    }
+}
+
 /// One request of the journey, summed over the run.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -215,6 +359,12 @@ pub struct LiveStats {
     pub per_request: Vec<RequestStats>,
     /// Threshold results as of now (empty when none are set).
     pub thresholds: Vec<ThresholdResult>,
+    /// The most frequent errors (`401 Unauthorized` × 9,812), each with one example.
+    pub top_errors: Vec<TopError>,
+    /// Setup steps run (one per virtual user).
+    pub setup_runs: u64,
+    /// Setup steps with a failed request.
+    pub setup_failed: u64,
 }
 
 #[derive(Default)]
@@ -263,6 +413,9 @@ struct Inner {
     cur_sec: u32,
     iterations: u64,
     dropped: u64,
+    errors: ErrorTally,
+    setup_runs: u64,
+    setup_failed: u64,
 }
 
 /// What a worker's recorder collected since the last [`Recorder::drain`].
@@ -276,6 +429,9 @@ pub struct Delta {
     vus: u32,
     /// Every second below this has been delivered by this worker.
     watermark: u32,
+    errors: ErrorTally,
+    setup_runs: u64,
+    setup_failed: u64,
 }
 
 /// One worker's collector. Only that worker's thread records into it, so its
@@ -310,6 +466,9 @@ impl Recorder {
                 cur_sec: 0,
                 iterations: 0,
                 dropped: 0,
+                errors: ErrorTally::default(),
+                setup_runs: 0,
+                setup_failed: 0,
             }),
             vus: AtomicU32::new(0),
         }
@@ -347,6 +506,9 @@ impl Recorder {
         let kind = classify(r);
         let Ok(mut g) = self.inner.lock() else { return };
         self.roll(&mut g);
+        if kind.is_some() {
+            g.errors.record(r, "");
+        }
         g.overall.add(latency, kind, r.size);
         g.cur.add(latency, kind, r.size);
         // Look up before inserting so the common path allocates nothing.
@@ -357,6 +519,25 @@ impl Recorder {
             agg.add(latency, kind, r.size);
             g.per
                 .insert(r.path.clone(), (r.name.clone(), r.method.clone(), agg));
+        }
+    }
+
+    /// Record one request of a setup step: not in the load figures, but its
+    /// failures are listed among the top errors (as `Setup: …`).
+    pub fn record_setup(&self, r: &RequestResult) {
+        if r.skipped || classify(r).is_none() {
+            return;
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            g.errors.record(r, "Setup: ");
+        }
+    }
+
+    /// Count a finished setup step (`failed`: one of its requests failed).
+    pub fn setup_done(&self, failed: bool) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.setup_runs += 1;
+            g.setup_failed += u64::from(failed);
         }
     }
 
@@ -395,6 +576,9 @@ impl Recorder {
             dropped: std::mem::take(&mut g.dropped),
             vus,
             watermark: if last { u32::MAX } else { g.cur_sec },
+            errors: std::mem::take(&mut g.errors),
+            setup_runs: std::mem::take(&mut g.setup_runs),
+            setup_failed: std::mem::take(&mut g.setup_failed),
         }
     }
 }
@@ -409,6 +593,9 @@ impl Delta {
             dropped: 0,
             vus,
             watermark,
+            errors: ErrorTally::default(),
+            setup_runs: 0,
+            setup_failed: 0,
         }
     }
 }
@@ -426,6 +613,9 @@ pub struct Merger {
     vus: Vec<u32>,
     iterations: u64,
     dropped: u64,
+    errors: ErrorTally,
+    setup_runs: u64,
+    setup_failed: u64,
 }
 
 impl Merger {
@@ -442,6 +632,9 @@ impl Merger {
             vus: vec![0; workers.max(1)],
             iterations: 0,
             dropped: 0,
+            errors: ErrorTally::default(),
+            setup_runs: 0,
+            setup_failed: 0,
         }
     }
 
@@ -461,6 +654,9 @@ impl Merger {
         }
         self.iterations += d.iterations;
         self.dropped += d.dropped;
+        self.errors.merge(d.errors);
+        self.setup_runs += d.setup_runs;
+        self.setup_failed += d.setup_failed;
         if let (Some(m), Some(v)) = (self.marks.get_mut(worker), self.vus.get_mut(worker)) {
             *m = (*m).max(d.watermark);
             *v = d.vus;
@@ -521,6 +717,9 @@ impl Merger {
                 })
                 .collect(),
             thresholds: Vec::new(),
+            top_errors: self.errors.top(TOP_ERRORS),
+            setup_runs: self.setup_runs,
+            setup_failed: self.setup_failed,
         }
     }
 

@@ -81,6 +81,10 @@ pub struct LoadProfile {
     pub description: String,
     /// What to run.
     pub target: LoadTarget,
+    /// Setup step: a request or folder (path or name; e.g. a login) run once per virtual
+    /// user before its journeys. The run values it sets (a token) stay with that user.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub setup: String,
     /// Environment name; none runs without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
@@ -135,6 +139,7 @@ impl Default for LoadProfile {
             name: String::new(),
             description: String::new(),
             target: LoadTarget::default(),
+            setup: String::new(),
             environment: None,
             executor: Executor::Vus,
             vus: 10,
