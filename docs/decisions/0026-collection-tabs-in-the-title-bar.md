@@ -1,6 +1,6 @@
 # 0026: Collection tabs in the title bar reuse the one open path; drafts park in the session store
 
-Date: 2026-12-04. Status: accepted.
+Date: 2026-12-04. Status: accepted; the title-bar strip is superseded by [0032](0032-left-navigation-rail.md) (the session and draft rules stand).
 
 ## Context
 
