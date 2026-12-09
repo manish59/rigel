@@ -387,9 +387,11 @@ pub struct AppView {
     reval_running: Option<u64>,
     /// A slow background re-scan is running ("Refreshing" in the status bar).
     pub(crate) reval_shown: bool,
-    /// Collection tabs in the title bar: transient UI state (the list itself
-    /// is `settings.open_collections`).
+    /// The project switcher in the title bar: transient UI state (the list of open
+    /// collections itself is `settings.open_collections`).
     pub(crate) colls: crate::coll_tabs::CollTabsUi,
+    /// The navigation rail and its sidebar sections (`rail.rs`, ADR 0032).
+    pub(crate) nav: crate::rail::NavState,
     /// Workspace view: every collection of a folder in one sidebar (`ws_view.rs`).
     pub(crate) wsh: crate::ws_view::WsHost,
     _subs: Vec<Subscription>,
@@ -598,6 +600,7 @@ impl AppView {
             reval_running: None,
             reval_shown: false,
             colls: Default::default(),
+            nav: Default::default(),
             wsh: Default::default(),
             _subs: subs,
         };

@@ -69,6 +69,10 @@ actions!(
         ReportProblem,
         RequestFeature,
         ShowAbout,
+        ShowCollections,
+        ShowEnvironments,
+        ShowConnections,
+        ShowHistory,
         // Viewer-local
         ViewerCopy,
         ViewerSelectAll,
@@ -111,6 +115,28 @@ pub fn collection_keys_label(next: bool) -> &'static str {
     }
 }
 
+/// Keys of the navigation rail's sections, in rail order (Collections, Environments,
+/// Connections, History): ⌃⌘1…4 on macOS, Ctrl+Alt+1…4 elsewhere (ADR 0032).
+pub const SECTION_KEYS: [&str; 4] = if cfg!(target_os = "macos") {
+    [
+        "ctrl-secondary-1",
+        "ctrl-secondary-2",
+        "ctrl-secondary-3",
+        "ctrl-secondary-4",
+    ]
+} else {
+    ["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4"]
+};
+
+/// Section key `n` (0-based) as shown in tooltips (`⌃⌘1` or `Ctrl+Alt+1`).
+pub fn section_keys_label(n: usize) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌃⌘{}", n + 1)
+    } else {
+        format!("Ctrl+Alt+{}", n + 1)
+    }
+}
+
 /// Register all key bindings. `secondary` is Cmd on macOS, Ctrl elsewhere.
 pub fn bind(cx: &mut App) {
     let app = Some(APP_CTX);
@@ -134,6 +160,10 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("secondary-alt-left", PrevTab, app),
         KeyBinding::new(NEXT_COLLECTION_KEYS, NextCollection, app),
         KeyBinding::new(PREV_COLLECTION_KEYS, PrevCollection, app),
+        KeyBinding::new(SECTION_KEYS[0], ShowCollections, app),
+        KeyBinding::new(SECTION_KEYS[1], ShowEnvironments, app),
+        KeyBinding::new(SECTION_KEYS[2], ShowConnections, app),
+        KeyBinding::new(SECTION_KEYS[3], ShowHistory, app),
         KeyBinding::new("secondary-shift-p", OpenPalette, app),
         KeyBinding::new("secondary-k", OpenPalette, app),
         KeyBinding::new("secondary-=", ZoomIn, app),

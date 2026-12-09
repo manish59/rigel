@@ -56,10 +56,11 @@ impl AppView {
             self.rename = None;
             window.focus(&self.focus);
             cx.notify();
-        } else if self.method_open || self.env_open || self.colls.menu_open {
+        } else if self.method_open || self.env_open || self.colls.menu_open || self.nav.more_open {
             self.method_open = false;
             self.env_open = false;
             self.colls.menu_open = false;
+            self.nav.more_open = false;
             cx.notify();
         } else if let Some(l) = self.active_live() {
             let resp = l.resp.clone();
@@ -313,13 +314,8 @@ impl Render for AppView {
             self.render_welcome(cx)
         } else {
             let center = self.render_center(window, cx);
-            let sidebar = self.sidebar_open.then(|| {
-                if self.ws_mode() {
-                    self.render_ws_sidebar(cx)
-                } else {
-                    self.render_sidebar(cx).into_any_element()
-                }
-            });
+            let rail = self.render_rail(cx);
+            let sidebar = self.sidebar_open.then(|| self.render_section(cx));
             let sidebar_handle = self.sidebar_open.then(|| {
                 crate::qa::idiv("sidebar-handle")
                     .flex_none()
@@ -339,6 +335,7 @@ impl Render for AppView {
                 .flex()
                 .flex_1()
                 .min_h_0()
+                .child(rail)
                 .children(sidebar)
                 .children(sidebar_handle)
                 .child(center)
@@ -400,12 +397,25 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this, _: &FocusFilter, w, cx| {
                 this.sidebar_open = true;
+                this.nav.section = crate::rail::Section::Collections;
                 this.filter.update(cx, |s, cx| s.focus(w, cx));
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.sidebar_open = !this.sidebar_open;
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowCollections, _, cx| {
+                this.show_section(crate::rail::Section::Collections, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowEnvironments, _, cx| {
+                this.show_section(crate::rail::Section::Environments, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowConnections, _, cx| {
+                this.show_section(crate::rail::Section::Connections, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowHistory, _, cx| {
+                this.show_section(crate::rail::Section::History, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
@@ -512,8 +522,11 @@ impl Render for AppView {
             .on_mouse_move(
                 cx.listener(|this, e: &MouseMoveEvent, _, cx| match this.drag {
                     Some(DragKind::Sidebar) => {
-                        this.settings.sidebar_w =
-                            (e.position.x.as_f32() / crate::theme::ui_scale()).clamp(180.0, 560.0);
+                        // The sidebar starts right of the rail.
+                        this.settings.sidebar_w = (e.position.x.as_f32()
+                            / crate::theme::ui_scale()
+                            - crate::rail::RAIL_W)
+                            .clamp(180.0, 560.0);
                         cx.notify();
                     }
                     Some(DragKind::Split) => {

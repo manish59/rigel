@@ -39,6 +39,7 @@ mod paths;
 mod project_ui;
 mod proto_tab;
 mod qa;
+mod rail;
 mod render;
 mod request_bar;
 mod scene;
@@ -121,11 +122,17 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Toggle Full Screen", ToggleFullScreen),
                 MenuItem::action("Toggle Sidebar", ToggleSidebar),
                 MenuItem::action("Toggle Layout", ToggleSplit),
+                MenuItem::separator(),
+                MenuItem::action("Collections", ShowCollections),
+                MenuItem::action("Environments", ShowEnvironments),
+                MenuItem::action("Connections", ShowConnections),
+                MenuItem::action("History", ShowHistory),
+                MenuItem::separator(),
                 MenuItem::action("Runs", ToggleRuns),
                 MenuItem::action("Load Test", ToggleLoad),
                 MenuItem::action("Capture Inbox", ToggleInbox),
                 MenuItem::action("Database", ToggleDatabase),
-                MenuItem::action("Connections", ToggleConnections),
+                MenuItem::action("Connections Window", ToggleConnections),
                 MenuItem::action("Realtime (WebSocket, SSE…)", ToggleRealtime),
                 MenuItem::action("gRPC", ToggleGrpc),
                 MenuItem::action("Kafka", ToggleKafka),
