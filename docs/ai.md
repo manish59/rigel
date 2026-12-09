@@ -10,6 +10,7 @@ it does, and what it measured.
 
 ```sh
 rigel mcp ~/work/my-api            # stdio (default), one or more collections
+rigel mcp ~/work/shop --trust ~/work/shop   # a project root: every collection; trusted runs scripts and db/messages
 rigel mcp ~/work/my-api --http 127.0.0.1:8808 --token "$TOKEN"   # streamable HTTP, bearer-protected
 ```
 
@@ -51,6 +52,53 @@ with TLS.
 | `get_response` | Pulls only what is needed from a stored response: `jsonpath`, byte `range`, `headers`, or `grep`. |
 | `run_collection` | Runs a folder or the collection (test scripts included); returns counts and **failures only**. |
 | `history` | The agent's last N calls. |
+| `project_overview` | Authoring: environments (variable **names** only, secret ones flagged), connections (name, kind, family), collections with folders and items. |
+| `create_item` | Write one item file (TOML text or a JSON object) into a collection folder, **validated first**. |
+| `update_item` | Replace an existing item file, validated the same way. |
+| `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
+| `validate` | The `rigel validate` report for the project or one file/folder. |
+| `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline. |
+
+The server also offers the file-format guide as the resource `rigel://docs/file-format`
+(text/markdown) and the prompt `write_rigel_tests`.
+
+## Writing tests (the authoring loop)
+
+Rigel's main job is cross-service testing: call an API, use its result to query the
+database, then check Kafka or Redis. An agent writes these tests as **plain files** the user
+sees in the app, edits, runs and commits with their own git tool:
+
+1. Read [`docs/file-format.md`](file-format.md) (resource `rigel://docs/file-format`). New
+   projects also get a short `AGENTS.md` at the root (written by `rigel new`, the desktop's
+   "Create project here", import and scaffolding; never overwritten) pointing there.
+2. `project_overview` to learn the environments, variable names and connections.
+3. `create_item` or `create_cross_test`.
+4. `validate` (or `rigel validate .` in a shell): every problem as `file:line`, a code and a
+   fix hint (TOML errors, unknown keys, connections that do not exist, `{{var}}` inside SQL,
+   params vs placeholders, script `lang`, variables no environment defines, literal secrets).
+5. `run` the folder and fix what failed.
+
+Write guards:
+
+- Validation runs **before** writing. Syntax and schema errors, unknown keys, `{{var}}` in
+  SQL, a wrong params count, an unknown script language and **literal secrets** refuse the
+  write (nothing is changed). Connections and variables that do not exist yet are returned
+  as problems but do not block, so a test can be written before its connection file.
+- Writes go only inside the collection: no `..`, absolute paths, hidden folders, symlinks,
+  or the project's `environments/`, `connections/`, `data/` folders. Files are written
+  atomically. `create_item` never overwrites (use `update_item`); `create_cross_test` refuses
+  an existing non-empty folder.
+- Results are secret-blind: names only, problems never quote values, and every result goes
+  through the masker holding the project's secret environment values.
+- `run` respects the agent policy (allowed hosts, denied methods, confirmations). Database
+  and message backends are attached only for **trusted** projects (`--trust`); production
+  database writes and publishes are refused there as in `rigel run`.
+- There is no tool to create connections or environment variables: the agent tells the user
+  which ones to add (the validator names them).
+
+The desktop app has no file watcher. It reloads the collection from disk when its window
+becomes active again (and with the palette command "Revalidate collection from disk"), so
+files an agent wrote appear when the user switches back to Rigel.
 
 Compact result of `run_request`: `status`, `time_ms`, `size`, `url`, the useful
 headers (content-type, link, retry-after, rate-limit, ...), and the body as:
@@ -209,6 +257,9 @@ and `verify_tls = false` settings are ignored, and file body parts and binary
 bodies are refused in `run_request` and `run_collection`.
 
 ## Not done / limits
+
+- Authoring writes items and folders only; connections and environment variables are the
+  user's to add. `create_cross_test` generates Python scripts only.
 
 - `run_request` does not execute pre-request or test scripts (it says so in a
   `note`); use `run_collection` for scripted flows.
