@@ -185,5 +185,8 @@ spike had no inputs on screen). These are the first things to look at next.
 
 ## Screenshots
 
+Navigation rail (ADR 0032): `docs/screenshots/navigation-rail/` (Collections, Environments,
+Connections, More and the project menu; light and dark; scenes `--scene=rail-<step>`).
+
 `docs/desktop-welcome.png`, `docs/desktop-light.png`, `docs/desktop-dark.png`
 (same request and JSON response), `docs/desktop-palette.png`.

@@ -1351,7 +1351,7 @@ impl AppView {
         let Some(v) = &self.wsh.view else {
             return div().into_any_element();
         };
-        let ws_name = v.name();
+        let ws_name = self.project_name().unwrap_or_else(|| v.name());
         let colls = v.members.len();
         let truncated = v.truncated;
         let total = self.ws_request_total();
