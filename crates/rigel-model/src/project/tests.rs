@@ -87,6 +87,15 @@ fn two_collections_share_environments_and_connections() {
     assert!(root.join("environments/local.toml").is_file());
     let gi = std::fs::read_to_string(root.join(".gitignore")).unwrap();
     assert!(gi.contains(".rigel/") && gi.contains("environments/.local/"));
+    // Notes for AI agents: written once, a user's own file is kept.
+    let agents = std::fs::read_to_string(root.join(AGENTS_FILE)).unwrap();
+    assert!(agents.contains("rigel validate") && agents.contains("file-format.md"));
+    std::fs::write(root.join(AGENTS_FILE), "mine").unwrap();
+    write_agents_notes(&root).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join(AGENTS_FILE)).unwrap(),
+        "mine"
+    );
     write(
         &root.join("environments/staging.toml"),
         "name = \"staging\"\n[[variables]]\nkey = \"base_url\"\nvalue = \"https://staging\"\n",

@@ -39,6 +39,10 @@ pub const DEFAULT_ENVIRONMENT: &str = "local";
 pub const MAX_LEVELS: usize = 8;
 /// Connection folder names (each a family of connection files).
 pub const CONNECTION_FOLDERS: [&str; 4] = ["databases", "messaging", "storage", "observability"];
+/// Notes for AI agents a new project gets at its root.
+pub const AGENTS_FILE: &str = "AGENTS.md";
+/// Text of [`AGENTS_FILE`]: where the file format, `rigel validate` and the MCP tools are.
+pub const AGENTS_MD: &str = include_str!("project/AGENTS.md");
 /// Lines Rigel keeps in a project's `.gitignore`.
 pub const GITIGNORE_LINES: [&str; 2] = [".rigel/", "environments/.local/"];
 
@@ -166,7 +170,8 @@ pub fn save_collection_in_project(
 }
 
 /// Make `root` a project: writes `rigel-project.toml` (random id), `environments/local.toml`
-/// when the project has no environment yet, and the `.gitignore` lines. Moves nothing. The
+/// when the project has no environment yet, the `.gitignore` lines and, when absent,
+/// [`AGENTS_FILE`] (notes for AI agents). Moves nothing. The
 /// selected environment is `local`, else the first that is not production, else the first. Fails
 /// when `root` already is a project.
 pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
@@ -207,7 +212,17 @@ pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
     };
     save_project(root, &meta)?;
     write_gitignore(root)?;
+    write_agents_notes(root)?;
     Ok(meta)
+}
+
+/// Write [`AGENTS_FILE`] at `root` unless one exists (a user's own file is never replaced).
+pub fn write_agents_notes(root: &Path) -> Result<(), FsError> {
+    let path = root.join(AGENTS_FILE);
+    if path.exists() {
+        return Ok(());
+    }
+    crate::fs::atomic_write(&path, AGENTS_MD.as_bytes())
 }
 
 /// Add the [`GITIGNORE_LINES`] missing from `<root>/.gitignore` (created if absent).
