@@ -66,6 +66,29 @@ pub fn build_labeled(
 
 const MAX_SUGGESTIONS: usize = 8;
 
+/// Settings > Scripting chose JavaScript as the language of new scripts.
+static DEFAULT_JS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The language new scripts start in (Settings > Scripting; Python unless changed).
+pub fn default_lang() -> ScriptLang {
+    if !cfg!(feature = "python") || DEFAULT_JS.load(std::sync::atomic::Ordering::Relaxed) {
+        ScriptLang::Js
+    } else {
+        ScriptLang::Python
+    }
+}
+
+/// Set the language new scripts start in.
+pub fn set_default_lang(lang: ScriptLang) {
+    DEFAULT_JS.store(lang == ScriptLang::Js, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The editor language of a script slot: an existing script keeps its own,
+/// an empty slot starts in `default` (the app setting).
+fn initial_lang(script: Option<&Script>, default: ScriptLang) -> ScriptLang {
+    script.map_or(default, |s| s.lang)
+}
+
 /// Which script is being edited.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Which {
@@ -127,12 +150,13 @@ impl ScriptsPanel {
             let sc = &draft.read(cx).request.scripts;
             (sc.pre_request.clone(), sc.tests.clone())
         };
+        let default = default_lang();
         let langs = (
-            pre_s.as_ref().map_or(ScriptLang::Js, |x| x.lang),
-            post_s.as_ref().map_or(ScriptLang::Js, |x| x.lang),
+            initial_lang(pre_s.as_ref(), default),
+            initial_lang(post_s.as_ref(), default),
         );
         let mk = |s: Option<Script>, cx: &mut App| {
-            let lang = s.as_ref().map_or(ScriptLang::Js, |x| x.lang);
+            let lang = initial_lang(s.as_ref(), default);
             let text = s.map(|x| x.code).unwrap_or_default();
             cx.new(|cx| CodeEditor::new(&text, editor_language(lang), cx))
         };
@@ -418,7 +442,7 @@ impl Render for ScriptsPanel {
                     this.lang_menu_open = false;
                     cx.notify();
                 }));
-            for (i, l) in [ScriptLang::Js, ScriptLang::Python].into_iter().enumerate() {
+            for (i, l) in [ScriptLang::Python, ScriptLang::Js].into_iter().enumerate() {
                 let check = (l == cur_lang).then_some("check");
                 list = list.child(
                     crate::ui::menu_item(
@@ -762,12 +786,11 @@ fn lang_long(l: ScriptLang) -> &'static str {
     }
 }
 
-/// Editor highlighting for a script language. The editor has no Python
-/// grammar yet, so Python is shown as plain text.
+/// Editor highlighting for a script language.
 fn editor_language(lang: ScriptLang) -> Language {
     match lang {
         ScriptLang::Js => Language::JavaScript,
-        ScriptLang::Python => Language::Text,
+        ScriptLang::Python => Language::Python,
     }
 }
 
@@ -906,22 +929,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn new_scripts_start_in_the_default_language_and_existing_keep_theirs() {
+        let js = Script {
+            lang: ScriptLang::Js,
+            code: "pm.test('x', () => {});".into(),
+        };
+        // An empty slot takes the setting; switching the setting switches it.
+        assert_eq!(initial_lang(None, ScriptLang::Python), ScriptLang::Python);
+        assert_eq!(initial_lang(None, ScriptLang::Js), ScriptLang::Js);
+        // An existing script keeps its language whatever the setting says.
+        assert_eq!(initial_lang(Some(&js), ScriptLang::Python), ScriptLang::Js);
+        // A script file without `lang` still reads as JavaScript.
+        let old: Script = toml::from_str("code = \"pm.test()\"").unwrap();
+        assert_eq!(initial_lang(Some(&old), ScriptLang::Python), ScriptLang::Js);
+        // The app default is Python in a build with Python.
+        if cfg!(feature = "python") {
+            assert_eq!(ScriptLang::Python, {
+                let s = crate::model::Settings::default();
+                s.default_script_lang
+            });
+        }
+    }
+
     #[gpui::test]
     async fn language_dropdown_switches_the_script_language(cx: &mut gpui::TestAppContext) {
         let (panel, vcx) = open_panel(cx, 1000.);
         assert_eq!(
             panel.read_with(vcx, |p, _| p.lang(Which::Pre)),
-            ScriptLang::Js
+            default_lang()
         );
         let pill = vcx.debug_bounds("script-lang").unwrap();
         vcx.simulate_click(pill.center(), gpui::Modifiers::default());
         assert!(panel.read_with(vcx, |p, _| p.lang_menu_open));
-        // The second menu row is Python.
+        // The second menu row is JavaScript.
         let item = pill.center() + gpui::point(gpui::px(-40.), gpui::px(30. + 4. + 28. + 14.));
         vcx.simulate_click(item, gpui::Modifiers::default());
         assert_eq!(
             panel.read_with(vcx, |p, _| p.lang(Which::Pre)),
-            ScriptLang::Python
+            ScriptLang::Js
         );
         assert!(!panel.read_with(vcx, |p, _| p.lang_menu_open));
     }

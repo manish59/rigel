@@ -29,6 +29,7 @@ impl AppView {
             allow_outside: self.settings.allow_outside_files,
             updater: self.updater.clone(),
             open_updates: updates,
+            script_lang: self.settings.default_script_lang,
         };
         let view = cx.new(|cx| AppSettingsView::new(init, window, cx));
         self.tools.sub = Some(cx.subscribe_in(
@@ -52,6 +53,11 @@ impl AppView {
                     cx.notify();
                 }
                 AppSettingsEvent::AllowOutside(on) => this.set_allow_outside_files(*on, cx),
+                AppSettingsEvent::ScriptLang(l) => {
+                    this.settings.default_script_lang = *l;
+                    crate::panels::request::scripts::set_default_lang(*l);
+                    this.save_settings();
+                }
                 AppSettingsEvent::ReportProblem => {
                     this.close_tool(cx);
                     this.open_report(rigel_diag::issue::Kind::Bug, false, window, cx);

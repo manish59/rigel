@@ -9,9 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use rigel_model::fs;
-use rigel_model::{
-    Auth, CollectionMeta, FolderMeta, NetworkSettings, Request, Script, ScriptLang, Scripts,
-};
+use rigel_model::{Auth, CollectionMeta, FolderMeta, NetworkSettings, Request, Script, Scripts};
 
 /// What the settings sheet edits.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,11 +148,9 @@ pub fn to_drafts(s: &Settings) -> (Request, Request) {
     (main, hooks)
 }
 
+/// Drop empty scripts; a script keeps its language (Python or JavaScript).
 fn clean(s: Option<Script>) -> Option<Script> {
-    s.filter(|s| !s.code.trim().is_empty()).map(|s| Script {
-        lang: ScriptLang::Js,
-        code: s.code,
-    })
+    s.filter(|s| !s.code.trim().is_empty())
 }
 
 /// Fold the edited throwaway requests back into settings (inverse of
@@ -178,7 +174,7 @@ pub fn from_drafts(base: &Settings, main: &Request, hooks: &Request) -> Settings
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rigel_model::ProxyMode;
+    use rigel_model::{ProxyMode, ScriptLang};
 
     fn js(code: &str) -> Option<Script> {
         Some(Script {

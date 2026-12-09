@@ -20,6 +20,7 @@ fn init(cx: &mut gpui::App) -> AppSettingsInit {
             crate::updater::Updater::new(rigel_update::UserSettings::default(), true, cx)
         }),
         open_updates: false,
+        script_lang: rigel_model::ScriptLang::Python,
     }
 }
 
@@ -74,6 +75,16 @@ async fn edits_emit_events_and_invalid_input_is_held_back(cx: &mut TestAppContex
         seen.borrow().last(),
         Some(AppSettingsEvent::EditorPx(px)) if *px <= 28.0
     ));
+    // Default script language: Python first, JavaScript switches it.
+    view.update(vcx, |v, cx| v.choose("script_lang", 1, cx));
+    assert!(matches!(
+        seen.borrow().last(),
+        Some(AppSettingsEvent::ScriptLang(rigel_model::ScriptLang::Js))
+    ));
+    view.update(vcx, |v, cx| {
+        v.section = super::Section::Scripting;
+        cx.notify();
+    });
     // Rendering the window does not panic.
     vcx.run_until_parked();
 }

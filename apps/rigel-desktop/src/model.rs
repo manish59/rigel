@@ -85,6 +85,8 @@ pub struct Settings {
     pub projects: Vec<WorkspacePref>,
     /// Offer Collection view when a workspace is large ("Don't ask again" clears it).
     pub ask_large_workspace: bool,
+    /// Language of new scripts (Settings > Scripting); existing scripts keep theirs.
+    pub default_script_lang: rigel_model::ScriptLang,
 }
 
 /// How the sidebar shows a workspace of collections.
@@ -140,6 +142,7 @@ impl Default for Settings {
             open_collections: Vec::new(),
             projects: Vec::new(),
             ask_large_workspace: true,
+            default_script_lang: rigel_model::ScriptLang::Python,
         }
     }
 }
