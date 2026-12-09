@@ -166,6 +166,22 @@ fn top_level_errors_are_reported_with_line() {
 }
 
 #[test]
+fn uncaught_errors_carry_a_traceback_through_user_code() {
+    let out =
+        run("def inner():\n    raise KeyError('id')\n\ndef outer():\n    inner()\n\nouter()\n");
+    let err = out.error.unwrap();
+    assert!(err.contains("Traceback (most recent call last):"), "{err}");
+    assert!(err.contains("line 7, in <module>\n    outer()"), "{err}");
+    assert!(err.contains("line 5, in outer\n    inner()"), "{err}");
+    assert!(
+        err.contains("line 2, in inner\n    raise KeyError('id')"),
+        "{err}"
+    );
+    // The prelude's own frames stay out.
+    assert!(!err.contains("<rigel>"), "{err}");
+}
+
+#[test]
 fn syntax_error_is_reported() {
     let out = run("def (:\n");
     assert!(out.error.unwrap().contains("SyntaxError"));

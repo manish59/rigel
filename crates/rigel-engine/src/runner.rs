@@ -755,6 +755,7 @@ impl Runner {
                     result.console.push(rigel_script::ConsoleLine {
                         level: "warn".into(),
                         message: "skipped: folder setup failed".into(),
+                        source: None,
                     });
                     stats.requests += 1;
                     stats.requests_skipped += 1;

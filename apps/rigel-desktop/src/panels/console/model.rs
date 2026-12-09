@@ -224,6 +224,7 @@ mod tests {
         ConsoleLine {
             level: level.into(),
             message: msg.into(),
+            source: None,
         }
     }
 

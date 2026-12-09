@@ -108,6 +108,27 @@ def describe(exc):
     return _mask(msg)
 
 
+def describe_uncaught(exc):
+    """Error text for an exception that ended the script: `describe` plus the
+    traceback through the user's code (prelude frames are left out)."""
+    msg = describe(exc)
+    frames = []
+    tb = getattr(exc, "__traceback__", None)
+    while tb is not None:
+        try:
+            code = tb.tb_frame.f_code
+            if code.co_filename == _SCRIPT:
+                n = tb.tb_lineno
+                src = _lines[n - 1].strip() if 0 < n <= len(_lines) else ""
+                frames.append('  File "<script>", line ' + str(n) + ", in " + code.co_name + "\n    " + src)
+        except Exception:
+            pass
+        tb = tb.tb_next
+    if not frames:
+        return msg
+    return msg + "\n" + _mask("Traceback (most recent call last):\n" + "\n".join(frames))
+
+
 # ------------------------------------------------------------------- values
 def _type_name(v):
     if v is None:
@@ -2430,4 +2451,9 @@ _builtins.print = _print
 _modules["sys"] = _Module(unraisablehook=lambda args: None, modules=_modules, version="3 (rigel sandbox)")
 del sys
 
-_exports = {"user_globals": _user, "finish": finish, "describe": describe}
+_exports = {
+    "user_globals": _user,
+    "finish": finish,
+    "describe": describe,
+    "describe_uncaught": describe_uncaught,
+}

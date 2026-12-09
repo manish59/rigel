@@ -1230,6 +1230,7 @@ mod tests {
             .map(|_| ConsoleLine {
                 level: "log".into(),
                 message: "x".repeat(10_000),
+                source: None,
             })
             .collect();
         cap_result(&mut r);

@@ -136,6 +136,10 @@ pub struct TestResult {
 pub struct ConsoleLine {
     pub level: String,
     pub message: String,
+    /// Which script printed it (`collection pre-request`, `folder "Users" tests`,
+    /// `request tests`); set by the engine, absent for lines it adds itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 /// `name: None` means "stop the run" (`setNextRequest(null)`).

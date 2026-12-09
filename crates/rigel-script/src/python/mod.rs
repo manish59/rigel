@@ -307,7 +307,7 @@ fn run_interpreter(
             .downcast::<PyDict>()
             .map_err(|_| "user globals is not a dict".to_string())?;
         let finish = get("finish")?;
-        let describe = get("describe")?;
+        let describe = get("describe_uncaught")?;
         let user_scope = Scope::with_builtins(None, user_globals, vm);
 
         let outcome = match vm.compile(code, Mode::Exec, SCRIPT_FILE.to_owned()) {
