@@ -737,4 +737,4 @@ note = "docs/tasks/projects-envs-secrets.md lanes 1 and 3: project format, envir
 
 [tasks.test-services]
 model = "opus-5.5"
-note = "Plug-and-play test services: fake OIDC/OAuth2 provider (capture.oidc), Test services panel and rigel services (capture.services-panel), mail inbox completion (ADR 0033, docs/test-services.md)"
+note = "Plug-and-play test services: fake OIDC/OAuth2 provider (capture.oidc), Test services panel and rigel services (capture.services-panel), mail inbox completion (ADR 0034, docs/test-services.md)"

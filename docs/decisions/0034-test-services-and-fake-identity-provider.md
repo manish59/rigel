@@ -1,4 +1,4 @@
-# 0033: Test services and a fake identity provider
+# 0034: Test services and a fake identity provider
 
 Date: 2026-12-09. Status: proposed (owner's goal, 2026-12-09). Builds on the capture
 servers (wave 8, `docs/capture.md`), the mock server, the project layout of
