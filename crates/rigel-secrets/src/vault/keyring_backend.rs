@@ -80,6 +80,8 @@ fn platform(dir: &Path) -> Result<MasterKey> {
 pub(crate) enum KrError {
     /// There is no keychain service at all (no Secret Service / session bus).
     Absent,
+    /// A session bus exists but nothing answers as a Secret Service (or it is locked).
+    NoService,
     /// Anything else: locked, prompt dismissed, denied, a platform failure.
     Other(String),
 }
@@ -109,6 +111,11 @@ fn classify(e: keyring::Error) -> KrError {
             if no_session_bus() =>
         {
             KrError::Absent
+        }
+        keyring::Error::NoStorageAccess(_) | keyring::Error::PlatformFailure(_)
+            if cfg!(target_os = "linux") =>
+        {
+            KrError::NoService
         }
         other => KrError::Other(other.to_string()),
     }
@@ -158,11 +165,22 @@ fn encode(k: &MasterKey) -> String {
     base64::engine::general_purpose::STANDARD.encode(k)
 }
 
-fn missing_with_vaults() -> SecretError {
-    unavailable(
-        "the key is missing from the keychain but saved secrets exist; restore it or reset the \
-         project's secrets (`rigel secrets reset`) and enter them again",
-    )
+fn missing_with_vaults(dir: &Path) -> SecretError {
+    SecretError::KeyMissing(format!(
+        "the key is missing, but saved secrets exist in {}. Restore the key, or reset ALL saved \
+         secrets (every project and the GitHub sign-in) with `rigel secrets reset --all` and \
+         enter them again",
+        dir.display()
+    ))
+}
+
+/// The key file of the no-keychain fallback, when there is one.
+fn read_key_file(dir: &Path) -> Result<Option<MasterKey>> {
+    match std::fs::read_to_string(dir.join("master.key")) {
+        Ok(s) => decode(&s).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unavailable(format!("could not read the key file: {e}"))),
+    }
 }
 
 /// Read the key from the keychain, creating it only when there is none and no vault exists.
@@ -175,8 +193,12 @@ pub(crate) fn load_with(
     match ops.get() {
         Ok(Some(s)) => decode(&s),
         Ok(None) => {
+            // A key file left by an earlier run without a keychain still belongs to the vaults.
+            if let Some(k) = read_key_file(dir)? {
+                return Ok(k);
+            }
             if super::vault_exists(dir) {
-                return Err(missing_with_vaults());
+                return Err(missing_with_vaults(dir));
             }
             let k = super::key::random_key()?;
             ops.set(&encode(&k))
@@ -195,6 +217,9 @@ pub(crate) fn load_with(
 fn describe(e: &KrError) -> String {
     match e {
         KrError::Absent => "no keychain is available on this system".to_owned(),
+        KrError::NoService => "No Secret Service is running, or it is locked (install or unlock \
+             gnome-keyring or KWallet), or set RIGEL_SECRET_<NAME> instead"
+            .to_owned(),
         KrError::Other(m) => format!("the keychain refused ({m}); unlock it and retry"),
     }
 }
@@ -203,20 +228,14 @@ fn describe(e: &KrError) -> String {
 fn file_key(dir: &Path) -> Result<MasterKey> {
     use std::io::Write;
     let path = dir.join("master.key");
-    let read = || -> Result<Option<MasterKey>> {
-        match std::fs::read_to_string(&path) {
-            Ok(s) => decode(&s).map(Some),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(unavailable(format!("could not read the key file: {e}"))),
-        }
-    };
+    let read = || read_key_file(dir);
     FALLBACK_IN_USE.store(true, Ordering::Relaxed);
     warn_once();
     if let Some(k) = read()? {
         return Ok(k);
     }
     if super::vault_exists(dir) {
-        return Err(missing_with_vaults());
+        return Err(missing_with_vaults(dir));
     }
     std::fs::create_dir_all(dir)
         .map_err(|e| SecretError::Vault(format!("could not create the vault folder: {e}")))?;
@@ -318,8 +337,30 @@ mod tests {
         std::fs::write(t.path().join("p.vault"), b"x").unwrap();
         let f = Fake::new(None);
         let e = load_with(&f, t.path(), false).unwrap_err();
-        assert!(matches!(e, SecretError::KeyUnavailable(_)));
+        assert!(matches!(e, SecretError::KeyMissing(_)), "{e}");
+        let text = e.to_string();
+        assert!(text.contains("rigel secrets reset --all") && text.contains("GitHub"));
+        assert!(
+            text.contains(&t.path().display().to_string()),
+            "names the folder"
+        );
         assert!(f.item.borrow().is_none(), "no key was created");
+    }
+
+    #[test]
+    fn a_key_file_beside_vaults_is_used_when_the_keychain_item_is_missing() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("p.vault"), b"x").unwrap();
+        std::fs::write(t.path().join("master.key"), encode(&[3; 32])).unwrap();
+        let f = Fake::new(None);
+        assert_eq!(load_with(&f, t.path(), true).unwrap(), [3; 32]);
+        assert!(f.item.borrow().is_none(), "the keychain was not written");
+    }
+
+    #[test]
+    fn a_bus_without_a_secret_service_says_what_to_do() {
+        let msg = describe(&KrError::NoService);
+        assert!(msg.contains("No Secret Service") && msg.contains("RIGEL_SECRET_<NAME>"));
     }
 
     #[test]

@@ -40,7 +40,12 @@ Credential Manager also limits a secret to 2560 bytes.
   temporarily wrong). Before giving up, Rigel asks the OS for the key once more (another process
   may have replaced it). A vault from a newer Rigel is its own error. Starting over is an
   explicit action, `rigel secrets reset`, which renames the old file to
-  `<project>.vault.unreadable-<time>` first.
+  `<project>.vault.unreadable-<time>` first. Reset never touches a vault that opens, and
+  refuses when the key is merely unavailable (locked keychain) unless `--force`. When the key
+  itself is gone, `rigel secrets reset --all` (or the app's "Reset all saved secrets") sets
+  aside every vault in the folder, including the GitHub sign-in, because one missing key
+  strands them all. The app shows Retry only for "key unavailable" and Reset only for
+  "can't decrypt" / "key missing" (typed errors, not message text).
 - **One constructor**, `rigel_secrets::default_store()`, serves the app, the CLI, the MCP server
   and the hubs. Nothing reads per-item keychain entries for project secrets. The GitHub token
   stays in the same store under the app-level scope `github` (its own small vault). `keychain://`

@@ -88,6 +88,31 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
 struct Cache {
     stamp: Option<Stamp>,
     map: Option<BTreeMap<String, String>>,
+    /// The file at `stamp` is known not to open; not asked again until it changes or
+    /// [`SecretStore::retry_key`].
+    bad: Option<Bad>,
+}
+
+#[derive(Clone, Copy)]
+enum Bad {
+    Undecryptable,
+    Newer,
+}
+
+impl Bad {
+    fn of(e: &SecretError) -> Option<Self> {
+        match e {
+            SecretError::Undecryptable => Some(Self::Undecryptable),
+            SecretError::NewerFormat => Some(Self::Newer),
+            _ => None,
+        }
+    }
+    fn error(self) -> SecretError {
+        match self {
+            Self::Undecryptable => SecretError::Undecryptable,
+            Self::Newer => SecretError::NewerFormat,
+        }
+    }
 }
 
 type Slot = Arc<Mutex<Cache>>;
@@ -171,19 +196,23 @@ impl VaultStore {
         if let Some(k) = g.key {
             return Ok(k);
         }
-        if let Some(e) = &g.failed {
-            return Err(clone_key_error(e));
+        if let Some(again) = g.failed.as_ref().and_then(clone_key_error) {
+            return Err(again);
         }
         match self.backend.load_or_create() {
             Ok(k) => {
                 g.key = Some(k);
                 Ok(k)
             }
-            Err(e) => {
-                let again = clone_key_error(&e);
-                g.failed = Some(e);
-                Err(again)
-            }
+            Err(e) => match clone_key_error(&e) {
+                // Only a definite key problem is remembered; a lock-folder or I/O error is
+                // returned as it is and tried again next time.
+                Some(again) => {
+                    g.failed = Some(e);
+                    Err(again)
+                }
+                None => Err(e),
+            },
         }
     }
 
@@ -230,10 +259,27 @@ impl VaultStore {
         let mut c = lock(&slot)?;
         let path = self.path_for(scope);
         let now = stamp_of(&path);
+        if c.stamp == now
+            && let Some(b) = c.bad
+        {
+            return Err(b.error());
+        }
         if c.map.is_none() || c.stamp != now {
             c.map = None;
-            c.map = Some(self.read_disk(scope)?);
-            c.stamp = now;
+            c.bad = None;
+            match self.read_disk(scope) {
+                Ok(m) => {
+                    c.map = Some(m);
+                    c.stamp = now;
+                }
+                Err(e) => {
+                    if let Some(b) = Bad::of(&e) {
+                        c.bad = Some(b);
+                        c.stamp = now;
+                    }
+                    return Err(e);
+                }
+            }
         }
         match c.map.as_ref() {
             Some(m) => Ok(f(m)),
@@ -250,6 +296,11 @@ impl VaultStore {
     ) -> Result<()> {
         let slot = self.slot(scope)?;
         let mut c = lock(&slot)?;
+        if c.stamp == stamp_of(&self.path_for(scope))
+            && let Some(b) = c.bad
+        {
+            return Err(b.error());
+        }
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| io_err("could not create the vault folder", &e))?;
         restrict_dir(&self.dir);
@@ -258,7 +309,17 @@ impl VaultStore {
         // Always the disk, never the cache: another process may have written since.
         // A vault that cannot be opened is never overwritten (that would destroy secrets
         // that a fixed key could still read): the error says how to reset it on purpose.
-        let mut map = self.read_disk(scope)?;
+        let mut map = match self.read_disk(scope) {
+            Ok(m) => m,
+            Err(e) => {
+                if let Some(b) = Bad::of(&e) {
+                    c.bad = Some(b);
+                    c.stamp = stamp_of(&self.path_for(scope));
+                }
+                return Err(e);
+            }
+        };
+        c.bad = None;
         let path = self.path_for(scope);
         if !change(&mut map) {
             c.stamp = stamp_of(&path);
@@ -315,9 +376,60 @@ impl SecretStore for VaultStore {
         if let Ok(mut g) = self.key.lock() {
             g.failed = None;
         }
+        if let Ok(projects) = self.projects.lock() {
+            for slot in projects.values() {
+                if let Ok(mut c) = slot.lock() {
+                    c.bad = None;
+                }
+            }
+        }
     }
 
-    fn reset(&self, scope: &str) -> Result<Option<String>> {
+    fn reset(&self, scope: &str, force: bool) -> Result<Option<String>> {
+        *lock(&self.key)? = KeyState::default();
+        match self.reset_one(scope, force)? {
+            Reset::Aside(name) => Ok(Some(name)),
+            Reset::NoFile => Ok(None),
+            Reset::Readable => Err(SecretError::Vault(
+                "this vault opens fine, so there is nothing to reset".into(),
+            )),
+        }
+    }
+
+    fn reset_all(&self, force: bool) -> Result<Vec<String>> {
+        *lock(&self.key)? = KeyState::default();
+        let mut aside = Vec::new();
+        let Ok(rd) = std::fs::read_dir(&self.dir) else {
+            return Ok(aside);
+        };
+        let mut scopes: Vec<String> = rd
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                scope_from_stem(name.strip_suffix(".vault")?)
+            })
+            .collect();
+        scopes.sort();
+        for scope in scopes {
+            if let Reset::Aside(name) = self.reset_one(&scope, force)? {
+                aside.push(name);
+            }
+        }
+        Ok(aside)
+    }
+}
+
+/// What [`VaultStore::reset_one`] did.
+enum Reset {
+    NoFile,
+    Readable,
+    Aside(String),
+}
+
+impl VaultStore {
+    /// Set one vault aside if (and only if) it cannot be opened. A key that is merely
+    /// unavailable refuses unless `force`; a readable vault is never set aside.
+    fn reset_one(&self, scope: &str, force: bool) -> Result<Reset> {
         let slot = self.slot(scope)?;
         let mut c = lock(&slot)?;
         std::fs::create_dir_all(&self.dir)
@@ -327,7 +439,13 @@ impl SecretStore for VaultStore {
         let path = self.path_for(scope);
         *c = Cache::default();
         if !path.exists() {
-            return Ok(None);
+            return Ok(Reset::NoFile);
+        }
+        match self.read_disk(scope) {
+            Ok(_) => return Ok(Reset::Readable),
+            Err(SecretError::Undecryptable | SecretError::KeyMissing(_)) => {}
+            Err(e) if force => drop(e),
+            Err(e) => return Err(e),
         }
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -335,9 +453,11 @@ impl SecretStore for VaultStore {
         let name = format!("{}.vault.unreadable-{stamp}", file_stem(scope));
         std::fs::rename(&path, self.dir.join(&name))
             .map_err(|e| io_err("could not set the secrets vault aside", &e))?;
-        // A key that cannot be used any more (Windows profile rebuilt) goes aside too.
+        // A key that cannot be used any more (Windows profile rebuilt) goes aside too, and
+        // the process forgets what it knew about the key.
         self.backend.forget_if_unusable();
-        Ok(Some(name))
+        *lock(&self.key)? = KeyState::default();
+        Ok(Reset::Aside(name))
     }
 }
 
@@ -431,13 +551,35 @@ fn open(
     serde_json::from_slice(plain).map_err(|_| Undecryptable)
 }
 
-/// A copy of a key-loading error (errors are not `Clone`).
-fn clone_key_error(e: &SecretError) -> SecretError {
+/// A copy of a definite key problem (errors are not `Clone`); `None` for anything else
+/// (a lock-folder or I/O error), which is not remembered.
+fn clone_key_error(e: &SecretError) -> Option<SecretError> {
     match e {
-        SecretError::KeyUnavailable(m) => SecretError::KeyUnavailable(m.clone()),
-        SecretError::Keychain(m) => SecretError::KeyUnavailable(m.clone()),
-        other => SecretError::KeyUnavailable(other.to_string()),
+        SecretError::KeyUnavailable(m) => Some(SecretError::KeyUnavailable(m.clone())),
+        SecretError::KeyMissing(m) => Some(SecretError::KeyMissing(m.clone())),
+        _ => None,
     }
+}
+
+/// The scope a vault file name stands for (the reverse of [`file_stem`]).
+fn scope_from_stem(stem: &str) -> Option<String> {
+    if stem == "%empty" {
+        return Some(String::new());
+    }
+    let b = stem.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = stem.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Whether any vault file exists in `dir` (a key must not be created beside saved secrets).

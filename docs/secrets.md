@@ -60,7 +60,8 @@ never on the command line), live in one AES-256-GCM encrypted file per project (
 one master key kept by the OS (one keychain item, DPAPI on Windows). `rigel secrets delete`
 removes one. Lookup order: variables, vault (environment), vault (project), `RIGEL_SECRET_<NAME>`.
 If the vault cannot be opened (copied from another machine, changed), Rigel says so and writes
-nothing; `rigel secrets reset [--project DIR]` keeps the old file aside
+nothing; `rigel secrets reset [--project DIR]` (or `--all` when the key is gone: every project
+and the GitHub sign-in; `--yes` skips the question) keeps the old file aside
 (`<id>.vault.unreadable-<time>`) and you re-enter the secrets. In Windows `cmd.exe`,
 `echo value | rigel secrets set` adds a trailing space; use PowerShell (`"value" | rigel secrets set NAME`).
 

@@ -59,10 +59,22 @@ enum SecretsCommand {
     },
     /// Set an unreadable project vault aside (renamed `<name>.vault.unreadable-<time>`) so
     /// secrets can be saved again. The old file is kept; the secrets in it are lost to Rigel.
+    /// A vault that opens fine is never touched.
     Reset {
         /// Project folder (or any folder inside it).
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        /// Reset every vault in Rigel's secrets folder (all projects and the GitHub sign-in),
+        /// for when the key itself is gone.
+        #[arg(long)]
+        all: bool,
+        /// Also reset when the key is only unavailable right now (locked keychain). Use with
+        /// care: unlocking the keychain and retrying usually fixes that.
+        #[arg(long)]
+        force: bool,
+        /// Do not ask for confirmation.
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Verify that every secret variable holding a reference resolves.
     Check {
@@ -190,9 +202,29 @@ pub async fn run(args: SecretsArgs, json: bool) -> Result<bool> {
             let store = rigel_secrets::default_store();
             delete_secret(&*store, &project, environment.as_deref(), &name, json)
         }
-        SecretsCommand::Reset { project } => {
+        SecretsCommand::Reset {
+            project,
+            all,
+            force,
+            yes,
+        } => {
+            let what = if all {
+                format!(
+                    "every saved secret in {} (all projects and the GitHub sign-in)",
+                    rigel_secrets::vault::default_dir().display()
+                )
+            } else {
+                format!("the saved secrets of {}", project.display())
+            };
+            confirm(
+                &format!(
+                    "Set aside {what}? The files are kept (renamed) but Rigel will no longer \
+                     read them."
+                ),
+                yes,
+            )?;
             let store = rigel_secrets::default_store();
-            reset_secrets(&*store, &project, json)
+            reset_secrets(&*store, &project, all, force, json)
         }
         SecretsCommand::Check {
             collection,
@@ -249,24 +281,55 @@ pub fn delete_secret(
 pub fn reset_secrets(
     store: &dyn rigel_secrets::SecretStore,
     project: &Path,
+    all: bool,
+    force: bool,
     json: bool,
 ) -> Result<bool> {
-    let scope = scope_of(project)?;
-    let aside = store.reset(&scope).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let aside: Vec<String> = if all {
+        store.reset_all(force).map_err(|e| anyhow::anyhow!("{e}"))?
+    } else {
+        let scope = scope_of(project)?;
+        store
+            .reset(&scope, force)
+            .map_err(|e| anyhow::anyhow!("{e}"))?
+            .into_iter()
+            .collect()
+    };
     if json {
         crate::json_out::emit(
             "secrets",
             true,
-            &serde_json::json!({"reset": aside.is_some(), "kept_as": aside}),
+            &serde_json::json!({"reset": !aside.is_empty(), "kept_as": aside}),
             &[],
         );
+    } else if aside.is_empty() {
+        println!("Nothing to reset: no saved secrets file, or every file opens fine.");
     } else {
-        match aside {
-            Some(n) => println!("Saved secrets set aside as {n}; enter them again."),
-            None => println!("This project has no saved secrets file; nothing to reset."),
+        for n in &aside {
+            println!("Saved secrets set aside as {n}.");
         }
+        println!("Enter the secrets again (`rigel secrets set`, or in the app).");
     }
     Ok(true)
+}
+
+/// Ask `question` on the terminal; `yes` skips it. Without a terminal and without `--yes`
+/// this refuses rather than guessing.
+fn confirm(question: &str, yes: bool) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !std::io::stdin().is_terminal() {
+        bail!("this needs confirmation; run it in a terminal or pass --yes");
+    }
+    eprint!("{question} [y/N] ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        Ok(())
+    } else {
+        bail!("cancelled")
+    }
 }
 
 fn report(what: &str, name: &str, env: Option<&str>, json: bool) {
@@ -313,7 +376,8 @@ async fn read_value(name: &str) -> Result<String> {
         _ = tokio::signal::ctrl_c() => {
             drop(echo);
             eprintln!();
-            bail!("cancelled");
+            // The input thread is still blocked on the terminal; leave like Ctrl-C does.
+            std::process::exit(130);
         }
     };
     drop(echo);
@@ -478,6 +542,42 @@ mod tests {
         delete_secret(&s, t.path(), Some("local"), "DB_PW", false).unwrap();
         assert_eq!(s.get(&key(Some("local"))).unwrap(), None);
         assert!(set_secret(&s, t.path(), None, " ", "x", false).is_err());
+    }
+
+    struct FixedKey(u8);
+    impl rigel_secrets::KeyBackend for FixedKey {
+        fn load_or_create(&self) -> rigel_secrets::Result<rigel_secrets::MasterKey> {
+            Ok([self.0; 32])
+        }
+    }
+
+    #[test]
+    fn reset_sets_an_unreadable_vault_aside_and_never_a_readable_one() {
+        let t = tempfile::tempdir().unwrap();
+        rigel_model::project::create_project(t.path(), "Shop").unwrap();
+        let vaults = tempfile::tempdir().unwrap();
+        let good = rigel_secrets::VaultStore::new(vaults.path(), Arc::new(FixedKey(1)));
+        set_secret(&good, t.path(), None, "A", "x", false).unwrap();
+        let e = reset_secrets(&good, t.path(), false, false, false).unwrap_err();
+        assert!(e.to_string().contains("nothing to reset"), "{e}");
+        assert!(reset_secrets(&good, t.path(), true, false, false).unwrap());
+        let count = |s: &str| {
+            std::fs::read_dir(vaults.path())
+                .unwrap()
+                .filter(|e| {
+                    e.as_ref()
+                        .unwrap()
+                        .file_name()
+                        .to_string_lossy()
+                        .contains(s)
+                })
+                .count()
+        };
+        assert_eq!(count(".vault.unreadable-"), 0, "readable vault untouched");
+        // The same file under another key cannot be opened: now it is set aside, not deleted.
+        let wrong = rigel_secrets::VaultStore::new(vaults.path(), Arc::new(FixedKey(2)));
+        assert!(reset_secrets(&wrong, t.path(), false, false, false).unwrap());
+        assert_eq!(count(".vault.unreadable-"), 1);
     }
 
     #[test]

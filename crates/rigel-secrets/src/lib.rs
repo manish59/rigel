@@ -19,9 +19,6 @@ use std::sync::Mutex;
 use indexmap::IndexMap;
 use rigel_model::Variable;
 
-/// Keychain service name of Rigel (it holds the one vault master key).
-pub const SERVICE: &str = "dev.rigel.Rigel";
-
 /// Variable map as used by the engine and scripts (same type as `rigel_script::VarMap`).
 pub type VarMap = IndexMap<String, String>;
 
@@ -48,6 +45,10 @@ pub enum SecretError {
          them"
     )]
     NewerFormat,
+    /// The key that protects saved secrets is definitely gone or unusable (deleted keychain
+    /// item, rebuilt Windows profile) while vaults exist. Resetting is the way forward.
+    #[error("Rigel can't find the key that protects saved secrets: {0}")]
+    KeyMissing(String),
     /// The master key could not be read from the OS (locked keychain, dismissed prompt, no
     /// keychain, an unreadable key file). Nothing was changed; fix it and retry.
     #[error("Rigel can't reach the key that protects saved secrets: {0}")]
@@ -115,8 +116,16 @@ pub trait SecretStore: Send + Sync {
     fn retry_key(&self) {}
     /// Set an unreadable project vault aside (renamed `<name>.vault.unreadable-<time>`) so
     /// secrets can be saved again. Returns the new file name, `None` when there was no vault.
-    fn reset(&self, _scope: &str) -> Result<Option<String>> {
+    ///
+    /// Refuses a vault that opens fine, and (without `force`) when the key is merely
+    /// unavailable (locked, refused, transient): that is not a reason to discard secrets.
+    fn reset(&self, _scope: &str, _force: bool) -> Result<Option<String>> {
         Ok(None)
+    }
+    /// [`SecretStore::reset`] for every vault in the folder (every project and the GitHub
+    /// sign-in), skipping any that open fine. Returns the new file names.
+    fn reset_all(&self, _force: bool) -> Result<Vec<String>> {
+        Ok(Vec::new())
     }
 }
 

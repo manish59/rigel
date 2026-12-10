@@ -16,30 +16,44 @@ impl KeyBackend for Fake {
     }
 }
 
+/// What a [`Switch`] answers.
+#[derive(Clone, Copy)]
+enum Mode {
+    Key(MasterKey),
+    /// Locked / refused / transient.
+    Unavailable,
+    /// Definitely gone.
+    Missing,
+}
+
 /// A backend whose key can be swapped (another process rotated it) or made to fail.
 struct Switch {
-    key: std::sync::Mutex<Result<MasterKey>>,
+    mode: std::sync::Mutex<Mode>,
     reads: AtomicUsize,
 }
 
 impl Switch {
     fn new(key: u8) -> Arc<Self> {
         Arc::new(Self {
-            key: std::sync::Mutex::new(Ok([key; 32])),
+            mode: std::sync::Mutex::new(Mode::Key([key; 32])),
             reads: AtomicUsize::new(0),
         })
     }
-    fn set(&self, r: Result<MasterKey>) {
-        *self.key.lock().unwrap() = r;
+    fn set(&self, m: Mode) {
+        *self.mode.lock().unwrap() = m;
+    }
+    fn reads(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
     }
 }
 
 impl KeyBackend for Arc<Switch> {
     fn load_or_create(&self) -> Result<MasterKey> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        match &*self.key.lock().unwrap() {
-            Ok(k) => Ok(*k),
-            Err(e) => Err(SecretError::KeyUnavailable(e.to_string())),
+        match *self.mode.lock().unwrap() {
+            Mode::Key(k) => Ok(k),
+            Mode::Unavailable => Err(SecretError::KeyUnavailable("locked".into())),
+            Mode::Missing => Err(SecretError::KeyMissing("gone".into())),
         }
     }
 }
@@ -118,12 +132,12 @@ fn wrong_key_fails_cleanly_never_overwrites_and_reset_sets_the_file_aside() {
     ));
     assert_eq!(std::fs::read(a.path_for("p")).unwrap(), before);
     // The explicit reset keeps the old file and unblocks saving.
-    let aside = b.reset("p").unwrap().unwrap();
+    let aside = b.reset("p", false).unwrap().unwrap();
     assert!(aside.starts_with("p.vault.unreadable-"));
     assert_eq!(std::fs::read(t.path().join(&aside)).unwrap(), before);
     b.set(&k("p", None, "x"), "new").unwrap();
     assert_eq!(b.get(&k("p", None, "x")).unwrap().as_deref(), Some("new"));
-    assert_eq!(b.reset("nothing-here").unwrap(), None);
+    assert_eq!(b.reset("nothing-here", false).unwrap(), None);
 }
 
 #[test]
@@ -135,7 +149,7 @@ fn a_key_that_failed_to_load_never_touches_a_vault_and_is_not_asked_again() {
     let before = std::fs::read(s.path_for("p")).unwrap();
     // A fresh process whose keychain is locked.
     let sw2 = Switch::new(1);
-    sw2.set(Err(SecretError::KeyUnavailable("locked".into())));
+    sw2.set(Mode::Unavailable);
     let s2 = VaultStore::new(t.path(), Arc::new(sw2.clone()));
     for _ in 0..5 {
         assert!(matches!(
@@ -147,7 +161,7 @@ fn a_key_that_failed_to_load_never_touches_a_vault_and_is_not_asked_again() {
     assert_eq!(sw2.reads.load(Ordering::SeqCst), 1, "no prompt storm");
     assert_eq!(std::fs::read(s.path_for("p")).unwrap(), before);
     // After the user unlocks and retries, it works again.
-    sw2.set(Ok([1; 32]));
+    sw2.set(Mode::Key([1; 32]));
     s2.retry_key();
     assert_eq!(s2.get(&k("p", None, "x")).unwrap().as_deref(), Some("v"));
 }
@@ -163,7 +177,7 @@ fn a_key_rotated_by_another_process_is_picked_up_before_giving_up() {
     let o = VaultStore::new(t.path(), Arc::new(other.clone()));
     std::fs::remove_file(s.path_for("p")).unwrap();
     o.set(&k("p", None, "x"), "rotated").unwrap();
-    sw.set(Ok([9; 32]));
+    sw.set(Mode::Key([9; 32]));
     assert_eq!(
         s.get(&k("p", None, "x")).unwrap().as_deref(),
         Some("rotated")
@@ -348,4 +362,124 @@ fn debug_output_never_shows_values() {
     let (s, _) = store_with(t.path(), 1);
     s.set(&k("p", None, "x"), "topsecretvalue").unwrap();
     assert!(!format!("{s:?}").contains("topsecretvalue"));
+}
+
+fn two_vaults(dir: &Path) {
+    let (s, _) = store_with(dir, 1);
+    s.set(&k("p", None, "x"), "v").unwrap();
+    s.set(&k("github", None, "token"), "t").unwrap();
+}
+
+#[test]
+fn a_missing_key_is_typed_and_reset_all_sets_every_vault_aside() {
+    let t = tempfile::tempdir().unwrap();
+    two_vaults(t.path());
+    let sw = Switch::new(1);
+    sw.set(Mode::Missing);
+    let s = VaultStore::new(t.path(), Arc::new(sw.clone()));
+    assert!(matches!(
+        s.get(&k("p", None, "x")),
+        Err(SecretError::KeyMissing(_))
+    ));
+    assert!(matches!(
+        s.set(&k("p", None, "x"), "w"),
+        Err(SecretError::KeyMissing(_))
+    ));
+    // github.vault (not a project) is reset too, and nothing is deleted.
+    let mut aside = s.reset_all(false).unwrap();
+    aside.sort();
+    assert_eq!(aside.len(), 2, "{aside:?}");
+    assert!(aside[0].starts_with("github.vault.unreadable-"));
+    assert!(aside[1].starts_with("p.vault.unreadable-"));
+    for n in &aside {
+        assert!(t.path().join(n).exists());
+    }
+    assert!(!vault_exists(t.path()), "a new key may be created now");
+    // With a key again, saving works.
+    sw.set(Mode::Key([5; 32]));
+    s.set(&k("p", None, "x"), "new").unwrap();
+    assert_eq!(s.get(&k("p", None, "x")).unwrap().as_deref(), Some("new"));
+}
+
+#[test]
+fn reset_refuses_a_readable_vault_and_reset_all_skips_it() {
+    let t = tempfile::tempdir().unwrap();
+    two_vaults(t.path());
+    let (s, _) = store_with(t.path(), 1);
+    let before = std::fs::read(s.path_for("p")).unwrap();
+    let e = s.reset("p", false).unwrap_err();
+    assert!(e.to_string().contains("nothing to reset"), "{e}");
+    assert!(
+        s.reset("p", true).is_err(),
+        "force does not override a readable vault"
+    );
+    assert!(s.reset_all(false).unwrap().is_empty());
+    assert_eq!(std::fs::read(s.path_for("p")).unwrap(), before);
+    assert_eq!(s.get(&k("p", None, "x")).unwrap().as_deref(), Some("v"));
+}
+
+#[test]
+fn reset_refuses_when_the_key_is_merely_unavailable_unless_forced() {
+    let t = tempfile::tempdir().unwrap();
+    two_vaults(t.path());
+    let sw = Switch::new(1);
+    sw.set(Mode::Unavailable);
+    let s = VaultStore::new(t.path(), Arc::new(sw.clone()));
+    let before = std::fs::read(s.path_for("p")).unwrap();
+    assert!(matches!(
+        s.reset("p", false),
+        Err(SecretError::KeyUnavailable(_))
+    ));
+    assert!(matches!(
+        s.reset_all(false),
+        Err(SecretError::KeyUnavailable(_))
+    ));
+    assert_eq!(std::fs::read(s.path_for("p")).unwrap(), before);
+    let name = s.reset("p", true).unwrap().unwrap();
+    assert!(name.starts_with("p.vault.unreadable-"));
+}
+
+#[test]
+fn reset_forgets_the_cached_key() {
+    let t = tempfile::tempdir().unwrap();
+    two_vaults(t.path());
+    let sw = Switch::new(2);
+    let s = VaultStore::new(t.path(), Arc::new(sw.clone()));
+    assert!(matches!(
+        s.get(&k("p", None, "x")),
+        Err(SecretError::Undecryptable)
+    ));
+    s.reset("p", false).unwrap();
+    // The backend now hands out another key: the old one must not be reused.
+    sw.set(Mode::Key([7; 32]));
+    s.set(&k("p", None, "x"), "fresh").unwrap();
+    let (other, _) = store_with(t.path(), 7);
+    assert_eq!(
+        other.get(&k("p", None, "x")).unwrap().as_deref(),
+        Some("fresh")
+    );
+}
+
+#[test]
+fn an_unopenable_vault_is_not_re_examined_on_every_get() {
+    let t = tempfile::tempdir().unwrap();
+    two_vaults(t.path());
+    let sw = Switch::new(2);
+    let s = VaultStore::new(t.path(), Arc::new(sw.clone()));
+    for _ in 0..6 {
+        assert!(matches!(
+            s.get(&k("p", None, "x")),
+            Err(SecretError::Undecryptable)
+        ));
+        assert!(matches!(
+            s.set(&k("p", None, "x"), "w"),
+            Err(SecretError::Undecryptable)
+        ));
+    }
+    let first = sw.reads();
+    assert!(first <= 2, "key load + one re-check only, got {first}");
+    // retry asks again.
+    s.retry_key();
+    assert!(s.get(&k("p", None, "x")).is_err());
+    assert!(sw.reads() > first);
 }
