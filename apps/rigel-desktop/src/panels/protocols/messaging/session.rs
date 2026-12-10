@@ -302,17 +302,6 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
     }
 }
 
-/// Run `publish` on its own thread: some cloud client futures are not `Send`.
-pub fn publish_job(form: Form) -> tokio::task::JoinHandle<Result<String, String>> {
-    runtime().spawn_blocking(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(err)?
-            .block_on(publish(form))
-    })
-}
-
 /// Run one Redis command and return its reply as JSON.
 pub async fn redis_command(form: Form, args: Vec<String>) -> Result<Value, String> {
     let c = RedisClient::connect(&form.redis_config()?)

@@ -68,6 +68,14 @@ pub fn produce(
             let reg = c.registry.clone().ok_or_else(|| {
                 anyhow::anyhow!("set a Schema Registry URL to encode with a subject")
             })?;
+            let schema = reg.latest_for_subject(subject).await?;
+            if let Some(want) = plan.expect.filter(|w| *w != schema.format()) {
+                anyhow::bail!(super::model::schema_mismatch(
+                    subject,
+                    schema.format(),
+                    want
+                ));
+            }
             spec.value = Some(reg.encode(subject, json, None).await?);
         }
         let mut out = c.produce_specs(vec![spec]).await?;

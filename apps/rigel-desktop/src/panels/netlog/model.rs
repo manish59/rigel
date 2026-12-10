@@ -247,6 +247,9 @@ pub fn timeline_of(ex: &Exchange) -> crate::panels::response::timeline::Timeline
         request_url: ex.url.clone(),
         final_url: ex.final_url.clone(),
         steps: vec![],
+        method: ex.method.clone(),
+        status: ex.response.as_ref().map(|r| r.status),
+        started_ms: ex.started_ms,
     }
 }
 
