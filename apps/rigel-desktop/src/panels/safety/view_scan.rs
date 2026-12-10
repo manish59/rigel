@@ -322,7 +322,7 @@ impl SafetyView {
                     div()
                         .text_size(s(font::XS))
                         .text_color(p.c(p.faint))
-                        .child("Stores the value in the OS keychain, declares a secret variable and writes {{NAME}} in the file."),
+                        .child("Stores the value securely, declares a secret variable and writes {{NAME}} in the file."),
                 )
                 .child(
                     small_btn(

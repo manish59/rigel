@@ -14,7 +14,7 @@ use crate::exec::runtime;
 use crate::theme::{Palette, font, radius, s};
 
 /// Hint in the credential fields of a copied connection.
-pub const COPY_HINT: &str = "Enter it for this project; it's stored in your keychain";
+pub const COPY_HINT: &str = "Enter it for this project; it's stored securely on this computer";
 
 /// The user's recent collections (set by the app; read when the picker opens).
 #[derive(Default)]

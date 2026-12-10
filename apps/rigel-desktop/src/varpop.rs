@@ -499,7 +499,7 @@ pub fn save_env_label(env: &str) -> String {
 
 /// The line under the primary button: where the value is kept.
 pub fn save_env_hint(env: &str) -> String {
-    format!("Kept in environments/{env}.toml; secrets go to the keychain")
+    format!("Kept in environments/{env}.toml; secrets are stored securely")
 }
 
 /// Toast after saving to the environment.
@@ -530,7 +530,7 @@ mod tests {
         assert_eq!(save_env_label("staging"), "Save to environment \"staging\"");
         assert_eq!(
             save_env_hint("staging"),
-            "Kept in environments/staging.toml; secrets go to the keychain"
+            "Kept in environments/staging.toml; secrets are stored securely"
         );
         assert_eq!(
             saved_toast("order_id", "staging"),

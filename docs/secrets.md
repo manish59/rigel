@@ -54,6 +54,14 @@ overrides the login host. `<vault>` is the vault name or a full host name.
 (JWT-bearer exchange, scope `cloud-platform`), or a ready token in `GCP_ACCESS_TOKEN`
 (for example `gcloud auth print-access-token`). The version defaults to `latest`.
 
+**Project secrets vault.** Secret variables and connection passwords you enter in the app, or
+save with `rigel secrets set NAME [--env ENV] [--project DIR]` (value on stdin or a hidden prompt,
+never on the command line), live in one AES-256-GCM encrypted file per project (ADR 0037) under
+one master key kept by the OS (one keychain item, DPAPI on Windows). `rigel secrets delete`
+removes one. Lookup order: variables, vault (environment), vault (project), `RIGEL_SECRET_<NAME>`.
+If the vault cannot be opened (copied from another machine, changed), Rigel says so and you
+re-enter the secrets.
+
 **Keychain / env.** `keychain://` reads an entry you created with your OS keychain;
 `env://` reads the variable from the process environment.
 

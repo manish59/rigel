@@ -62,7 +62,7 @@ impl State {
             keep_value: false,
             name: input(window, cx, "variable_name", ""),
             reference: input(window, cx, "vault://secret/data/app#password", ""),
-            value: secret_input(window, cx, "value (stored in the keychain)"),
+            value: secret_input(window, cx, "value (stored securely)"),
             vault_addr: input(
                 window,
                 cx,
@@ -518,7 +518,7 @@ impl SafetyView {
             empty_state_i(
                 "key",
                 "No secret variables",
-                "Add a reference to a secret in Vault, AWS, Azure, GCP, the OS keychain or an environment variable, or keep a value in the keychain. Nothing secret is written to the project.",
+                "Add a reference to a secret in Vault, AWS, Azure, GCP, the OS keychain or an environment variable, or keep a value stored securely on this computer. Nothing secret is written to the project.",
                 None,
                 p,
             )
@@ -603,7 +603,7 @@ impl SafetyView {
         let this = cx.entity();
         let mode = segmented(
             "sf-mode",
-            &["Reference", "Value in keychain"],
+            &["Reference", "Stored value"],
             usize::from(self.secrets.keep_value),
             p,
             move |i, _, cx| {

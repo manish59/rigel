@@ -74,7 +74,7 @@ fn hint(kind: &str, k: Fld) -> String {
     match k {
         Fld::Addr => l[0],
         Fld::User => l[1],
-        Fld::Password => "Stored in the OS keychain",
+        Fld::Password => "Stored securely",
         Fld::Extra => l[3],
     }
     .to_owned()
@@ -293,7 +293,7 @@ impl ConnPanel {
             this.update(cx, |t, cx| {
                 match r {
                     Ok(()) => {
-                        t.note = Some(("Saved to the OS keychain".into(), false));
+                        t.note = Some(("Saved securely".into(), false));
                         t.refresh_missing();
                         cx.emit(ConnEvent::Changed);
                     }
@@ -332,7 +332,7 @@ impl ConnPanel {
             name: form::input(window, cx, example_name(kind), ""),
             addr: form::input(window, cx, labels[0], ""),
             user: form::input(window, cx, labels[1], ""),
-            password: form::secret(window, cx, "Stored in the OS keychain"),
+            password: form::secret(window, cx, "Stored securely"),
             extra: form::input(window, cx, labels[3], ""),
             sasl: 0,
             tls: false,
@@ -598,7 +598,7 @@ impl ConnPanel {
                         t.form = None;
                         t.note = Some((
                             format!(
-                                "Saved {}/{}.toml (credentials are in the OS keychain, not in the file)",
+                                "Saved {}/{}.toml (credentials are stored securely, not in the file)",
                                 t.family.dir(),
                                 name.trim()
                             ),
@@ -926,7 +926,7 @@ impl ConnPanel {
                                 ),
                             )
                             .child(
-                                form::button("conn-signin-save", "Save to keychain", true, p)
+                                form::button("conn-signin-save", "Save password", true, p)
                                     .on_click(cx.listener(|t, _, w, cx| t.sign_in(w, cx))),
                             ),
                     ),

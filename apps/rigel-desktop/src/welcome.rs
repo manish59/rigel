@@ -72,12 +72,21 @@ impl AppView {
     /// Back to the welcome screen.
     pub fn close_workspace(&mut self, cx: &mut Context<Self>) {
         self.flush_session(cx);
+        self.forget_secrets();
         self.close_all_protos(cx);
         self.ws = None;
         self.welcome.scratch_saved = None;
         self.tabs.clear();
         self.rows.clear();
         cx.notify();
+    }
+
+    /// Drop the decrypted secrets cached in memory for the open project (on close or switch).
+    pub(crate) fn forget_secrets(&self) {
+        if let Some(ws) = &self.ws {
+            let (store, scope) = crate::panels::env::secrets::store_for(&ws.root);
+            store.invalidate(&scope);
+        }
     }
 
     /// Clone the repo typed into the welcome input and open its collection.

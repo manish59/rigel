@@ -1,5 +1,5 @@
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 
@@ -60,7 +60,10 @@ fn vault_file_is_private() {
     let t = tempfile::tempdir().unwrap();
     let (s, _) = store_with(t.path(), 1);
     s.set(&k("p", None, "a"), "b").unwrap();
-    let mode = std::fs::metadata(s.path_for("p")).unwrap().permissions().mode();
+    let mode = std::fs::metadata(s.path_for("p"))
+        .unwrap()
+        .permissions()
+        .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
 
@@ -92,7 +95,10 @@ fn tampering_is_detected_without_panicking() {
         std::fs::write(&path, &b).unwrap();
         let (fresh, _) = store_with(t.path(), 3);
         assert!(
-            matches!(fresh.get(&k("p", None, "x")), Err(SecretError::Undecryptable)),
+            matches!(
+                fresh.get(&k("p", None, "x")),
+                Err(SecretError::Undecryptable)
+            ),
             "byte {i}"
         );
     }
@@ -126,7 +132,8 @@ fn concurrent_sets_from_separate_stores_lose_nothing() {
             // A separate store per thread simulates a separate process (own cache).
             let (s, _) = store_with(&dir, 9);
             for i in 0..10 {
-                s.set(&k("p", None, &format!("w{worker}-{i}")), "v").unwrap();
+                s.set(&k("p", None, &format!("w{worker}-{i}")), "v")
+                    .unwrap();
             }
         }));
     }
@@ -137,7 +144,9 @@ fn concurrent_sets_from_separate_stores_lose_nothing() {
     for worker in 0..4 {
         for i in 0..10 {
             assert!(
-                s.get(&k("p", None, &format!("w{worker}-{i}"))).unwrap().is_some(),
+                s.get(&k("p", None, &format!("w{worker}-{i}")))
+                    .unwrap()
+                    .is_some(),
                 "w{worker}-{i} lost"
             );
         }

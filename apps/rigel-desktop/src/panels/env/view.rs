@@ -1350,7 +1350,7 @@ impl EnvEditor {
                             crate::ui::icon_btn(
                                 ("var-secret", i),
                                 "@lock",
-                                "Secret: masked, kept in the keychain, never written to a file",
+                                "Secret: masked, stored securely, never written to a file",
                                 p,
                             )
                             .when(secret, |d| d.text_color(p.c(p.warn)).border_color(p.c(p.warn)))

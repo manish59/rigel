@@ -555,7 +555,7 @@ fn build_one(
     if connection::url_password(addr).is_some_and(|p| !connection::is_reference(p)) {
         return Err(
             "Remove the password from the URL and type it in the Password field: it goes to \
-             the OS keychain, never into the file"
+             stored securely, never in the file"
                 .into(),
         );
     }
@@ -789,7 +789,7 @@ pub fn save(
                 for k in &written {
                     let _ = store.delete(k);
                 }
-                return Err(format!("keychain: {e}"));
+                return Err(format!("could not save the secret: {e}"));
             }
             written.push(key);
         }
@@ -981,7 +981,7 @@ mod tests {
         assert!(
             build(Family::Messaging, &bad)
                 .unwrap_err()
-                .contains("keychain")
+                .contains("stored securely")
         );
         // A {{variable}} password stays a reference in the file.
         let var = Draft {

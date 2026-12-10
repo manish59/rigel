@@ -340,7 +340,7 @@ async fn each_created_connection_gets_its_file_and_says_so(cx: &mut TestAppConte
     });
     let (m, err) = status(&view, vcx);
     assert!(
-        !err && m.starts_with("Saved connections/databases/pricing.toml; password in the keychain"),
+        !err && m.starts_with("Saved connections/databases/pricing.toml; password stored securely"),
         "{m}"
     );
     let note = view.read_with(vcx, |v, _| v.saved_note.clone()).unwrap();

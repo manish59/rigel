@@ -237,7 +237,7 @@ fn save_plan(root: &std::path::Path, plan: SavePlan, create: bool) -> Result<(),
 }
 
 /// Beside a credential field whose value is in the OS keychain.
-pub(crate) const KEYCHAIN_MARK: &str = "stored in keychain ✓";
+pub(crate) const KEYCHAIN_MARK: &str = "stored securely ✓";
 
 /// Where database connection files are, as messages show it (project-relative).
 const CONN_DIR_SHOWN: &str = "connections/databases";
@@ -264,9 +264,9 @@ fn saved_message(
     .collect();
     match parts.as_slice() {
         [] => {}
-        [one] => msg.push_str(&format!("; {one} in the keychain")),
+        [one] => msg.push_str(&format!("; {one} stored securely")),
         [init @ .., last] => {
-            msg.push_str(&format!("; {} and {last} in the keychain", init.join(", ")))
+            msg.push_str(&format!("; {} and {last} stored securely", init.join(", ")))
         }
     }
     if !config.env.is_empty() {
@@ -4093,7 +4093,7 @@ impl DatabaseView {
                     Self::btn(
                         "db-sign-in-save",
                         "Save and connect",
-                        "Store in the keychain and connect",
+                        "Store securely and connect",
                         true,
                         p,
                     )
