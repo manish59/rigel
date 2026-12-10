@@ -45,6 +45,7 @@ pub enum Executor {
 
 /// What a profile runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoadTarget {
     /// Path or name of a request or folder; empty runs the whole collection.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -53,6 +54,7 @@ pub struct LoadTarget {
 
 /// One ramp stage: reach `target` (VUs, or iterations/s) over `duration`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stage {
     /// Length of the stage (`30s`, `2m`, `500ms`).
     pub duration: String,
@@ -62,6 +64,7 @@ pub struct Stage {
 
 /// A pass/fail rule over the run's metrics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThresholdSpec {
     /// `p95<300ms`, `error_rate<1%`, `rps>100`; optional `[Request name] ` prefix.
     pub expr: String,
@@ -328,57 +331,9 @@ fn io_err(path: &Path, source: std::io::Error) -> FsError {
     }
 }
 
-/// Profile-level keys that are not valid inside any sub-table of a profile.
-const PROFILE_KEYS: &[&str] = &[
-    "allow_hosts",
-    "cap_vus",
-    "cap_rate",
-    "timeout_ms",
-    "grace",
-    "workers",
-    "think",
-    "executor",
-    "vus",
-    "rate",
-    "max_vus",
-    "data_file",
-    "seed",
-    "setup",
-    "environment",
-    "iterations",
-];
-
-/// A profile-level key written after a `[table]` header belongs to that table and
-/// would be ignored silently; name it so the user can move it above the first table.
-fn misplaced_key(text: &str) -> Option<String> {
-    let table: toml::Table = toml::from_str(text).ok()?;
-    for (name, v) in &table {
-        let subs: Vec<&toml::Table> = match v {
-            toml::Value::Table(t) => vec![t],
-            toml::Value::Array(a) => a.iter().filter_map(toml::Value::as_table).collect(),
-            _ => continue,
-        };
-        for t in subs {
-            if let Some(k) = PROFILE_KEYS.iter().find(|k| t.contains_key(**k)) {
-                return Some(format!(
-                    "`{k}` is inside the `{name}` table, so it does not apply to the profile; \
-                     move it above the first [table] header"
-                ));
-            }
-        }
-    }
-    None
-}
-
 /// Load one load profile file.
 pub fn load_profile(path: &Path) -> Result<LoadProfile, FsError> {
     let text = crate::fs::read_text(path)?;
-    if let Some(msg) = misplaced_key(&text) {
-        return Err(io_err(
-            path,
-            std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
-        ));
-    }
     let mut p: LoadProfile = toml::from_str(&text).map_err(|source| FsError::Parse {
         path: path.to_owned(),
         source,
@@ -406,9 +361,8 @@ pub fn save_profile(root: &Path, p: &LoadProfile) -> Result<PathBuf, FsError> {
     Ok(path)
 }
 
-/// All load profiles of a collection, sorted by file name; unparsable files
-/// are skipped.
-pub fn list_profiles(root: &Path) -> Vec<(PathBuf, LoadProfile)> {
+/// Every `*.load.toml` under `<root>/load`, sorted by file name.
+pub fn profile_files(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(root.join(LOAD_DIR)) else {
         return vec![];
     };
@@ -421,8 +375,26 @@ pub fn list_profiles(root: &Path) -> Vec<(PathBuf, LoadProfile)> {
         .collect();
     paths.sort();
     paths
+}
+
+/// All load profile files of a collection with their parse result, so a broken
+/// profile can be shown with its error instead of vanishing.
+pub fn list_profiles_with_errors(root: &Path) -> Vec<(PathBuf, Result<LoadProfile, FsError>)> {
+    profile_files(root)
         .into_iter()
-        .filter_map(|p| load_profile(&p).ok().map(|c| (p, c)))
+        .map(|p| {
+            let r = load_profile(&p);
+            (p, r)
+        })
+        .collect()
+}
+
+/// All load profiles of a collection, sorted by file name; unparsable files
+/// are skipped (see [`list_profiles_with_errors`]).
+pub fn list_profiles(root: &Path) -> Vec<(PathBuf, LoadProfile)> {
+    list_profiles_with_errors(root)
+        .into_iter()
+        .filter_map(|(p, r)| r.ok().map(|c| (p, c)))
         .collect()
 }
 
@@ -488,7 +460,14 @@ mod tests {
         )
         .unwrap();
         let e = load_profile(&f).unwrap_err().to_string();
-        assert!(e.contains("allow_hosts") && e.contains("thresholds"), "{e}");
+        assert!(e.contains("allow_hosts"), "{e}");
+        let all = list_profiles_with_errors(dir.path());
+        assert!(all.is_empty());
+        std::fs::create_dir_all(dir.path().join("load")).unwrap();
+        std::fs::copy(&f, dir.path().join("load/a.load.toml")).unwrap();
+        let all = list_profiles_with_errors(dir.path());
+        assert!(all.len() == 1 && all[0].1.is_err());
+        assert!(list_profiles(dir.path()).is_empty());
     }
 
     #[test]

@@ -595,6 +595,14 @@ impl LoadView {
 
         // ---- what to load
         col = col.child(row("Name", field(&f.name, None, p), p));
+        for (i, e) in self.broken.iter().enumerate() {
+            col = col.child(
+                crate::qa::idiv(("load-prof-broken", i))
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.err))
+                    .child(format!("Profile not loaded: {e}")),
+            );
+        }
         if !self.profiles.is_empty() {
             let open = self.picker == Some(Picker::Profiles);
             col = col.child(row(
