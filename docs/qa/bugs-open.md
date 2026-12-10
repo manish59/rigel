@@ -3,94 +3,6 @@
 Bugs reported by the owner or testers that are not fixed yet. When one is fixed, move it to
 the suite's results file with the regression test that keeps it fixed.
 
-## BUG-001: a database query always runs on the last connection created
-
-- **Reported:** 2026-12-06 by the owner, on 0.9.0-beta.2 built from `c3acfa4`.
-- **Investigate:** Wednesday 2026-12-09.
-- **Area:** Desktop → database query tab (`apps/rigel-desktop/src/panels/database/`), connection
-  picker and the query's connection binding.
-
-**Steps**
-1. New → Database query. The tab opens with no connection.
-2. Connection tab → create a connection `orders`, then `payments`, then `pricing` (any engine).
-3. Select `orders` in the connection picker.
-4. Run `select current_database();` (or any query that shows which database answered).
-
-**Expected:** the query runs on the selected connection (`orders`).
-**Actual:** it always runs on the last connection created (`pricing`), whatever is selected.
-
-**Likely places to look (not verified):** the query tab stores the connection name it was
-given when the last connection was saved and the picker selection does not update it, or the
-run path resolves "the connection" from the collection's list (last entry) instead of the tab's
-selection.
-
-**Design note from the owner:** a SQL query should be independent of connections: the query
-text is its own thing, and the user picks which connection (and environment) to run it on at
-run time, like a database client. Creating connections from inside a query tab must not
-re-bind the query to the newest one.
-
-**Done when:** the selected connection is the one that answers (checked by a test that creates
-three connections, selects the first and asserts the result came from it); switching the
-picker between runs switches the target; the selection is saved with the query.
-
-## BUG-002: "Turn on Allow writes" points at a button that is labelled "Read-only"
-
-- **Reported:** 2026-12-06 by the owner (could not run a DELETE).
-- **Investigate:** Wednesday 2026-12-09, with BUG-001.
-- **Area:** `apps/rigel-desktop/src/panels/database/model.rs:151` (the error text) and
-  `mod.rs` ~2005 (the `db-writes` toolbar button).
-
-**What happens:** a write statement is refused with "… Turn on "Allow writes" for this session
-to run it". No control is called "Allow writes": the switch is a toolbar button labelled
-**Read-only** (green) that becomes **Writes allowed** (orange) when clicked. Users do not find it.
-
-**Fix:**
-- Put an **Allow writes for this session** button inside the error itself, which turns writes on
-  and re-runs the statement (production still asks for the typed confirmation).
-- Make the toolbar control read as a switch with the same words as the message, e.g.
-  "Writes: off / on" with the tooltip "Allow statements that write, for this session only".
-- The error is copyable (see `gui.copy-errors`).
-
-**Done when:** a test runs a DELETE, gets the error, clicks the button in the error, and the
-DELETE runs; the toolbar label and the message use the same words.
-
-**Update 2026-12-06:** the owner sees the button and clicking it still does not let the DELETE
-run. Likely linked to BUG-001: "Allow writes" is stored per connection session
-(`allow_writes()` reads `self.sessions[self.active]`), and in a query tab every newly saved
-connection becomes the tab's active one (`open_saved`, hosted branch, sets `self.active`
-directly). So writes may be turned on for the connection shown while the statement runs on
-another one that is still read-only. Check both bugs together.
-
-## BUG-003: the SQL query tab has no Params field, so variables cannot be used
-
-- **Reported:** 2026-12-06 by the owner (tried `WHERE email={{email}}`).
-- **Investigate:** with BUG-001/002.
-- **Area:** desktop database query tab (`apps/rigel-desktop/src/panels/database/`); the engine
-  rule is `crates/rigel-engine/src/protocol.rs` `db_statement`.
-
-**What happens:** `{{variable}}` in SQL text is refused (correctly: SQL injection), and the
-message says to use a placeholder and `params = ["{{id}}"]`. The query tab has no place to
-enter params; users must edit the `.req.toml` by hand. Check that saving from the tab keeps
-existing params (`ops.rs:215` and `carry.rs:257` build items with `params: Vec::new()`).
-
-**Fix:** a **Params** table under the SQL editor (`$1` / `?` / `@P1` rows, values may use
-`{{variables}}`, resolved and bound at run time). Better still: when the user types
-`{{email}}` in the SQL, offer "Turn into a parameter" which rewrites it to the driver's
-placeholder and adds the row.
-
-**Done when:** a query with `WHERE email = $1` and a Params row `{{email}}` runs from the tab,
-saves, reloads with the param intact, and `{{email}}` in the SQL offers the conversion.
-
-**Update 2026-12-06 (root cause found):** the editor's Run (`panels/database/mod.rs` `run` →
-`run_stmts` → `launch`) sends the editor text as-is to the selected connection. It does not
-run the item's pre-request or tests scripts, does not read `params`, and does not resolve
-variables. Scripts and params only apply when the item runs through the engine (Runner). So
-"set `email` in the pre-request, then run the SQL from the editor" can never work today.
-**Fix:** Run in a query item goes through the engine's db item path (`rigel-engine`
-`protocol.rs`): pre-request script → variables bound via the Params table → statement → tests
-script, with results in the same Tests/Output tabs as HTTP. Keep a separate "Run selection
-(raw)" only for ad-hoc text in the standalone Database window.
-
 ## BUG-004: reordering requests does not stick
 
 - **Reported:** 2026-12-06 by the owner, on the build from `c3acfa4` (project layout).
@@ -111,29 +23,6 @@ path also writes to the wrong place.
 
 **Done when:** a test drags a request to a new position, reloads the collection and the app,
 and the order is kept on disk, in the sidebar and in the runner.
-
-## BUG-005: saving a connection looks like nothing was saved; some connections are missing
-
-- **Reported:** 2026-12-06 by the owner. Project: a Postman import with the project root also
-  being the collection (`rigel-project.toml` and `rigel.toml` side by side).
-- **Investigate:** Wednesday 2026-12-09, with BUG-001 (likely linked).
-
-**Found on disk:** only `connections/databases/auth_db.toml` (kind, host, port, database,
-`user_var`, `password_var`). Credentials are correctly only referenced (values in the
-keychain). The connections the owner reported creating earlier for BUG-001 (orders, payments,
-pricing) exist nowhere on disk.
-
-**Problems:**
-1. Connections created from a query tab may not be saved, or are replaced by the next one
-   (check `open_saved`, the hosted branch, and `save_connection` with the project's
-   `connections_root`).
-2. No feedback: after Save the app should say where the file went
-   ("Saved connections/databases/auth_db.toml; user and password in the keychain") and the
-   form should show "stored in keychain ✓" beside credential fields, with a link to reveal the
-   file. Today it looks as if nothing was saved.
-
-**Done when:** creating three connections from a query tab writes three files; reopening the
-project lists all three; the save message and the keychain markers are shown.
 
 ## BUG-006: load test fails 100% when a request needs a token set by another request
 
