@@ -251,6 +251,7 @@ fn blank_result(path: &str) -> RequestResult {
         flaky: false,
         quarantined: false,
         steps: vec![],
+        failure: None,
     }
 }
 

@@ -468,6 +468,7 @@ pub async fn run_auth_tests(
                 flaky: false,
                 quarantined: false,
                 steps: vec![],
+                failure: None,
                 iteration: 0,
                 path: item.path.clone(),
                 name: format!("{} [{}]", item.request.name, kind.as_str()),

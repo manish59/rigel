@@ -540,6 +540,13 @@ pub fn toast(msg: &str, err: bool, p: Palette) -> Div {
         .text_color(p.c(p.text))
         .child(icon(ic, 15.0, p.c(col)))
         .child(div().child(msg.to_owned()))
+        .when(err, |d| {
+            d.child(crate::widgets::errors::copy_btn(
+                "toast-copy",
+                msg.to_owned(),
+                p,
+            ))
+        })
 }
 
 /// Whether a toast message reads as a failure.

@@ -194,6 +194,7 @@ mod tests {
             flaky: retried,
             quarantined: false,
             steps: vec![],
+            failure: None,
         }
     }
 

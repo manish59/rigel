@@ -32,6 +32,9 @@ enum DbCommand {
     },
     /// Run a SQL statement (read-only unless the connection or `--allow-writes` permits writes).
     Query(Box<QueryArgs>),
+    /// Run a `.sql` file statement by statement, with a result per statement (same safety
+    /// rules as `query`: read-only unless allowed, production writes ask).
+    RunFile(Box<RunFileArgs>),
     /// Print databases, schemas, tables, columns and indexes.
     Schema(Box<SchemaArgs>),
 }
@@ -106,6 +109,26 @@ struct QueryArgs {
 }
 
 #[derive(clap::Args)]
+struct RunFileArgs {
+    #[command(flatten)]
+    common: Common,
+    /// The `.sql` file (`-` for stdin).
+    file: PathBuf,
+    /// Keep going after a statement fails (default: stop at the first error).
+    #[arg(long)]
+    continue_on_error: bool,
+    /// Run only these statements (1-based; e.g. `2,4-6`). See them with `--list`.
+    #[arg(long, value_name = "LIST")]
+    only: Option<String>,
+    /// Print the statements with their numbers and lines; run nothing.
+    #[arg(long)]
+    list: bool,
+    /// Permit writing statements even though the connection file says `allow_writes = false`.
+    #[arg(long)]
+    allow_writes: bool,
+}
+
+#[derive(clap::Args)]
 struct SchemaArgs {
     #[command(flatten)]
     common: Common,
@@ -115,6 +138,7 @@ pub async fn run(args: DbArgs, json: bool) -> Result<bool> {
     match args.command {
         DbCommand::List { collection } => list(&collection, json),
         DbCommand::Query(a) => query(*a, json).await,
+        DbCommand::RunFile(a) => run_file(*a, json).await,
         DbCommand::Schema(a) => schema(*a, json).await,
     }
 }
@@ -365,7 +389,7 @@ async fn run_statement(args: &QueryArgs, sql: String, json: bool) -> Result<bool
     let mut failure = None;
     let sql_driver = nosql_kind(&config.kind).is_none();
     for (n, stmt) in statements.iter().enumerate() {
-        let outcome = if sql_driver && reports_affected(stmt) {
+        let outcome = if sql_driver && rigel_db::script::reports_affected(stmt) {
             let started = std::time::Instant::now();
             db.execute(stmt, &params)
                 .await
@@ -417,18 +441,152 @@ enum Outcome {
     Affected { affected: u64, elapsed_ms: u64 },
 }
 
-/// DML/DDL that returns no rows: run it with `execute` so the affected count is reported.
-/// Statements with `RETURNING`/`OUTPUT` (or anything else) keep the row path.
-fn reports_affected(stmt: &str) -> bool {
-    let upper = stmt.to_ascii_uppercase();
-    let mut words = upper
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty());
-    let first = words.next().unwrap_or("");
-    const DML: [&str; 9] = [
-        "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "DROP", "ALTER", "TRUNCATE", "REPLACE",
-    ];
-    DML.contains(&first) && !words.any(|w| w == "RETURNING" || w == "OUTPUT")
+/// Parse `--only` (1-based, `2,4-6`) into 0-based indexes; every index must exist.
+fn parse_only(spec: &str, total: usize) -> Result<Vec<usize>> {
+    let mut out = Vec::new();
+    for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (a, b) = match part.split_once('-') {
+            Some((a, b)) => (a.trim(), b.trim()),
+            None => (part, part),
+        };
+        let a: usize = a
+            .parse()
+            .with_context(|| format!("--only: {part:?} is not a number or range"))?;
+        let b: usize = b
+            .parse()
+            .with_context(|| format!("--only: {part:?} is not a number or range"))?;
+        if a == 0 || b < a || b > total {
+            bail!("--only: {part:?} is outside 1-{total}");
+        }
+        out.extend(a - 1..b);
+    }
+    if out.is_empty() {
+        bail!("--only selects no statements");
+    }
+    Ok(out)
+}
+
+/// `rigel db run-file`: preview or run a `.sql` file statement by statement.
+async fn run_file(args: RunFileArgs, json: bool) -> Result<bool> {
+    let text = if args.file == Path::new("-") {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        s
+    } else {
+        std::fs::read_to_string(&args.file)
+            .with_context(|| format!("reading {}", args.file.display()))?
+    };
+    let kind = load_connection(
+        &connections(&args.common.collection)?,
+        &args.common.connection,
+    )?
+    .kind;
+    let stmts = rigel_db::split_script(&text, Dialect::for_kind(&kind));
+    if stmts.is_empty() {
+        bail!("no SQL statements found in {}", args.file.display());
+    }
+    let only = args
+        .only
+        .as_deref()
+        .map(|s| parse_only(s, stmts.len()))
+        .transpose()?;
+    if args.list {
+        if json {
+            let all: Vec<_> = stmts
+                .iter()
+                .enumerate()
+                .map(|(i, s)| json!({ "n": i + 1, "line": s.line, "sql": s.sql }))
+                .collect();
+            crate::json_out::emit("db", true, &all, &[]);
+        } else {
+            for (i, s) in stmts.iter().enumerate() {
+                println!("[{}] line {}: {}", i + 1, s.line, first_line(&s.sql));
+            }
+        }
+        return Ok(true);
+    }
+    let (db, config) = open(&args.common, args.allow_writes, args.common.production).await?;
+    let opts = rigel_db::ScriptOptions {
+        on_error: if args.continue_on_error {
+            rigel_db::OnError::Continue
+        } else {
+            rigel_db::OnError::Stop
+        },
+        only,
+        query: Some(QueryOptions {
+            timeout: Duration::from_millis(config.timeout_ms),
+            max_rows: config.max_rows,
+        }),
+        sql_driver: nosql_kind(&config.kind).is_none(),
+    };
+    let outcomes = rigel_db::run_script(&db, &stmts, &opts, None).await;
+    let _ = db.close().await;
+    let failed = outcomes.iter().filter(|o| o.failed()).count();
+    if json {
+        let all: Vec<_> = outcomes.iter().map(statement_json).collect();
+        let errors: Vec<String> = outcomes
+            .iter()
+            .filter_map(|o| match &o.status {
+                rigel_db::StatementStatus::Failed(e) => {
+                    Some(format!("statement {} (line {}): {e}", o.index + 1, o.line))
+                }
+                _ => None,
+            })
+            .collect();
+        crate::json_out::emit("db", failed == 0, &all, &errors);
+    } else {
+        for o in &outcomes {
+            let st = &stmts[o.index];
+            let mark = match &o.status {
+                rigel_db::StatementStatus::Failed(_) => "FAIL",
+                rigel_db::StatementStatus::Skipped(_) => "skip",
+                _ => "ok",
+            };
+            println!(
+                "[{}] {mark:<4} line {:<5} {:>6} ms  {}  {}",
+                o.index + 1,
+                o.line,
+                o.elapsed_ms,
+                first_line(&st.sql),
+                o.summary()
+            );
+        }
+        let ran = outcomes
+            .iter()
+            .filter(|o| !matches!(o.status, rigel_db::StatementStatus::Skipped(_)))
+            .count();
+        eprintln!(
+            "{ran} of {} statements run, {failed} failed",
+            outcomes.len()
+        );
+    }
+    Ok(failed == 0)
+}
+
+/// First line of a statement, cut to 60 characters, for listings.
+fn first_line(sql: &str) -> String {
+    let l = sql
+        .lines()
+        .find(|l| !l.trim().is_empty() && !l.trim_start().starts_with("--"))
+        .unwrap_or("")
+        .trim();
+    if l.chars().count() > 60 {
+        format!("{}…", l.chars().take(59).collect::<String>())
+    } else {
+        l.to_owned()
+    }
+}
+
+fn statement_json(o: &rigel_db::StatementOutcome) -> serde_json::Value {
+    use rigel_db::StatementStatus as S;
+    let mut v = json!({ "n": o.index + 1, "line": o.line, "elapsed_ms": o.elapsed_ms });
+    match &o.status {
+        S::Rows(r) => v["result"] = result_json(r),
+        S::Affected(n) => v["affected"] = json!(n),
+        S::Failed(e) => v["error"] = json!(e),
+        S::Skipped(why) => v["skipped"] = json!(why),
+    }
+    v
 }
 
 fn outcome_json(o: &Outcome) -> serde_json::Value {
@@ -615,6 +773,16 @@ fn render_schema(s: &SchemaInfo) -> String {
 mod tests {
     use super::*;
     use rigel_db::Column;
+    use rigel_db::script::reports_affected;
+
+    #[test]
+    fn only_ranges_are_one_based_and_checked() {
+        assert_eq!(parse_only("2,4-5", 5).unwrap(), vec![1, 3, 4]);
+        assert!(parse_only("0", 5).is_err());
+        assert!(parse_only("4-9", 5).is_err());
+        assert!(parse_only("x", 5).is_err());
+        assert_eq!(first_line("-- note\nSELECT 1\nFROM t"), "SELECT 1");
+    }
 
     #[test]
     fn writes_without_returning_report_affected_rows() {

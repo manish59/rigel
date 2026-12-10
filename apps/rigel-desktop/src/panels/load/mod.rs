@@ -271,6 +271,10 @@ pub struct LoadView {
     pub(crate) preparing: bool,
     pub(crate) note: Option<SharedString>,
     pub(crate) planned_secs: usize,
+    /// Top error whose examples are expanded (by key).
+    pub(crate) open_error: Option<String>,
+    /// Error-log entry of the note, when the note is an error.
+    pub(crate) note_err: Option<u64>,
     next_id: u64,
 }
 
@@ -347,6 +351,8 @@ impl LoadView {
             note: None,
             planned_secs: 30,
             next_id: 0,
+            open_error: None,
+            note_err: None,
         }
     }
 
@@ -426,7 +432,16 @@ impl LoadView {
     }
 
     pub(crate) fn note(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.note = Some(msg.into());
+        let msg: SharedString = msg.into();
+        self.note_err = crate::ui::is_error_msg(&msg).then(|| {
+            crate::widgets::errors::record(
+                cx,
+                crate::widgets::errors::Source::Load,
+                &msg,
+                "load test",
+            )
+        });
+        self.note = Some(msg);
         cx.notify();
     }
 
@@ -800,7 +815,15 @@ impl LoadView {
             }
             Msg::Error(e) => {
                 self.running = None;
-                self.note(e, cx);
+                self.note(e.clone(), cx);
+                if self.note_err.is_none() {
+                    self.note_err = Some(crate::widgets::errors::record(
+                        cx,
+                        crate::widgets::errors::Source::Load,
+                        &e,
+                        "load test",
+                    ));
+                }
                 false
             }
         }

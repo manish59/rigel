@@ -1,20 +1,22 @@
 //! Load-test metrics: one [`Recorder`] per worker thread, merged by a [`Merger`].
 //!
-//! Only sizes and timings are stored (never bodies). Latency goes into
+//! Only sizes and timings are stored; response bodies only in the few failure
+//! samples per error ([`super::sample`]). Latency goes into
 //! fixed-size histograms, overall, per request and per one-second bucket, so
 //! memory does not grow with the request count. The one-second buckets feed the
 //! charts; the current second's histogram is folded into a point when the
 //! clock moves on.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 use super::hist::Histogram;
+use super::sample::{EXAMPLES_PER_ERROR, FailureSample, failure_key};
 use super::threshold::ThresholdResult;
 use crate::runner::RequestResult;
 use rigel_script::TestStatus;
@@ -160,13 +162,24 @@ pub struct ErrorExample {
     pub status_text: String,
     /// Response size in bytes.
     pub size: u64,
-    /// The transport or script error, if any.
+    /// Response time in milliseconds.
+    pub time_ms: u64,
+    /// Journey (iteration) of the virtual user that hit it.
+    pub iteration: u32,
+    /// The transport or script error in full (cause chain, traceback), if any.
     pub error: Option<String>,
     /// Failed tests: `name: message`.
     pub failed_tests: Vec<String>,
+    /// Response headers and body (cut) plus script output, for the first
+    /// [`crate::load::sample::EXAMPLES_PER_ERROR`] failures of each error.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        with = "crate::load::sample::arc_opt"
+    )]
+    pub sample: Option<Arc<FailureSample>>,
 }
 
-/// One kind of error with its count and one example.
+/// One kind of error with its count and its first examples.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TopError {
@@ -175,26 +188,16 @@ pub struct TopError {
     pub key: String,
     /// How often it happened.
     pub count: u64,
-    /// The first request it happened to.
-    pub example: ErrorExample,
+    /// The first requests it happened to (at most
+    /// [`crate::load::sample::EXAMPLES_PER_ERROR`]), sampled ones first.
+    pub examples: Vec<ErrorExample>,
 }
 
-/// What failed in `r`, as a short grouping key (`None` when it passed).
-fn error_key(r: &RequestResult) -> Option<String> {
-    if let Some(e) = &r.error {
-        let line = e.lines().next().unwrap_or_default();
-        return Some(match line.char_indices().nth(160) {
-            Some((i, _)) => format!("{}…", &line[..i]),
-            None => line.to_owned(),
-        });
+impl TopError {
+    /// The first example.
+    pub fn example(&self) -> Option<&ErrorExample> {
+        self.examples.first()
     }
-    if let Some(s) = r.status.filter(|s| *s >= 400) {
-        return Some(format!("{s} {}", r.status_text).trim_end().to_owned());
-    }
-    r.tests
-        .iter()
-        .find(|t| t.status == TestStatus::Failed)
-        .map(|t| format!("Test failed: {}", t.name))
 }
 
 fn example_of(r: &RequestResult) -> ErrorExample {
@@ -207,6 +210,8 @@ fn example_of(r: &RequestResult) -> ErrorExample {
         status: r.status,
         status_text: r.status_text.clone(),
         size: r.size,
+        time_ms: r.time_ms,
+        iteration: r.iteration,
         error: r.error.clone(),
         failed_tests: r
             .tests
@@ -217,62 +222,84 @@ fn example_of(r: &RequestResult) -> ErrorExample {
                 None => t.name.clone(),
             })
             .collect(),
+        sample: r.failure.clone(),
     }
 }
 
-/// Error kinds with counts, bounded to [`MAX_ERROR_KINDS`] entries.
+/// Add `ex` to a bounded example list: append while there is room, else replace an
+/// example without a sample by one with a sample (samples are the useful ones).
+fn keep_example(list: &mut Vec<ErrorExample>, ex: ErrorExample) {
+    if list.len() < EXAMPLES_PER_ERROR {
+        list.push(ex);
+    } else if ex.sample.is_some()
+        && let Some(slot) = list.iter_mut().find(|e| e.sample.is_none())
+    {
+        *slot = ex;
+    }
+}
+
+/// True when the list would take another example.
+fn wants_example(list: &[ErrorExample], r: &RequestResult) -> bool {
+    list.len() < EXAMPLES_PER_ERROR
+        || (r.failure.is_some() && list.iter().any(|e| e.sample.is_none()))
+}
+
+/// Error kinds with counts and examples, bounded to [`MAX_ERROR_KINDS`] entries.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ErrorTally(IndexMap<String, (u64, ErrorExample)>);
+pub(crate) struct ErrorTally(IndexMap<String, (u64, Vec<ErrorExample>)>);
 
 impl ErrorTally {
-    fn add(&mut self, key: String, n: u64, example: impl FnOnce() -> ErrorExample) {
-        if let Some(e) = self.0.get_mut(&key) {
-            e.0 += n;
-            return;
-        }
-        let key = if self.0.len() >= MAX_ERROR_KINDS {
-            if let Some(e) = self.0.get_mut(OTHER_ERRORS) {
-                e.0 += n;
-                return;
-            }
+    fn slot(&mut self, key: String) -> &mut (u64, Vec<ErrorExample>) {
+        let key = if !self.0.contains_key(&key) && self.0.len() >= MAX_ERROR_KINDS {
             OTHER_ERRORS.to_owned()
         } else {
             key
         };
-        self.0.insert(key, (n, example()));
+        self.0.entry(key).or_default()
     }
 
     fn record(&mut self, r: &RequestResult, prefix: &str) {
-        if let Some(k) = error_key(r) {
+        if let Some(k) = failure_key(r) {
             let key = if prefix.is_empty() {
                 k
             } else {
                 format!("{prefix}{k}")
             };
-            self.add(key, 1, || example_of(r));
+            let e = self.slot(key);
+            e.0 += 1;
+            // Examples are built only while the list wants one: no copies once full.
+            if wants_example(&e.1, r) {
+                keep_example(&mut e.1, example_of(r));
+            }
         }
     }
 
     fn merge(&mut self, o: ErrorTally) {
-        for (k, (n, ex)) in o.0 {
-            self.add(k, n, || ex);
+        for (k, (n, exs)) in o.0 {
+            let e = self.slot(k);
+            e.0 += n;
+            for ex in exs {
+                keep_example(&mut e.1, ex);
+            }
         }
     }
 
-    /// The `n` most frequent, most frequent first.
+    /// The `n` most frequent, most frequent first; sampled examples first.
     fn top(&self, n: usize) -> Vec<TopError> {
-        let mut v: Vec<TopError> = self
-            .0
-            .iter()
-            .map(|(k, (c, ex))| TopError {
-                key: k.clone(),
-                count: *c,
-                example: ex.clone(),
-            })
-            .collect();
-        v.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+        let mut v: Vec<(&String, &(u64, Vec<ErrorExample>))> = self.0.iter().collect();
+        v.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(b.0)));
         v.truncate(n);
-        v
+        v.into_iter()
+            .map(|(k, (c, exs))| {
+                let mut examples = exs.clone();
+                examples.sort_by_key(|e| e.sample.is_none());
+                TopError {
+                    key: k.clone(),
+                    count: *c,
+                    examples,
+                }
+            })
+            .collect()
     }
 }
 
@@ -359,7 +386,7 @@ pub struct LiveStats {
     pub per_request: Vec<RequestStats>,
     /// Threshold results as of now (empty when none are set).
     pub thresholds: Vec<ThresholdResult>,
-    /// The most frequent errors (`401 Unauthorized` × 9,812), each with one example.
+    /// The most frequent errors (`401 Unauthorized` × 9,812), each with its first examples.
     pub top_errors: Vec<TopError>,
     /// Setup steps run (one per virtual user).
     pub setup_runs: u64,
@@ -797,6 +824,7 @@ mod tests {
             flaky: false,
             quarantined: false,
             steps: vec![],
+            failure: None,
         }
     }
 
@@ -842,6 +870,67 @@ mod tests {
         assert_eq!(stats.per_request.len(), 1);
         assert_eq!(stats.per_request[0].requests, 5000);
         assert_eq!(stats.series.iter().map(|p| p.failed).sum::<u64>(), 100);
+    }
+
+    /// Each error keeps its first N examples, the sampled ones (response body and
+    /// headers) first; passing requests are never sampled.
+    #[test]
+    fn errors_keep_n_examples_with_bodies_and_successes_none() {
+        use crate::load::sample::{EXAMPLES_PER_ERROR, FailureSampling};
+        let gate = FailureSampling::new(3, 1024);
+        let start = Instant::now();
+        let mut merger = Merger::new(start, 2);
+        let recs: Vec<Recorder> = (0..2).map(|_| Recorder::starting_at(start)).collect();
+        let resp = crate::http::HttpResponse {
+            status: 500,
+            status_text: "Internal Server Error".into(),
+            http_version: "HTTP/1.1".into(),
+            final_url: String::new(),
+            headers: vec![rigel_script::Header {
+                key: "Content-Type".into(),
+                value: "application/json".into(),
+            }],
+            body: bytes::Bytes::from_static(b"{\"error\":\"db down\"}"),
+            timing: Default::default(),
+        };
+        for i in 0..40u32 {
+            let status = if i % 2 == 0 { 500 } else { 200 };
+            let mut r = result("/a", 1000, status);
+            r.iteration = i;
+            gate.sample(&mut r, Some(&resp), Vec::new);
+            if status == 200 {
+                assert!(r.failure.is_none(), "a pass carries no sample");
+            }
+            recs[(i % 2) as usize].record(&r);
+            if i % 7 == 6 {
+                for (w, rec) in recs.iter().enumerate() {
+                    merger.absorb(w, rec.drain(false));
+                }
+            }
+        }
+        for (w, rec) in recs.iter().enumerate() {
+            merger.absorb(w, rec.drain(true));
+        }
+        let stats = merger.finish();
+        assert_eq!(stats.top_errors.len(), 1);
+        let t = &stats.top_errors[0];
+        assert_eq!(t.key, "500");
+        assert_eq!(t.count, 20);
+        assert_eq!(t.examples.len(), EXAMPLES_PER_ERROR);
+        let sampled: Vec<_> = t.examples.iter().filter(|e| e.sample.is_some()).collect();
+        assert_eq!(sampled.len(), 3, "the gate allowed three samples");
+        assert!(t.examples[..3].iter().all(|e| e.sample.is_some()));
+        let s = sampled[0].sample.as_deref().unwrap();
+        assert_eq!(s.body, "{\"error\":\"db down\"}");
+        assert_eq!(s.headers[0].0, "Content-Type");
+        // The JSON report carries the samples.
+        let j = serde_json::to_value(&stats).unwrap();
+        assert_eq!(
+            j["top_errors"][0]["examples"][0]["sample"]["body"],
+            "{\"error\":\"db down\"}"
+        );
+        let back: LiveStats = serde_json::from_value(j).unwrap();
+        assert_eq!(back.top_errors[0].examples.len(), EXAMPLES_PER_ERROR);
     }
 
     /// A second is only published once every worker has passed it.

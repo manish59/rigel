@@ -132,6 +132,14 @@ impl Console {
         self.push(Level::Net, format!("--> {method} {url}"));
     }
 
+    /// The most recent request line (`GET https://…`), if any.
+    pub fn last_request(&self) -> Option<String> {
+        self.entries
+            .iter()
+            .rev()
+            .find_map(|e| e.text.strip_prefix("--> ").map(str::to_owned))
+    }
+
     /// A response received.
     pub fn push_response(&mut self, status: u16, status_text: &str, time_ms: u64, size: u64) {
         let level = if status >= 500 {

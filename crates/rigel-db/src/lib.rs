@@ -17,6 +17,7 @@ pub mod mysql;
 pub mod postgres;
 pub mod registry;
 pub mod schema;
+pub mod script;
 pub mod session;
 pub mod split;
 pub mod sqlite;
@@ -37,5 +38,6 @@ pub use core::{
     RowStream, SchemaInfo,
 };
 pub use registry::Registry;
+pub use script::{OnError, ScriptOptions, StatementOutcome, StatementStatus, run_script};
 pub use session::{ConfirmHook, Database, WritePolicy, WriteRequest, confirm_write};
-pub use split::split_statements;
+pub use split::{ScriptStatement, split_script, split_statements};

@@ -5,7 +5,7 @@ use gpui::{AnyElement, Context, Div, Entity, FontWeight, Hsla, Stateful, Window,
 use gpui_component::input::{Input, InputState};
 use rigel_engine::load::LiveStats;
 use rigel_engine::load::report::{
-    example_request, example_response, fmt_ms, human_bytes, thousands,
+    example_detail, example_request, example_response, fmt_ms, human_bytes, thousands,
 };
 use rigel_model::load::Executor;
 
@@ -429,8 +429,14 @@ impl LoadView {
         )
     }
 
-    /// The most frequent errors with one example each (`401 Unauthorized × 9,812`).
-    fn top_errors(st: &LiveStats, p: Palette) -> Option<Stateful<Div>> {
+    /// The most frequent errors (`401 Unauthorized × 9,812`); a row opens its first
+    /// examples with the response headers, body, error and script output.
+    fn top_errors(
+        &self,
+        st: &LiveStats,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         if st.top_errors.is_empty() {
             return None;
         }
@@ -452,48 +458,126 @@ impl LoadView {
                     .text_color(p.c(p.faint))
                     .child("TOP ERRORS"),
             );
-        for t in &st.top_errors {
-            table = table.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(s(2.))
-                    .px(s(10.))
-                    .py(s(6.))
-                    .border_t_1()
-                    .border_color(p.c(p.hairline))
-                    .child(
+        for (ix, t) in st.top_errors.iter().enumerate() {
+            let open = self.open_error.as_deref() == Some(t.key.as_str());
+            let key = t.key.clone();
+            let mut row = div()
+                .flex()
+                .flex_col()
+                .gap(s(2.))
+                .px(s(10.))
+                .py(s(6.))
+                .border_t_1()
+                .border_color(p.c(p.hairline))
+                .child(
+                    crate::ui::id_div(("load-err-row", ix))
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .cursor_pointer()
+                        .text_size(s(font::S + 0.5))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_error = if this.open_error.as_deref() == Some(&key) {
+                                None
+                            } else {
+                                Some(key.clone())
+                            };
+                            cx.notify();
+                        }))
+                        .child(icon(
+                            if open {
+                                "chevron-down"
+                            } else {
+                                "chevron-right"
+                            },
+                            13.0,
+                            p.c(p.faint),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(p.c(p.err))
+                                .child(t.key.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(s(font::XS))
+                                .text_color(p.c(p.faint))
+                                .child(format!("{} example(s)", t.examples.len())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("\u{00d7} {}", thousands(t.count))),
+                        ),
+                )
+                .children(t.example().map(|e| {
+                    div()
+                        .truncate()
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.muted))
+                        .child(format!(
+                            "e.g. {} \u{2192} {}",
+                            example_request(e),
+                            example_response(e)
+                        ))
+                }));
+            if open {
+                for (n, e) in t.examples.iter().enumerate() {
+                    let detail = example_detail(e);
+                    row = row.child(
                         div()
                             .flex()
-                            .gap(s(8.))
-                            .text_size(s(font::S + 0.5))
+                            .flex_col()
+                            .gap(s(4.))
+                            .mt(s(6.))
+                            .p(s(8.))
+                            .rounded(s(radius::M))
+                            .border_1()
+                            .border_color(p.c(p.hairline))
+                            .bg(p.c(p.bg))
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(p.c(p.err))
-                                    .child(t.key.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(s(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(s(font::XS))
+                                            .text_color(p.c(p.faint))
+                                            .child(format!(
+                                                "EXAMPLE {}{}",
+                                                n + 1,
+                                                if e.sample.is_some() {
+                                                    ""
+                                                } else {
+                                                    " (no response kept)"
+                                                }
+                                            )),
+                                    )
+                                    .child(crate::widgets::errors::copy_btn(
+                                        ("load-err-copy", ix * 100 + n),
+                                        detail.clone(),
+                                        p,
+                                    )),
                             )
                             .child(
                                 div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(format!("\u{00d7} {}", thousands(t.count))),
+                                    .font_family(font::MONO)
+                                    .text_size(s(font::S))
+                                    .whitespace_normal()
+                                    .text_color(p.c(p.text))
+                                    .child(detail),
                             ),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(s(font::XS))
-                            .text_color(p.c(p.muted))
-                            .child(format!(
-                                "e.g. {} \u{2192} {}",
-                                example_request(&t.example),
-                                example_response(&t.example)
-                            )),
-                    ),
-            );
+                    );
+                }
+            }
+            table = table.child(row);
         }
         Some(table)
     }
@@ -956,8 +1040,27 @@ impl LoadView {
                     .max_w(s(360.))
                     .truncate()
                     .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .child(n)
+                    .text_color(p.c(if self.note_err.is_some() {
+                        p.err
+                    } else {
+                        p.muted
+                    }))
+                    .child(n.clone())
+            }))
+            .children(self.note_err.and_then(|id| {
+                let n = self.note.clone()?;
+                Some(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .child(crate::widgets::errors::copy_btn("load-note-copy", n, p))
+                        .child(crate::widgets::errors::details_link(
+                            "load-note-details",
+                            id,
+                            p,
+                        )),
+                )
             }))
             .children(verdict.map(|ok| {
                 pill(
@@ -994,7 +1097,7 @@ impl LoadView {
             .flex_1()
             .into_any_element(),
             Some(stats) => {
-                let content = self.results(&stats, p);
+                let content = self.results(&stats, p, cx);
                 vscroll("load-results", window, cx, content).into_any_element()
             }
         };
@@ -1011,7 +1114,7 @@ impl LoadView {
             .into_any_element()
     }
 
-    fn results(&self, st: &LiveStats, p: Palette) -> Div {
+    fn results(&self, st: &LiveStats, p: Palette, cx: &mut Context<Self>) -> Div {
         let secs = self.planned_secs.max(st.series.len()).max(1);
         let rps_now = if self.running.is_some() {
             st.rps_now
@@ -1165,7 +1268,7 @@ impl LoadView {
             );
         }
         col = col.child(table);
-        if let Some(top) = Self::top_errors(st, p) {
+        if let Some(top) = self.top_errors(st, p, cx) {
             col = col.child(top);
         }
         let e = &st.errors;

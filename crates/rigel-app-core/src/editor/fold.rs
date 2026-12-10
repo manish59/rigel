@@ -27,6 +27,10 @@ pub struct FoldBuilder {
     state: u32,
     stack: Vec<(u8, usize)>,
     xml_stack: Vec<(String, usize)>,
+    /// Open indentation blocks: (effective indent, start line).
+    indent_stack: Vec<(usize, usize)>,
+    /// Last line with content (indentation folds end there, not on trailing blanks).
+    last_content: usize,
     ranges: Vec<FoldRange>,
 }
 
@@ -39,8 +43,17 @@ impl FoldBuilder {
             state: 0,
             stack: Vec::new(),
             xml_stack: Vec::new(),
+            indent_stack: Vec::new(),
+            last_content: 0,
             ranges: Vec::new(),
         }
+    }
+
+    /// Feed the next line directly (for documents that are not a [`Buffer`]).
+    pub fn push_line(&mut self, text: &str) {
+        let l = self.next_line;
+        self.line(l, text);
+        self.next_line += 1;
     }
 
     /// Process up to `max_lines` lines; true when the document is fully indexed.
@@ -57,11 +70,20 @@ impl FoldBuilder {
 
     /// Finish into an index (call after `step` returned true).
     pub fn finish(mut self) -> FoldIndex {
+        while let Some((_, start)) = self.indent_stack.pop() {
+            if self.last_content > start {
+                self.ranges.push(FoldRange {
+                    start_line: start,
+                    end_line: self.last_content,
+                });
+            }
+        }
         self.ranges.sort_by(|a, b| {
             a.start_line
                 .cmp(&b.start_line)
                 .then(b.end_line.cmp(&a.end_line))
         });
+        self.ranges.dedup();
         FoldIndex {
             lang: self.lang,
             ranges: self.ranges,
@@ -87,8 +109,43 @@ impl FoldBuilder {
         }
     }
 
+    /// Indentation blocks (YAML, Python): a line opens a block that holds every following
+    /// line indented deeper. A YAML `- item` counts one deeper than its dash, so a list
+    /// under `key:` at the same indentation still folds into it.
+    fn indent_line(&mut self, l: usize, text: &str) {
+        let trimmed = text.trim_start_matches([' ', '\t']);
+        let t = trimmed.trim_end();
+        if t.is_empty() || t.starts_with('#') {
+            return;
+        }
+        let mut indent = text.len() - trimmed.len();
+        if self.lang == Language::Yaml && (t == "-" || t.starts_with("- ")) {
+            indent += 1;
+        }
+        while let Some(&(ind, start)) = self.indent_stack.last() {
+            if ind < indent {
+                break;
+            }
+            self.indent_stack.pop();
+            if self.last_content > start {
+                self.ranges.push(FoldRange {
+                    start_line: start,
+                    end_line: self.last_content,
+                });
+            }
+        }
+        self.indent_stack.push((indent, l));
+        self.last_content = l;
+    }
+
     fn line(&mut self, l: usize, text: &str) {
         let b = text.as_bytes();
+        if matches!(self.lang, Language::Yaml | Language::Python) {
+            self.indent_line(l, text);
+            if self.lang == Language::Yaml {
+                return;
+            }
+        }
         match self.lang {
             Language::Json => {
                 let mut i = 0;
@@ -216,6 +273,56 @@ impl FoldIndex {
         b.finish()
     }
 
+    /// Build the index from lines of any source (response viewers keep their own text).
+    pub fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str>, lang: Language) -> Self {
+        let mut b = FoldBuilder::new(lang);
+        for l in lines {
+            b.push_line(l);
+        }
+        b.finish()
+    }
+
+    /// Nesting depth of every range (1 = outermost), in [`FoldIndex::all`] order.
+    pub fn depths(&self) -> Vec<usize> {
+        let mut stack: Vec<FoldRange> = Vec::new();
+        let mut out = Vec::with_capacity(self.ranges.len());
+        for r in &self.ranges {
+            while let Some(top) = stack.last() {
+                if top.start_line <= r.start_line && r.end_line <= top.end_line {
+                    break;
+                }
+                stack.pop();
+            }
+            out.push(stack.len() + 1);
+            stack.push(*r);
+        }
+        out
+    }
+
+    /// Ranges at `level` (1-based). A document wrapped in one outer range (a JSON root
+    /// object, an XML root element) counts levels inside it, so level 1 is always the
+    /// top-level entries a reader sees.
+    pub fn level_ranges(&self, level: usize) -> Vec<FoldRange> {
+        let depths = self.depths();
+        let wrapped = depths.iter().filter(|&&d| d == 1).count() == 1;
+        let want = if wrapped { level + 1 } else { level };
+        self.ranges
+            .iter()
+            .zip(depths)
+            .filter(|(_, d)| *d == want)
+            .map(|(r, _)| *r)
+            .collect()
+    }
+
+    /// Innermost range containing `line` (the fold "under the caret").
+    pub fn enclosing(&self, line: usize) -> Option<FoldRange> {
+        self.ranges
+            .iter()
+            .filter(|r| r.start_line <= line && line <= r.end_line)
+            .min_by_key(|r| r.end_line - r.start_line)
+            .copied()
+    }
+
     /// Ranges whose start line lies in `visible` (cheap: binary search).
     pub fn fold_ranges(&self, visible: Range<usize>) -> &[FoldRange] {
         let lo = self
@@ -312,6 +419,16 @@ fn shift_ranges(ranges: &mut Vec<FoldRange>, c: &Change) -> usize {
     before - ranges.len()
 }
 
+/// A collapsed fold remembered by content: the trimmed text of its start line and how many
+/// earlier ranges start with the same text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldAnchor {
+    /// Trimmed start-line text.
+    pub key: String,
+    /// Earlier ranges with the same key.
+    pub nth: usize,
+}
+
 /// Which folds are collapsed, and the row <-> line mapping.
 #[derive(Debug, Clone, Default)]
 pub struct FoldState {
@@ -384,6 +501,82 @@ impl FoldState {
         self.collapsed.clear();
     }
 
+    /// Collapse every outermost range ("Fold all").
+    pub fn fold_all(&mut self, index: &FoldIndex) {
+        self.collapsed.clear();
+        for (r, d) in index.all().iter().zip(index.depths()) {
+            if d == 1 {
+                self.collapse(*r);
+            }
+        }
+    }
+
+    /// Show `level` levels of nesting: expand everything, then collapse the ranges at
+    /// that level (see [`FoldIndex::level_ranges`]).
+    pub fn fold_to_level(&mut self, index: &FoldIndex, level: usize) {
+        self.collapsed.clear();
+        for r in index.level_ranges(level.max(1)) {
+            self.collapse(r);
+        }
+    }
+
+    /// Expand any fold hiding `line` (the caret or a find match moved there). True when
+    /// something opened.
+    pub fn reveal(&mut self, line: usize) -> bool {
+        let before = self.collapsed.len();
+        self.collapsed
+            .retain(|r| !(line > r.start_line && line <= r.end_line));
+        before != self.collapsed.len()
+    }
+
+    /// Remember the collapsed folds by content (start-line text and its occurrence), so
+    /// they can be found again after the text is re-formatted.
+    pub fn anchors(&self, index: &FoldIndex, text: impl Fn(usize) -> String) -> Vec<FoldAnchor> {
+        self.collapsed
+            .iter()
+            .map(|c| {
+                let key = text(c.start_line).trim().to_owned();
+                let nth = index
+                    .all()
+                    .iter()
+                    .filter(|r| r.start_line < c.start_line && text(r.start_line).trim() == key)
+                    .count();
+                FoldAnchor { key, nth }
+            })
+            .collect()
+    }
+
+    /// Collapse again the folds named by `anchors` in a rebuilt `index` (where they still
+    /// exist); every other fold is open.
+    pub fn restore(
+        &mut self,
+        index: &FoldIndex,
+        anchors: &[FoldAnchor],
+        text: impl Fn(usize) -> String,
+    ) {
+        self.collapsed.clear();
+        if anchors.is_empty() {
+            return;
+        }
+        let mut seen: Vec<(String, usize)> = Vec::new();
+        for r in index.all() {
+            let key = text(r.start_line).trim().to_owned();
+            let nth = match seen.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, n)) => {
+                    *n += 1;
+                    *n - 1
+                }
+                None => {
+                    seen.push((key.clone(), 1));
+                    0
+                }
+            };
+            if anchors.iter().any(|a| a.key == key && a.nth == nth) {
+                self.collapse(*r);
+            }
+        }
+    }
+
     /// Number of visible rows for a document of `total_lines`.
     pub fn visible_rows(&self, total_lines: usize) -> usize {
         let hidden: usize = self
@@ -427,5 +620,125 @@ impl FoldState {
     /// Keep collapsed ranges aligned after an edit; folds touched by it expand.
     pub fn apply_change(&mut self, c: &Change) {
         shift_ranges(&mut self.collapsed, c);
+    }
+
+    /// Drop collapsed folds that a rebuilt `index` no longer has.
+    pub fn retain_valid(&mut self, index: &FoldIndex) {
+        self.collapsed.retain(|c| {
+            index
+                .fold_ranges(c.start_line..c.start_line + 1)
+                .contains(c)
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ranges(text: &str, lang: Language) -> Vec<(usize, usize)> {
+        FoldIndex::from_lines(text.lines(), lang)
+            .all()
+            .iter()
+            .map(|r| (r.start_line, r.end_line))
+            .collect()
+    }
+
+    const YAML: &str = "\
+openapi: 3.0.0
+info:
+  title: Pets
+  version: 1
+
+paths:
+  /pets:
+    get:
+      summary: List
+# a comment at a lower indent does not end the block
+      tags:
+      - pets
+      - animals
+servers:
+- url: https://a
+  description: A
+- url: https://b
+";
+
+    #[test]
+    fn yaml_folds_by_indentation() {
+        // info, paths, /pets, get, tags, servers, the first server item.
+        assert_eq!(
+            ranges(YAML, Language::Yaml),
+            vec![
+                (1, 3),
+                (5, 12),
+                (6, 12),
+                (7, 12),
+                (10, 12),
+                (13, 16),
+                (14, 15)
+            ]
+        );
+    }
+
+    #[test]
+    fn xml_and_html_fold_by_tags() {
+        let xml = "<?xml version=\"1.0\"?>\n<root>\n  <a>\n    <b>x</b>\n  </a>\n  <c/>\n</root>";
+        assert_eq!(ranges(xml, Language::Xml), vec![(1, 6), (2, 4)]);
+        let html = "<html>\n<body>\n<br>\n<p>\nhi\n</p>\n</body>\n</html>";
+        assert_eq!(ranges(html, Language::Html), vec![(0, 7), (1, 6), (3, 5)]);
+    }
+
+    #[test]
+    fn python_folds_blocks_by_indentation() {
+        let py = "def f(x):\n    if x:\n        return 1\n    return 2\n\nprint(f(1))";
+        assert_eq!(ranges(py, Language::Python), vec![(0, 3), (1, 2)]);
+    }
+
+    #[test]
+    fn fold_to_level_counts_inside_a_root_wrapper() {
+        let json = "{\n  \"a\": {\n    \"b\": [\n      1\n    ]\n  },\n  \"c\": [\n    2\n  ]\n}";
+        let idx = FoldIndex::from_lines(json.lines(), Language::Json);
+        assert_eq!(idx.depths(), vec![1, 2, 3, 2]);
+        let mut st = FoldState::new();
+        st.fold_to_level(&idx, 1);
+        let c: Vec<_> = st.collapsed().iter().map(|r| r.start_line).collect();
+        assert_eq!(c, vec![1, 6], "level 1: the root's entries are folded");
+        st.fold_to_level(&idx, 2);
+        let c: Vec<_> = st.collapsed().iter().map(|r| r.start_line).collect();
+        assert_eq!(c, vec![2]);
+        st.fold_all(&idx);
+        assert_eq!(st.visible_rows(10), 1);
+        st.expand_all();
+        assert_eq!(st.visible_rows(10), 10);
+
+        // YAML has no wrapper: level 1 folds the top-level keys.
+        let idx = FoldIndex::from_lines(YAML.lines(), Language::Yaml);
+        st.fold_to_level(&idx, 1);
+        let c: Vec<_> = st.collapsed().iter().map(|r| r.start_line).collect();
+        assert_eq!(c, vec![1, 5, 13]);
+        st.fold_to_level(&idx, 3);
+        let c: Vec<_> = st.collapsed().iter().map(|r| r.start_line).collect();
+        assert_eq!(c, vec![7]);
+    }
+
+    #[test]
+    fn folds_survive_reformatting_by_anchor() {
+        let a = "{\n  \"a\": {\n    \"x\": 1\n  },\n  \"b\": {\n    \"y\": 2\n  }\n}";
+        let la: Vec<&str> = a.lines().collect();
+        let ia = FoldIndex::from_lines(la.iter().copied(), Language::Json);
+        let mut st = FoldState::new();
+        assert!(st.toggle(&ia, 4));
+        let anchors = st.anchors(&ia, |l| la[l].to_owned());
+        // Re-formatted with 4 spaces and a new key first: line numbers move.
+        let b = "{\n    \"z\": 0,\n    \"a\": {\n        \"x\": 1\n    },\n    \"b\": {\n        \"y\": 2\n    }\n}";
+        let lb: Vec<&str> = b.lines().collect();
+        let ib = FoldIndex::from_lines(lb.iter().copied(), Language::Json);
+        st.restore(&ib, &anchors, |l| lb[l].to_owned());
+        let c: Vec<_> = st.collapsed().iter().map(|r| r.start_line).collect();
+        assert_eq!(c, vec![5]);
+        assert!(st.reveal(6));
+        assert!(st.collapsed().is_empty());
+        assert_eq!(ib.enclosing(3).map(|r| r.start_line), Some(2));
     }
 }

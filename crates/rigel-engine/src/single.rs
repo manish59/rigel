@@ -774,6 +774,7 @@ async fn execute_request_inner(
         flaky: false,
         quarantined: false,
         steps: vec![],
+        failure: None,
     };
     p.log.note_secrets(&p.secret_keys, vars);
     let mut next: Option<NextRequest> = None;

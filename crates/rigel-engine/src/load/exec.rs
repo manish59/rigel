@@ -428,6 +428,10 @@ pub async fn run(
     options.bail = false;
     options.interactive = false;
     options.parallel = 0;
+    // Full examples (response, script output) of the first failures of each error.
+    if options.failure_sampling.is_none() {
+        options.failure_sampling = Some(Arc::new(super::sample::FailureSampling::default()));
+    }
     let cancel_run = Arc::new(AtomicBool::new(false));
     options.cancel = Some(cancel_run.clone());
     // One fixtures view for every journey: no directory probe per journey.

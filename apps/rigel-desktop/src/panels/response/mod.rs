@@ -172,6 +172,7 @@ impl ResponseView {
             RespState::Done(r) => output::groups(&r.console),
             _ => Vec::new(),
         };
+        log_script_errors(&self.output, cx);
         if let RespState::Done(r) = &state {
             let doc = r.doc.clone();
             self.pretty = Some(cx.new(|cx| Viewer::new(doc, cx)));
@@ -208,6 +209,7 @@ impl ResponseView {
         cx: &mut Context<Self>,
     ) {
         self.failed_output = output::groups(&lines);
+        log_script_errors(&self.failed_output, cx);
         cx.notify();
     }
 
@@ -887,6 +889,32 @@ impl ResponseView {
                     .child(if open { "▾" } else { "▸" })
                     .child("Details"),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(4.))
+                    .child(crate::widgets::errors::copy_btn(
+                        "resp-error-copy",
+                        raw.to_owned(),
+                        p,
+                    ))
+                    .children(
+                        crate::widgets::errors::find_latest(
+                            cx,
+                            crate::widgets::errors::Source::Send,
+                            raw,
+                        )
+                        .map(|id| {
+                            crate::widgets::errors::log_link(
+                                "resp-error-log",
+                                id,
+                                "Open in error log",
+                                p,
+                            )
+                        }),
+                    ),
+            )
             .when(open, |d| {
                 d.child(
                     crate::qa::idiv("resp-error-raw")
@@ -905,5 +933,19 @@ impl ResponseView {
                 )
             })
             .into_any_element()
+    }
+}
+
+/// Record every script error line (with its traceback) in the error log.
+fn log_script_errors(groups: &[output::Group], cx: &mut gpui::App) {
+    for g in groups {
+        for l in g.lines.iter().filter(|l| l.level == "error") {
+            crate::widgets::errors::record(
+                cx,
+                crate::widgets::errors::Source::Script,
+                &l.message,
+                &g.title,
+            );
+        }
     }
 }

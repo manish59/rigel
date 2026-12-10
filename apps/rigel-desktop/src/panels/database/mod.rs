@@ -15,6 +15,7 @@ pub mod model;
 pub mod ops;
 mod params;
 mod qa_hooks;
+mod sqlfile;
 mod tab;
 
 pub use self::copy::collection_name;
@@ -321,6 +322,12 @@ pub struct DatabaseView {
     /// Sub-tab a hosted view asks its tab to show (picking a history entry).
     pub(crate) goto: Option<&'static str>,
     status: Option<(String, Level)>,
+    /// Error-log entry of the current error status (recorded once, at the next render).
+    status_entry: Option<(String, u64)>,
+    /// An imported `.sql` file and its run ("Run SQL file…").
+    sql_file: Option<sqlfile::SqlFile>,
+    /// The pending typed confirmation is for the SQL file run.
+    confirm_file: bool,
     resizing: Option<(usize, f32, f32)>,
     mode: Mode,
     form: Option<FormInputs>,
@@ -447,6 +454,9 @@ impl DatabaseView {
             result_rev: 0,
             goto: None,
             status: None,
+            status_entry: None,
+            sql_file: None,
+            confirm_file: false,
             resizing: None,
             mode: Mode::Main,
             form: None,
@@ -582,6 +592,37 @@ impl DatabaseView {
 
     fn set_status(&mut self, text: impl Into<String>, level: Level) {
         self.status = Some((text.into(), level));
+    }
+
+    /// Put a new error status in the app-wide error log (once), with the connection
+    /// and statement it came from.
+    fn log_status_error(&mut self, cx: &mut Context<Self>) {
+        let Some((msg, Level::Error)) = &self.status else {
+            return;
+        };
+        if self.status_entry.as_ref().is_some_and(|(m, _)| m == msg) {
+            return;
+        }
+        let msg = msg.clone();
+        let conn = self.active.clone().unwrap_or_default();
+        let mut context = conn;
+        if let Some(f) = &self.sql_file {
+            context = format!("{context} · file {}", f.path.display());
+        } else {
+            let sql = self.editor.read(cx).text();
+            let sql = sql.trim();
+            if !sql.is_empty() {
+                let first: String = sql.chars().take(200).collect();
+                context = format!("{context} · {first}");
+            }
+        }
+        let source = if msg.starts_with("Cannot connect") || msg.starts_with("Connection failed") {
+            crate::widgets::errors::Source::Connection
+        } else {
+            crate::widgets::errors::Source::Database
+        };
+        let id = crate::widgets::errors::record(cx, source, &msg, &context);
+        self.status_entry = Some((msg, id));
     }
 
     /// The active environment, if any.
@@ -853,6 +894,7 @@ impl DatabaseView {
                             }
                         }
                         this.rebuild_tree();
+                        this.resume_sql_file(&name, cx);
                         if let Some(stmts) = then {
                             // The connection this run was started for, whatever is
                             // selected now (BUG-001).
@@ -1075,6 +1117,7 @@ impl DatabaseView {
             }
             Guard::NeedsConfirm { reason } => {
                 self.typed.clear();
+                self.confirm_file = false;
                 self.mode = Mode::Confirm { stmts, reason };
                 cx.notify();
                 return;
@@ -1376,6 +1419,11 @@ impl DatabaseView {
         if self.active.as_deref() != Some(name.as_str()) {
             self.active = Some(name);
         }
+        // A refused SQL file run: run the file again.
+        if stmts.is_empty() && self.sql_file.is_some() {
+            self.run_sql_file(false, cx);
+            return;
+        }
         self.run_stmts(stmts, false, cx);
     }
 
@@ -1411,6 +1459,10 @@ impl DatabaseView {
                 reason: "Type the connection name exactly".into(),
             };
             cx.notify();
+            return;
+        }
+        if std::mem::take(&mut self.confirm_file) {
+            self.run_sql_file(true, cx);
             return;
         }
         self.run_stmts(stmts, true, cx);
@@ -2161,6 +2213,18 @@ impl DatabaseView {
             .child(div().flex_1())
             .child(
                 Self::btn(
+                    "db-run-file",
+                    "Run SQL file…",
+                    "Open a .sql file (or drop one here), preview its statements and run them \
+                     on this connection",
+                    false,
+                    p,
+                )
+                .when(!has, |d| d.opacity(0.5))
+                .on_click(cx.listener(|t, _, _, cx| t.pick_sql_file(cx))),
+            )
+            .child(
+                Self::btn(
                     "db-test",
                     if self.testing { "Testing…" } else { "Test" },
                     if has {
@@ -2795,14 +2859,20 @@ impl DatabaseView {
             );
         }
         if lvl == Level::Error {
-            let text = msg.clone();
-            bar = bar.child(
-                icon_btn("db-copy-error", "Copy", "Copy the error", p).on_click(cx.listener(
-                    move |_, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                    },
-                )),
-            );
+            bar = bar.child(crate::widgets::errors::copy_btn(
+                "db-copy-error",
+                msg.clone(),
+                p,
+            ));
+            if let Some((m, id)) = &self.status_entry
+                && *m == msg
+            {
+                bar = bar.child(crate::widgets::errors::details_link(
+                    "db-error-details",
+                    *id,
+                    p,
+                ));
+            }
         }
         let _ = sel;
         bar.into_any_element()
@@ -3544,6 +3614,7 @@ impl Render for DatabaseView {
         self.apply_pending_file(window, cx);
         self.apply_pending_tab(window, cx);
         self.apply_pending_sign_in(window, cx);
+        self.log_status_error(cx);
         if std::mem::take(&mut self.focus_editor) {
             self.editor.read(cx).focus(window);
         }
@@ -3551,6 +3622,14 @@ impl Render for DatabaseView {
         let right: AnyElement = match self.mode {
             Mode::NewConn => self.form_panel(p, cx),
             Mode::History => self.history_panel(p, cx),
+            Mode::Main if self.sql_file.is_some() => div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .children(self.trust_callout(p, cx))
+                .children(self.sql_file_panel(p, cx))
+                .into_any_element(),
             _ => div()
                 .flex()
                 .flex_col()
@@ -3572,6 +3651,8 @@ impl Render for DatabaseView {
             .size_full()
             .bg(p.c(p.bg))
             .text_color(p.c(p.text))
+            .can_drop(|v, _, _| v.is::<gpui::ExternalPaths>())
+            .on_drop(cx.listener(|t, e: &gpui::ExternalPaths, _, cx| t.drop_paths(e.paths(), cx)))
             .capture_key_down(cx.listener(|t, ev: &gpui::KeyDownEvent, _, cx| {
                 let k = &ev.keystroke;
                 if k.key == "enter" && k.modifiers.secondary() {

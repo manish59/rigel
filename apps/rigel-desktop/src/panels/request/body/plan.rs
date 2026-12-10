@@ -16,9 +16,8 @@ pub fn editor_language(l: RawLanguage) -> Language {
         RawLanguage::Xml => Language::Xml,
         RawLanguage::Html => Language::Html,
         RawLanguage::JavaScript => Language::JavaScript,
-        RawLanguage::Text | RawLanguage::Yaml | RawLanguage::Csv | RawLanguage::Custom => {
-            Language::Text
-        }
+        RawLanguage::Yaml => Language::Yaml,
+        RawLanguage::Text | RawLanguage::Csv | RawLanguage::Custom => Language::Text,
     }
 }
 

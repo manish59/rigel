@@ -323,6 +323,7 @@ pub async fn preview_one(
                     flaky: false,
                     quarantined: false,
                     steps: vec![],
+                    failure: None,
                 };
                 let pre = crate::single::run_pre_request(
                     http,

@@ -43,6 +43,12 @@ actions!(
         EditorTab,
         EditorBackTab,
         EditorBeautify,
+        FoldAll,
+        UnfoldAll,
+        FoldLevel1,
+        FoldLevel2,
+        FoldLevel3,
+        FoldAtCaret,
     ]
 );
 
@@ -62,6 +68,18 @@ pub fn bind(cx: &mut gpui::App) {
         KeyBinding::new("shift-tab", EditorBackTab, c),
         KeyBinding::new("alt-shift-f", EditorBeautify, c),
     ]);
+    // Folding: the editor and the response viewer share the keys.
+    for ctx in [EDITOR_CTX, crate::actions::VIEWER_CTX] {
+        let c = Some(ctx);
+        cx.bind_keys([
+            KeyBinding::new("secondary-alt-0", FoldAll, c),
+            KeyBinding::new("secondary-alt-shift-0", UnfoldAll, c),
+            KeyBinding::new("secondary-alt-1", FoldLevel1, c),
+            KeyBinding::new("secondary-alt-2", FoldLevel2, c),
+            KeyBinding::new("secondary-alt-3", FoldLevel3, c),
+            KeyBinding::new("secondary-alt-[", FoldAtCaret, c),
+        ]);
+    }
 }
 
 /// Emitted whenever the text changes through user input, undo/redo,
@@ -92,7 +110,12 @@ pub struct CodeEditor {
     find: Option<FindBar>,
     find_opts: FindOptionsState,
     error: Option<String>,
+    /// Right-click menu (fold commands) position.
+    menu: Option<gpui::Point<Pixels>>,
 }
+
+/// Width of the fold-arrow column.
+const ARROW_W: f32 = 14.0;
 
 impl EventEmitter<Edited> for CodeEditor {}
 
@@ -114,7 +137,53 @@ impl CodeEditor {
             find: None,
             find_opts: FindOptionsState::default(),
             error: None,
+            menu: None,
         }
+    }
+
+    /// Fold or unfold the range starting on `line`.
+    pub fn toggle_fold(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.model.toggle_fold(line);
+        cx.notify();
+    }
+
+    /// Collapse every outermost range.
+    pub fn fold_all(&mut self, cx: &mut Context<Self>) {
+        self.model.fold_all();
+        self.reveal_caret();
+        cx.notify();
+    }
+
+    /// Expand everything.
+    pub fn unfold_all(&mut self, cx: &mut Context<Self>) {
+        self.model.unfold_all();
+        self.reveal_caret();
+        cx.notify();
+    }
+
+    /// Show `level` levels of nesting.
+    pub fn fold_level(&mut self, level: usize, cx: &mut Context<Self>) {
+        self.model.fold_level(level);
+        self.reveal_caret();
+        cx.notify();
+    }
+
+    /// Fold the range around the caret (or unfold the one starting there).
+    pub fn fold_at_caret(&mut self, cx: &mut Context<Self>) {
+        self.model.fold_at_caret();
+        self.reveal_caret();
+        cx.notify();
+    }
+
+    /// Collapsed folds as (start, end) lines (tests).
+    #[allow(dead_code)]
+    pub fn folded(&self) -> Vec<(usize, usize)> {
+        self.model
+            .fold_state()
+            .collapsed()
+            .iter()
+            .map(|r| (r.start_line, r.end_line))
+            .collect()
     }
 
     /// The whole text (copies; call on commit, not per frame).
@@ -235,7 +304,8 @@ impl CodeEditor {
             return None;
         }
         let x = self.gutter + col as f32 * self.cw - self.h_off;
-        let y = line as f32 * self.line_h + self.scroll.offset().y.as_f32();
+        let row = self.model.fold_state().line_to_row(line);
+        let y = row as f32 * self.line_h + self.scroll.offset().y.as_f32();
         if y < 0.0 || y + self.line_h > area.size.height.as_f32() || x < self.gutter - 1.0 {
             return None;
         }
@@ -469,6 +539,8 @@ impl CodeEditor {
 
     fn reveal_caret(&mut self) {
         let (line, col) = self.model.caret();
+        self.model.reveal_line(line);
+        let line = self.model.fold_state().line_to_row(line);
         let area = self.area.get();
         let view_h = area.size.height.as_f32();
         let top = line as f32 * self.line_h;
@@ -499,7 +571,9 @@ impl CodeEditor {
         let b = self.area.get();
         let n = self.model.line_count();
         let y = (pt.y - b.origin.y).as_f32() - self.scroll.offset().y.as_f32();
-        let line = ((y / self.line_h).floor().max(0.0) as usize).min(n - 1);
+        let rows = self.model.visible_rows().max(1);
+        let row = ((y / self.line_h).floor().max(0.0) as usize).min(rows - 1);
+        let line = self.model.fold_state().row_to_line(row).min(n - 1);
         let x = (pt.x - b.origin.x).as_f32() - self.gutter + self.h_off;
         let col = (x / self.cw).round().max(0.0) as usize;
         self.model.offset_at(line, col)
@@ -534,7 +608,7 @@ impl CodeEditor {
 
     // ---- drawing ---------------------------------------------------------
 
-    fn line_el(&mut self, ix: usize, v: &View, focused: bool) -> Div {
+    fn line_el(&mut self, ix: usize, v: &View, focused: bool, cx: &mut Context<Self>) -> Div {
         let p = v.p;
         let rl = self.model.render_line(ix, v.col0, v.col0 + v.view_cols);
         let rect = |span: LineSpan, extra_eol: bool| {
@@ -606,15 +680,55 @@ impl CodeEditor {
             }
         }
         let current_line = v.caret_line == ix;
+        let closed = self.model.fold_state().is_collapsed(ix);
+        let fold = if v.folds {
+            self.model.fold_at(ix)
+        } else {
+            None
+        };
+        if let Some(r) = fold.filter(|_| closed) {
+            let x = (self.model.line_chars(ix) as f32 - v.col0 as f32) * v.cw - v.shift + 8.0;
+            content = content.child(
+                div()
+                    .id(("editor-fold-more", ix))
+                    .absolute()
+                    .top(px(2.))
+                    .left(px(x))
+                    .h(px(v.line_h - 4.))
+                    .px(px(5.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(3.))
+                    .bg(p.c(p.raised))
+                    .text_size(px(v.size - 1.))
+                    .text_color(p.c(p.muted))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(ix, cx)))
+                    .child(format!("\u{22ef} {} lines", r.end_line - r.start_line)),
+            );
+        }
+        let arrow = fold.map(|_| {
+            div()
+                .id(("editor-fold", ix))
+                .cursor_pointer()
+                .text_size(px(v.size - 2.))
+                .text_color(p.c(if closed { p.accent } else { p.faint }))
+                .hover(move |st| st.text_color(p.c(p.text)))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(ix, cx)))
+                .child(if closed { "\u{25b8}" } else { "\u{25be}" })
+        });
+        let arrow_w = if v.folds { ARROW_W } else { 0.0 };
         div()
             .flex()
             .h(px(v.line_h))
             .w_full()
             .child(
                 div()
-                    .w(px(v.gutter))
+                    .w(px(v.gutter - arrow_w))
                     .flex_none()
-                    .pr(px(14.))
+                    .pr(px(if v.folds { 4. } else { 14. }))
                     .text_right()
                     .font_family(font::MONO)
                     .text_size(px(v.size))
@@ -625,7 +739,86 @@ impl CodeEditor {
                     })
                     .child((ix + 1).to_string()),
             )
+            .when(v.folds, |d| {
+                d.child(
+                    div()
+                        .w(px(arrow_w))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(arrow),
+                )
+            })
             .child(content)
+    }
+
+    /// The right-click menu: Fold all / Unfold all / Fold to level 1-3.
+    fn fold_menu(&self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pos = self.menu?;
+        let item = |ix: usize, text: &'static str, key: &'static str| {
+            crate::ui::menu_item(("editor-fold-menu", ix), None, text, Some(key), false, p)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        };
+        let menu = div()
+            .id("editor-fold-menu")
+            .w(s(230.))
+            .p(s(4.))
+            .rounded(s(crate::theme::radius::L))
+            .bg(p.c(p.panel))
+            .border_1()
+            .border_color(p.c(p.border))
+            .shadow_lg()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|t, _, _, cx| {
+                t.menu = None;
+                cx.notify();
+            }))
+            .child(
+                item(0, "Fold all", "\u{2325}\u{2318}0").on_click(cx.listener(|t, _, _, cx| {
+                    t.menu = None;
+                    t.fold_all(cx);
+                })),
+            )
+            .child(
+                item(1, "Unfold all", "\u{21e7}\u{2325}\u{2318}0").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.unfold_all(cx);
+                    },
+                )),
+            )
+            .child(
+                item(2, "Fold to level 1", "\u{2325}\u{2318}1").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.fold_level(1, cx);
+                    },
+                )),
+            )
+            .child(
+                item(3, "Fold to level 2", "\u{2325}\u{2318}2").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.fold_level(2, cx);
+                    },
+                )),
+            )
+            .child(
+                item(4, "Fold to level 3", "\u{2325}\u{2318}3").on_click(cx.listener(
+                    |t, _, _, cx| {
+                        t.menu = None;
+                        t.fold_level(3, cx);
+                    },
+                )),
+            );
+        // gpui-component's nesting-safe layer (never `gpui::deferred`: GitHub #13).
+        Some(
+            gpui_component::layer::deferred(
+                gpui::anchored().position(pos).snap_to_window().child(menu),
+            )
+            .into_any_element(),
+        )
     }
 }
 
@@ -640,6 +833,8 @@ struct View {
     shift: f32,
     view_cols: usize,
     caret_line: usize,
+    /// The text has fold ranges (draw the arrow column).
+    folds: bool,
 }
 
 fn class_color(p: &Palette, c: TokenClass) -> u32 {
@@ -699,7 +894,9 @@ impl Render for CodeEditor {
         let size = self.font_px();
         let n = self.model.line_count();
         let digits = n.to_string().len().max(2);
-        self.gutter = digits as f32 * self.cw + 30.0;
+        let has_folds = self.model.fold_index().is_some();
+        let rows = self.model.visible_rows();
+        self.gutter = digits as f32 * self.cw + 30.0 + if has_folds { ARROW_W } else { 0.0 };
         let area_w = self.area.get().size.width.as_f32();
         let area_w = if area_w > 0.0 { area_w } else { 1600.0 };
         let view_cols = ((area_w - self.gutter) / self.cw).ceil() as usize + 2;
@@ -715,15 +912,19 @@ impl Render for CodeEditor {
             shift: self.h_off - col0 as f32 * self.cw,
             view_cols,
             caret_line: self.model.caret().0,
+            folds: has_folds,
         });
         let focused = self.focus.is_focused(window);
 
         let list = uniform_list(
             "editor-lines",
-            n,
-            cx.processor(move |this: &mut Self, range: Range<usize>, _w, _cx| {
+            rows,
+            cx.processor(move |this: &mut Self, range: Range<usize>, _w, cx| {
                 range
-                    .map(|ix| this.line_el(ix, &view, focused))
+                    .map(|row| {
+                        let ix = this.model.fold_state().row_to_line(row);
+                        this.line_el(ix, &view, focused, cx)
+                    })
                     .collect::<Vec<_>>()
             }),
         )
@@ -910,6 +1111,12 @@ impl Render for CodeEditor {
             .on_action(cx.listener(|this, _: &EditorBeautify, _, cx| {
                 let _ = this.beautify(cx);
             }))
+            .on_action(cx.listener(|this, _: &FoldAll, _, cx| this.fold_all(cx)))
+            .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.unfold_all(cx)))
+            .on_action(cx.listener(|this, _: &FoldLevel1, _, cx| this.fold_level(1, cx)))
+            .on_action(cx.listener(|this, _: &FoldLevel2, _, cx| this.fold_level(2, cx)))
+            .on_action(cx.listener(|this, _: &FoldLevel3, _, cx| this.fold_level(3, cx)))
+            .on_action(cx.listener(|this, _: &FoldAtCaret, _, cx| this.fold_at_caret(cx)))
             .children(find_bar)
             .child(
                 div()
@@ -931,6 +1138,16 @@ impl Render for CodeEditor {
                             }
                             this.selecting = true;
                             cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, e: &MouseDownEvent, window, cx| {
+                            window.focus(&this.focus);
+                            if this.model.fold_index().is_some() {
+                                this.menu = Some(e.position);
+                                cx.notify();
+                            }
                         }),
                     )
                     .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
@@ -998,5 +1215,6 @@ impl Render for CodeEditor {
                     .text_color(p.c(p.faint))
                     .child(status),
             )
+            .children(self.fold_menu(p, cx))
     }
 }

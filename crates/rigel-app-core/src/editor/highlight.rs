@@ -65,6 +65,10 @@ pub(crate) fn lex_line(lang: Language, state: u32, line: &str, emit: Sink<'_>) -
         Language::JavaScript => lex_js(line, state, emit),
         Language::GraphQl => lex_gql(line, state, emit),
         Language::Python => lex_py(line, state, emit),
+        Language::Yaml => {
+            lex_yaml(line, emit);
+            0
+        }
         Language::Text => 0,
     }
 }
@@ -1027,6 +1031,96 @@ fn py_prefix(w: &str) -> Option<(bool, bool)> {
         "f" => Some((false, true)),
         "rf" | "fr" => Some((true, true)),
         _ => None,
+    }
+}
+
+/// YAML, line by line: `# comments`, `key:` keys, quoted strings, numbers and literals.
+/// Block scalars and flow collections are shown as plain text (good enough for reading).
+fn lex_yaml(line: &str, emit: Sink<'_>) {
+    let b = line.as_bytes();
+    let n = b.len();
+    let mut i = 0;
+    while i < n && matches!(b[i], b' ' | b'\t') {
+        i += 1;
+    }
+    // List markers.
+    while i < n && b[i] == b'-' && (i + 1 == n || b[i + 1] == b' ') {
+        emit(i, i + 1, TokenClass::Punct);
+        i += 1;
+        while i < n && b[i] == b' ' {
+            i += 1;
+        }
+    }
+    if i < n && b[i] == b'#' {
+        emit(i, n, TokenClass::Comment);
+        return;
+    }
+    // A plain or quoted key followed by `:`.
+    let key_end = if i < n && (b[i] == b'"' || b[i] == b'\'') {
+        let q = b[i];
+        let mut j = i + 1;
+        while j < n && b[j] != q {
+            j += 1;
+        }
+        (j < n && b.get(j + 1) == Some(&b':')).then_some(j + 1)
+    } else {
+        let mut j = i;
+        while j < n && b[j] != b':' && b[j] != b'#' {
+            j += 1;
+        }
+        (j < n && b[j] == b':' && j > i && (j + 1 == n || b[j + 1] == b' ')).then_some(j)
+    };
+    if let Some(k) = key_end {
+        emit(i, k, TokenClass::Key);
+        emit(k, k + 1, TokenClass::Punct);
+        i = k + 1;
+    }
+    while i < n && b[i] == b' ' {
+        i += 1;
+    }
+    if i >= n {
+        return;
+    }
+    // The value: a comment, a quoted string, or a scalar.
+    let comment = line[i..]
+        .find(" #")
+        .map(|o| i + o + 1)
+        .filter(|_| b[i] != b'"' && b[i] != b'\'');
+    if b[i] == b'#' {
+        emit(i, n, TokenClass::Comment);
+        return;
+    }
+    if b[i] == b'"' || b[i] == b'\'' {
+        let q = b[i];
+        let mut j = i + 1;
+        while j < n && b[j] != q {
+            if q == b'"' && b[j] == b'\\' {
+                j += 1;
+            }
+            j += 1;
+        }
+        let end = (j + 1).min(n);
+        emit(i, end, TokenClass::String);
+        if let Some(c) = line[end..].find('#') {
+            emit(end + c, n, TokenClass::Comment);
+        }
+        return;
+    }
+    let end = comment.unwrap_or(n);
+    let value = line[i..end].trim_end();
+    let class = match value {
+        "true" | "false" | "null" | "~" | "yes" | "no" | "True" | "False" | "Null" => {
+            Some(TokenClass::Literal)
+        }
+        v if v.parse::<f64>().is_ok() => Some(TokenClass::Number),
+        "|" | ">" | "|-" | ">-" | "|+" | ">+" => Some(TokenClass::Punct),
+        _ => None,
+    };
+    if let Some(c) = class {
+        emit(i, i + value.len(), c);
+    }
+    if let Some(c) = comment {
+        emit(c, n, TokenClass::Comment);
     }
 }
 

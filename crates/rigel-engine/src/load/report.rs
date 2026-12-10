@@ -17,8 +17,10 @@
 //!           per_request [ { name, path, method, requests, failed, errors,
 //!                           bytes_in, latency } ],
 //!           thresholds [ { expr, request?, metric, op, limit, value, unit, passed } ],
-//!           top_errors [ { key, count, example { name, path, method, url (no query),
-//!                          status?, status_text, size, error?, failed_tests[] } } ],
+//!           top_errors [ { key, count, examples [ { name, path, method, url (no query),
+//!                          status?, status_text, size, time_ms, iteration, error?,
+//!                          failed_tests[], sample? { headers [[name, value]], body,
+//!                          body_size, truncated, console[] } } ] } ],
 //!           setup_runs, setup_failed } }
 //! ```
 
@@ -153,6 +155,55 @@ pub fn example_response(e: &ErrorExample) -> String {
     }
 }
 
+/// Everything known about one error example, as plain text: request, response status,
+/// headers and body (cut), error with its cause chain or traceback, failed tests and
+/// script output. Used by the HTML report and the desktop's Copy.
+pub fn example_detail(e: &ErrorExample) -> String {
+    let mut s = format!(
+        "{}\niteration {}, {} ms\n",
+        example_request(e),
+        e.iteration,
+        e.time_ms
+    );
+    if let Some(st) = e.status {
+        let _ = writeln!(s, "\nHTTP {st} {}", e.status_text.trim_end());
+    }
+    if let Some(sm) = &e.sample {
+        for (k, v) in &sm.headers {
+            let _ = writeln!(s, "{k}: {v}");
+        }
+        if !sm.body.is_empty() {
+            let _ = writeln!(s, "\n{}", sm.body);
+            if sm.truncated {
+                let _ = writeln!(
+                    s,
+                    "… (first {} of {})",
+                    human_bytes(sm.body.len() as u64),
+                    human_bytes(sm.body_size)
+                );
+            }
+        }
+    }
+    if let Some(err) = &e.error {
+        let _ = writeln!(s, "\nError:\n{err}");
+    }
+    if !e.failed_tests.is_empty() {
+        let _ = writeln!(s, "\nFailed tests:");
+        for t in &e.failed_tests {
+            let _ = writeln!(s, "  {t}");
+        }
+    }
+    if let Some(sm) = &e.sample
+        && !sm.console.is_empty()
+    {
+        let _ = writeln!(s, "\nScript output:");
+        for l in &sm.console {
+            let _ = writeln!(s, "  {l}");
+        }
+    }
+    s
+}
+
 /// `n` with thousands separators (`9,812`).
 pub fn thousands(n: u64) -> String {
     let d = n.to_string();
@@ -250,13 +301,14 @@ pub fn summary_text(r: &LoadReport) -> String {
     if !s.top_errors.is_empty() {
         let _ = writeln!(o, "\n  top errors");
         for t in &s.top_errors {
+            let Some(e) = t.example() else { continue };
             let _ = writeln!(
                 o,
                 "  {} x {}   e.g. {} -> {}",
                 t.key,
                 thousands(t.count),
-                example_request(&t.example),
-                example_response(&t.example)
+                example_request(e),
+                example_response(e)
             );
         }
     }
@@ -296,7 +348,9 @@ main{max-width:1000px;margin:0 auto}h1{font-size:22px;margin:0 0 4px}h2{font-siz
 .chart svg{width:100%;height:auto;display:block}.chart .t{font-size:12px;color:var(--mut)}\
 .lg{display:flex;gap:14px;font-size:12px;color:var(--mut)}.lg i{display:inline-block;width:10px;height:3px;margin-right:5px;vertical-align:middle}\
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}\
-td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}code{font-family:ui-monospace,monospace;font-size:12px}";
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}code{font-family:ui-monospace,monospace;font-size:12px}\
+details{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 12px;margin:6px 0}summary{cursor:pointer}h3{font-size:13px;margin:10px 0 4px}\
+pre{white-space:pre-wrap;word-break:break-all;font:12px/1.4 ui-monospace,monospace;margin:0;max-height:420px;overflow:auto}";
 
 struct Line<'a> {
     label: &'a str,
@@ -547,16 +601,37 @@ pub fn to_html(r: &LoadReport) -> String {
     if !s.top_errors.is_empty() {
         o.push_str("<h2>Top errors</h2><table><tr><th class=n>Count<th>Error<th>Example request<th>Example response</tr>");
         for t in &s.top_errors {
+            let Some(e) = t.example() else { continue };
             let _ = write!(
                 o,
                 "<tr><td class=n>{}<td>{}<td>{}<td>{}</tr>",
                 t.count,
                 esc(&t.key),
-                esc(&example_request(&t.example)),
-                esc(&example_response(&t.example))
+                esc(&example_request(e)),
+                esc(&example_response(e))
             );
         }
         o.push_str("</table>");
+        if s.top_errors.iter().any(|t| !t.examples.is_empty()) {
+            o.push_str("<h2>Error examples</h2>");
+            for t in &s.top_errors {
+                let _ = write!(
+                    o,
+                    "<details><summary>{} &times; {}</summary>",
+                    esc(&t.key),
+                    thousands(t.count)
+                );
+                for (i, e) in t.examples.iter().enumerate() {
+                    let _ = write!(
+                        o,
+                        "<h3>Example {}</h3><pre>{}</pre>",
+                        i + 1,
+                        esc(&example_detail(e))
+                    );
+                }
+                o.push_str("</details>");
+            }
+        }
     }
     o.push_str("</main></body></html>");
     o
