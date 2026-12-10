@@ -91,7 +91,7 @@ src/
   file watcher, disk-conflict detection and MCP revalidation work across all of them.
 - A **top-level folder's menu** (right-click or "…"): New request, New folder, Run
   folder…, the coverage/summary/prove checks, **Settings…** (shared auth, base URL,
-  scripts, variables: `coll_settings`), Export folder…, Rename, Reveal, Hide from the tree.
+  scripts, variables: `coll_settings`), Export folder…, Rename, Reveal, Hide (only for you).
   The header ⚙ opens **Project settings** (`project_settings.rs`: name, location, counts,
   Edit environments…).
 - **An empty project** opens on an empty tree with one muted line, "Nothing here yet. New request (⌘N) · Import"

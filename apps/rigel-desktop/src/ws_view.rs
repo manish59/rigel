@@ -114,6 +114,8 @@ pub enum WsItem {
     Row(usize, Row),
     /// A note under a top-level folder (loading, error, empty).
     Note(SharedString),
+    /// A folder hidden from the tree, listed dimmed while hidden folders are shown.
+    Hidden(PathBuf),
 }
 
 /// A project or top-level folder action of the tree (member index).
@@ -216,6 +218,8 @@ pub struct WsHost {
     pub(crate) undo_hide: Option<UndoHide>,
     /// The "Hidden folders" list is open.
     pub(crate) hidden_list: bool,
+    /// Hidden folders are listed (dimmed, with Show) at the end of the tree.
+    pub(crate) reveal_hidden: bool,
     next_gen: u64,
 }
 
@@ -284,7 +288,7 @@ pub(crate) fn coll_menu_items(i: usize, view: &AppView) -> Vec<(String, Act, boo
             Act::Ws(WsAct::Reveal(i)),
             false,
         ),
-        ("Hide from the tree".into(), Act::Ws(WsAct::Hide(i)), false),
+        ("Hide (only for you)".into(), Act::Ws(WsAct::Hide(i)), false),
     ]);
     v
 }
@@ -1054,9 +1058,19 @@ impl AppView {
             return;
         };
         self.ws_pref_mut(&folder).hidden.retain(|h| h != root);
+        if self.ws_pref(&folder).is_none_or(|p| p.hidden.is_empty()) {
+            self.wsh.reveal_hidden = false;
+        }
         self.wsh.undo_hide = None;
         self.save_settings();
         self.ws_rescan(folder, cx);
+    }
+
+    /// Show or stop showing the hidden folders in the tree (dimmed, each with Show).
+    pub fn ws_toggle_reveal_hidden(&mut self, cx: &mut Context<Self>) {
+        self.wsh.reveal_hidden = !self.wsh.reveal_hidden && self.ws_hidden_count() > 0;
+        self.ws_rebuild_items(cx);
+        cx.notify();
     }
 
     /// The folders hidden from the current project's tree.
@@ -1265,6 +1279,7 @@ impl AppView {
             return;
         };
         self.ws_pref_mut(&folder).hidden.clear();
+        self.wsh.reveal_hidden = false;
         self.save_settings();
         self.ws_rescan(folder, cx);
     }
@@ -1438,6 +1453,9 @@ impl AppView {
                 (None, Some(e)) => items.push(WsItem::Note(format!("Cannot read: {e}").into())),
                 (None, None) => items.push(WsItem::Note("Loading…".into())),
             }
+        }
+        if self.wsh.reveal_hidden && q.is_empty() {
+            items.extend(self.ws_hidden_list().into_iter().map(WsItem::Hidden));
         }
         self.wsh.items = items;
     }
@@ -1624,6 +1642,28 @@ impl AppView {
                             .flex()
                             .flex_none()
                             .gap(s(2.))
+                            .when(hidden > 0, |d| {
+                                let tip = if self.wsh.reveal_hidden {
+                                    "Stop showing hidden folders".to_owned()
+                                } else {
+                                    format!("Show hidden folders ({hidden})")
+                                };
+                                d.child(
+                                    icon_btn(
+                                        "ws-reveal-hidden",
+                                        if self.wsh.reveal_hidden {
+                                            "@eye-off"
+                                        } else {
+                                            "@eye"
+                                        },
+                                        tip,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| this.ws_toggle_reveal_hidden(cx),
+                                    )),
+                                )
+                            })
                             .child(
                                 icon_btn("ws-export", "@upload", "Export the project", p).on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -1790,10 +1830,10 @@ impl AppView {
                                     "Folders hidden from the tree (their files are kept)",
                                 ))
                                 .on_click(
-                                    cx.listener(|this, _, _, cx| this.open_hidden_folders(cx)),
+                                    cx.listener(|this, _, _, cx| this.ws_toggle_reveal_hidden(cx)),
                                 )
                                 .child(icon("eye", 12.0, p.c(p.accent)))
-                                .child(format!("{hidden} hidden · Show…")),
+                                .child(format!("{hidden} hidden · Show")),
                         )
                     }),
             )
@@ -1824,8 +1864,50 @@ impl AppView {
                     .child(text.clone())
                     .into_any_element()
             }
+            Some(WsItem::Hidden(root)) => self.ws_hidden_row(ix, root.clone(), cx),
             None => div().into_any_element(),
         }
+    }
+
+    /// A hidden folder shown dimmed in the tree, with Show to bring it back.
+    fn ws_hidden_row(&self, ix: usize, root: PathBuf, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal(cx);
+        let name = folder_name(&root);
+        crate::qa::idiv(("ws-hidden-row", ix))
+            .flex()
+            .items_center()
+            .gap(s(6.))
+            .h(s(crate::theme::row_h()))
+            .px(s(6.))
+            .text_size(s(font::S))
+            .text_color(p.c(p.faint))
+            .tooltip(crate::ui::tip(format!(
+                "{name} is hidden from your tree; its files are kept — {}",
+                root.display()
+            )))
+            .child(icon("folder", 14.0, p.c(p.faint)))
+            .child(div().flex_1().min_w_0().truncate().child(name))
+            .child(div().flex_none().text_size(s(font::XS)).child("hidden"))
+            .child(
+                crate::qa::idiv(("ws-unhide", ix))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(s(4.))
+                    .px(s(6.))
+                    .h(s(20.))
+                    .rounded(s(radius::M))
+                    .cursor_pointer()
+                    .text_color(p.c(p.accent))
+                    .hover(move |h| h.bg(p.c(p.raised)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.ws_unhide(&root, cx)
+                    }))
+                    .child(icon("eye", 12.0, p.c(p.accent)))
+                    .child("Show"),
+            )
+            .into_any_element()
     }
 
     /// A top-level folder.

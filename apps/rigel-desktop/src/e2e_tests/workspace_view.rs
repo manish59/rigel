@@ -654,19 +654,45 @@ fn hidden_folders_list_shows_one_folder_at_a_time(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(coll_names(&view, cx), ["A"]);
     assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 2);
-    click(cx, "ws-show-hidden");
+    // The header's eye shows them in the tree, dimmed, each with Show.
+    click(cx, "ws-reveal-hidden");
     redraw(cx);
-    assert!(
-        cx.debug_bounds("hidden-folders").is_some(),
-        "the list is open"
-    );
-    click(cx, "hidden-show-0");
+    let hidden_rows = |view: &Entity<AppView>, cx: &mut VisualTestContext| {
+        view.read_with(cx, |v, _| {
+            v.wsh
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, it)| matches!(it, WsItem::Hidden(_)))
+                .map(|(ix, _)| ix)
+                .collect::<Vec<_>>()
+        })
+    };
+    let rows = hidden_rows(&view, cx);
+    assert_eq!(rows.len(), 2, "both hidden folders are listed in the tree");
+    click(cx, &format!("ws-unhide-{}", rows[0]));
     wait_until(cx, "one folder back", |c| {
         view.read_with(c, |v, _| {
             v.wsh.view.as_ref().is_some_and(|w| w.members.len() == 2)
         })
     });
     assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 1);
+    redraw(cx);
+    assert_eq!(hidden_rows(&view, cx).len(), 1, "the other stays listed");
+    // The eye again stops showing them; the bottom chip shows them too.
+    click(cx, "ws-reveal-hidden");
+    assert!(hidden_rows(&view, cx).is_empty());
+    click(cx, "ws-show-hidden");
+    assert_eq!(hidden_rows(&view, cx).len(), 1);
+    let last = hidden_rows(&view, cx)[0];
+    click(cx, &format!("ws-unhide-{last}"));
+    wait_until(cx, "every folder back", |c| {
+        view.read_with(c, |v, _| v.ws_hidden_count() == 0)
+    });
+    assert!(
+        !view.read_with(cx, |v, _| v.wsh.reveal_hidden),
+        "nothing left to show"
+    );
 }
 
 /// BUG-023: an Undo offered for one project is void in another; Escape closes the list.

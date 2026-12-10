@@ -372,7 +372,10 @@ async fn check_talks_to_the_server_and_sends_no_mail() {
     let (store, _h, cfg) = capture().await;
     let greeting = check(&cfg).await.unwrap();
     assert!(!greeting.is_empty());
-    assert!(store.list(&Filter::default()).is_empty(), "a check sends nothing");
+    assert!(
+        store.list(&Filter::default()).is_empty(),
+        "a check sends nothing"
+    );
 }
 
 #[tokio::test]
