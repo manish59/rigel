@@ -628,6 +628,9 @@ impl Render for ConnWindow {
         // Nothing saved: the kind picker is the whole page, so New connection, Refresh and
         // the test buttons have nothing to do.
         let picker_is_page = !self.loading && !any && !self.browser;
+        // Header actions only once there is something to act on: never flashed while the
+        // first read of the project is still running.
+        let actions = any || self.browser;
         let active = self
             .grid
             .envs
@@ -659,7 +662,7 @@ impl Render for ConnWindow {
                         self.summary()
                     }),
             )
-            .when(!picker_is_page, |d| {
+            .when(actions, |d| {
                 d.child(
                     button(
                         "conn-new",
@@ -676,7 +679,7 @@ impl Render for ConnWindow {
                     .on_click(cx.listener(|t, _, _, cx| t.show_picker(cx))),
                 )
             })
-            .when(!picker_is_page, |d| {
+            .when(actions, |d| {
                 d.child(
                     button(
                         "conn-refresh",
