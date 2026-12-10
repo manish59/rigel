@@ -625,6 +625,9 @@ impl Render for ConnWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let any = !self.grid.rows.is_empty();
+        // Nothing saved: the kind picker is the whole page, so New connection, Refresh and
+        // the test buttons have nothing to do.
+        let picker_is_page = !self.loading && !any && !self.browser;
         let active = self
             .grid
             .envs
@@ -656,61 +659,69 @@ impl Render for ConnWindow {
                         self.summary()
                     }),
             )
-            .child(
-                button(
-                    "conn-new",
-                    "New connection",
-                    Some("plus"),
-                    BtnKind::Primary,
-                    BtnSize::Sm,
-                    false,
-                    p,
+            .when(!picker_is_page, |d| {
+                d.child(
+                    button(
+                        "conn-new",
+                        "New connection",
+                        Some("plus"),
+                        BtnKind::Primary,
+                        BtnSize::Sm,
+                        false,
+                        p,
+                    )
+                    .tooltip(crate::ui::tip(
+                        "Add a database, messaging, storage, logs & traces or browser connection",
+                    ))
+                    .on_click(cx.listener(|t, _, _, cx| t.show_picker(cx))),
                 )
-                .tooltip(crate::ui::tip(
-                    "Add a database, messaging, storage, logs & traces or browser connection",
-                ))
-                .on_click(cx.listener(|t, _, _, cx| t.show_picker(cx))),
-            )
-            .child(
-                button(
-                    "conn-refresh",
-                    "Refresh",
-                    Some("refresh-cw"),
-                    BtnKind::Ghost,
-                    BtnSize::Sm,
-                    false,
-                    p,
+            })
+            .when(!picker_is_page, |d| {
+                d.child(
+                    button(
+                        "conn-refresh",
+                        "Refresh",
+                        Some("refresh-cw"),
+                        BtnKind::Ghost,
+                        BtnSize::Sm,
+                        false,
+                        p,
+                    )
+                    .on_click(cx.listener(|t, _, _, cx| t.reload(cx))),
                 )
-                .on_click(cx.listener(|t, _, _, cx| t.reload(cx))),
-            )
-            .child(
-                button(
-                    "conn-test-every",
-                    "Test every environment",
-                    None,
-                    BtnKind::Secondary,
-                    BtnSize::Sm,
-                    false,
-                    p,
+            })
+            .when(any, |d| {
+                d.child(
+                    button(
+                        "conn-test-every",
+                        "Test every environment",
+                        None,
+                        BtnKind::Secondary,
+                        BtnSize::Sm,
+                        false,
+                        p,
+                    )
+                    .tooltip(crate::ui::tip(
+                        "Test each connection in every environment it is set up for",
+                    ))
+                    .on_click(cx.listener(|t, _, _, cx| t.test_every_env(cx))),
                 )
-                .tooltip(crate::ui::tip(
-                    "Test each connection in every environment it is set up for",
-                ))
-                .on_click(cx.listener(|t, _, _, cx| t.test_every_env(cx))),
-            )
-            .child(
-                button(
-                    "conn-test-all",
-                    "Test all",
-                    Some("play"),
-                    BtnKind::Secondary,
-                    BtnSize::Sm,
-                    self.busy(),
-                    p,
+            })
+            .when(any, |d| {
+                d.child(
+                    button(
+                        "conn-test-all",
+                        "Test all",
+                        Some("play"),
+                        BtnKind::Secondary,
+                        BtnSize::Sm,
+                        self.busy(),
+                        p,
+                    )
+                    .tooltip(crate::ui::tip(format!("Test every connection in {active}")))
+                    .on_click(cx.listener(|t, _, _, cx| t.test_all(cx))),
                 )
-                .tooltip(crate::ui::tip(format!("Test every connection in {active}")))
-                .on_click(cx.listener(|t, _, _, cx| t.test_all(cx))),
-            );
+            });
         // A form being filled, then a file being edited, then the kind picker (also when
         // there is nothing yet), else the grouped grid.
         let form = self.forms.open_form(cx);
@@ -726,7 +737,7 @@ impl Render for ConnWindow {
             div().p(s(14.)).child(f).into_any_element()
         } else if let Some(f) = &self.file {
             self.file_el(f, cx).into_any_element()
-        } else if self.picking || (!self.loading && !any && !self.browser) {
+        } else if self.picking || picker_is_page {
             let cancel = self.picking && (any || self.browser);
             self.picker_el(cancel, cx).into_any_element()
         } else {

@@ -496,22 +496,32 @@ impl ConnWindow {
 
     // ------------------------------------------------------------------ render
 
-    /// The kind picker: one card per kind with its purpose and Add button. `cancel`: offer
-    /// to go back to the list.
-    pub(super) fn picker_el(&self, cancel: bool, cx: &mut Context<Self>) -> gpui::Div {
+    /// The kind picker: one clickable card per kind (icon, plural title, one line), then a
+    /// quiet link to write a connection file by hand. `compact` (connections exist, so this
+    /// is the New connection panel): shorter lines and a Cancel back to the list.
+    pub(super) fn picker_el(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
-        let mut col = div().flex().flex_col().gap(s(10.)).p(s(14.)).child(
+        let (title, desc) = if compact {
+            ("New connection", "What does the test need to reach?")
+        } else {
+            (
+                "Add a connection",
+                "Pick what your tests need to reach. Passwords and keys go to the OS \
+                 keychain, never into the project.",
+            )
+        };
+        let mut col = div().flex().flex_col().gap(s(8.)).p(s(14.)).child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(s(8.))
-                .child(div().flex_1().child(settings_group(
-                    "Add a connection",
-                    "Pick what your tests need to reach. Passwords and keys go to the OS \
-                         keychain, never into the project.",
-                    p,
-                )))
-                .when(cancel, |d| {
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(s(160.))
+                        .child(settings_group(title, desc, p)),
+                )
+                .when(compact, |d| {
                     d.child(
                         button(
                             "conn-new-cancel",
@@ -530,99 +540,92 @@ impl ConnWindow {
                 }),
         );
         for g in Group::ALL {
-            let label = match g {
-                Group::Databases => "Add database",
-                Group::Messaging => "Add messaging connection",
-                Group::Storage => "Add storage connection",
-                Group::Logs => "Add logs / traces connection",
-                Group::Browser if self.browser => "Edit browser settings",
-                Group::Browser => "Turn on browser steps",
+            let name = match g {
+                Group::Browser if self.browser => "Browser (edit settings)",
+                g => g.title(),
             };
-            let file = match g {
-                Group::Storage => Some((
-                    "Write a file",
-                    "Write the connection file by hand instead of filling the form",
-                    FileKind::Storage,
-                )),
-                Group::Logs => Some((
-                    "Write a file",
-                    "Write the connection file by hand: the form covers Loki and Jaeger; \
-                     files also cover Elasticsearch, OpenSearch and Tempo",
-                    FileKind::Observability,
-                )),
-                _ => None,
-            };
+            let line = if compact { g.short() } else { g.purpose() };
             col = col.child(
                 crate::qa::idiv(SharedString::from(format!("conn-kind-{}", g.key())))
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(s(12.))
-                    .px(s(16.))
-                    .py(s(12.))
-                    .rounded(s(radius::L))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .bg(p.c(p.panel))
+                    .flex_col()
                     .child(
-                        div()
+                        crate::qa::idiv(SharedString::from(format!("conn-new-{}", g.key())))
                             .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(s(220.))
-                            .gap(s(2.))
+                            .items_center()
+                            .gap(s(12.))
+                            .px(s(14.))
+                            .py(s(if compact { 8. } else { 12. }))
+                            .rounded(s(radius::L))
+                            .border_1()
+                            .border_color(p.c(p.border))
+                            .bg(p.c(p.panel))
+                            .cursor_pointer()
+                            .hover(move |d| d.bg(p.c(p.raised)).border_color(p.c(p.accent)))
                             .child(
                                 div()
-                                    .text_size(s(font::M))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(g.kind_name()),
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(s(32.))
+                                    .rounded(s(radius::M))
+                                    .bg(p.c(p.raised))
+                                    .child(crate::ui::icon(g.icon(), 16.0, p.c(p.muted))),
                             )
                             .child(
                                 div()
-                                    .text_size(s(font::S))
-                                    .text_color(p.c(p.muted))
-                                    .child(g.purpose()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(s(8.))
-                            .children(file.map(|(l, tip, kind)| {
-                                button(
-                                    SharedString::from(format!("conn-file-{}", g.key())),
-                                    l,
-                                    None,
-                                    BtnKind::Ghost,
-                                    BtnSize::Sm,
-                                    false,
-                                    p,
-                                )
-                                .tooltip(crate::ui::tip(tip))
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| this.new_file(kind, window, cx),
-                                ))
-                            }))
-                            .child(
-                                button(
-                                    SharedString::from(format!("conn-new-{}", g.key())),
-                                    label,
-                                    Some("plus"),
-                                    BtnKind::Primary,
-                                    BtnSize::Sm,
-                                    false,
-                                    p,
-                                )
-                                .on_click(
-                                    cx.listener(move |this, _, window, cx| this.add(g, window, cx)),
-                                ),
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(s(2.))
+                                    .child(
+                                        div()
+                                            .text_size(s(font::M))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(s(font::S))
+                                            .text_color(p.c(p.muted))
+                                            .child(line),
+                                    ),
+                            )
+                            .child(crate::ui::icon("chevron-right", 14.0, p.c(p.faint)))
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.add(g, window, cx)),
                             ),
                     ),
             );
         }
-        col
+        let file_link = |id: &'static str, text: &'static str, kind: FileKind| {
+            crate::qa::idiv(id)
+                .cursor_pointer()
+                .text_color(p.c(p.accent))
+                .hover(|d| d.underline())
+                .child(text)
+                .on_click(cx.listener(move |this, _, window, cx| this.new_file(kind, window, cx)))
+        };
+        col.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(s(4.))
+                .pt(s(6.))
+                .text_size(s(font::S))
+                .text_color(p.c(p.faint))
+                .child("Prefer editing files? Write a connection file by hand:")
+                .child(file_link("conn-file-s", "Storage", FileKind::Storage))
+                .child("\u{b7}")
+                .child(file_link(
+                    "conn-file-o",
+                    "Logs & traces",
+                    FileKind::Observability,
+                )),
+        )
     }
 
     /// The raw file editor.

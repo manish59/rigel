@@ -286,8 +286,11 @@ async fn qa_i11_empty_state(cx: &mut TestAppContext) {
     assert!(rows(&win, vcx).is_empty());
     let summary = win.read_with(vcx, |w, _| w.summary_text());
     assert!(summary.starts_with("0 connections"), "{summary}");
-    // Test all on nothing does nothing and does not hang.
-    click(vcx, "conn-test-all");
+    // Nothing to test, nothing to refresh: those buttons are not drawn.
+    for gone in ["conn-test-all", "conn-test-every", "conn-refresh"] {
+        assert!(!shown(vcx, gone), "{gone} hidden with 0 connections");
+    }
+    assert!(shown(vcx, "conn-new-db"), "the picker is the page");
     assert!(!win.read_with(vcx, |w, _| w.busy()));
 }
 
