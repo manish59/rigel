@@ -61,6 +61,13 @@ pub struct ServerArgs {
     /// with `*` (repeatable). Unmatched requests get `200 {"ok":true}`.
     #[arg(long, value_name = "RULE")]
     pub hook_route: Vec<String>,
+    /// Also start the fake OpenID Connect / OAuth 2 provider (default 127.0.0.1:4030);
+    /// scripts get `pm.oauth`.
+    #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:4030")]
+    pub oidc: Option<SocketAddr>,
+    /// Test users and clients for `--oidc` (default: services/oidc.toml format, built-in users).
+    #[arg(long, value_name = "FILE", requires = "oidc")]
+    pub oidc_config: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]
@@ -128,6 +135,17 @@ pub fn options(a: &ServerArgs) -> Result<CaptureOptions> {
     for r in &a.hook_route {
         o.http_config.routes.push(parse_route(r)?);
     }
+    if let Some(addr) = a.oidc {
+        let config = match &a.oidc_config {
+            Some(f) => rigel_capture::oidc::OidcConfig::load(f).map_err(anyhow::Error::msg)?,
+            None => rigel_capture::oidc::OidcConfig::dev_default(),
+        };
+        o.oidc = Some(rigel_capture::oidc::OidcOptions {
+            addr,
+            config,
+            key_file: None,
+        });
+    }
     Ok(o)
 }
 
@@ -186,6 +204,11 @@ async fn serve(a: ServeArgs) -> Result<bool> {
         cap.smtp_addr.map_or_else(String::new, |s| s.to_string()),
         cap.http_addr.map_or_else(String::new, |s| s.to_string()),
     );
+    if let Some(o) = cap.oidc_addr {
+        eprintln!(
+            "capture: test identity provider on http://{o} (issuers /google, /okta/..., see /)"
+        );
+    }
     loop {
         tokio::select! {
             _ = tokio::signal::ctrl_c() => return Ok(true),

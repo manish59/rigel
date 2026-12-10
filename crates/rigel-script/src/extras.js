@@ -335,6 +335,22 @@ module.exports = function (env) {
             return null;
           },
         });
+        // The first link matching `re` (a RegExp or a string pattern), or the first link.
+        Object.defineProperty(item, "link", {
+          enumerable: false,
+          value: (re) => {
+            const links = Array.isArray(item.links) ? item.links : [];
+            if (re === undefined) return links.length ? links[0] : null;
+            const rx = re instanceof RegExp ? re : new RegExp(re);
+            const hit = links.find((l) => rx.test(l));
+            return hit === undefined ? null : hit;
+          },
+        });
+        // A one-time code: `digits` long (default 4-8) as a whole number in the text.
+        Object.defineProperty(item, "otp", {
+          enumerable: false,
+          value: (digits) => item.code(digits === undefined ? "\\b\\d{4,8}\\b" : "\\b\\d{" + Number(digits) + "}\\b"),
+        });
       }
       return item;
     };
@@ -344,6 +360,35 @@ module.exports = function (env) {
       clear: (filter) => deliver(() => { call("clear", filter); }),
     };
   }
+  // ------------------------------------------------------------ pm.oauth
+  // The fake identity provider (Test services / `--oidc`). `login` returns the
+  // tokens and sets them as run values (oauth_access_token, oauth_id_token,
+  // oauth_refresh_token) through `setRun`.
+  function makeOauth(setRun) {
+    const call = (op, extra) => {
+      try { return hostCall("capture", Object.assign({ channel: "oauth", op: op }, extra || {})); }
+      catch (e) {
+        if (/capture servers are not enabled|unknown capture channel/.test(String(e && e.message))) throw new Error("pm.oauth is not enabled (turn on OAuth/OIDC in Test services, or run with --capture --oidc)");
+        throw e;
+      }
+    };
+    return {
+      login: (user, opts) => deliver(() => {
+        const o = typeof opts === "string" ? { preset: opts } : (opts || {});
+        const t = call("login", { user: String(user), preset: o.preset, client: o.client, scope: o.scope, audience: o.audience });
+        if (t.access_token) setRun("oauth_access_token", t.access_token);
+        if (t.id_token) setRun("oauth_id_token", t.id_token);
+        if (t.refresh_token) setRun("oauth_refresh_token", t.refresh_token);
+        return t;
+      }),
+      fault: (kind, opts) => deliver(() => call("fault", { spec: typeof kind === "string" && opts === undefined ? kind : Object.assign({ kind: kind }, opts || {}) })),
+      clearFaults: () => deliver(() => { call("clearFaults"); }),
+      faults: () => deliver(() => call("faults")),
+      users: () => deliver(() => call("users")),
+      issuer: (preset) => deliver(() => call("issuer", { preset: preset })),
+    };
+  }
+
   const mail = captureApi("mail");
   const webhook = captureApi("webhook");
   const sms = captureApi("sms");
@@ -617,5 +662,5 @@ module.exports = function (env) {
   // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
 
-  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, db, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, makeOauth, db, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

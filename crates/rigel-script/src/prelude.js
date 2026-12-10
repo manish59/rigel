@@ -729,6 +729,7 @@ const finish = (function () {
   }
 
   let fakerApi;
+  let oauthApi;
   function setNext(name) { state.next = name === null || name === undefined ? null : String(name); }
 
   // What `pm.globals.set` wrote (the legacy `globals` object reads it).
@@ -757,6 +758,7 @@ const finish = (function () {
     get webhook() { return extras().webhook; },
     get sms() { return extras().sms; },
     get mock() { return extras().mock; },
+    get oauth() { return oauthApi || (oauthApi = extras().makeOauth((k, v) => pm.globals.set(k, v))); },
     eventually: (fn, o) => extras().eventually(fn, o),
     get otp() { return extras().otp; },
     get fixtures() { return extras().fixtures; },

@@ -31,6 +31,28 @@ pub const OIDC_FILE: &str = "services/oidc.toml";
 /// State of a running `rigel services up`, relative to the project root (git-ignored).
 pub const STATE_FILE: &str = ".rigel/services.json";
 
+/// Where a project's identity-provider signing key lives: under the per-user app
+/// config folder, never in the project. `scope` is the project's stable id.
+pub fn oidc_key_file(config_dir: &Path, scope: &str) -> PathBuf {
+    let safe: String = scope
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let safe = if safe.is_empty() {
+        "default".to_owned()
+    } else {
+        safe
+    };
+    config_dir.join("oidc-keys").join(format!("{safe}.der"))
+}
+
 /// One of the services.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {

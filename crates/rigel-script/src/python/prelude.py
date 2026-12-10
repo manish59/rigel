@@ -1256,7 +1256,7 @@ def _send_request(request, callback=None):
     return res
 
 
-def _find_code(text, pattern=None):
+def _find_code(text, pattern=None, lo=4, hi=8):
     if pattern is not None:
         m = _regex_search(pattern, text)
         if m is None:
@@ -1273,7 +1273,7 @@ def _find_code(text, pattern=None):
             j = i
             while j < n and text[j].isdigit():
                 j += 1
-            if 4 <= j - i <= 8 and (j == n or not (text[j].isalnum() or text[j] == "_")):
+            if lo <= j - i <= hi and (j == n or not (text[j].isalnum() or text[j] == "_")):
                 return text[i:j]
             i = j
         else:
@@ -1282,13 +1282,26 @@ def _find_code(text, pattern=None):
 
 
 class _Item(dict):
-    """A captured message; `.code()` extracts a verification code."""
+    """A captured message; `.code()` extracts a verification code, `.link()` a link."""
 
-    def code(self, pattern=None):
+    def link(self, pattern=None):
+        links = self.get("links") or []
+        if pattern is None:
+            return links[0] if links else None
+        for l in links:
+            if _regex_search(pattern, l):
+                return l
+        return None
+
+    def otp(self, digits=None):
+        n = 0 if digits is None else int(digits)
+        return self.code(None, n or 4, n or 8)
+
+    def code(self, pattern=None, _lo=4, _hi=8):
         for key in ("text", "body"):
             t = self.get(key)
             if isinstance(t, str):
-                c = _find_code(t, pattern)
+                c = _find_code(t, pattern, _lo, _hi)
                 if c is not None:
                     return c
         h = self.get("html")
@@ -1303,7 +1316,7 @@ class _Item(dict):
                     depth = False
                 elif not depth:
                     plain.append(ch)
-            return _find_code("".join(plain), pattern)
+            return _find_code("".join(plain), pattern, _lo, _hi)
         return None
 
 
@@ -1323,6 +1336,57 @@ class _Capture:
 
     def clear(self, filter=None):
         self._call("clear", filter, None)
+
+    def __getattr__(self, name):
+        snake = _snake(name)
+        if snake != name and not name.startswith("_"):
+            return getattr(self, snake)
+        raise AttributeError(name)
+
+
+class _OAuth:
+    """`pm.oauth`: the fake identity provider of the project's Test services."""
+
+    def __init__(self, set_run):
+        self._set_run = set_run
+
+    def _call(self, op, **extra):
+        try:
+            return _host("capture", dict({"channel": "oauth", "op": op}, **extra))
+        except Exception as e:
+            if "capture servers are not enabled" in str(e) or "unknown capture channel" in str(e):
+                raise RuntimeError("pm.oauth is not enabled (turn on OAuth/OIDC in Test services, or run with --capture --oidc)")
+            raise
+
+    def login(self, user, preset=None, client=None, scope=None, audience=None):
+        t = self._call("login", user=str(user), preset=preset, client=client, scope=scope, audience=audience)
+        for key, name in (("access_token", "oauth_access_token"), ("id_token", "oauth_id_token"), ("refresh_token", "oauth_refresh_token")):
+            if isinstance(t, dict) and t.get(key):
+                self._set_run(name, t[key])
+        return t
+
+    def fault(self, kind, client=None, times=None, delay_ms=None, **kw):
+        spec = {"kind": kind}
+        if client is not None:
+            spec["client"] = client
+        if times is not None:
+            spec["times"] = times
+        if delay_ms is not None:
+            spec["delayMs"] = delay_ms
+        spec.update(kw)
+        return self._call("fault", spec=spec)
+
+    def clear_faults(self):
+        self._call("clearFaults")
+
+    def faults(self):
+        return self._call("faults")
+
+    def users(self):
+        return self._call("users")
+
+    def issuer(self, preset=None):
+        return self._call("issuer", preset=preset)
 
     def __getattr__(self, name):
         snake = _snake(name)
@@ -2092,6 +2156,7 @@ class _PM:
         self.webhook = _Capture("webhook")
         self.sms = _Capture("sms")
         self.mock = _Mock()
+        self.oauth = _OAuth(lambda k, v: self.globals.set(k, v))
         self.dns = _Dns()
         self.tcp = _Tcp()
         self.tls = _Tls()

@@ -30,6 +30,7 @@ aws-lc-rs = "1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "sync", "time", "rt", "macros"] }
 rigel-engine.workspace = true
+rigel-script = { workspace = true, features = ["python"] }
 rigel-model.workspace = true
 wiremock.workspace = true
 reqwest = { workspace = true, features = ["json", "form", "query"] }
