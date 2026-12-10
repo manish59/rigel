@@ -219,4 +219,15 @@ async fn unset_variable_stops_the_run_and_offers_a_setup_step(cx: &mut TestAppCo
         v.setup = "auth".into();
         assert_eq!(v.read_profile(cx).unwrap().setup, "auth");
     });
+    // Fields without a form input survive a Run or Save.
+    view.update_in(vcx, |v, window, cx| {
+        let mut p = rigel_model::load::LoadProfile::named("keep");
+        p.allow_hosts = vec!["gateway:80".into()];
+        p.description = "d".into();
+        p.timeout_ms = 1234;
+        v.apply_profile(&p, window, cx);
+        let r = v.read_profile(cx).unwrap();
+        assert_eq!(r.allow_hosts, ["gateway:80"]);
+        assert_eq!((r.description.as_str(), r.timeout_ms), ("d", 1234));
+    });
 }
