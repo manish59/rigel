@@ -642,6 +642,9 @@ struct Inner {
     h3_clients: tokio::sync::Mutex<crate::net::ClientCache<Arc<crate::net::h3::H3Client>>>,
     /// Origins that advertised `Alt-Svc: h3`: (host, port) to (UDP port, expiry). In memory only.
     alt_svc: Mutex<std::collections::HashMap<(String, u16), (u16, Instant)>>,
+    /// Origins whose advertised HTTP/3 failed to connect: not retried (nor re-learned from
+    /// `Alt-Svc`) until the instant passes.
+    h3_broken: Mutex<std::collections::HashMap<(String, u16), Instant>>,
     network: Mutex<Arc<NetworkSettings>>,
     base_dir: Mutex<PathBuf>,
     max_response_bytes: std::sync::atomic::AtomicU64,
@@ -680,6 +683,7 @@ impl HttpClient {
                 clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
                 h3_clients: tokio::sync::Mutex::default(),
                 alt_svc: Mutex::default(),
+                h3_broken: Mutex::default(),
                 network: Mutex::new(Arc::new(NetworkSettings::default())),
                 base_dir: Mutex::new(PathBuf::from(".")),
                 max_response_bytes: std::sync::atomic::AtomicU64::new(DEFAULT_MAX_RESPONSE_BYTES),
@@ -707,6 +711,7 @@ impl HttpClient {
                 clients: tokio::sync::Mutex::new(crate::net::ClientCache::default()),
                 h3_clients: tokio::sync::Mutex::default(),
                 alt_svc: Mutex::default(),
+                h3_broken: Mutex::default(),
                 network: Mutex::new(i.network.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 base_dir: Mutex::new(i.base_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()),
                 max_response_bytes: std::sync::atomic::AtomicU64::new(
@@ -1011,6 +1016,9 @@ impl HttpClient {
             url.host_str()?.to_ascii_lowercase(),
             url.port_or_known_default()?,
         );
+        if self.h3_is_broken(&key) {
+            return None;
+        }
         let mut map = self.inner.alt_svc.lock().unwrap_or_else(|e| e.into_inner());
         match map.get(&key) {
             Some((port, until)) if *until > Instant::now() => Some(*port),
@@ -1022,13 +1030,37 @@ impl HttpClient {
         }
     }
 
+    /// The advertised HTTP/3 of this origin did not connect: forget it and do not try (or
+    /// learn it again) for [`H3_BROKEN_FOR`].
     fn forget_alt_svc(&self, url: &reqwest::Url) {
         if let (Some(h), Some(p)) = (url.host_str(), url.port_or_known_default()) {
+            let key = (h.to_ascii_lowercase(), p);
             self.inner
                 .alt_svc
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .remove(&(h.to_ascii_lowercase(), p));
+                .remove(&key);
+            self.inner
+                .h3_broken
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, Instant::now() + H3_BROKEN_FOR);
+        }
+    }
+
+    fn h3_is_broken(&self, key: &(String, u16)) -> bool {
+        let mut map = self
+            .inner
+            .h3_broken
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match map.get(key) {
+            Some(until) if *until > Instant::now() => true,
+            Some(_) => {
+                map.remove(key);
+                false
+            }
+            None => false,
         }
     }
 
@@ -1050,20 +1082,32 @@ impl HttpClient {
             return;
         };
         let key = (host.to_ascii_lowercase(), port);
+        if self.h3_is_broken(&key) {
+            return;
+        }
         let mut map = self.inner.alt_svc.lock().unwrap_or_else(|e| e.into_inner());
         match adv {
             AltSvc::Clear => {
                 map.remove(&key);
             }
             AltSvc::H3 { port, max_age } => {
-                if map.len() >= 256 {
-                    let now = Instant::now();
+                let now = Instant::now();
+                if map.len() >= 256 && !map.contains_key(&key) {
                     map.retain(|_, (_, until)| *until > now);
-                    if map.len() >= 256 {
-                        return;
+                    // Still full: drop the entry that expires first.
+                    if map.len() >= 256
+                        && let Some(oldest) = map
+                            .iter()
+                            .min_by_key(|(_, (_, until))| *until)
+                            .map(|(k, _)| k.clone())
+                    {
+                        map.remove(&oldest);
                     }
                 }
-                map.insert(key, (port, Instant::now() + max_age));
+                // `ma` is clamped by the parser; a clock that cannot add it just skips.
+                if let Some(until) = now.checked_add(max_age) {
+                    map.insert(key, (port, until));
+                }
             }
         }
     }
@@ -1088,11 +1132,97 @@ impl HttpClient {
                 }
                 Ok(H3Mode::Forced)
             }
-            HttpVersion::Auto if url.scheme() == "https" => match self.alt_h3_port(url) {
-                Some(p) if !crate::net::proxy_applies(net, url) => Ok(H3Mode::Try(p)),
-                _ => Ok(H3Mode::Off),
-            },
+            // Only with the proxy explicitly off: QUIC cannot use a proxy, and a system or
+            // manual proxy (Fiddler, Charles, a corporate one) must not be silently skipped.
+            HttpVersion::Auto
+                if url.scheme() == "https" && net.proxy.mode == rigel_model::ProxyMode::None =>
+            {
+                match self.alt_h3_port(url) {
+                    Some(p) => Ok(H3Mode::Try(p)),
+                    None => Ok(H3Mode::Off),
+                }
+            }
             _ => Ok(H3Mode::Off),
+        }
+    }
+
+    /// One hop over HTTP/3 when the mode says so: `Ok(Some)` is the response, `Ok(None)` means
+    /// use TCP (HTTP/3 not wanted here, or `Auto` could not reach the origin over QUIC).
+    #[allow(clippy::too_many_arguments)]
+    async fn try_h3(
+        &self,
+        req: &PreparedRequest,
+        method: &reqwest::Method,
+        url: &reqwest::Url,
+        headers: &[Header],
+        drop_body: bool,
+        hop_net: &NetworkSettings,
+        verify_tls: bool,
+        filtered: bool,
+        transfer: &crate::spool::Transfer,
+    ) -> Result<Option<reqwest::Response>, HttpError> {
+        let mode = self.h3_mode(hop_net, url)?;
+        let (port, budget, forced) = match mode {
+            H3Mode::Off => return Ok(None),
+            H3Mode::Try(p) => (p, Duration::from_secs(3), false),
+            H3Mode::Forced => (
+                url.port_or_known_default().unwrap_or(443),
+                Duration::MAX,
+                true,
+            ),
+        };
+        let h3 = self.h3_client(verify_tls, hop_net, url, filtered).await?;
+        let mut h3_headers = headers.to_vec();
+        let body = if drop_body {
+            crate::net::h3::H3Body::None
+        } else {
+            match &req.body {
+                PreparedBody::None => crate::net::h3::H3Body::None,
+                PreparedBody::Bytes(b) => crate::net::h3::H3Body::Bytes(b.clone()),
+                PreparedBody::File { path, len } => {
+                    set_h3_length(&mut h3_headers, *len);
+                    crate::net::h3::H3Body::Stream(
+                        vec![crate::multipart::Segment::File(path.clone())],
+                        transfer.progress.clone(),
+                    )
+                }
+                PreparedBody::Multipart(parts) => {
+                    let user_ct = headers
+                        .iter()
+                        .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+                        .and_then(|h| crate::multipart::boundary_of(&h.value));
+                    let boundary = user_ct.unwrap_or_else(crate::multipart::new_boundary);
+                    let (segs, len) = crate::multipart::layout(&boundary, parts);
+                    h3_headers.retain(|h| !h.key.eq_ignore_ascii_case("content-type"));
+                    h3_headers.push(Header {
+                        key: "content-type".into(),
+                        value: format!("multipart/form-data; boundary={boundary}"),
+                    });
+                    set_h3_length(&mut h3_headers, len);
+                    crate::net::h3::H3Body::Stream(segs, transfer.progress.clone())
+                }
+            }
+        };
+        match h3.send(method, url, &h3_headers, body, port, budget).await {
+            Ok(r) => {
+                // Counted once, and only when h3 carried it (a fallback to TCP counts its own).
+                if let (Some(p), PreparedBody::Bytes(b), false) =
+                    (&transfer.progress, &req.body, drop_body)
+                {
+                    p.add_sent(b.len() as u64);
+                }
+                Ok(Some(r))
+            }
+            Err(crate::net::h3::H3Error::Connect(_)) if !forced => {
+                // Not reachable over QUIC: forget the advertisement and use TCP, as `Auto`
+                // allows.
+                self.forget_alt_svc(url);
+                Ok(None)
+            }
+            Err(e @ crate::net::h3::H3Error::Invalid(_)) => {
+                Err(HttpError::Invalid(e.message().to_owned()))
+            }
+            Err(e) => Err(HttpError::Transport(e.message().to_owned())),
         }
     }
 
@@ -1218,83 +1348,21 @@ impl HttpClient {
                         }
                         _ => (std::borrow::Cow::Borrowed(net), None),
                     };
-                    match self.h3_mode(&hop_net, &url)? {
-                        H3Mode::Off => {}
-                        mode => {
-                            let (port, budget, forced) = match mode {
-                                H3Mode::Try(p) => (p, Duration::from_secs(3), false),
-                                _ => (
-                                    url.port_or_known_default().unwrap_or(443),
-                                    Duration::MAX,
-                                    true,
-                                ),
-                            };
-                            let h3 = self
-                                .h3_client(settings.verify_tls, &hop_net, &url, filtered)
-                                .await?;
-                            let mut h3_headers = headers.clone();
-                            let body = if drop_body {
-                                crate::net::h3::H3Body::None
-                            } else {
-                                match &req.body {
-                                    PreparedBody::None => crate::net::h3::H3Body::None,
-                                    PreparedBody::Bytes(b) => {
-                                        if let Some(p) = &transfer.progress {
-                                            p.add_sent(b.len() as u64);
-                                        }
-                                        crate::net::h3::H3Body::Bytes(b.clone())
-                                    }
-                                    PreparedBody::File { path, len } => {
-                                        set_h3_length(&mut h3_headers, *len);
-                                        crate::net::h3::H3Body::Stream(
-                                            vec![crate::multipart::Segment::File(path.clone())],
-                                            transfer.progress.clone(),
-                                        )
-                                    }
-                                    PreparedBody::Multipart(parts) => {
-                                        let user_ct = headers
-                                            .iter()
-                                            .find(|h| h.key.eq_ignore_ascii_case("content-type"))
-                                            .and_then(|h| crate::multipart::boundary_of(&h.value));
-                                        let boundary =
-                                            user_ct.unwrap_or_else(crate::multipart::new_boundary);
-                                        let (segs, len) =
-                                            crate::multipart::layout(&boundary, parts);
-                                        h3_headers.retain(|h| {
-                                            !h.key.eq_ignore_ascii_case("content-type")
-                                        });
-                                        h3_headers.push(Header {
-                                            key: "content-type".into(),
-                                            value: format!(
-                                                "multipart/form-data; boundary={boundary}"
-                                            ),
-                                        });
-                                        set_h3_length(&mut h3_headers, len);
-                                        crate::net::h3::H3Body::Stream(
-                                            segs,
-                                            transfer.progress.clone(),
-                                        )
-                                    }
-                                }
-                            };
-                            match h3
-                                .send(&method, &url, &h3_headers, body, port, budget)
-                                .await
-                            {
-                                Ok(r) => break r,
-                                Err(crate::net::h3::H3Error::Connect(_)) if !forced => {
-                                    // Not reachable over QUIC: forget the advertisement and
-                                    // use TCP, as `Auto` allows.
-                                    self.forget_alt_svc(&url);
-                                }
-                                Err(e @ crate::net::h3::H3Error::Invalid(_)) => {
-                                    return Err(HttpError::Invalid(e.message().to_owned()));
-                                }
-                                Err(e) => {
-                                    return Err(HttpError::Transport(e.message().to_owned()));
-                                }
-                            }
-                        }
+                    // Boxed: keeps the HTTP/3 state machine off the (small) stack of load workers.
+                    if let Some(r) = Box::pin(self.try_h3(
+                        req,
+                        &method,
+                        &url,
+                        &headers,
+                        drop_body,
+                        &hop_net,
+                        settings.verify_tls,
+                        filtered,
+                        &transfer,
+                    ))
+                    .await?
+                    {
+                        break r;
                     }
                     let client = self
                         .client(settings.verify_tls, &hop_net, &url, filtered)
@@ -1458,6 +1526,9 @@ impl HttpClient {
         }
     }
 }
+
+/// How long an origin whose advertised HTTP/3 failed to connect is left on TCP.
+const H3_BROKEN_FOR: Duration = Duration::from_secs(300);
 
 /// How one hop uses HTTP/3.
 enum H3Mode {
@@ -1897,5 +1968,85 @@ mod tests {
         .unwrap();
         assert!(p.url.contains("t0k"));
         assert_eq!(display, "https://api.example.com/a");
+    }
+
+    fn alt_headers(v: &str) -> reqwest::header::HeaderMap {
+        let mut h = reqwest::header::HeaderMap::new();
+        h.insert("alt-svc", v.parse().unwrap());
+        h
+    }
+
+    #[test]
+    fn alt_svc_with_a_huge_max_age_neither_panics_nor_overflows() {
+        let c = HttpClient::default();
+        let url = reqwest::Url::parse("https://a.test/").unwrap();
+        c.learn_alt_svc(&url, &alt_headers("h3=\":443\"; ma=18446744073709551615"));
+        assert_eq!(c.alt_h3_port(&url), Some(443));
+    }
+
+    #[test]
+    fn a_failed_h3_dial_is_remembered_and_not_relearned() {
+        let c = HttpClient::default();
+        let url = reqwest::Url::parse("https://a.test/").unwrap();
+        let adv = alt_headers("h3=\":8443\"");
+        c.learn_alt_svc(&url, &adv);
+        assert_eq!(c.alt_h3_port(&url), Some(8443));
+        c.forget_alt_svc(&url);
+        assert_eq!(c.alt_h3_port(&url), None);
+        c.learn_alt_svc(&url, &adv);
+        assert_eq!(c.alt_h3_port(&url), None, "not re-learned while broken");
+        // Another origin is unaffected.
+        let other = reqwest::Url::parse("https://b.test/").unwrap();
+        c.learn_alt_svc(&other, &adv);
+        assert_eq!(c.alt_h3_port(&other), Some(8443));
+    }
+
+    #[test]
+    fn a_full_alt_svc_map_evicts_the_entry_that_expires_first() {
+        let c = HttpClient::default();
+        for i in 0..256 {
+            let u = reqwest::Url::parse(&format!("https://h{i}.test/")).unwrap();
+            c.learn_alt_svc(&u, &alt_headers(&format!("h3=\":443\"; ma={}", 1000 + i)));
+        }
+        let new = reqwest::Url::parse("https://new.test/").unwrap();
+        c.learn_alt_svc(&new, &alt_headers("h3=\":443\"; ma=5000"));
+        assert_eq!(c.alt_h3_port(&new), Some(443));
+        let first = reqwest::Url::parse("https://h0.test/").unwrap();
+        assert_eq!(c.alt_h3_port(&first), None);
+        let second = reqwest::Url::parse("https://h1.test/").unwrap();
+        assert_eq!(c.alt_h3_port(&second), Some(443));
+    }
+
+    #[test]
+    fn auto_uses_an_advertised_h3_only_when_the_proxy_is_explicitly_off() {
+        use rigel_model::{HttpVersion, ProxyMode, ProxySettings};
+        let c = HttpClient::default();
+        let url = reqwest::Url::parse("https://a.test/").unwrap();
+        c.learn_alt_svc(&url, &alt_headers("h3=\":443\""));
+        let net = |mode| NetworkSettings {
+            proxy: ProxySettings {
+                mode,
+                url: "http://proxy.local:3128".into(),
+                ..ProxySettings::default()
+            },
+            http_version: HttpVersion::Auto,
+            ..NetworkSettings::default()
+        };
+        assert!(matches!(
+            c.h3_mode(&net(ProxyMode::None), &url),
+            Ok(H3Mode::Try(443))
+        ));
+        assert!(matches!(
+            c.h3_mode(&net(ProxyMode::System), &url),
+            Ok(H3Mode::Off)
+        ));
+        assert!(matches!(
+            c.h3_mode(&net(ProxyMode::Custom), &url),
+            Ok(H3Mode::Off)
+        ));
+        // Forced HTTP/3 with the system proxy mode is the user's choice.
+        let mut forced = net(ProxyMode::System);
+        forced.http_version = HttpVersion::Http3;
+        assert!(matches!(c.h3_mode(&forced, &url), Ok(H3Mode::Forced)));
     }
 }

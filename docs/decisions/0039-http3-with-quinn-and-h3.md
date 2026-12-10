@@ -1,4 +1,4 @@
-# 0038. HTTP/3 with quinn and h3 behind the engine's send path
+# 0039. HTTP/3 with quinn and h3 behind the engine's send path
 
 - **Status:** accepted (2026-12-10); supersedes 0011
 - **Sources:** `crates/rigel-engine/src/net/h3.rs`, `crates/rigel-engine/src/http.rs`,
@@ -39,8 +39,11 @@ What the direct route does:
 - `HttpVersion::Http3` forces QUIC: no TCP fallback, a plain error if UDP is blocked or the
   server does not speak h3, an error for `http://` URLs and for any hop that would use a proxy.
   `Auto` keeps negotiating HTTP/1.1 or HTTP/2 and tries h3 only for an origin that sent
-  `Alt-Svc: h3` (remembered in memory per client, honouring `ma`, cleared by `clear`); if that
-  QUIC dial fails it forgets the entry and uses TCP.
+  `Alt-Svc: h3` (remembered in memory per client, `ma` clamped to 30 days, cleared by
+  `clear`) and only when the request's proxy mode is explicitly "none": with a system or
+  manual proxy Auto stays on TCP, so a proxy (corporate, Fiddler, Charles) is never skipped.
+  If the QUIC dial fails, Auto uses TCP and does not try or re-learn that origin for 5
+  minutes.
 
 ## Consequences
 

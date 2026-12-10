@@ -57,7 +57,15 @@ type Bidi = h3_quinn::BidiStream<Bytes>;
 struct Pooled {
     send: SendRequest<Opener, Bytes>,
     conn: quinn::Connection,
+    last_used: Instant,
 }
+
+/// Pooled QUIC connections idle longer than this are closed.
+const POOL_IDLE: Duration = Duration::from_secs(90);
+/// Most pooled QUIC connections per client.
+const POOL_MAX: usize = 64;
+/// Largest response header block accepted (RFC 9114 `SETTINGS_MAX_FIELD_SECTION_SIZE`).
+const MAX_FIELD_SECTION: u64 = 64 * 1024;
 
 /// An HTTP/3 client for one network configuration.
 pub(crate) struct H3Client {
@@ -82,9 +90,8 @@ impl H3Client {
         let quic = quinn::crypto::rustls::QuicClientConfig::try_from(Arc::new(tls))
             .map_err(|e| format!("this TLS configuration cannot be used for HTTP/3: {e}"))?;
         let mut cfg = quinn::ClientConfig::new(Arc::new(quic));
-        let mut transport = quinn::TransportConfig::default();
-        transport.keep_alive_interval(Some(Duration::from_secs(15)));
-        cfg.transport_config(Arc::new(transport));
+        // No keep-alive: an idle connection ends by itself (and the pool evicts it).
+        cfg.transport_config(Arc::new(quinn::TransportConfig::default()));
         Ok(Self {
             cfg,
             endpoints: Mutex::new([None, None]),
@@ -160,26 +167,33 @@ impl H3Client {
                 budget.as_millis()
             ))
         };
-        let attempt = async {
-            let mut last: Option<H3Error> = None;
-            for addr in addrs {
-                let ep = self.endpoint(addr.is_ipv4()).map_err(H3Error::Connect)?;
-                let connecting = ep
-                    .connect_with(self.cfg.clone(), addr, host)
-                    .map_err(|e| H3Error::Connect(format!("cannot start HTTP/3 to {host}: {e}")))?;
-                match connecting.await {
-                    Ok(conn) => return Ok(conn),
-                    Err(e) => last = Some(connect_error(host, port, &e, &blocked)),
+        // Each address gets an equal share of what is left, so a dead IPv6 address cannot use
+        // the whole budget before IPv4 is tried.
+        let mut last: Option<H3Error> = None;
+        let mut conn = None;
+        let total = addrs.len();
+        for (i, addr) in addrs.into_iter().enumerate() {
+            let left = budget.saturating_sub(started.elapsed());
+            let share = left / u32::try_from(total - i).unwrap_or(1);
+            let ep = self.endpoint(addr.is_ipv4()).map_err(H3Error::Connect)?;
+            let connecting = ep
+                .connect_with(self.cfg.clone(), addr, host)
+                .map_err(|e| H3Error::Connect(format!("cannot start HTTP/3 to {host}: {e}")))?;
+            match tokio::time::timeout(share, connecting).await {
+                Ok(Ok(c)) => {
+                    conn = Some(c);
+                    break;
                 }
+                Ok(Err(e)) => last = Some(connect_error(host, port, &e, &blocked)),
+                Err(_) => last = Some(blocked()),
             }
-            Err(last.unwrap_or_else(blocked))
+        }
+        let Some(conn) = conn else {
+            return Err(last.unwrap_or_else(blocked));
         };
-        let conn =
-            match tokio::time::timeout(budget.saturating_sub(started.elapsed()), attempt).await {
-                Ok(r) => r?,
-                Err(_) => return Err(blocked()),
-            };
-        let (mut driver, send) = h3::client::new(h3_quinn::Connection::new(conn.clone()))
+        let (mut driver, send) = h3::client::builder()
+            .max_field_section_size(MAX_FIELD_SECTION)
+            .build(h3_quinn::Connection::new(conn.clone()))
             .await
             .map_err(|e| {
                 H3Error::Connect(format!("HTTP/3 setup with {host}:{port} failed: {e}"))
@@ -190,7 +204,11 @@ impl H3Client {
         if let Ok(rec) = super::timing::CURRENT.try_with(Arc::clone) {
             rec.record_quic(started, dns_end, Instant::now());
         }
-        Ok(Pooled { send, conn })
+        Ok(Pooled {
+            send,
+            conn,
+            last_used: Instant::now(),
+        })
     }
 
     /// A pooled connection to the origin, or a new one.
@@ -204,11 +222,13 @@ impl H3Client {
         let key = (host.to_ascii_lowercase(), port);
         if !fresh {
             let mut pool = self.pool.lock().await;
-            match pool.get(&key) {
+            match pool.get_mut(&key) {
                 Some(p) if p.conn.close_reason().is_none() => {
+                    p.last_used = Instant::now();
                     return Ok(Pooled {
                         send: p.send.clone(),
                         conn: p.conn.clone(),
+                        last_used: p.last_used,
                     });
                 }
                 Some(_) => {
@@ -219,11 +239,30 @@ impl H3Client {
         }
         let made = self.connect(host, port, budget).await?;
         let mut pool = self.pool.lock().await;
+        let now = Instant::now();
+        pool.retain(|_, p| {
+            let keep =
+                p.conn.close_reason().is_none() && now.duration_since(p.last_used) < POOL_IDLE;
+            if !keep {
+                p.conn.close(0u32.into(), b"idle");
+            }
+            keep
+        });
+        if pool.len() >= POOL_MAX
+            && let Some(oldest) = pool
+                .iter()
+                .min_by_key(|(_, p)| p.last_used)
+                .map(|(k, _)| k.clone())
+            && let Some(p) = pool.remove(&oldest)
+        {
+            p.conn.close(0u32.into(), b"pool full");
+        }
         pool.insert(
             key,
             Pooled {
                 send: made.send.clone(),
                 conn: made.conn.clone(),
+                last_used: made.last_used,
             },
         );
         Ok(made)
@@ -329,6 +368,9 @@ impl H3Client {
             .headers_mut()
             .ok_or_else(|| H3Error::Invalid("invalid request".into()))?;
         for h in headers {
+            if h.key.eq_ignore_ascii_case("accept-encoding") {
+                continue;
+            }
             // Connection-specific headers do not exist in HTTP/3; `Host` is `:authority`.
             if [
                 "host",
@@ -358,7 +400,20 @@ impl H3Client {
         };
         default(http::header::USER_AGENT, &self.user_agent);
         default(http::header::ACCEPT, "*/*");
-        default(http::header::ACCEPT_ENCODING, "zstd");
+        // Only codecs this path can decode: a user-set list is cut down to those.
+        let wanted = headers
+            .iter()
+            .filter(|h| h.key.eq_ignore_ascii_case("accept-encoding"))
+            .map(|h| h.value.as_str())
+            .collect::<Vec<_>>();
+        let encodings = if wanted.is_empty() {
+            Some("zstd".to_owned())
+        } else {
+            decodable_encodings(&wanted.join(","))
+        };
+        if let Some(v) = encodings.and_then(|v| http::HeaderValue::from_str(&v).ok()) {
+            map.insert(http::header::ACCEPT_ENCODING, v);
+        }
         if !map.contains_key(http::header::COOKIE)
             && let Some(c) = self.jar.cookies(url)
         {
@@ -379,13 +434,29 @@ fn connect_error(
     use quinn::ConnectionError as C;
     match e {
         C::TimedOut => blocked(),
-        C::TransportError(t) if t.code.to_string().contains("120") => H3Error::Connect(format!(
-            "{host}:{port} does not speak HTTP/3 (it refused the h3 protocol during the handshake)"
-        )),
+        C::TransportError(t) if t.code == quinn::TransportErrorCode::crypto(120) => {
+            H3Error::Connect(format!(
+                "{host}:{port} does not speak HTTP/3 (it refused the h3 protocol during the handshake)"
+            ))
+        }
         other => H3Error::Connect(format!(
             "HTTP/3 connection to {host}:{port} failed: {other}"
         )),
     }
+}
+
+/// `gzip, br;q=0.8, zstd, identity` cut down to the codings HTTP/3 can decode (`zstd`,
+/// `identity`); `None` when nothing is left.
+pub(crate) fn decodable_encodings(list: &str) -> Option<String> {
+    let kept: Vec<&str> = list
+        .split(',')
+        .map(str::trim)
+        .filter(|e| {
+            let name = e.split(';').next().unwrap_or("").trim();
+            name.eq_ignore_ascii_case("zstd") || name.eq_ignore_ascii_case("identity")
+        })
+        .collect();
+    (!kept.is_empty()).then(|| kept.join(", "))
 }
 
 fn is_zstd(h: &http::HeaderMap) -> bool {
@@ -421,11 +492,14 @@ fn zstd_decode(
         inner: std::pin::Pin<Box<S>>,
         dec: Decoder<'static>,
         pending: Bytes,
+        /// Inside a frame (it has not reported completion yet).
+        in_frame: bool,
     }
     let state = Decoder::new().map(|dec| St {
         inner: Box::pin(inner),
         dec,
         pending: Bytes::new(),
+        in_frame: false,
     });
     futures_util::stream::try_unfold(state, |state| async move {
         let mut st = state?;
@@ -434,6 +508,12 @@ fn zstd_decode(
                 match st.inner.next().await {
                     Some(Ok(b)) => st.pending = b,
                     Some(Err(e)) => return Err(e),
+                    None if st.in_frame => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            "the zstd body ended before its last frame was complete",
+                        ));
+                    }
                     None => return Ok(None),
                 }
                 continue;
@@ -441,6 +521,7 @@ fn zstd_decode(
             let mut out = vec![0u8; 64 * 1024];
             let s = st.dec.run_on_buffers(&st.pending, &mut out)?;
             st.pending.advance(s.bytes_read);
+            st.in_frame = s.remaining != 0;
             if s.bytes_written > 0 {
                 out.truncate(s.bytes_written);
                 return Ok(Some((Bytes::from(out), Ok::<_, std::io::Error>(st))));
@@ -459,6 +540,9 @@ pub(crate) fn h3_net(net: &NetworkSettings) -> NetworkSettings {
     n.http_version = rigel_model::HttpVersion::Http3;
     n
 }
+
+/// Longest an `Alt-Svc` advertisement is remembered (30 days).
+const MAX_ALT_SVC_AGE_SECS: u64 = 30 * 86_400;
 
 /// One `Alt-Svc` advertisement for the origin's own host.
 #[derive(Debug, PartialEq, Eq)]
@@ -497,7 +581,8 @@ pub(crate) fn parse_alt_svc(value: &str, host: &str) -> Option<AltSvc> {
         let max_age = parts
             .filter_map(|p| p.trim().strip_prefix("ma="))
             .find_map(|s| s.trim().trim_matches('"').parse::<u64>().ok())
-            .unwrap_or(86_400);
+            .unwrap_or(86_400)
+            .min(MAX_ALT_SVC_AGE_SECS);
         return Some(AltSvc::H3 {
             port,
             max_age: Duration::from_secs(max_age),
@@ -509,6 +594,15 @@ pub(crate) fn parse_alt_svc(value: &str, host: &str) -> Option<AltSvc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_encoding_keeps_only_decodable_codings() {
+        assert_eq!(decodable_encodings("gzip, deflate, br"), None);
+        assert_eq!(
+            decodable_encodings("gzip, zstd;q=0.5, br, identity").as_deref(),
+            Some("zstd;q=0.5, identity")
+        );
+    }
 
     #[test]
     fn alt_svc_parsing() {
@@ -527,6 +621,11 @@ mod tests {
             h3(8443, 86_400)
         );
         assert_eq!(parse_alt_svc("clear", "x.test"), Some(AltSvc::Clear));
+        // An absurd max-age is clamped to 30 days (and cannot overflow a clock later).
+        assert_eq!(
+            parse_alt_svc("h3=\":443\"; ma=18446744073709551615", "x.test"),
+            h3(443, 30 * 86_400)
+        );
         assert_eq!(parse_alt_svc("h2=\":443\"", "x.test"), None);
         // Another host is not the same origin: ignored.
         assert_eq!(parse_alt_svc("h3=\"cdn.test:443\"", "x.test"), None);

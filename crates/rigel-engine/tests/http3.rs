@@ -3,6 +3,7 @@
 //! cookies, redirects, timeouts, cancellation, host aliases and proxies.
 
 use std::net::{IpAddr, Ipv4Addr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use rigel_engine::http::HttpError;
+use rigel_engine::net::AddressFilter;
 use rigel_engine::{HttpClient, PreparedBody, PreparedRequest};
 use rigel_model::hosts::HostAliases;
 use rigel_model::{
@@ -189,6 +191,24 @@ async fn handle(resolver: Resolver, log: Seen) -> Result<(), Box<dyn std::error:
         "/slow" => {
             tokio::time::sleep(Duration::from_secs(10)).await;
             stream.send_response(respond(200).body(())?).await?;
+        }
+        "/ae" => {
+            let ae = req
+                .headers()
+                .get("accept-encoding")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("absent")
+                .to_owned();
+            stream.send_response(respond(200).body(())?).await?;
+            stream.send_data(Bytes::from(ae)).await?;
+        }
+        "/zstd-cut" => {
+            let packed = zstd::bulk::compress(b"cut short ".repeat(5000).as_slice(), 3)?;
+            let r = respond(200).header("content-encoding", "zstd").body(())?;
+            stream.send_response(r).await?;
+            stream
+                .send_data(Bytes::from(packed[..packed.len() / 2].to_vec()))
+                .await?;
         }
         "/zstd" => {
             let packed = zstd::bulk::compress(b"zstd over h3 ".repeat(1000).as_slice(), 3)?;
@@ -680,4 +700,126 @@ async fn auto_falls_back_to_tcp_when_the_advertised_h3_is_unreachable() {
         assert_eq!(r.http_version, "HTTP/1.1");
         assert_eq!(text(&r), "hello over tcp");
     }
+}
+
+#[tokio::test]
+async fn accept_encoding_is_cut_down_to_what_h3_can_decode() {
+    let env = env();
+    let srv = h3_server(&env.pki).await;
+    let http = HttpClient::default();
+    let url = format!("https://127.0.0.1:{}/ae", srv.port);
+    let ask = |v: &'static str| {
+        let (http, env, url) = (http.clone(), &env, url.clone());
+        async move {
+            let r = http
+                .send(
+                    &req("GET", &url, &[("Accept-Encoding", v)], PreparedBody::None),
+                    &forced(env),
+                )
+                .await
+                .unwrap();
+            text(&r)
+        }
+    };
+    // A Postman-style header: nothing decodable is left, so the header is dropped.
+    assert_eq!(ask("gzip, deflate, br").await, "absent");
+    assert_eq!(ask("gzip, zstd, br").await, "zstd");
+    // No header at all: zstd is advertised.
+    let r = http
+        .send(&req("GET", &url, &[], PreparedBody::None), &forced(&env))
+        .await
+        .unwrap();
+    assert_eq!(text(&r), "zstd");
+}
+
+#[tokio::test]
+async fn a_truncated_zstd_body_is_an_error_not_a_short_body() {
+    let env = env();
+    let srv = h3_server(&env.pki).await;
+    let http = HttpClient::default();
+    let url = format!("https://127.0.0.1:{}/zstd-cut", srv.port);
+    let err = http
+        .send(&req("GET", &url, &[], PreparedBody::None), &forced(&env))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("zstd"), "{err}");
+}
+
+/// Allows connections while `open`, refuses them after.
+#[derive(Debug)]
+struct Gate(AtomicBool);
+
+impl AddressFilter for Gate {
+    fn check(&self, host: &str, _ip: IpAddr) -> Result<(), String> {
+        if self.0.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(format!("{host} is not allowed in this test"))
+        }
+    }
+}
+
+fn aliased(http: &HttpClient) {
+    http.set_host_aliases(HostAliases::new(
+        &[("shop.test".to_owned(), "127.0.0.1".parse().unwrap())].into(),
+    ));
+}
+
+#[tokio::test]
+async fn the_address_filter_applies_to_forced_h3() {
+    let env = env();
+    let srv = h3_server(&env.pki).await;
+    let gate = Arc::new(Gate(AtomicBool::new(false)));
+    let http = HttpClient::default().with_address_filter(gate.clone());
+    aliased(&http);
+    // By name (checked where the name is resolved) and by literal address.
+    for host in ["shop.test", "127.0.0.1"] {
+        let url = format!("https://{host}:{}/hello", srv.port);
+        let err = http
+            .send(&req("GET", &url, &[], PreparedBody::None), &forced(&env))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("address policy"), "{host}: {err}");
+    }
+    assert!(
+        srv.seen.lock().unwrap().is_empty(),
+        "no request reached the server"
+    );
+    // Opened, the same request goes through.
+    gate.0.store(true, Ordering::SeqCst);
+    let url = format!("https://shop.test:{}/hello", srv.port);
+    let r = http
+        .send(&req("GET", &url, &[], PreparedBody::None), &forced(&env))
+        .await
+        .unwrap();
+    assert_eq!(r.http_version, "HTTP/3");
+}
+
+#[tokio::test]
+async fn the_address_filter_applies_to_an_alt_svc_upgrade() {
+    let env = env();
+    let h3 = h3_server(&env.pki).await;
+    let tcp = tcp_with_alt_svc(&env.pki, h3.port).await;
+    let gate = Arc::new(Gate(AtomicBool::new(true)));
+    let http = HttpClient::default().with_address_filter(gate.clone());
+    aliased(&http);
+    let url = format!("https://shop.test:{tcp}/hello");
+    let first = http
+        .send(&req("GET", &url, &[], PreparedBody::None), &auto(&env))
+        .await
+        .unwrap();
+    assert_eq!(first.http_version, "HTTP/1.1");
+    // The address is refused from now on: QUIC must not be dialed. (The request may still
+    // finish over the already-open TCP connection, which was checked when it was made.)
+    gate.0.store(false, Ordering::SeqCst);
+    let second = http
+        .send(&req("GET", &url, &[], PreparedBody::None), &auto(&env))
+        .await;
+    if let Ok(r) = second {
+        assert_eq!(r.http_version, "HTTP/1.1");
+    }
+    assert!(
+        h3.seen.lock().unwrap().is_empty(),
+        "no QUIC packet reached the server"
+    );
 }

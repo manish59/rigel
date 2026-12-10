@@ -672,7 +672,7 @@ impl SettingsPanel {
 
         let ver = net.http_version;
         let ver_opts = [
-            "Auto (HTTP/3 if the server offers it)",
+            "Auto (HTTP/3 if offered and no proxy is set)",
             "HTTP/1.1",
             "HTTP/2 (prior knowledge)",
             "HTTP/3 (QUIC only)",

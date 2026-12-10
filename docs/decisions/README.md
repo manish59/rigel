@@ -19,7 +19,7 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0008](0008-aws-lc-rs-tls-provider.md) | TLS: rustls with the aws-lc-rs provider | accepted |
 | [0009](0009-wasm-plugin-system.md) | Extensions as sandboxed WASM plugins | accepted, not built |
 | [0010](0010-server-and-enterprise-in-scope.md) | Server and enterprise in scope; desktop-first, lean baseline | accepted |
-| [0011](0011-http3-deferred-until-reqwest-stabilizes.md) | HTTP/3: not enabled until reqwest stabilizes it | superseded by 0038 |
+| [0011](0011-http3-deferred-until-reqwest-stabilizes.md) | HTTP/3: not enabled until reqwest stabilizes it | superseded by 0039 |
 | [0013](0013-saved-runs-and-run-history.md) | Saved run configurations and local run history | accepted |
 | [0014](0014-proxy-interceptor-without-mitm.md) | Proxy and interceptor: plain HTTP and tunnels, no man-in-the-middle | accepted |
 | [0015](0015-browser-step-over-cdp.md) | Browser step: an installed Chrome/Edge driven over the DevTools Protocol | accepted |
@@ -43,4 +43,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0034](0034-test-services-and-fake-identity-provider.md) | Test services and a fake identity provider | Proposed |
 | [0036](0036-connections-in-one-window.md) | Every connection (databases, messaging, storage, logs & traces, browser) is listed, added, edited and tested in the Connections window, grouped by what a test uses it for; the settings Integrations tab and the sidebar list are removed | accepted |
 | [0037](0037-secrets-vault-with-one-master-key.md) | Secret values live in one AES-256-GCM vault file per project under one OS-protected master key (one keychain item, DPAPI on Windows): at most one prompt per process; amends the storage wording of 0030 | accepted |
-| [0038](0038-http3-with-quinn-and-h3.md) | HTTP/3 with quinn and h3 behind the engine's send path, not reqwest's unstable feature | accepted |
+| [0039](0039-http3-with-quinn-and-h3.md) | HTTP/3 with quinn and h3 behind the engine's send path, not reqwest's unstable feature | accepted |

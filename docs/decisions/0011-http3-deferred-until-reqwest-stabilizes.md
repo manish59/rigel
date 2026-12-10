@@ -1,6 +1,6 @@
 # 0011. HTTP/3: not enabled until reqwest stabilizes it
 
-- **Status:** superseded by 0038 (2026-12-10); was accepted 2026-12-02
+- **Status:** superseded by 0039 (2026-12-10); was accepted 2026-12-02
 - **Sources:** `docs/tasks/wave8.md` (lane G), reqwest 0.13.5 `Cargo.toml` (`http3` feature,
   `reqwest_unstable` cfg), `crates/rigel-engine/src/net/{mod,timing,address}.rs`
 
