@@ -26,6 +26,7 @@ mod qa_kafka;
 mod qa_live;
 mod qa_messaging;
 mod qa_protocols;
+mod qa_services;
 mod qa_traffic;
 mod qa_ui;
 mod rail;

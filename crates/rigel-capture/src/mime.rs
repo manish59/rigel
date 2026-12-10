@@ -61,6 +61,7 @@ pub fn parse_mail(raw: &[u8], envelope_from: &str, envelope_to: &[String]) -> Ma
         envelope_from: envelope_from.to_owned(),
         envelope_to: envelope_to.to_vec(),
         size: raw.len(),
+        raw: String::from_utf8_lossy(raw).into_owned(),
         ..Mail::default()
     };
     let Some(msg) = MessageParser::new().parse(raw) else {

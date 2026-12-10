@@ -5,6 +5,10 @@ the payment webhook, the one-time SMS code. Rigel ships local fakes for these an
 script APIs to wait for them. Nothing is relayed anywhere: mail stays in memory (or
 a local file), and every server binds to loopback by default.
 
+To start these together with a fake identity provider (Google, Entra, GitHub, Okta, ...)
+and mock APIs as one set per project, use **Test services** (desktop rail) or
+`rigel services up`: see [test-services.md](test-services.md).
+
 ## Quick start
 
 ```sh
@@ -53,7 +57,9 @@ pm.test("welcome mail", async () => {
   pm.expect(mail.subject).to.include("Welcome");
   const code = mail.code("code is (\\d{6})"); // first capture group, or whole match
   pm.collectionVariables.set("otp", code);
+  pm.expect(mail.otp()).to.eql(code);          // a 4-8 digit code; otp(6) for exactly 6
   pm.expect(mail.links[0]).to.match(/\/verify\?token=/);
+  const verify = mail.link("/verify");          // first link matching, or null
   pm.expect(mail.attachments[0].filename).to.eql("invoice.pdf");
 });
 
@@ -74,7 +80,8 @@ ends with `*`), `method`; sms: `to`, `from`; any: `runOnly`, `runId`, `since`/`u
 
 Returned mail: `subject, from, fromName, to[], cc[], bcc[], envelopeFrom, envelopeTo[],
 date, text, html, headers{lowercase}, links[], attachments[{filename, contentType, size,
-content(base64)}], code(regex?)`. Webhook: `method, path, query, headers, body, json`.
+content(base64)}], code(regex?), otp(digits?), link(pattern?)`. Python has the same helpers
+(`m.otp()`, `m.link("/verify")`). Webhook: `method, path, query, headers, body, json`.
 SMS/push: `provider (twilio|sns|fcm), to, from, body, raw, code(regex?)`.
 
 `waitFor` returns the oldest matching item that exists or arrives within the timeout; it
@@ -151,6 +158,23 @@ successful capture.
 * `--max-items` (default 1000): the oldest items are evicted first.
 * `--max-size` (default 10 MiB): SMTP answers `552`, HTTP answers `413`.
 * `--persist DIR`: appends every item to `DIR/capture.jsonl` and reloads it on start.
+
+## The Inbox (desktop)
+
+The Capture inbox lists mail, webhooks and SMS as they arrive. Search covers subjects,
+addresses, bodies and run ids; the Run chips show one run's inbox. A mail has three
+tabs:
+
+* **Plain**: the text part.
+* **HTML**: the HTML part, sanitized and shown as text (the app never renders mail).
+  **Open preview** writes a sanitized copy (scripts, event handlers, frames, forms and
+  non-web links removed) under a strict Content-Security-Policy to the cache folder and
+  opens it in your browser. Remote images and CSS stay blocked unless you switch on
+  **Load remote images**, so opening a preview does not tell a tracker you read it.
+* **Raw**: the message as received.
+
+Attachments are listed with **Save…** (the file name is cleaned of folders and reserved
+characters). Links are listed and copied on click, never opened.
 
 ## Embedding (for UIs)
 

@@ -146,6 +146,7 @@ impl CaptureSettings {
                 routes,
                 ..HttpConfig::default()
             },
+            oidc: None,
         })
     }
 

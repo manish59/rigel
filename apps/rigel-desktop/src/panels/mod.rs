@@ -30,6 +30,7 @@ pub mod response;
 pub mod runner;
 pub mod runs;
 pub mod safety;
+pub mod services;
 pub mod spec;
 pub mod traffic;
 pub mod vcs;

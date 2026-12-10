@@ -5,7 +5,16 @@
 //! time as inert text: HTML is converted to plain text, never rendered, and
 //! links are listed (click to copy), never opened. The servers run on the
 //! shared tokio runtime; this view only reads the store.
+//!
+//! Mail has Plain, HTML and Raw views; the HTML view is sanitized text, and
+//! "Open preview" writes a sanitized page (scripts removed, remote content
+//! blocked unless allowed, a strict Content-Security-Policy) for the browser.
+//! Attachments can be saved; run chips show one run's inbox.
+//!
+//! The "Test services" panel starts these same servers (plus the fake identity
+//! provider) through [`InboxView::start_with`], so there is one inbox per app.
 
+mod mail;
 pub mod model;
 pub mod settings;
 
@@ -39,6 +48,12 @@ pub struct InboxView {
     http_port: Entity<InputState>,
     /// The capture-settings panel is open.
     show_settings: bool,
+    /// Only this run's items (per-run inbox).
+    run: Option<String>,
+    /// The mail view.
+    tab: model::MailTab,
+    /// The preview page may load remote images and CSS.
+    allow_remote: bool,
     persist: bool,
     cfg: SettingsInputs,
     cfg_path: std::path::PathBuf,
@@ -126,6 +141,9 @@ impl InboxView {
             smtp_port,
             http_port,
             show_settings: false,
+            run: None,
+            tab: model::MailTab::default(),
+            allow_remote: false,
             persist: saved.persist,
             cfg,
             cfg_path,
@@ -148,6 +166,56 @@ impl InboxView {
         self.capture
             .as_ref()
             .map(|c| c.handler(None) as Arc<dyn rigel_script::CaptureService>)
+    }
+
+    /// Bound addresses: (SMTP, HTTP, identity provider), while running.
+    pub fn addrs(
+        &self,
+    ) -> (
+        Option<std::net::SocketAddr>,
+        Option<std::net::SocketAddr>,
+        Option<std::net::SocketAddr>,
+    ) {
+        self.capture.as_ref().map_or((None, None, None), |c| {
+            (c.smtp_addr, c.http_addr, c.oidc_addr)
+        })
+    }
+
+    /// True while a start is in flight.
+    pub fn starting(&self) -> bool {
+        self.starting
+    }
+
+    /// Start exactly the servers in `opts` (from the Test services panel), keeping
+    /// what was captured so far. Limits and faults come from the inbox settings.
+    /// Stops a running set first.
+    pub fn start_with(&mut self, mut opts: rigel_capture::CaptureOptions, cx: &mut Context<Self>) {
+        if self.starting {
+            return;
+        }
+        let restart = self.capture.take().is_some();
+        if let Ok(form) = self.collect(cx).to_options(&CaptureSettings::data_dir()) {
+            opts.store = form.store;
+            opts.smtp_config = form.smtp_config;
+            opts.http_config = form.http_config;
+        }
+        let store = self.store.clone();
+        self.launch(
+            async move {
+                // A stopped server releases its port when its task ends; retry briefly.
+                let mut tries = 0;
+                loop {
+                    match Capture::start_in(opts.clone(), store.clone()).await {
+                        Err(e) if restart && tries < 20 && format!("{e:#}").contains("in use") => {
+                            tries += 1;
+                            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        }
+                        r => return r,
+                    }
+                }
+            },
+            cx,
+        );
     }
 
     /// The settings form as a value.
@@ -189,7 +257,7 @@ impl InboxView {
     /// How many rows the list shows (channel chip and search applied).
     #[cfg(test)]
     pub fn e2e_rows(&self) -> usize {
-        model::select(&self.items, self.channel, &self.query).len()
+        model::select_run(&self.items, self.channel, self.run.as_deref(), &self.query).len()
     }
 
     /// The last status line.
@@ -263,9 +331,18 @@ impl InboxView {
         if let Err(e) = form.save(&self.cfg_path) {
             self.status = Some(format!("Cannot save the settings: {e}"));
         }
+        self.launch(Capture::start(opts), cx);
+    }
+
+    /// Run `start` on the shared runtime and adopt the servers it returns.
+    fn launch(
+        &mut self,
+        start: impl std::future::Future<Output = anyhow::Result<Capture>> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.starting = true;
         self.status = Some("Starting…".into());
-        let job = runtime().spawn(Capture::start(opts));
+        let job = runtime().spawn(start);
         cx.spawn(async move |this, cx| {
             let res = match job.await {
                 Ok(r) => r.map_err(|e| format!("{e:#}")),
@@ -277,23 +354,34 @@ impl InboxView {
                     Ok(cap) => {
                         let store = cap.store.clone();
                         let mut rx = store.subscribe();
-                        this.status = Some(format!(
-                            "Listening: SMTP {}  HTTP {}",
-                            cap.smtp_addr.map(|a| a.to_string()).unwrap_or_default(),
-                            cap.http_addr.map(|a| a.to_string()).unwrap_or_default()
-                        ));
+                        let mut parts = vec![];
+                        if let Some(a) = cap.smtp_addr {
+                            parts.push(format!("SMTP {a}"));
+                        }
+                        if let Some(a) = cap.http_addr {
+                            parts.push(format!("HTTP {a}"));
+                        }
+                        if let Some(a) = cap.oidc_addr {
+                            parts.push(format!("OIDC {a}"));
+                        }
+                        this.status = Some(format!("Listening: {}", parts.join("  ")));
+                        let same_store =
+                            this.store.as_ref().is_some_and(|s| Arc::ptr_eq(s, &store));
                         this.store = Some(store);
                         this.capture = Some(cap);
                         this.refresh(cx);
-                        // Ends when the store (and its sender) is dropped.
-                        cx.spawn(async move |this, cx| {
-                            while matches!(rx.recv().await, Ok(_) | Err(RecvError::Lagged(_))) {
-                                if this.update(cx, |t, cx| t.refresh(cx)).is_err() {
-                                    break;
+                        // Ends when the store (and its sender) is dropped. A reused
+                        // store already has its listener.
+                        if !same_store {
+                            cx.spawn(async move |this, cx| {
+                                while matches!(rx.recv().await, Ok(_) | Err(RecvError::Lagged(_))) {
+                                    if this.update(cx, |t, cx| t.refresh(cx)).is_err() {
+                                        break;
+                                    }
                                 }
-                            }
-                        })
-                        .detach();
+                            })
+                            .detach();
+                        }
                     }
                     Err(e) => this.status = Some(e),
                 }
@@ -550,6 +638,9 @@ impl InboxView {
     }
 
     fn detail(&self, item: &Item, p: Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
+        if let rigel_capture::Payload::Mail(m) = &item.payload {
+            return self.mail_detail(item, m, p, cx);
+        }
         let mut col = div()
             .id("inbox-detail")
             .flex()
@@ -702,12 +793,13 @@ impl Render for InboxView {
                     ),
             )
             .child(self.chips(p, cx))
+            .children(self.run_chips(p, cx))
             .child(
                 icon_btn("inbox-clear", "Clear", "Delete every captured message", p)
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
             );
 
-        let rows = model::select(&self.items, self.channel, &self.query);
+        let rows = model::select_run(&self.items, self.channel, self.run.as_deref(), &self.query);
         let list: gpui::AnyElement = if rows.is_empty() {
             let (t, sub) = if self.items.is_empty() {
                 (

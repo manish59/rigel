@@ -59,13 +59,16 @@ fn mailboxes(list: &[rigel_capture::Mailbox], envelope: &[String]) -> String {
     }
 }
 
-/// Case-insensitive search over the visible text of an item.
+/// Case-insensitive search over the visible text of an item (and its run id).
 pub fn matches(item: &Item, query: &str) -> bool {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
     let has = |s: &str| s.to_lowercase().contains(&q);
+    if item.run_id.as_deref().is_some_and(has) {
+        return true;
+    }
     match &item.payload {
         Payload::Mail(m) => {
             has(&m.subject)
@@ -90,18 +93,107 @@ pub fn matches(item: &Item, query: &str) -> bool {
 }
 
 /// Items newest first, filtered by channel and query, capped at [`MAX_ROWS`].
+#[cfg(test)]
 pub fn select<'a>(
     items: &'a [std::sync::Arc<Item>],
     channel: Option<Channel>,
+    query: &str,
+) -> Vec<&'a std::sync::Arc<Item>> {
+    select_run(items, channel, None, query)
+}
+
+/// [`select`], limited to one run's inbox when `run` is set.
+pub fn select_run<'a>(
+    items: &'a [std::sync::Arc<Item>],
+    channel: Option<Channel>,
+    run: Option<&str>,
     query: &str,
 ) -> Vec<&'a std::sync::Arc<Item>> {
     items
         .iter()
         .rev()
         .filter(|i| channel.is_none_or(|c| i.channel() == c))
+        .filter(|i| run.is_none_or(|r| i.run_id.as_deref() == Some(r)))
         .filter(|i| matches(i, query))
         .take(MAX_ROWS)
         .collect()
+}
+
+/// Most run inboxes offered as filter chips.
+pub const MAX_RUN_CHIPS: usize = 6;
+
+/// Distinct run ids, newest first (the per-run inboxes).
+pub fn run_ids(items: &[std::sync::Arc<Item>]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for i in items.iter().rev() {
+        if let Some(r) = &i.run_id
+            && !out.contains(r)
+        {
+            out.push(r.clone());
+            if out.len() == MAX_RUN_CHIPS {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The views of a mail.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MailTab {
+    /// The text/plain part.
+    #[default]
+    Plain,
+    /// The HTML part: sanitized, shown as text; a sanitized preview opens in the browser.
+    Html,
+    /// The message as received.
+    Raw,
+}
+
+impl MailTab {
+    /// Every tab with its label.
+    pub const ALL: [(MailTab, &'static str); 3] = [
+        (MailTab::Plain, "Plain"),
+        (MailTab::Html, "HTML"),
+        (MailTab::Raw, "Raw"),
+    ];
+}
+
+/// The text a mail tab shows (inert: HTML is never rendered in the app).
+pub fn mail_tab_text(m: &Mail, tab: MailTab) -> String {
+    let t = match tab {
+        MailTab::Plain => match &m.text {
+            Some(t) if !t.trim().is_empty() => t.clone(),
+            _ => "(no plain-text part)".to_owned(),
+        },
+        MailTab::Html => match &m.html {
+            Some(h) => html_to_text(&rigel_capture::html::sanitize_html(h, false).html),
+            None => "(no HTML part)".to_owned(),
+        },
+        MailTab::Raw => {
+            if m.raw.is_empty() {
+                "(not kept)".to_owned()
+            } else {
+                m.raw.clone()
+            }
+        }
+    };
+    truncate(&t)
+}
+
+/// Write the sanitized preview page of mail `id` under `dir`; returns its path.
+/// Remote images and CSS stay blocked unless `allow_remote`.
+pub fn write_preview(
+    dir: &std::path::Path,
+    id: u64,
+    html: &str,
+    allow_remote: bool,
+) -> std::io::Result<(std::path::PathBuf, usize)> {
+    let (doc, blocked) = rigel_capture::html::preview_document(html, allow_remote);
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("mail-{id}.html"));
+    std::fs::write(&path, doc)?;
+    Ok((path, blocked))
 }
 
 /// Turn HTML into plain text without ever interpreting it: `script`, `style`
@@ -320,6 +412,81 @@ pub fn links(item: &Item) -> &[String] {
     match &item.payload {
         Payload::Mail(m) => &m.links,
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod mail_tests {
+    use super::*;
+    use rigel_capture::Payload;
+    use std::sync::Arc;
+
+    fn mail(id: u64, run: Option<&str>, html: Option<&str>) -> Arc<Item> {
+        Arc::new(Item {
+            id,
+            run_id: run.map(str::to_owned),
+            received_ms: id,
+            payload: Payload::Mail(Box::new(Mail {
+                subject: format!("m{id}"),
+                text: Some("plain body".into()),
+                html: html.map(str::to_owned),
+                raw: "Subject: m\r\n\r\nplain body".into(),
+                ..Mail::default()
+            })),
+        })
+    }
+
+    #[test]
+    fn per_run_inboxes() {
+        let items = vec![
+            mail(1, Some("alpha"), None),
+            mail(2, Some("beta"), None),
+            mail(3, None, None),
+            mail(4, Some("alpha"), None),
+        ];
+        assert_eq!(run_ids(&items), vec!["alpha", "beta"]);
+        let a = select_run(&items, None, Some("alpha"), "");
+        assert_eq!(a.iter().map(|i| i.id).collect::<Vec<_>>(), vec![4, 1]);
+        assert_eq!(
+            select_run(&items, None, None, "beta").len(),
+            1,
+            "search finds run ids"
+        );
+    }
+
+    #[test]
+    fn tabs_never_render_markup() {
+        let m = mail(
+            1,
+            None,
+            Some("<p>Hi <script>steal()</script><b>there</b></p>"),
+        );
+        let Payload::Mail(m) = &m.payload else {
+            unreachable!()
+        };
+        assert_eq!(mail_tab_text(m, MailTab::Plain), "plain body");
+        let html = mail_tab_text(m, MailTab::Html);
+        assert!(
+            html.contains("Hi") && html.contains("there") && !html.contains("steal"),
+            "{html}"
+        );
+        assert!(mail_tab_text(m, MailTab::Raw).starts_with("Subject: m"));
+    }
+
+    #[test]
+    fn preview_file_is_sanitized() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, blocked) = write_preview(
+            dir.path(),
+            7,
+            "<img src=\"https://t.test/p.gif\"><a href=\"javascript:x\">a</a><script>x</script>",
+            false,
+        )
+        .unwrap();
+        let doc = std::fs::read_to_string(p).unwrap();
+        assert_eq!(blocked, 1);
+        assert!(!doc.contains("t.test") && !doc.contains("javascript") && !doc.contains("<script"));
+        assert!(doc.contains("Content-Security-Policy"));
     }
 }
 

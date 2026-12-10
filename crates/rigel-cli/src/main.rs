@@ -25,6 +25,7 @@ mod cmd_runs;
 mod cmd_scan;
 mod cmd_secrets;
 mod cmd_send;
+mod cmd_services;
 mod cmd_spec;
 mod cmd_test;
 mod cmd_trust;
@@ -159,6 +160,8 @@ enum Command {
     Kafka(Box<cmd_kafka::KafkaArgs>),
     /// Capture mail, webhooks and SMS locally for end-to-end tests.
     Capture(cmd_capture::CaptureArgs),
+    /// Test services (mail, SMS, webhooks, fake OIDC provider, mocks): up, down, status.
+    Services(cmd_services::ServicesArgs),
     /// MQTT: publish and subscribe.
     Mqtt(Box<cmd_messaging::MqttArgs>),
     /// AMQP 0-9-1 (RabbitMQ): publish and consume.
@@ -805,7 +808,13 @@ async fn run_collection_once(
     // The capture and mock addresses are run values (ADR 0030).
     let mut globals = VarMap::new();
     // Held until the run ends; dropping it stops the capture servers.
-    let capture = if args.capture {
+    // A running `rigel services up` for this project: share its servers and inbox.
+    let attached = if args.capture {
+        cmd_services::attach(dir)
+    } else {
+        None
+    };
+    let capture = if args.capture && attached.is_none() {
         let cap = cmd_capture::start(&args.capture_server).await?;
         let run_id = rigel_capture::new_run_id();
         let smtp = cap.smtp_addr.unwrap_or(rigel_capture::DEFAULT_SMTP);
@@ -814,6 +823,9 @@ async fn run_collection_once(
         globals.insert("rigel_smtp_host".into(), smtp.ip().to_string());
         globals.insert("rigel_smtp_port".into(), smtp.port().to_string());
         globals.insert("rigel_http_base".into(), format!("http://{http}"));
+        if let Some(o) = cap.oidc_addr {
+            globals.insert("rigel_oidc_base".into(), format!("http://{o}"));
+        }
         eprintln!("capture: SMTP {smtp}, HTTP {http}, run id {run_id}");
         let handler = cap.handler(Some(run_id));
         Some((cap, handler))
@@ -830,18 +842,31 @@ async fn run_collection_once(
         }
         None => None,
     };
+    let capture_service: Option<std::sync::Arc<dyn rigel_script::CaptureService>> = match &attached
+    {
+        Some(st) => {
+            let run_id = rigel_capture::new_run_id();
+            globals.extend(cmd_services::run_values(st, &run_id));
+            eprintln!(
+                "capture: attached to `rigel services up` (pid {}), run id {run_id}",
+                st.pid
+            );
+            Some(std::sync::Arc::new(
+                rigel_capture::services::RemoteCapture::new(st.clone(), Some(run_id)),
+            ))
+        }
+        None => capture
+            .as_ref()
+            .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
+    };
     let script_capture: Option<std::sync::Arc<dyn rigel_script::CaptureService>> =
         if run_mock.is_some() {
             Some(std::sync::Arc::new(cmd_mock::Composite {
                 mock: run_mock.as_ref().map(|m| m.handler.clone()),
-                capture: capture
-                    .as_ref()
-                    .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>),
+                capture: capture_service,
             }))
         } else {
-            capture
-                .as_ref()
-                .map(|(_, h)| h.clone() as std::sync::Arc<dyn rigel_script::CaptureService>)
+            capture_service
         };
 
     // Secret variables holding vault://, aws-sm://, ... references resolve once per run.
@@ -1515,6 +1540,7 @@ async fn main() -> ExitCode {
         Command::Spec(a) => cmd_spec::spec(a, json),
         Command::Kafka(a) => cmd_kafka::run(*a).await,
         Command::Capture(a) => cmd_capture::run(a).await,
+        Command::Services(a) => cmd_services::run(a, json).await,
         Command::Mqtt(a) => cmd_messaging::mqtt(*a).await.map(|()| true),
         Command::Amqp(a) => cmd_messaging::amqp(*a).await.map(|()| true),
         Command::Nats(a) => cmd_messaging::nats(*a).await.map(|()| true),
@@ -1577,6 +1603,7 @@ fn command_name(c: &Command) -> &'static str {
         Command::Docs(_) => "docs",
         Command::Spec(_) => "spec",
         Command::Capture(_) => "capture",
+        Command::Services(_) => "services",
         Command::Mqtt(_) => "mqtt",
         Command::Amqp(_) => "amqp",
         Command::Nats(_) => "nats",
