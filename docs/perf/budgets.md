@@ -98,6 +98,57 @@ frames on a locked screen (the script now detects this and says so). Run
 | Status bar | Counted requests by collecting a 50k-element `Vec` every frame | `WorkspaceIndex::request_count()` (no allocation) |
 | Session restore, tab titles | Linear search of 50k requests per open tab | One path map |
 
+## Large responses and repeated sends (BUG-012)
+
+Scenario (owner, macOS): 5 REST requests, each uploads a 10 MB+ zip, runs ~30 minutes and
+returns ~30 MB; each sent several times. Before: Activity Monitor > 300 MB (idle ~91 MB).
+
+**Budget: at most 150 MB on top of the idle app** for 5 x 30 MB responses sent 3 times each.
+
+Test: `apps/rigel-desktop/src/panels/response/large_tests.rs`
+(`five_30mb_responses_sent_three_times_stay_under_the_memory_budget`). A local server
+streams 5 x 30 MB of minified JSON (generated as sent, so the server holds nothing); every
+request is sent 3 times through the desktop exec path (`exec::execute_with`: spooling,
+network log as the global sink), the 5 latest responses are kept as open tabs, and the
+visible tab indexes its body. The test measures what the stores retain (process footprint is
+too noisy inside a parallel test binary) and fails above 150 MB:
+
+| Kept after 15 sends | Before (estimate from the code) | After (measured 2026-12-09, debug) |
+|---|---|---|
+| 5 tab responses (body in memory) | 150 MB | 0 (bodies are spooled files, mapped) |
+| Visible tab document (pretty text + line index) | ~40 + 16 MB per open tab, all tabs | 15.5 MB line index of the visible tab only; pretty text is a mapped file |
+| Network log bodies | up to 256 MB | 0.9 MB (15 x 64 KB first pages; budget 24 MB) |
+| **Total retained** | **> 400 MB** | **16.4 MB** |
+
+Whole test process footprint went 9 -> 114 MB during the test (includes the test harness,
+5 servers, transient 5 MB pre-spool buffers and allocator retention). Run it with
+`cargo test -p rigel-desktop five_30mb -- --nocapture` to see the numbers.
+
+How it works:
+
+- **Spooling** (`rigel-engine/src/spool.rs`): bodies above 5 MB go to `<cache>/spool` as they
+  arrive; the response keeps a handle (path + size) and its first 64 KB. The file is deleted
+  when the last handle drops; stale files are removed at startup. Scripts, `[[extract]]` and
+  the contract check read a spooled body back only when they run, up to 64 MB (above that the
+  Output tab says why `pm.response.text()/json()` are unavailable). The CLI and the runner do
+  not spool (no `spool::scope`).
+- **Viewer**: the desktop maps spooled bodies read-only. Bodies above 1 MB show their first page
+  at once (pretty-printed leniently), padded to the estimated line count so the scrollbar is
+  right, while the whole document is indexed in the background ("Indexing… 45%" in the search
+  box and status strip). JSON that needs indenting is pretty-printed into a scratch file that is
+  mapped, never into memory. Binary bodies (zip, octet-stream, images, ...) are not decoded:
+  type, size, Save as…, Open and a hex dump of the first KB. The Tree view keeps its 24 MB limit.
+- **Background tabs** drop their documents (Pretty, Raw, Tree, Preview); the response keeps only
+  its handle, and the document is rebuilt when the tab is shown again.
+- **Network log**: 24 MB of bodies in memory by default (Settings > Requests > Network log
+  memory, 8-256 MB); every entry keeps 256 KB, older bodies come back from their disk record
+  (1 MB) when opened.
+- **Request tab**: an in-memory request body above 1 MB is kept cut to its first MB (file and
+  multipart file bodies were never read; multipart files stream from disk).
+- **Long requests**: no default timeout (Settings > Requests and the request's Settings tab say
+  so); live bytes sent/received and elapsed time while in flight, with the first page shown as
+  soon as it arrives; Cancel drops the send and deletes a partly spooled body.
+
 ## Known gaps (not fixed here)
 
 - **Sidebar filter on 50k is 167 ms per keystroke** (budget 100 ms). `App::rebuild_rows`
