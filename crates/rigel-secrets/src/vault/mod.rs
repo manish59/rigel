@@ -91,6 +91,8 @@ struct Cache {
     /// The file at `stamp` is known not to open; not asked again until it changes or
     /// [`SecretStore::retry_key`].
     bad: Option<Bad>,
+    /// The store's `inval_gen` / `retry_gen` this cache last caught up with.
+    seen: (u64, u64),
 }
 
 #[derive(Clone, Copy)]
@@ -123,6 +125,8 @@ type Slot = Arc<Mutex<Cache>>;
 struct KeyState {
     key: Option<MasterKey>,
     failed: Option<SecretError>,
+    /// The store's `retry_gen` this state last caught up with.
+    seen_retry: u64,
 }
 
 /// Why a vault file did not open.
@@ -139,6 +143,10 @@ pub struct VaultStore {
     backend: Arc<dyn KeyBackend>,
     key: Mutex<KeyState>,
     projects: Mutex<HashMap<String, Slot>>,
+    /// Bumped by `invalidate` / `retry_key` when a load holds the lock (a keychain call can
+    /// take long): they never wait, the load's next user catches up instead.
+    inval_gen: AtomicU64,
+    retry_gen: AtomicU64,
     #[cfg(test)]
     fail_write: std::sync::atomic::AtomicBool,
 }
@@ -167,6 +175,8 @@ impl VaultStore {
             backend,
             key: Mutex::new(KeyState::default()),
             projects: Mutex::new(HashMap::new()),
+            inval_gen: AtomicU64::new(0),
+            retry_gen: AtomicU64::new(0),
             #[cfg(test)]
             fail_write: std::sync::atomic::AtomicBool::new(false),
         }
@@ -193,6 +203,11 @@ impl VaultStore {
     /// new prompt on every call) until [`SecretStore::retry_key`].
     fn master_key(&self) -> Result<MasterKey> {
         let mut g = lock(&self.key)?;
+        let rg = self.retry_gen.load(Ordering::SeqCst);
+        if g.seen_retry != rg {
+            g.seen_retry = rg;
+            g.failed = None;
+        }
         if let Some(k) = g.key {
             return Ok(k);
         }
@@ -227,6 +242,22 @@ impl VaultStore {
         Ok(Some(fresh))
     }
 
+    /// Apply the `invalidate` / `retry_key` calls made while this cache was busy.
+    fn catch_up(&self, c: &mut Cache) {
+        let now = (
+            self.inval_gen.load(Ordering::SeqCst),
+            self.retry_gen.load(Ordering::SeqCst),
+        );
+        if c.seen == now {
+            return;
+        }
+        if c.seen.0 != now.0 {
+            *c = Cache::default();
+        }
+        c.bad = None;
+        c.seen = now;
+    }
+
     fn read_disk(&self, scope: &str) -> Result<BTreeMap<String, String>> {
         let bytes = match std::fs::read(self.path_for(scope)) {
             Ok(b) => b,
@@ -257,6 +288,7 @@ impl VaultStore {
     ) -> Result<R> {
         let slot = self.slot(scope)?;
         let mut c = lock(&slot)?;
+        self.catch_up(&mut c);
         let path = self.path_for(scope);
         let now = stamp_of(&path);
         if c.stamp == now
@@ -296,6 +328,7 @@ impl VaultStore {
     ) -> Result<()> {
         let slot = self.slot(scope)?;
         let mut c = lock(&slot)?;
+        self.catch_up(&mut c);
         if c.stamp == stamp_of(&self.path_for(scope))
             && let Some(b) = c.bad
         {
@@ -364,25 +397,24 @@ impl SecretStore for VaultStore {
         self.modify(&key.scope, |m| m.remove(&account).is_some())
     }
 
+    /// Never waits: callers are on the UI thread, and a load may sit in a keychain call
+    /// holding the lock. A busy cache is cleared by its next user ([`Self::catch_up`]).
     fn invalidate(&self, scope: &str) {
-        if let Ok(slot) = self.slot(scope)
-            && let Ok(mut c) = slot.lock()
-        {
-            *c = Cache::default();
+        let Ok(slot) = self.slot(scope) else {
+            return;
+        };
+        match slot.try_lock() {
+            Ok(mut c) => *c = Cache::default(),
+            Err(std::sync::TryLockError::Poisoned(mut p)) => **p.get_mut() = Cache::default(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                self.inval_gen.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 
+    /// Never waits (see [`Self::invalidate`]).
     fn retry_key(&self) {
-        if let Ok(mut g) = self.key.lock() {
-            g.failed = None;
-        }
-        if let Ok(projects) = self.projects.lock() {
-            for slot in projects.values() {
-                if let Ok(mut c) = slot.lock() {
-                    c.bad = None;
-                }
-            }
-        }
+        self.retry_gen.fetch_add(1, Ordering::SeqCst);
     }
 
     fn reset(&self, scope: &str, force: bool) -> Result<Option<String>> {

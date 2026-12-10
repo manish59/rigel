@@ -524,3 +524,59 @@ fn reset_all_reports_newer_vaults_and_keeps_going() {
     assert_eq!(r.newer, vec!["p.vault".to_owned()], "{r:?}");
     assert!(p.exists());
 }
+
+/// A backend that blocks inside the key call until released (a keychain waiting on a prompt).
+struct Stuck {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl KeyBackend for Stuck {
+    fn load_or_create(&self) -> Result<MasterKey> {
+        let _ = self.entered.send(());
+        let _ = self.release.lock().unwrap().recv();
+        Ok([7; 32])
+    }
+}
+
+#[test]
+fn invalidate_and_retry_key_never_wait_for_a_stuck_keychain() {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::tempdir().unwrap();
+    let (entered_tx, entered_rx) = channel();
+    let (release_tx, release_rx) = channel();
+    // A vault file must exist so the read reaches the key.
+    let seed = VaultStore::new(
+        dir.path(),
+        Arc::new(Fake {
+            key: [7; 32],
+            reads: Arc::new(AtomicUsize::new(0)),
+        }),
+    );
+    let k = SecretKey::new("proj", None, "a");
+    seed.set(&k, "v").unwrap();
+    let store = Arc::new(VaultStore::new(
+        dir.path(),
+        Arc::new(Stuck {
+            entered: entered_tx,
+            release: std::sync::Mutex::new(release_rx),
+        }),
+    ));
+    let s2 = store.clone();
+    let k2 = k.clone();
+    let loader = std::thread::spawn(move || s2.get(&k2));
+    entered_rx.recv().unwrap();
+    // The "UI thread": must return at once while the loader holds the locks.
+    let (done_tx, done_rx) = channel();
+    let s3 = store.clone();
+    std::thread::spawn(move || {
+        s3.invalidate("proj");
+        s3.retry_key();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("invalidate/retry_key blocked on a stuck keychain");
+    release_tx.send(()).unwrap();
+    assert_eq!(loader.join().unwrap().unwrap().as_deref(), Some("v"));
+}
