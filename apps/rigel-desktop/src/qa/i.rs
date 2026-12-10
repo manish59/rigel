@@ -43,7 +43,7 @@ pub fn cases() -> Vec<Case> {
     ]
 }
 
-/// I1.10: a storage connection (Integrations) opens in the same editor as databases:
+/// I1.10: a storage connection (Connections window) opens in the same editor as databases:
 /// Default values, a production tab with its override, and values typed on another
 /// environment's tab are saved under `[env.<name>]` only.
 async fn i1_10(q: &mut Qa, cx: &mut AsyncWindowContext) {
@@ -65,27 +65,23 @@ async fn i1_10(q: &mut Qa, cx: &mut AsyncWindowContext) {
         return;
     }
     q.open_collection(cx).await;
-    q.click(cx, "sb-settings").await;
+    q.act(cx, |v, w, cx| v.toggle_tool(Tool::Connections, w, cx));
     let ok = q
-        .wait(cx, "the settings sheet", 10, |v, _| {
-            v.tools.qa_coll_settings().is_some()
+        .wait(cx, "the Connections window", 10, |v, cx| {
+            v.tools.open == Some(Tool::Connections) && !v.tools.conns.read(cx).loading()
         })
         .await;
     if !ok {
         return;
     }
-    let titles = q
-        .read(cx, |v, cx| {
-            v.tools.qa_coll_settings().map(|s| s.read(cx).tab_titles())
-        })
+    let Some(ri) = q
+        .read(cx, |v, cx| v.tools.conns.read(cx).find("files"))
         .flatten()
-        .unwrap_or_default();
-    let Some(ix) = titles.iter().position(|t| *t == "Integrations") else {
-        q.fail(format!("no Integrations tab in {titles:?}"));
+    else {
+        q.fail("files is not in the Connections window");
         return;
     };
-    q.click(cx, &format!("cs-tab-{ix}")).await;
-    q.click(cx, "int-edit-form").await;
+    q.click(cx, &format!("conn-edit-{ri}")).await;
     let tabs = q.shown(cx, "conn-env-tab-prod").await && q.shown(cx, "conn-env-tab-add").await;
     q.check(
         "the editor has Default, environment and + environment tabs",

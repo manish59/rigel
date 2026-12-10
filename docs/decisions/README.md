@@ -41,3 +41,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0032](0032-left-navigation-rail.md) | A left navigation rail (Collections, Environments, Connections, History, tools, Settings) replaces the collection tabs in the title bar | accepted |
 | [0033](0033-project-first-start-local-default-environment.md) | Project-first start: every entry point lands in a project ("Make this a project?", imports ask which project); every new project starts with a green `local` environment holding `base_url` | accepted |
 | [0034](0034-test-services-and-fake-identity-provider.md) | Test services and a fake identity provider | Proposed |
+| [0036](0036-connections-in-one-window.md) | Every connection (databases, messaging, storage, logs & traces, browser) is listed, added, edited and tested in the Connections window, grouped by what a test uses it for; the settings Integrations tab and the sidebar list are removed | accepted |

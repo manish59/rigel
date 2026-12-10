@@ -256,6 +256,24 @@ impl Tools {
                     this.close_tool(cx);
                     this.open_collection_root(root.clone(), window, cx);
                 }
+                // New / Edit of a database in the Connections window: its own form.
+                super::conn_window::ConnWindowEvent::Database { new, edit } => {
+                    this.close_tool(cx);
+                    this.toggle_tool(Tool::Database, window, cx);
+                    if *new && this.tools.open == Some(Tool::Database) {
+                        this.tools
+                            .database
+                            .update(cx, |v, cx| v.open_form(window, cx));
+                    }
+                    if let Some(name) = edit
+                        && this.tools.open == Some(Tool::Database)
+                    {
+                        this.tools
+                            .database
+                            .update(cx, |v, cx| v.open_edit(name, window, cx));
+                    }
+                    cx.notify();
+                }
             },
         );
         let proxy = cx.new(|cx| ProxyView::new(tz_offset_min(), window, cx));
@@ -502,7 +520,7 @@ impl AppView {
 
     /// Open the Connections window: the open collection (with its active environment and
     /// trust) and every collection in the title bar and the recents.
-    fn open_connections(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_connections(&mut self, cx: &mut Context<Self>) {
         let scopes = self.scopes();
         let here = self.ws.as_ref().map(|ws| super::conn_window::Here {
             root: ws.root.clone(),

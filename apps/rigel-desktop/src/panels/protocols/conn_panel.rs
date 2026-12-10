@@ -27,6 +27,8 @@ use crate::widgets::env_tabs::{self, EnvTab, EnvTabs};
 pub enum ConnEvent {
     /// The chosen connection changed (or was saved, or signed in to).
     Changed,
+    /// A connection was written to disk (emitted once, only when the save succeeded).
+    Saved,
 }
 
 /// The New connection form.
@@ -101,8 +103,8 @@ pub struct ConnPanel {
     store: Arc<dyn SecretStore>,
     /// The form is opened with this kind first (the tab's kind).
     pub default_kind: &'static str,
-    /// Show only the New connection form and notes (no picker): the collection's Integrations
-    /// tab, where the files are listed by the editor.
+    /// Show only the New connection form and notes (no picker): the Connections window,
+    /// where the grid lists the connections.
     pub form_only: bool,
 }
 
@@ -147,6 +149,25 @@ impl ConnPanel {
     pub fn set_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
         self.scope = scope;
         self.reload(cx);
+    }
+
+    /// Point the panel at another scope without listing the files (a form-only panel
+    /// never shows the list; it is read when needed).
+    pub(crate) fn set_scope_lazy(&mut self, scope: Scope) {
+        self.scope = scope;
+        self.entries.clear();
+        self.hidden = 0;
+        self.selected = None;
+        self.missing.clear();
+    }
+
+    /// Drop the open form, the note and the choice (the scope changed under them).
+    pub(crate) fn reset(&mut self, cx: &mut Context<Self>) {
+        self.form = None;
+        self.note = None;
+        self.selected = None;
+        self.missing.clear();
+        cx.notify();
     }
 
     /// The scope the panel resolves in.
@@ -583,8 +604,13 @@ impl ConnPanel {
                             ),
                             false,
                         ));
-                        t.reload(cx);
-                        t.select(Some(name.trim().to_owned()), cx);
+                        if !t.form_only {
+                            t.reload(cx);
+                        }
+                        t.selected = Some(name.trim().to_owned());
+                        t.refresh_missing();
+                        cx.emit(ConnEvent::Changed);
+                        cx.emit(ConnEvent::Saved);
                     }
                     Err(e) => {
                         if let Some(f) = &mut t.form {
@@ -592,7 +618,6 @@ impl ConnPanel {
                         }
                     }
                 }
-                cx.emit(ConnEvent::Changed);
                 cx.notify();
             })
             .ok();

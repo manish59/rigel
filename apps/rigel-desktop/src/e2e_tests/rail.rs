@@ -134,11 +134,16 @@ fn rail_switches_sections_and_the_active_item_collapses(cx: &mut TestAppContext)
     click(cx, "rail-environments");
     assert_eq!(section(&view, cx), (Section::Environments, true));
 
+    // Connections has no sidebar list: it opens (and a second click closes) the window.
+    let before = section(&view, cx);
     click(cx, "rail-connections");
-    assert_eq!(section(&view, cx).0, Section::Connections);
-    wait_until(cx, "the connection list", |c| {
-        view.read_with(c, |v, _| v.nav.conns.is_some())
-    });
+    assert_eq!(
+        view.read_with(cx, |v, _| v.tools.open),
+        Some(Tool::Connections)
+    );
+    assert_eq!(section(&view, cx), before, "the sidebar is unchanged");
+    click(cx, "rail-connections");
+    assert_eq!(view.read_with(cx, |v, _| v.tools.open), None);
     click(cx, "rail-history");
     assert_eq!(section(&view, cx).0, Section::History);
     // History lists what was sent; a click reopens it in a new tab.

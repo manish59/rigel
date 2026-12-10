@@ -1,7 +1,11 @@
-//! Connections window (ADR 0027): a grid for the open collection. Rows are its saved
-//! connections, columns its environments (the active one first); each cell says whether
-//! the connection is set up there and has its own Test (connect, ping, close). Test all
-//! fills the active environment's column; Test every environment fills them all.
+//! Connections window (ADR 0027): the one place to see, add, edit and test every connection
+//! of the open collection. Rows are grouped by what a test uses them for (Databases,
+//! Messaging, Storage, Logs & traces, Browser); columns are its environments (the active one
+//! first); each cell says whether the connection is set up there and has its own Test
+//! (connect, ping, close). Test all fills the active environment's column; Test every
+//! environment fills them all. New connection offers the kinds; each opens its existing
+//! form (databases: the Database window's; the others: the shared connection editor, or the
+//! browser settings file).
 //!
 //! Listing and tests run on the shared runtime, never on the UI thread. At most
 //! [`MAX_PARALLEL`] tests run at once; each is bounded by [`probe::TEST_TIMEOUT`]. The
@@ -9,6 +13,8 @@
 //! collection. Other collections are not listed (copy a connection from one with "Copy from
 //! another collection…" in the New connection form).
 
+mod edit;
+pub mod groups;
 pub mod list;
 pub mod probe;
 #[cfg(test)]
@@ -18,13 +24,16 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use gpui::prelude::*;
-use gpui::{Context, EventEmitter, FontWeight, SharedString, Window, div};
+use gpui::{Context, Entity, EventEmitter, FontWeight, SharedString, Window, div};
+use gpui_component::input::InputState;
 use rigel_model::connection::Availability;
 use rigel_script::{VarMap, VariableScopes};
 
 use crate::exec::runtime;
-use crate::theme::{font, pal, radius, s};
+use crate::theme::{font, pal, s};
 use crate::ui::{BtnKind, BtnSize, badge, button};
+use edit::{FileEdit, Forms};
+use groups::Group;
 use list::{Folder, Grid};
 use probe::{Outcome, Target};
 
@@ -59,6 +68,13 @@ pub enum ConnWindowEvent {
         reason = "the grid lists the open project only (ADR 0027); the app still handles it"
     )]
     Open(PathBuf),
+    /// Open the Database window; `new`: on its New connection form.
+    Database {
+        /// Open the New connection form.
+        new: bool,
+        /// Open this connection for editing.
+        edit: Option<String>,
+    },
 }
 
 /// The Connections window.
@@ -73,14 +89,59 @@ pub struct ConnWindow {
     running: usize,
     /// Bumped by every reload: results of an older list are dropped.
     generation: u64,
+    /// The collection has a `browser.toml`.
+    browser: bool,
+    /// The messaging, storage and logs & traces forms (the shared connection editor).
+    forms: Forms,
+    /// The raw file being edited (browser settings, or a storage / logs file).
+    file: Option<FileEdit>,
+    /// Text of the raw file.
+    file_text: Entity<InputState>,
+    /// Name of a new raw storage / logs file.
+    file_name: Entity<InputState>,
+    /// Bumped whenever the file editor is opened, closed or the project changes: a read or
+    /// write that finishes under an older number is dropped.
+    file_gen: u64,
+    /// The New connection kind picker is shown.
+    picking: bool,
+    /// The group whose example was just copied.
+    copied: Option<Group>,
+    /// Status line (saved, deleted).
+    note: Option<(bool, String)>,
+    _subs: Vec<gpui::Subscription>,
 }
 
 impl EventEmitter<ConnWindowEvent> for ConnWindow {}
 
 impl ConnWindow {
     /// An empty window.
-    pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (forms, mut subs) = Forms::new(window, cx);
+        // A connection saved anywhere (the Database window, a tab): list again.
+        subs.push(
+            cx.observe_global::<crate::panels::database::ConnectionsChanged>(|this, cx| {
+                if this.here.is_some() {
+                    this.reload(cx);
+                }
+            }),
+        );
+        let file_text = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .placeholder("The connection file")
+        });
+        let file_name = cx.new(|cx| InputState::new(window, cx).placeholder("orders-files"));
         Self {
+            browser: false,
+            forms,
+            file: None,
+            file_text,
+            file_name,
+            file_gen: 0,
+            picking: false,
+            copied: None,
+            note: None,
+            _subs: subs,
             here: None,
             run_values: VarMap::default(),
             loading: false,
@@ -101,6 +162,9 @@ impl ConnWindow {
         run_values: VarMap,
         cx: &mut Context<Self>,
     ) {
+        // Nothing of the previous project stays open (a raw file, a form, a note).
+        self.reset_editing(cx);
+        self.forms.set_scope(here.as_ref(), cx);
         self.here = here;
         self.run_values = run_values;
         self.reload(cx);
@@ -117,17 +181,23 @@ impl ConnWindow {
         let Some(h) = self.here.clone() else {
             self.loading = false;
             self.grid = Grid::default();
+            self.browser = false;
             cx.notify();
             return;
         };
-        let job =
-            runtime().spawn_blocking(move || list::load(&h.root, h.trusted, h.env.as_deref()));
+        let job = runtime().spawn_blocking(move || {
+            let browser = crate::panels::coll_settings::integrations::list(&h.root)
+                .iter()
+                .any(|i| i.kind == rigel_integrations::config::FileKind::Browser);
+            (list::load(&h.root, h.trusted, h.env.as_deref()), browser)
+        });
         cx.spawn(async move |this, cx| {
-            let grid = job.await.unwrap_or_default();
+            let (grid, browser) = job.await.unwrap_or_default();
             this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.loading = false;
                     this.grid = grid;
+                    this.browser = browser;
                     cx.notify();
                 }
             })
@@ -335,13 +405,13 @@ impl ConnWindow {
         row
     }
 
-    fn row_el(&self, ri: usize, row: &list::Row, cx: &mut Context<Self>) -> gpui::Div {
+    fn row_el(&self, ri: usize, first: bool, row: &list::Row, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let family = match row.folder {
             Folder::Databases => "Database",
             Folder::Service(rigel_model::connection::Family::Messaging) => "Messaging",
             Folder::Service(rigel_model::connection::Family::Storage) => "Storage",
-            Folder::Service(rigel_model::connection::Family::Observability) => "Observability",
+            Folder::Service(rigel_model::connection::Family::Observability) => "Logs & traces",
         };
         let name_col = div()
             .w(s(NAME_W))
@@ -368,7 +438,9 @@ impl ConnWindow {
                             .text_size(s(font::XS))
                             .text_color(p.c(p.faint))
                             .child(family),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .children(self.edit_button(ri, row, cx)),
             )
             .child(
                 div()
@@ -386,7 +458,7 @@ impl ConnWindow {
             );
         let mut line = div()
             .flex()
-            .when(ri > 0, |d| d.border_t_1().border_color(p.c(p.hairline)))
+            .when(!first, |d| d.border_t_1().border_color(p.c(p.hairline)))
             .child(name_col);
         if let Some(e) = &row.problem {
             return line.child(
@@ -564,6 +636,7 @@ impl Render for ConnWindow {
             .flex_none()
             .items_center()
             .gap(s(8.))
+            .flex_wrap()
             .px(s(14.))
             .py(s(8.))
             .border_b_1()
@@ -571,6 +644,10 @@ impl Render for ConnWindow {
             .child(
                 div()
                     .flex_1()
+                    .min_w(s(120.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
                     .child(if self.loading {
@@ -578,6 +655,21 @@ impl Render for ConnWindow {
                     } else {
                         self.summary()
                     }),
+            )
+            .child(
+                button(
+                    "conn-new",
+                    "New connection",
+                    Some("plus"),
+                    BtnKind::Primary,
+                    BtnSize::Sm,
+                    false,
+                    p,
+                )
+                .tooltip(crate::ui::tip(
+                    "Add a database, messaging, storage, logs & traces or browser connection",
+                ))
+                .on_click(cx.listener(|t, _, _, cx| t.show_picker(cx))),
             )
             .child(
                 button(
@@ -611,7 +703,7 @@ impl Render for ConnWindow {
                     "conn-test-all",
                     "Test all",
                     Some("play"),
-                    BtnKind::Primary,
+                    BtnKind::Secondary,
                     BtnSize::Sm,
                     self.busy(),
                     p,
@@ -619,29 +711,25 @@ impl Render for ConnWindow {
                 .tooltip(crate::ui::tip(format!("Test every connection in {active}")))
                 .on_click(cx.listener(|t, _, _, cx| t.test_all(cx))),
             );
-        let body = if !self.loading && !any {
-            crate::ui::empty_state_i(
-                "database",
-                "No saved connections",
-                "Connections you save in the Database window or a protocol tab are listed \
-                 here, one column per environment.",
-                None,
+        // A form being filled, then a file being edited, then the kind picker (also when
+        // there is nothing yet), else the grouped grid.
+        let form = self.forms.open_form(cx);
+        let content: gpui::AnyElement = if self.here.is_none() {
+            crate::ui::empty_state(
+                "Open a project first",
+                "Connections belong to a project: open one to add and test its connections.",
                 p,
             )
+            .py(s(60.))
             .into_any_element()
+        } else if let Some(f) = form {
+            div().p(s(14.)).child(f).into_any_element()
+        } else if let Some(f) = &self.file {
+            self.file_el(f, cx).into_any_element()
+        } else if self.picking || (!self.loading && !any && !self.browser) {
+            let cancel = self.picking && (any || self.browser);
+            self.picker_el(cancel, cx).into_any_element()
         } else {
-            let mut table = div()
-                .flex()
-                .flex_col()
-                .rounded(s(radius::M))
-                .border_1()
-                .border_color(p.c(p.border))
-                .bg(p.c(p.panel))
-                .child(self.header_el(cx));
-            let rows = self.grid.rows.clone();
-            for (ri, row) in rows.iter().enumerate() {
-                table = table.child(self.row_el(ri, row, cx));
-            }
             let mut head = div().flex().items_center().gap(s(8.)).px(s(4.)).child(
                 div()
                     .text_size(s(font::M))
@@ -651,7 +739,7 @@ impl Render for ConnWindow {
             if !self.grid.trusted {
                 head = head.child(badge("Restricted", p.c(p.warn)));
             }
-            let col = div()
+            div()
                 .flex()
                 .flex_col()
                 .gap(s(10.))
@@ -662,9 +750,29 @@ impl Render for ConnWindow {
                          Credentials come from your keychain for this project and each \
                          environment.",
                 ))
-                .child(table);
-            crate::ui::vscroll("conn-window-scroll", window, cx, col).into_any_element()
+                .child(self.groups_el(cx))
+                .into_any_element()
         };
+        // Saved / deleted notes of the forms (no form open) and of the file editor.
+        let notes = div()
+            .flex()
+            .flex_col()
+            .gap(s(4.))
+            .px(s(14.))
+            .when(self.forms.open_form(cx).is_none(), |d| {
+                d.children(
+                    [&self.forms.msg, &self.forms.storage, &self.forms.obs].map(|f| f.clone()),
+                )
+            })
+            .children(self.note.clone().map(|(ok, n)| {
+                crate::qa::idiv("conn-note")
+                    .pt(s(8.))
+                    .text_size(s(font::S))
+                    .text_color(p.c(if ok { p.muted } else { p.err }))
+                    .child(n)
+            }));
+        let col = div().flex().flex_col().child(notes).child(content);
+        let body = crate::ui::vscroll("conn-window-scroll", window, cx, col).into_any_element();
         div()
             .flex()
             .flex_col()
