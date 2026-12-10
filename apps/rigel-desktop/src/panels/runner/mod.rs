@@ -84,6 +84,8 @@ pub struct RunnerView {
     plain: Option<rigel_assure::summary::Summary>,
     /// The plain-English summary is expanded.
     plain_open: bool,
+    /// Error-log entry of the failure shown (its "Details").
+    fail_entry: Option<u64>,
 }
 
 impl RunnerView {
@@ -122,6 +124,7 @@ impl RunnerView {
             project,
             plain: None,
             plain_open: false,
+            fail_entry: None,
             collection,
             base_dir,
             trust,
@@ -180,6 +183,13 @@ impl RunnerView {
             }
             Msg::Plain(p) => self.plain = Some(*p),
             Msg::Error(e) => {
+                let context = format!("{} · {}", self.project, self.collection.meta.name);
+                self.fail_entry = Some(crate::widgets::errors::record(
+                    cx,
+                    crate::widgets::errors::Source::Run,
+                    &e,
+                    &context,
+                ));
                 self.state.fail(e);
                 self.cancel = None;
             }
@@ -1052,7 +1062,17 @@ impl RunnerView {
                     .flex()
                     .gap(s(14.))
                     .text_size(s(font::S))
-                    .child(div().text_color(p.c(phase_color)).child(status))
+                    .child(div().text_color(p.c(phase_color)).child(status.clone()))
+                    .when(matches!(self.state.phase, RunPhase::Failed(_)), |d| {
+                        d.child(crate::widgets::errors::copy_btn("run-fail-copy", status, p))
+                            .when_some(self.fail_entry, |d, id| {
+                                d.child(crate::widgets::errors::details_link(
+                                    "run-fail-details",
+                                    id,
+                                    p,
+                                ))
+                            })
+                    })
                     .child(
                         div()
                             .text_color(p.c(p.ok))

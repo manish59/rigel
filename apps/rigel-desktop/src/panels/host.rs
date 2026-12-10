@@ -623,7 +623,7 @@ impl AppView {
                 let settings = match res {
                     Ok(s) => s,
                     Err(e) => {
-                        this.toast(format!("Cannot read the settings: {e}"), cx);
+                        this.toast_error(format!("Cannot read the settings: {e}"), cx);
                         return;
                     }
                 };
@@ -916,7 +916,7 @@ impl AppView {
                 let c: Collection = match res {
                     Ok(c) => c,
                     Err(e) => {
-                        this.toast(format!("Cannot load the collection: {e}"), cx);
+                        this.toast_error(format!("Cannot load the collection: {e}"), cx);
                         return;
                     }
                 };

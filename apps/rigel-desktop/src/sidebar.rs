@@ -500,7 +500,7 @@ impl AppView {
                 self.open_request(&path, window, cx);
                 self.revalidate(cx);
             }
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.toast_error(e, cx),
         }
     }
 
@@ -528,7 +528,7 @@ impl AppView {
                 self.pending_rename = Some(path);
                 self.revalidate(cx);
             }
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.toast_error(e, cx),
         }
     }
 
@@ -651,7 +651,7 @@ impl AppView {
         if !unchanged && let Err(e) = ops::validate_name(&name, &siblings) {
             // Keep the field open on the same text so the user can fix it.
             self.rename = Some(r);
-            self.toast(e, cx);
+            self.toast_error(e, cx);
             return;
         }
         if unchanged {
@@ -680,11 +680,11 @@ impl AppView {
                 // The file (or folder) now has the new name's slug: tabs, drafts and
                 // saved references follow it (BUG-010).
                 if let Err(e) = self.follow_move(&r.path, &to, cx) {
-                    self.toast(e, cx);
+                    self.toast_error(e, cx);
                 }
                 self.revalidate(cx);
             }
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.toast_error(e, cx),
         }
         cx.notify();
     }
@@ -699,7 +699,7 @@ impl AppView {
                 self.open_request(&new, window, cx);
                 self.revalidate(cx);
             }
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.toast_error(e, cx),
         }
     }
 
@@ -745,7 +745,7 @@ impl AppView {
                 }
                 self.revalidate(cx);
             }
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.toast_error(e, cx),
         }
     }
 
@@ -801,11 +801,11 @@ impl AppView {
         if let Some(to) = moved_to
             && let Err(e) = self.follow_move(&d.path, &to, cx)
         {
-            self.toast(e, cx);
+            self.toast_error(e, cx);
         }
         match res {
             Ok(()) => self.revalidate(cx),
-            Err(e) => self.toast(e, cx),
+            Err(e) => self.toast_error(e, cx),
         }
     }
 

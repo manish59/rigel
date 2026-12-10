@@ -261,7 +261,7 @@ impl AppView {
                 "Collection trusted: scripts and request settings are active",
                 cx,
             ),
-            Err(e) => self.toast(format!("Cannot trust this collection: {e}"), cx),
+            Err(e) => self.toast_error(format!("Cannot trust this collection: {e}"), cx),
         }
         cx.notify();
     }
@@ -589,12 +589,18 @@ impl Render for AppView {
             .child(var_complete)
             .children(self.toast.clone().map(|msg| {
                 let p = crate::theme::pal(cx);
+                let err = self.toast_err.is_some() || crate::ui::is_error_msg(&msg);
+                // An error's text can be selected (and copied in part).
+                let body = err.then(|| {
+                    crate::widgets::errors::selectable("toast-text", &msg, window, cx)
+                        .into_any_element()
+                });
                 gpui_component::layer::deferred(
                     div()
                         .absolute()
                         .right(crate::theme::s(16.))
                         .bottom(crate::theme::s(38.))
-                        .child(crate::ui::toast(&msg, crate::ui::is_error_msg(&msg), p)),
+                        .child(crate::ui::toast(&msg, err, self.toast_err, body, p)),
                 )
                 .with_priority(90)
             }))

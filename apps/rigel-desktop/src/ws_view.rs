@@ -979,7 +979,7 @@ impl AppView {
                     self.revalidate(cx);
                 }
             }
-            Err(e) => self.toast(format!("Cannot rename the collection: {e}"), cx),
+            Err(e) => self.toast_error(format!("Cannot rename the collection: {e}"), cx),
         }
         cx.notify();
     }

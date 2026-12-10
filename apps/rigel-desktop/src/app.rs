@@ -344,6 +344,8 @@ pub struct AppView {
     pub(crate) center_bounds: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// Transient message.
     pub toast: Option<String>,
+    /// The toast shown is an error, with its error-log entry ("Details").
+    pub toast_err: Option<u64>,
     /// Welcome screen state.
     pub welcome: WelcomeState,
     /// Clone-URL input on the welcome screen.
@@ -576,6 +578,7 @@ impl AppView {
             drag: None,
             center_bounds: Rc::new(std::cell::Cell::new(Bounds::default())),
             toast: None,
+            toast_err: None,
             welcome: WelcomeState::default(),
             clone_input,
             cache,
@@ -672,9 +675,33 @@ impl AppView {
     /// Show a transient message in the status bar.
     pub fn toast(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
         let msg = msg.into();
-        if crate::ui::is_error_msg(&msg) {
+        let err = crate::ui::is_error_msg(&msg);
+        self.show_toast(msg, err, cx);
+    }
+
+    /// A toast that is an error whatever its wording (a raw I/O or parse message): red,
+    /// with Copy and Details, recorded in the error log.
+    pub fn toast_error(&mut self, msg: impl Into<String>, cx: &mut Context<Self>) {
+        self.show_toast(msg.into(), true, cx);
+    }
+
+    fn show_toast(&mut self, msg: String, err: bool, cx: &mut Context<Self>) {
+        self.toast_err = None;
+        if err {
             // Local, scrubbed log; feeds "last error" in a problem report.
             rigel_diag::log::error(&msg);
+            // The app-wide error log (Console → Errors), with what was open.
+            let context = self
+                .ws
+                .as_ref()
+                .map(|w| w.index.collection_name.clone())
+                .unwrap_or_default();
+            self.toast_err = Some(crate::widgets::errors::record(
+                cx,
+                crate::widgets::errors::source_of(&msg),
+                &msg,
+                &context,
+            ));
         }
         self.toast = Some(msg.clone());
         cx.notify();
@@ -685,6 +712,7 @@ impl AppView {
             this.update(cx, |this, cx| {
                 if this.toast.as_deref() == Some(msg.as_str()) {
                     this.toast = None;
+                    this.toast_err = None;
                     cx.notify();
                 }
             })

@@ -360,6 +360,7 @@ impl Updater {
                     retry: Retry::Check,
                     release: None,
                 };
+                self.record_error(cx);
             }
         }
         cx.notify();
@@ -450,6 +451,7 @@ impl Updater {
                 release: Some(release),
             },
         };
+        self.record_error(cx);
         cx.notify();
     }
 
@@ -485,8 +487,27 @@ impl Updater {
                     retry: Retry::Install,
                     release: Some(release),
                 };
+                self.record_error(cx);
                 cx.notify();
             }
+        }
+    }
+
+    /// A failed step lands in the app-wide error log (Console → Errors), details included.
+    fn record_error(&self, cx: &mut gpui::App) {
+        if let Phase::Error {
+            title,
+            message,
+            details,
+            ..
+        } = &self.phase
+        {
+            crate::widgets::errors::record(
+                cx,
+                crate::widgets::errors::Source::Update,
+                &format!("{title}: {message}\n{details}"),
+                "update",
+            );
         }
     }
 

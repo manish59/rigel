@@ -64,6 +64,8 @@ pub struct ImportView {
     status: Option<String>,
     /// The status line is an error (shown in red with an icon).
     status_err: bool,
+    /// Error-log entry of the error shown ("Details").
+    status_entry: Option<u64>,
     /// Format forced by the user after auto-detection failed.
     format: Option<&'static str>,
     busy: bool,
@@ -116,6 +118,7 @@ impl ImportView {
             clone_dir,
             status: None,
             status_err: false,
+            status_entry: None,
             format: None,
             busy: false,
             generation: 0,
@@ -233,10 +236,7 @@ impl ImportView {
                         this.status = Some("Already a Rigel collection: it will be opened".into());
                         this.existing = Some(root);
                     }
-                    Err(e) => {
-                        this.status_err = true;
-                        this.status = Some(e);
-                    }
+                    Err(e) => this.fail(e, cx),
                 }
                 cx.notify();
             })
@@ -298,8 +298,8 @@ impl ImportView {
                 match res {
                     Ok(paths) => cx.emit(ImportEvent::Added(paths)),
                     Err(e) => {
-                        this.status_err = true;
-                        this.status = Some(format!("Import failed: {e}"));
+                        let msg = format!("Import failed: {e}");
+                        this.fail(msg, cx);
                     }
                 }
                 cx.notify();
@@ -332,8 +332,8 @@ impl ImportView {
                 match res {
                     Ok((added, envs)) => cx.emit(ImportEvent::EnvsAdded { root, added, envs }),
                     Err(e) => {
-                        this.status_err = true;
-                        this.status = Some(format!("Import failed: {e}"));
+                        let msg = format!("Import failed: {e}");
+                        this.fail(msg, cx);
                     }
                 }
                 cx.notify();
@@ -362,6 +362,18 @@ impl ImportView {
             }
         })
         .detach();
+    }
+
+    /// Show `msg` as the error line and record it in the app-wide error log.
+    fn fail(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.status_entry = Some(crate::widgets::errors::record(
+            cx,
+            crate::widgets::errors::Source::Import,
+            &msg,
+            "",
+        ));
+        self.status_err = true;
+        self.status = Some(msg);
     }
 
     /// Write the previewed collection and tell the host.
@@ -400,8 +412,8 @@ impl ImportView {
                 match res {
                     Ok(root) => cx.emit(ImportEvent::Done(root)),
                     Err(e) => {
-                        this.status_err = true;
-                        this.status = Some(format!("Import failed: {e}"));
+                        let msg = format!("Import failed: {e}");
+                        this.fail(msg, cx);
                     }
                 }
                 cx.notify();
@@ -413,7 +425,7 @@ impl ImportView {
 }
 
 impl Render for ImportView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
         let can_commit = !self.busy && (self.plan.is_some() || self.existing.is_some());
         let preview = match &self.plan {
@@ -740,8 +752,30 @@ impl Render for ImportView {
                             .min_w_0()
                             .text_size(s(font::S))
                             .text_color(color)
-                            .child(m),
+                            .map(|d| {
+                                if err {
+                                    // Selectable, so part of it can be copied.
+                                    d.child(crate::widgets::errors::selectable(
+                                        "imp-status-text",
+                                        &m,
+                                        window,
+                                        cx,
+                                    ))
+                                } else {
+                                    d.child(m.clone())
+                                }
+                            }),
                     )
+                    .when(err, |d| {
+                        d.child(crate::widgets::errors::copy_btn("imp-status-copy", m, p))
+                            .when_some(self.status_entry, |d, id| {
+                                d.child(crate::widgets::errors::details_link(
+                                    "imp-status-details",
+                                    id,
+                                    p,
+                                ))
+                            })
+                    })
             }))
             .children(self.retry_chips(cx))
             .child(preview)
