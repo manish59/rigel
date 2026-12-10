@@ -58,24 +58,27 @@ impl Forms {
             .all()
             .into_iter()
             .map(|f| {
-                cx.subscribe(&f, |this: &mut ConnWindow, _, ev: &ConnEvent, cx| match ev {
-                    // Only a finished save lists again (a failed one keeps the test results).
-                    ConnEvent::Saved => {
-                        this.picking = false;
-                        this.reload(cx);
-                        cx.emit(ConnWindowEvent::Editor(false));
-                    }
-                    // A form closed (Cancel) with nothing else open: the dialog goes too.
-                    ConnEvent::Closed => {
-                        if !this.picking
-                            && this.file.is_none()
-                            && this.forms.open_form(cx).is_none()
-                        {
+                cx.subscribe(
+                    &f,
+                    |this: &mut ConnWindow, _, ev: &ConnEvent, cx| match ev {
+                        // Only a finished save lists again (a failed one keeps the test results).
+                        ConnEvent::Saved => {
+                            this.picking = false;
+                            this.reload(cx);
                             cx.emit(ConnWindowEvent::Editor(false));
                         }
-                    }
-                    ConnEvent::Changed => {}
-                })
+                        // A form closed (Cancel) with nothing else open: the dialog goes too.
+                        ConnEvent::Closed => {
+                            if !this.picking
+                                && this.file.is_none()
+                                && this.forms.open_form(cx).is_none()
+                            {
+                                cx.emit(ConnWindowEvent::Editor(false));
+                            }
+                        }
+                        ConnEvent::Changed => {}
+                    },
+                )
             })
             .collect();
         (forms, subs)
@@ -187,7 +190,13 @@ impl ConnWindow {
 
     /// Add a connection of product `kind` in group `g`: the form of that kind (databases:
     /// the Database window's), or a file for the kinds without a form.
-    pub fn add_kind(&mut self, g: Group, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn add_kind(
+        &mut self,
+        g: Group,
+        kind: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.note = None;
         self.close_editors(cx);
         match g {
@@ -568,35 +577,36 @@ impl ConnWindow {
                     .child(tab.purpose()),
             );
         for (label, kind) in products(tab, self.browser) {
-            col = col.child(
-                crate::qa::idiv(SharedString::from(format!("conn-pick-{kind}")))
-                    .flex()
-                    .items_center()
-                    .gap(s(12.))
-                    .px(s(14.))
-                    .py(s(8.))
-                    .rounded(s(radius::L))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .bg(p.c(p.panel))
-                    .cursor_pointer()
-                    .hover(move |d| d.bg(p.c(p.raised)).border_color(p.c(p.accent)))
-                    .tab_index(0)
-                    .focus(move |d| d.border_color(p.c(p.accent)))
-                    .child(crate::ui::icon(tab.icon(), 16.0, p.c(p.muted)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(s(font::M))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(label),
-                    )
-                    .child(crate::ui::icon("chevron-right", 14.0, p.c(p.faint)))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.add_kind(tab, kind, window, cx)
-                    })),
-            );
+            col =
+                col.child(
+                    crate::qa::idiv(SharedString::from(format!("conn-pick-{kind}")))
+                        .flex()
+                        .items_center()
+                        .gap(s(12.))
+                        .px(s(14.))
+                        .py(s(8.))
+                        .rounded(s(radius::L))
+                        .border_1()
+                        .border_color(p.c(p.border))
+                        .bg(p.c(p.panel))
+                        .cursor_pointer()
+                        .hover(move |d| d.bg(p.c(p.raised)).border_color(p.c(p.accent)))
+                        .tab_index(0)
+                        .focus(move |d| d.border_color(p.c(p.accent)))
+                        .child(crate::ui::icon(tab.icon(), 16.0, p.c(p.muted)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(s(font::M))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(label),
+                        )
+                        .child(crate::ui::icon("chevron-right", 14.0, p.c(p.faint)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.add_kind(tab, kind, window, cx)
+                        })),
+                );
         }
         col
     }
@@ -812,11 +822,6 @@ impl ConnWindow {
     /// The kind picker is shown.
     pub fn picking(&self) -> bool {
         self.picking
-    }
-
-    /// The picker's tab.
-    pub fn pick_tab(&self) -> Group {
-        self.pick_tab
     }
 }
 

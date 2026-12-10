@@ -38,8 +38,6 @@ pub struct Row {
 pub struct Grid {
     /// Collection root.
     pub root: PathBuf,
-    /// Display name (`rigel.toml` name, else the folder name).
-    pub name: String,
     /// Fully trusted: only then do its connections connect.
     pub trusted: bool,
     /// Its connections, databases first, each folder sorted by name.
@@ -50,7 +48,6 @@ pub struct Grid {
 pub fn load(root: &Path, trusted: bool) -> Grid {
     Grid {
         root: root.to_path_buf(),
-        name: crate::panels::database::collection_name(root),
         trusted,
         rows: rows_of(root),
     }

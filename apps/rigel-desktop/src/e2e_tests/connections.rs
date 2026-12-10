@@ -7,7 +7,6 @@ use super::{Collection, open_app, wait_until};
 use crate::app::AppView;
 use crate::panels::conn_window::ConnWindow;
 use crate::panels::conn_window::probe::Outcome;
-use crate::panels::host::Tool;
 
 fn closed_port() -> u16 {
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -37,24 +36,12 @@ fn opened(
         "connections/messaging/orders.toml",
         "kind = \"amqp\"\nurl = \"amqp://app@127.0.0.1:5672\"\npassword_var = \"ORDERS_PASSWORD\"\n",
     );
-    let other = Collection::new();
-    other.file("rigel.toml", "name = \"Other\"\nformat = 1\n");
-    other.file(
-        "connections/databases/elsewhere.toml",
-        "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
-    );
     let (app, vcx) = open_app(cx, &here.dir);
-    let o = other.dir.clone();
-    vcx.update(|w, a| {
+    vcx.update(|_, a| {
         app.update(a, |v, cx| {
-            v.settings.recent = vec![o];
-            v.toggle_tool(Tool::Connections, w, cx);
+            v.show_section(crate::rail::Section::Connections, cx);
         })
     });
-    assert_eq!(
-        app.read_with(vcx, |v, _| v.tools.open),
-        Some(Tool::Connections)
-    );
     let win = app.read_with(vcx, |v, _| v.tools.conns.clone());
     wait_until(vcx, "the grid", |c| win.read_with(c, |w, _| !w.loading()));
     (app, win, vcx)
@@ -64,10 +51,10 @@ fn press_test(win: &Entity<ConnWindow>, vcx: &mut VisualTestContext, name: &str)
     let ri = win
         .read_with(vcx, |w, _| w.find(name))
         .unwrap_or_else(|| panic!("{name} is not listed"));
-    win.update(vcx, |w, cx| w.test(ri, 0, cx));
+    win.update(vcx, |w, cx| w.test(ri, cx));
     let mut out = None;
     wait_until(vcx, "the test result", |c| {
-        out = win.read_with(c, |w, _| w.outcome(ri, 0).cloned());
+        out = win.read_with(c, |w, _| w.outcome(ri).cloned());
         !matches!(out, None | Some(Outcome::Running))
     });
     out.unwrap()
@@ -83,11 +70,7 @@ async fn connections_grid_and_test_passes(cx: &mut TestAppContext) {
             .map(|r| r.name.clone())
             .collect::<Vec<_>>()
     });
-    assert_eq!(
-        names,
-        ["dead", "local", "orders"],
-        "recent projects are not listed"
-    );
+    assert_eq!(names, ["dead", "local", "orders"]);
     let ok = press_test(&win, vcx, "local");
     assert!(ok.text().starts_with("✓ Connected in "), "{ok:?}");
     // A credential with no keychain value: asks to sign in, never prompts here.
@@ -109,7 +92,7 @@ async fn connections_test_fails_correctly(cx: &mut TestAppContext) {
     win.update(vcx, |w, cx| w.test_all(cx));
     wait_until(vcx, "test all", |c| win.read_with(c, |w, _| !w.busy()));
     let done = win.read_with(vcx, |w, _| {
-        (0..3).filter(|ri| w.outcome(*ri, 0).is_some()).count()
+        (0..3).filter(|ri| w.outcome(*ri).is_some()).count()
     });
     assert_eq!(done, 3);
 }

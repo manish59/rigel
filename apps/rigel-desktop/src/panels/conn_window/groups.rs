@@ -73,17 +73,6 @@ impl Group {
         }
     }
 
-    /// One short line for the compact picker.
-    pub fn short(self) -> &'static str {
-        match self {
-            Group::Databases => "Query what your app saved",
-            Group::Messaging => "Send or wait for messages",
-            Group::Storage => "Check the files your app uploads",
-            Group::Logs => "Check logs and traces from a test",
-            Group::Browser => "Drive a browser as a test step",
-        }
-    }
-
     /// One plain line: what a test uses it for, then the products it covers.
     pub fn purpose(self) -> &'static str {
         match self {

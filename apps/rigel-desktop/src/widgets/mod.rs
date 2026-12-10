@@ -6,8 +6,8 @@
 pub mod editor;
 #[allow(dead_code)]
 pub mod editor_model;
-pub mod form_values;
 pub mod errors;
 #[allow(dead_code)]
 pub mod file_pick;
+pub mod form_values;
 pub mod var_complete;

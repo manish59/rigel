@@ -105,7 +105,6 @@ mod tests {
             value: val.into(),
             secret,
             enabled,
-            ..Default::default()
         }
     }
 

@@ -26,7 +26,7 @@ pub mod tab;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_conn_envs;
+mod tests_conn_values;
 #[cfg(test)]
 mod tests_connections;
 #[cfg(test)]

@@ -204,12 +204,7 @@ impl DatabaseView {
     }
 
     /// Open the form on connection `name`.
-    pub(super) fn open_edit_in(
-        &mut self,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn open_edit_in(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.ctx.as_ref().map(|c| c.root.clone()) else {
             self.set_status(NO_COLLECTION, Level::Error);
             cx.notify();

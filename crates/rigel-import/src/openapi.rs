@@ -657,7 +657,6 @@ impl Conv {
             value: base_var,
             secret: false,
             enabled: true,
-            ..Default::default()
         }];
 
         // Collection-level security.
@@ -704,7 +703,6 @@ impl Conv {
                 value: String::new(),
                 secret: *secret,
                 enabled: true,
-                ..Default::default()
             });
         }
         Imported {

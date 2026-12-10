@@ -913,15 +913,17 @@ X-Trace = "1"
     #[test]
     fn environment_sections_are_refused() {
         let t = table("kind = \"amqp\"\nurl = \"amqp://h\"\n[env.prod]\nurl = \"amqp://p\"\n");
-        let e =
-            ConnectionInfo::from_table("x", Family::Messaging, PathBuf::new(), &t).unwrap_err();
+        let e = ConnectionInfo::from_table("x", Family::Messaging, PathBuf::new(), &t).unwrap_err();
         assert!(e.contains("no longer supported"), "{e}");
     }
 
     #[test]
     fn variables_fill_in_every_string_value() {
-        let mut t = table("brokers = \"{{b}}\"\n[tls]\nca = \"{{dir}}/ca.pem\"\nhosts = [\"{{b}}\"]\n");
-        interpolate_table(&mut t, &|s| s.replace("{{b}}", "k:9092").replace("{{dir}}", "/c"));
+        let mut t =
+            table("brokers = \"{{b}}\"\n[tls]\nca = \"{{dir}}/ca.pem\"\nhosts = [\"{{b}}\"]\n");
+        interpolate_table(&mut t, &|s| {
+            s.replace("{{b}}", "k:9092").replace("{{dir}}", "/c")
+        });
         assert_eq!(t["brokers"].as_str(), Some("k:9092"));
         assert_eq!(t["tls"]["ca"].as_str(), Some("/c/ca.pem"));
         assert_eq!(t["tls"]["hosts"][0].as_str(), Some("k:9092"));

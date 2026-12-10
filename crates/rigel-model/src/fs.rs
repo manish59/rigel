@@ -905,7 +905,6 @@ pm.test("ok", () => {});
                     value: "s3cret".into(),
                     secret: true,
                     enabled: true,
-                    ..Default::default()
                 }],
                 hosts: Default::default(),
             },
@@ -1068,7 +1067,6 @@ pm.test("ok", () => {});
                 value: v.into(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             }],
             hosts: Default::default(),
         };
@@ -1209,7 +1207,6 @@ mod wave7_tests {
                 secret: false,
                 enabled: true,
                 description: Some("the key".into()),
-                ..Default::default()
             }],
             hosts: Default::default(),
         };

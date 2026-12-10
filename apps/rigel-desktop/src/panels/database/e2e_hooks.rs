@@ -77,19 +77,4 @@ impl DatabaseView {
         self.typed = phrase.to_owned();
         self.confirm_run(cx);
     }
-    /// The connection form's shown tab: `None` without a form, `Some(None)` on Default.
-    pub(crate) fn e2e_form_tab(&self) -> Option<Option<String>> {
-        self.form.as_ref().map(|f| f.tabs.tab.clone())
-    }
-    /// The form's environment sections (tabs with their own values).
-    pub(crate) fn e2e_form_sections(&self) -> Vec<String> {
-        self.form
-            .as_ref()
-            .map(|f| f.tabs.section_names())
-            .unwrap_or_default()
-    }
-    /// Whether any session holds an open connection.
-    pub(crate) fn e2e_connected(&self) -> bool {
-        self.sessions.values().any(|s| s.db.is_some())
-    }
 }

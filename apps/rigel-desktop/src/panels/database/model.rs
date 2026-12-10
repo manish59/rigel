@@ -1237,12 +1237,6 @@ pub fn slug(s: &str) -> String {
     if t.is_empty() { "db".into() } else { t.into() }
 }
 
-/// `Some(name)` when `s` is exactly one `{{name}}` reference.
-pub fn whole_ref(s: &str) -> Option<&str> {
-    let inner = s.trim().strip_prefix("{{")?.strip_suffix("}}")?.trim();
-    (!inner.is_empty() && !inner.contains(['{', '}'])).then_some(inner)
-}
-
 /// Every `{{var}}` the connection's settings use (host, port, database, user, options).
 pub fn config_vars(c: &ConnectionConfig) -> Vec<String> {
     let mut texts: Vec<&str> = [&c.host, &c.database, &c.user]

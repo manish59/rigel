@@ -202,8 +202,10 @@ impl ConnectionConfig {
     /// Required fields the connection leaves empty (see
     /// [`rigel_model::connection::required_fields`]).
     pub fn missing_required(&self) -> Vec<String> {
-        toml::Table::try_from(self)
-            .map_or_else(|_| Vec::new(), |t| connection::missing_required(&self.kind, &t))
+        toml::Table::try_from(self).map_or_else(
+            |_| Vec::new(),
+            |t| connection::missing_required(&self.kind, &t),
+        )
     }
 
     /// Whether the connection is offered in `env`: the `environments` tag. Same rule as

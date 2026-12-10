@@ -322,7 +322,11 @@ impl KafkaProfile {
     /// Loads `path` for environment `env`, with `{{variables}}` filled in by `interp` (the
     /// active environment's variables). Refused when the connection is not offered in `env`
     /// (its `environments` tag).
-    pub fn load_in(path: &Path, env: Option<&str>, interp: &dyn Fn(&str) -> String) -> Result<Self> {
+    pub fn load_in(
+        path: &Path,
+        env: Option<&str>,
+        interp: &dyn Fn(&str) -> String,
+    ) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         let mut t: toml::Table = text

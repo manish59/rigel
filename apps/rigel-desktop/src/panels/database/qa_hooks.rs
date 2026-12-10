@@ -54,12 +54,6 @@ impl DatabaseView {
         self.visible().map(|(n, _)| n.clone()).collect()
     }
 
-    /// The problem shown for the item's connection (missing, other environment, not set
-    /// up).
-    pub fn qa_notice(&self) -> Option<String> {
-        self.conn_problem()
-    }
-
     /// Select connection `name` and put `sql` in the editor (what clicking its tree row
     /// and typing do).
     pub fn qa_prepare(&mut self, name: &str, sql: &str, cx: &mut Context<Self>) {

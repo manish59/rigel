@@ -234,7 +234,12 @@ fn with_keys(title: &str, keys: &str) -> String {
 }
 
 /// Section heading of a non-collection section: label + title, then buttons.
-pub(crate) fn section_head(title: &str, sub: String, buttons: Vec<AnyElement>, cx: &App) -> AnyElement {
+pub(crate) fn section_head(
+    title: &str,
+    sub: String,
+    buttons: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let p = pal(cx);
     div()
         .flex()
@@ -498,9 +503,7 @@ impl AppView {
             Section::Environments => self.render_envs_section(cx),
             Section::Connections => {
                 let project = self.project_name().unwrap_or_default();
-                self.tools
-                    .conns
-                    .update(cx, |c, cx| c.sidebar(project, cx))
+                self.tools.conns.update(cx, |c, cx| c.sidebar(project, cx))
             }
             Section::History => self.render_history_section(cx),
         };

@@ -14,7 +14,8 @@ use rigel_queues::Message;
 use serde_json::{Value, json};
 
 use crate::messages::{
-    amqp_config, aws, kafka_profile_with, mqtt_config, nats_config, redis_config, s, secret, sqs_client,
+    amqp_config, aws, kafka_profile_with, mqtt_config, nats_config, redis_config, s, secret,
+    sqs_client,
 };
 
 /// Everything a publish call carries, decoded from the script's argument.
@@ -150,6 +151,10 @@ pub(crate) fn endpoints(
 pub(crate) const KINDS: &str = "kafka, sqs, sns, redis, mqtt, amqp, nats, pubsub, servicebus";
 
 /// Send one message; the result is the broker's receipt as JSON.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the interpolator and environment travel with the call"
+)]
 pub(crate) async fn publish(
     kind: &str,
     target: &str,

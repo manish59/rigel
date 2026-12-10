@@ -151,7 +151,13 @@ impl ConnWindow {
 
     /// Point at the open project (`here`) and read its connections. With `test`, every
     /// connection is tested as soon as the list is read (the environment changed).
-    pub fn open(&mut self, here: Option<Here>, run_values: VarMap, test: bool, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        here: Option<Here>,
+        run_values: VarMap,
+        test: bool,
+        cx: &mut Context<Self>,
+    ) {
         let same_project = self
             .here
             .as_ref()
@@ -306,6 +312,7 @@ impl ConnWindow {
 /// Read access for tests and the `--qa` driver.
 impl ConnWindow {
     /// The list shown.
+    #[cfg(test)]
     pub fn grid(&self) -> &Grid {
         &self.grid
     }
@@ -357,7 +364,9 @@ impl Render for ConnWindow {
             .gap(s(4.))
             .px(s(14.))
             .when(self.forms.open_form(cx).is_none(), |d| {
-                d.children([&self.forms.msg, &self.forms.storage, &self.forms.obs].map(|f| f.clone()))
+                d.children(
+                    [&self.forms.msg, &self.forms.storage, &self.forms.obs].map(|f| f.clone()),
+                )
             })
             .children(self.note.clone().map(|(ok, n)| {
                 crate::qa::idiv("conn-note")

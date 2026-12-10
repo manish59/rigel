@@ -58,7 +58,7 @@ fn canon(p: &Path) -> PathBuf {
 }
 
 /// Display name of the collection at `root`.
-pub fn collection_name(root: &Path) -> String {
+fn collection_name(root: &Path) -> String {
     std::fs::read_to_string(root.join(rigel_model::fs::COLLECTION_FILE))
         .ok()
         .and_then(|t| t.parse::<toml::Table>().ok())

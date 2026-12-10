@@ -1,23 +1,20 @@
-//! QA suite I11 (docs/qa/cases/I.md): the Connections window, a grid of the open
-//! collection's connections (rows) by environment (columns, the active one first), driven by
-//! clicks on its buttons. Local only (SQLite files, a closed port); the live variant against
-//! every testenv service is at the end and needs `RIGEL_TEST_SERVICES=1`.
+//! QA suite I11 (docs/qa/cases/I.md): the Connections section of the left sidebar (ADR 0038),
+//! a tree of the open project's connections by kind, driven by clicks on its icon buttons.
+//! Local only (SQLite files, a closed port); the live variant against every testenv service
+//! is at the end and needs `RIGEL_TEST_SERVICES=1`.
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 
-use super::qa_ui::{click, closed_port, live, palette, shown, visible};
+use super::qa_ui::{click, closed_port, live, shown, visible};
 use super::{Collection, open_app, wait_until};
 use crate::app::AppView;
 use crate::panels::conn_window::ConnWindow;
 use crate::panels::conn_window::probe::Outcome;
-use crate::panels::host::Tool;
-use rigel_model::connection::Availability;
 
-/// I11 fixture `Shop`: environments `dev` and `prod` (red); `local` (SQLite, every
-/// environment), `orders` (SQLite file in dev, another in prod), `dead-pg` (closed port),
-/// `staging-only` (no values in dev or prod), an AMQP broker whose password is not in the
-/// keychain, a file that does not parse. A recent collection `Billing` is never listed.
-fn fixture() -> (Collection, Collection) {
+/// I11 fixture `Shop`: environments `dev` and `prod` (red); `local` (SQLite), `orders`
+/// (another SQLite file), `dead-pg` (closed port), an AMQP broker whose password is not in
+/// the keychain, a file that does not parse.
+fn fixture() -> Collection {
     let shop = Collection::new();
     shop.file("rigel.toml", "name = \"Shop\"\nformat = 1\n");
     shop.env("dev", &[]);
@@ -36,14 +33,9 @@ fn fixture() -> (Collection, Collection) {
     shop.file(
         "connections/databases/orders.toml",
         format!(
-            "kind = \"sqlite\"\n\n[env.dev]\ndatabase = '{}'\n\n[env.prod]\ndatabase = '{}'\n",
-            db.to_string_lossy(),
+            "kind = \"sqlite\"\ndatabase = '{}'\n",
             prod.to_string_lossy()
         ),
-    );
-    shop.file(
-        "connections/databases/staging-only.toml",
-        "kind = \"postgres\"\n\n[env.staging]\nhost = \"stage-db\"\n",
     );
     shop.file(
         "connections/databases/dead-pg.toml",
@@ -61,13 +53,7 @@ fn fixture() -> (Collection, Collection) {
         "kind = \"amqp\"\nurl = \"amqp://app@127.0.0.1:5672\"\npassword_var = \"BUS_PASSWORD\"\n",
     );
     crate::trust::WorkspaceTrust::trust_created(&shop.dir);
-    let billing = Collection::new();
-    billing.file("rigel.toml", "name = \"Billing\"\nformat = 1\n");
-    billing.file(
-        "connections/databases/ledger.toml",
-        "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
-    );
-    (shop, billing)
+    shop
 }
 
 /// An empty SQLite database file (the probe opens files read-only and never creates them).
@@ -96,12 +82,10 @@ fn sqlite_file(path: &std::path::Path) {
     });
 }
 
-/// The app on `here` (environment `env`), `recent` as recent collections, Connections
-/// opened from the palette.
-fn open_window<'a>(
+/// The app on `here` (environment `env`), the Connections section shown.
+fn open_section<'a>(
     cx: &'a mut TestAppContext,
     here: &Collection,
-    recent: Vec<std::path::PathBuf>,
     env: Option<&str>,
 ) -> (
     Entity<AppView>,
@@ -109,42 +93,34 @@ fn open_window<'a>(
     &'a mut VisualTestContext,
 ) {
     let (app, vcx) = open_app(cx, &here.dir);
-    app.update(vcx, |v, _| v.settings.recent = recent);
     if let Some(e) = env {
         super::qa_live::select_env(&app, vcx, e);
     }
-    palette(&app, vcx, "Connections:");
+    app.update(vcx, |v, cx| {
+        v.show_section(crate::rail::Section::Connections, cx)
+    });
     assert_eq!(
         app.read_with(vcx, |v, _| v.tools.open),
-        Some(Tool::Connections)
+        None,
+        "no window opens"
     );
     let win = app.read_with(vcx, |v, _| v.tools.conns.clone());
-    wait_until(vcx, "the grid", |c| win.read_with(c, |w, _| !w.loading()));
+    wait_until(vcx, "the list", |c| win.read_with(c, |w, _| !w.loading()));
     (app, win, vcx)
 }
 
-fn cell(
-    win: &Entity<ConnWindow>,
-    vcx: &mut VisualTestContext,
-    name: &str,
-    env: &str,
-) -> (usize, usize) {
-    win.read_with(vcx, |w, _| w.find(name).zip(w.env_col(env)))
-        .unwrap_or_else(|| panic!("{name} in {env} is not in the grid"))
+fn row(win: &Entity<ConnWindow>, vcx: &mut VisualTestContext, name: &str) -> usize {
+    win.read_with(vcx, |w, _| w.find(name))
+        .unwrap_or_else(|| panic!("{name} is not listed"))
 }
 
-/// Click the cell's Test button and wait for its result.
-fn click_test(
-    win: &Entity<ConnWindow>,
-    vcx: &mut VisualTestContext,
-    name: &str,
-    env: &str,
-) -> Outcome {
-    let (ri, ci) = cell(win, vcx, name, env);
-    click(vcx, &format!("conn-test-{ri}-{ci}"));
+/// Click the row's test icon and wait for its result.
+fn click_test(win: &Entity<ConnWindow>, vcx: &mut VisualTestContext, name: &str) -> Outcome {
+    let ri = row(win, vcx, name);
+    click(vcx, &format!("conn-test-{ri}"));
     let mut out = None;
     wait_until(vcx, "the test result", |c| {
-        out = win.read_with(c, |w, _| w.outcome(ri, ci).cloned());
+        out = win.read_with(c, |w, _| w.outcome(ri).cloned());
         !matches!(out, None | Some(Outcome::Running))
     });
     out.unwrap()
@@ -156,141 +132,133 @@ fn rows(win: &Entity<ConnWindow>, vcx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
-/// I11.1 the grid: rows are this collection's connections only, columns its environments
-/// with the active one first and prod in the production colour; I11.2 Test in a cell;
-/// I11.3 a dead server; I11.4 a missing credential (Sign in); I11.5 an unreadable file and
-/// a cell the connection isn't set up for have no Test.
+/// I11.1 the list: this project's connections only, with test and edit icons; I11.2 Test a
+/// row; I11.3 a dead server; I11.4 a missing credential (Sign in); I11.5 an unreadable file
+/// has no Test.
 #[gpui::test]
-async fn qa_i11_grid_and_test_each_cell(cx: &mut TestAppContext) {
-    let (shop, billing) = fixture();
-    let (_app, win, vcx) = open_window(cx, &shop, vec![billing.dir.clone()], Some("prod"));
+async fn qa_i11_list_and_test_each_row(cx: &mut TestAppContext) {
+    let shop = fixture();
+    let (_app, win, vcx) = open_section(cx, &shop, Some("prod"));
     assert_eq!(
         rows(&win, vcx),
-        [
-            "dead-pg",
-            "local",
-            "orders",
-            "staging-only",
-            "broken",
-            "bus"
-        ],
-        "only the open project"
+        ["dead-pg", "local", "orders", "broken", "bus"]
     );
-    let envs = win.read_with(vcx, |w, _| {
-        w.grid()
-            .envs
-            .iter()
-            .map(|e| (e.name.clone().unwrap_or_default(), e.production))
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(envs, [("prod".to_owned(), true), ("dev".to_owned(), false)]);
     for sel in [
-        "conn-refresh",
         "conn-test-all",
-        "conn-test-every",
-        "conn-env-0",
-        "conn-env-1",
+        "conn-new",
+        "conn-group-db",
+        "conn-group-msg",
+        "conn-test-group-db",
     ] {
         visible(vcx, sel);
     }
-
-    let ok = click_test(&win, vcx, "local", "prod");
+    let ok = click_test(&win, vcx, "local");
     assert!(ok.text().starts_with("✓ Connected in "), "{ok:?}");
-    let ok = click_test(&win, vcx, "orders", "dev");
-    assert!(ok.text().starts_with("✓ "), "{ok:?}");
-    let (ri, ci) = cell(&win, vcx, "local", "prod");
-    visible(vcx, &format!("conn-result-{ri}-{ci}"));
-    let dead = click_test(&win, vcx, "dead-pg", "prod");
+    let ri = row(&win, vcx, "local");
+    visible(vcx, &format!("conn-dot-{ri}"));
+    visible(vcx, &format!("conn-edit-{ri}"));
+    let dead = click_test(&win, vcx, "dead-pg");
     assert!(
         dead.text().starts_with("✗ ") && dead.text().contains("Cannot reach the server"),
         "{dead:?}"
     );
     assert!(matches!(
-        click_test(&win, vcx, "bus", "dev"),
+        click_test(&win, vcx, "bus"),
         Outcome::SignIn(v) if v == ["BUS_PASSWORD"]
     ));
-    // Not set up for prod: "— not set up", no Test. A broken file: no Test anywhere.
-    let (ri, ci) = cell(&win, vcx, "staging-only", "prod");
-    assert_eq!(
-        win.read_with(vcx, |w, _| w.grid().rows[ri].cells[ci].availability),
-        Availability::NotSetUp
-    );
-    visible(vcx, &format!("conn-cell-{ri}-{ci}"));
-    assert!(!shown(vcx, &format!("conn-test-{ri}-{ci}")));
-    let (ri, _) = cell(&win, vcx, "broken", "prod");
-    assert!(!shown(vcx, &format!("conn-test-{ri}-0")));
-    assert!(!shown(vcx, &format!("conn-test-{ri}-1")));
+    let ri = row(&win, vcx, "broken");
+    assert!(!shown(vcx, &format!("conn-test-{ri}")));
+    visible(vcx, &format!("conn-edit-{ri}"));
 }
 
-/// I11.6 Test all fills the active environment's column only; Test every environment fills
-/// the rest. I11.7 Refresh clears results and re-reads the files (a new file appears).
+/// I11.6 A group's test fills only that group; Test all fills every row; a group folds.
 #[gpui::test]
-async fn qa_i11_test_all_and_refresh(cx: &mut TestAppContext) {
-    let (shop, billing) = fixture();
-    let (_app, win, vcx) = open_window(cx, &shop, vec![billing.dir.clone()], Some("dev"));
-    click(vcx, "conn-test-all");
-    wait_until(vcx, "test all", |c| win.read_with(c, |w, _| !w.busy()));
-    let done = |win: &Entity<ConnWindow>, vcx: &mut VisualTestContext, ci: usize| {
+async fn qa_i11_test_all_group_and_fold(cx: &mut TestAppContext) {
+    let shop = fixture();
+    let (_app, win, vcx) = open_section(cx, &shop, Some("dev"));
+    click(vcx, "conn-test-group-msg");
+    wait_until(vcx, "the group test", |c| {
+        win.read_with(c, |w, _| !w.busy())
+    });
+    let done = |win: &Entity<ConnWindow>, vcx: &mut VisualTestContext| {
         win.read_with(vcx, |w, _| {
             (0..w.grid().rows.len())
-                .filter(|ri| w.outcome(*ri, ci).is_some())
+                .filter(|ri| w.outcome(*ri).is_some())
                 .count()
         })
     };
-    // dev: dead-pg, local, orders, bus (staging-only isn't set up; broken can't be read).
-    assert_eq!(done(&win, vcx, 0), 4);
-    assert_eq!(
-        done(&win, vcx, 1),
-        0,
-        "Test all is the active environment only"
-    );
-    let summary = win.read_with(vcx, |w, _| w.summary_text());
+    assert_eq!(done(&win, vcx), 1, "only the messaging group: bus");
+    click(vcx, "conn-test-all");
+    wait_until(vcx, "test all", |c| win.read_with(c, |w, _| !w.busy()));
+    // dead-pg, local, orders, bus (broken cannot be read).
+    assert_eq!(done(&win, vcx), 4);
+    let ri = row(&win, vcx, "local");
+    click(vcx, "conn-group-db");
+    assert!(win.read_with(vcx, |w, _| {
+        w.is_collapsed(crate::panels::conn_window::groups::Group::Databases)
+    }));
     assert!(
-        summary.starts_with("6 connections · 2 environments · 2 connected, 2 failed"),
-        "{summary}"
+        !shown(vcx, &format!("conn-row-{ri}")),
+        "a folded group hides its rows"
     );
-    click(vcx, "conn-test-every");
-    wait_until(vcx, "every environment", |c| {
-        win.read_with(c, |w, _| !w.busy())
-    });
-    assert_eq!(done(&win, vcx, 1), 4);
-
-    shop.file(
-        "connections/databases/added.toml",
-        "kind = \"sqlite\"\ndatabase = \":memory:\"\n",
-    );
-    click(vcx, "conn-refresh");
-    wait_until(vcx, "the grid", |c| win.read_with(c, |w, _| !w.loading()));
-    assert!(rows(&win, vcx).contains(&"added".to_owned()));
-    assert!(
-        win.read_with(vcx, |w, _| w.outcome(0, 0).is_none()),
-        "Refresh clears earlier results"
-    );
+    click(vcx, "conn-group-db");
+    visible(vcx, &format!("conn-row-{ri}"));
 }
 
-/// I11.8 A recent collection's connections are not listed (copy one with "Copy from
-/// another collection…" in the New connection form instead).
+/// I11.7 Switching the environment tests every connection again, without a click.
 #[gpui::test]
-async fn qa_i11_other_collections_are_not_listed(cx: &mut TestAppContext) {
-    let (shop, billing) = fixture();
-    let (_app, win, vcx) = open_window(cx, &shop, vec![billing.dir.clone()], None);
-    assert!(!rows(&win, vcx).contains(&"ledger".to_owned()));
-    assert_eq!(win.read_with(vcx, |w, _| w.grid().name.clone()), "Shop");
+async fn qa_i11_environment_switch_tests_again(cx: &mut TestAppContext) {
+    let shop = fixture();
+    let (app, win, vcx) = open_section(cx, &shop, Some("dev"));
+    super::qa_live::select_env(&app, vcx, "prod");
+    wait_until(vcx, "the new tests", |c| {
+        win.read_with(c, |w, _| {
+            !w.loading() && !w.busy() && w.outcome(0).is_some()
+        })
+    });
+    let tested = win.read_with(vcx, |w, _| {
+        (0..w.grid().rows.len())
+            .filter(|ri| w.outcome(*ri).is_some())
+            .count()
+    });
+    assert_eq!(tested, 4);
 }
 
-/// I11.9 A collection without saved connections shows the empty state, not a blank grid.
+/// I11.8 + opens the dialog with the kind picker: a tab for every group, products listed.
+#[gpui::test]
+async fn qa_i11_new_connection_picker(cx: &mut TestAppContext) {
+    let shop = fixture();
+    let (app, win, vcx) = open_section(cx, &shop, None);
+    click(vcx, "conn-new");
+    assert_eq!(
+        app.read_with(vcx, |v, _| v.tools.open),
+        Some(crate::panels::host::Tool::ConnEdit)
+    );
+    for sel in [
+        "conn-tab-db",
+        "conn-tab-msg",
+        "conn-tab-s",
+        "conn-tab-o",
+        "conn-tab-b",
+        "conn-pick-postgres",
+    ] {
+        visible(vcx, sel);
+    }
+    click(vcx, "conn-tab-msg");
+    visible(vcx, "conn-pick-kafka");
+    assert!(!shown(vcx, "conn-pick-postgres"));
+    click(vcx, "conn-pick-kafka");
+    assert!(win.read_with(vcx, |w, _| !w.picking()));
+}
+
+/// I11.9 A project without saved connections says so, with + to add one.
 #[gpui::test]
 async fn qa_i11_empty_state(cx: &mut TestAppContext) {
     let empty = Collection::new();
-    let (_app, win, vcx) = open_window(cx, &empty, Vec::new(), None);
+    let (_app, win, vcx) = open_section(cx, &empty, None);
     assert!(rows(&win, vcx).is_empty());
-    let summary = win.read_with(vcx, |w, _| w.summary_text());
-    assert!(summary.starts_with("0 connections"), "{summary}");
-    // Nothing to test, nothing to refresh: those buttons are not drawn.
-    for gone in ["conn-test-all", "conn-test-every", "conn-refresh"] {
-        assert!(!shown(vcx, gone), "{gone} hidden with 0 connections");
-    }
-    assert!(shown(vcx, "conn-new-db"), "the picker is the page");
+    visible(vcx, "conn-new");
+    assert!(!shown(vcx, "conn-group-db"));
     assert!(!win.read_with(vcx, |w, _| w.busy()));
 }
 
@@ -302,7 +270,7 @@ async fn qa_i11_live_test_all_services(cx: &mut TestAppContext) {
         return;
     }
     let c = super::qa_live::testenv_collection();
-    let (_app, win, vcx) = open_window(cx, &c, Vec::new(), Some("qa"));
+    let (_app, win, vcx) = open_section(cx, &c, Some("qa"));
     click(vcx, "conn-test-all");
     wait_until(vcx, "test all", |c| win.read_with(c, |w, _| !w.busy()));
     let rows = win.read_with(vcx, |w, _| {
@@ -310,7 +278,7 @@ async fn qa_i11_live_test_all_services(cx: &mut TestAppContext) {
             .rows
             .iter()
             .enumerate()
-            .map(|(ri, r)| (r.name.clone(), w.outcome(ri, 0).map(|o| o.text())))
+            .map(|(ri, r)| (r.name.clone(), w.outcome(ri).map(|o| o.text())))
             .collect::<Vec<_>>()
     });
     let text = |n: &str| {

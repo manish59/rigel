@@ -382,12 +382,16 @@ async fn i11_11(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.click(cx, "conn-group-db").await;
     q.pick_env(cx, "prod").await;
     let again = q
-        .wait(cx, "the environment switch tests again", 30, move |v, cx| {
-            let w = v.tools.conns.read(cx);
-            !w.busy() && w.outcome(ri).is_some()
-        })
+        .wait(
+            cx,
+            "the environment switch tests again",
+            30,
+            move |v, cx| {
+                let w = v.tools.conns.read(cx);
+                !w.busy() && w.outcome(ri).is_some()
+            },
+        )
         .await;
     q.check("every connection is tested again", again);
     q.shot(cx, "env-switched").await;
 }
-

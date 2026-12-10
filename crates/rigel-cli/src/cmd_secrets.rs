@@ -621,7 +621,6 @@ mod tests {
             value: value.into(),
             secret,
             enabled: true,
-            ..Default::default()
         }
     }
 

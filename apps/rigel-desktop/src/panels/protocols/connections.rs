@@ -309,7 +309,7 @@ pub struct Draft {
     pub original: Option<toml::Table>,
 }
 
-/// A field of the connection form that can differ per environment.
+/// A field of the connection form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fld {
     /// Address / URL / brokers / endpoint.
@@ -320,25 +320,6 @@ pub enum Fld {
     Password,
     /// Extra field (vhost, client id, region).
     Extra,
-}
-
-/// The collection's environments with their production flag (name or red colour), sorted.
-pub fn env_tabs(root: &Path) -> Vec<(String, bool)> {
-    let mut v: Vec<(String, bool)> =
-        std::fs::read_dir(crate::project_ui::env_dir(root).unwrap_or_default())
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .filter(|e| e.path().extension().is_some_and(|x| x == "toml"))
-            .filter_map(|e| rigel_model::fs::load_environment(&e.path()).ok())
-            .map(|e| {
-                let prod = rigel_model::env::is_production_env(&e);
-                (e.name, prod)
-            })
-            .collect();
-    v.sort();
-    v.dedup_by(|a, b| a.0 == b.0);
-    v
 }
 
 /// The form fields a connection table shows for `kind` (address, user, extra); secrets are

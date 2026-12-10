@@ -1177,109 +1177,131 @@ impl EnvEditor {
 
     fn grid(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
         let header = self.header_row(p, cx).into_any_element();
-        let rows: Vec<gpui::Div> = self.rows.iter().enumerate().map(|(i, r)| {
-            let on = r.enabled;
-            let secret = r.secret;
-            let renaming = self.key_rename.as_ref().filter(|k| k.old == r.key);
-            let key_cell: AnyElement = match renaming {
-                Some(k) => input_box(&k.input, p)
-                    .flex_1()
-                    .border_color(p.c(p.accent))
-                    .into_any_element(),
-                None => crate::qa::idiv(("var-key", i))
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .font_family(font::MONO)
-                    .text_size(s(font::S + 0.5))
-                    .text_color(p.c(p.tok_key))
-                    .when(!on, |d| d.opacity(0.55))
-                    .tooltip(crate::ui::tip("Double-click to rename everywhere"))
-                    .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
-                        if e.click_count() == 2 {
-                            this.start_key_rename(i, w, cx);
-                        }
-                    }))
-                    .child(r.key.clone())
-                    .into_any_element(),
-            };
-            let cells = r.cells.iter().enumerate().map(|(ei, c)| {
-                let empty = c.input.read(cx).value().is_empty();
-                // Red when the variable is on and this environment gives it no value.
-                let missing = empty && on;
-                input_box(&c.input, p)
-                    .w(s(COL_W))
-                    .flex_none()
-                    .when(missing, |d| {
-                        d.border_color(p.c(p.err).opacity(0.75))
-                            .bg(p.c(p.err).opacity(0.06))
-                    })
-                    .when(ei == self.sel, |d| d.when(!missing, |d| d.border_color(p.c(p.faint))))
-                    .when(!on, |d| d.opacity(0.55))
-            });
-            let main = div()
-                .flex()
-                .items_center()
-                .gap(s(6.))
-                .h(s(34.))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(s(4.))
-                        .w(s(KEY_W))
+        let rows: Vec<gpui::Div> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let on = r.enabled;
+                let secret = r.secret;
+                let renaming = self.key_rename.as_ref().filter(|k| k.old == r.key);
+                let key_cell: AnyElement = match renaming {
+                    Some(k) => input_box(&k.input, p)
+                        .flex_1()
+                        .border_color(p.c(p.accent))
+                        .into_any_element(),
+                    None => crate::qa::idiv(("var-key", i))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(font::MONO)
+                        .text_size(s(font::S + 0.5))
+                        .text_color(p.c(p.tok_key))
+                        .when(!on, |d| d.opacity(0.55))
+                        .tooltip(crate::ui::tip("Double-click to rename everywhere"))
+                        .on_click(cx.listener(move |this, e: &gpui::ClickEvent, w, cx| {
+                            if e.click_count() == 2 {
+                                this.start_key_rename(i, w, cx);
+                            }
+                        }))
+                        .child(r.key.clone())
+                        .into_any_element(),
+                };
+                let cells = r.cells.iter().enumerate().map(|(ei, c)| {
+                    let empty = c.input.read(cx).value().is_empty();
+                    // Red when the variable is on and this environment gives it no value.
+                    let missing = empty && on;
+                    input_box(&c.input, p)
+                        .w(s(COL_W))
                         .flex_none()
-                        .child(
-                            crate::qa::idiv(("var-on", i))
-                                .size(s(16.))
-                                .flex_none()
-                                .rounded(s(4.))
-                                .border_1()
-                                .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
-                                .when(on, |d| d.bg(p.c(p.accent)))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(s(10.))
-                                .text_color(p.c(p.on_accent))
-                                .tab_index(0)
-                                .focus(move |st| st.border_color(p.c(p.text)))
-                                .tooltip(crate::ui::tip("On in every environment"))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.toggle_enabled(i, cx)),
-                                )
-                                .child(if on { "✓" } else { "" }),
-                        )
-                        .child(key_cell)
-                        .child(
-                            crate::ui::icon_btn(
-                                ("var-secret", i),
-                                "@lock",
-                                "Secret: masked, stored securely, never written to a file",
-                                p,
+                        .when(missing, |d| {
+                            d.border_color(p.c(p.err).opacity(0.75))
+                                .bg(p.c(p.err).opacity(0.06))
+                        })
+                        .when(ei == self.sel, |d| {
+                            d.when(!missing, |d| d.border_color(p.c(p.faint)))
+                        })
+                        .when(!on, |d| d.opacity(0.55))
+                });
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(6.))
+                    .h(s(34.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(s(4.))
+                            .w(s(KEY_W))
+                            .flex_none()
+                            .child(
+                                crate::qa::idiv(("var-on", i))
+                                    .size(s(16.))
+                                    .flex_none()
+                                    .rounded(s(4.))
+                                    .border_1()
+                                    .border_color(if on { p.c(p.accent) } else { p.c(p.faint) })
+                                    .when(on, |d| d.bg(p.c(p.accent)))
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(s(10.))
+                                    .text_color(p.c(p.on_accent))
+                                    .tab_index(0)
+                                    .focus(move |st| st.border_color(p.c(p.text)))
+                                    .tooltip(crate::ui::tip("On in every environment"))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.toggle_enabled(i, cx)
+                                        }),
+                                    )
+                                    .child(if on { "✓" } else { "" }),
                             )
-                            .when(secret, |d| d.text_color(p.c(p.warn)).border_color(p.c(p.warn)))
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| this.toggle_secret(i, w, cx)),
+                            .child(key_cell)
+                            .child(
+                                crate::ui::icon_btn(
+                                    ("var-secret", i),
+                                    "@lock",
+                                    "Secret: masked, stored securely, never written to a file",
+                                    p,
+                                )
+                                .when(secret, |d| {
+                                    d.text_color(p.c(p.warn)).border_color(p.c(p.warn))
+                                })
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.toggle_secret(i, w, cx)),
+                                ),
                             ),
+                    )
+                    .children(cells)
+                    .child(
+                        crate::ui::icon_btn(
+                            ("var-rename", i),
+                            "@pencil",
+                            "Rename in every environment and request",
+                            p,
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.start_key_rename(i, w, cx)),
                         ),
-                )
-                .children(cells)
-                .child(
-                    crate::ui::icon_btn(("var-rename", i), "@pencil", "Rename in every environment and request", p)
-                        .on_click(cx.listener(move |this, _, w, cx| this.start_key_rename(i, w, cx))),
-                )
-                .child(
-                    crate::ui::icon_btn(("var-used", i), "@search", "Where it is used", p)
-                        .on_click(cx.listener(move |this, _, _, cx| this.find_usages(i, cx))),
-                )
-                .child(
-                    crate::ui::icon_btn(("var-del", i), "✕", "Delete from every environment", p)
+                    )
+                    .child(
+                        crate::ui::icon_btn(("var-used", i), "@search", "Where it is used", p)
+                            .on_click(cx.listener(move |this, _, _, cx| this.find_usages(i, cx))),
+                    )
+                    .child(
+                        crate::ui::icon_btn(
+                            ("var-del", i),
+                            "✕",
+                            "Delete from every environment",
+                            p,
+                        )
                         .on_click(cx.listener(move |this, _, w, cx| this.delete_key(i, w, cx))),
-                );
-            main
-        }).collect();
+                    )
+            })
+            .collect();
         let empty = self.rows.is_empty();
         div()
             .flex()

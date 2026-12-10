@@ -1,7 +1,6 @@
-//! The Connections window as the one place for connections: rows grouped by what a test
-//! uses them for, an empty window that offers every kind as a button, the New connection
-//! picker opening each kind's existing form, and the raw file's save-time checks. (It
-//! replaced the project settings' Integrations page.)
+//! The New / Edit connection dialog of the Connections sidebar (ADR 0038): the picker with a
+//! tab per group opening each kind's existing form, the raw file's save-time checks, and
+//! Edit opening the same editor as databases. (The list itself is in `qa_conn_window`.)
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -69,8 +68,8 @@ fn open(
                     scopes: Default::default(),
                     trusted: true,
                 }),
-                vec![],
                 Default::default(),
+                false,
                 cx,
             );
             w
@@ -141,78 +140,38 @@ const ALL_FILES: [(&str, &str); 5] = [
     ("browser.toml", "enabled = true\nheadless = true\n"),
 ];
 
-/// Nothing saved: the window offers every kind with its purpose and an Add button, all
-/// inside the window at a narrow width; no "save it somewhere else" text.
+/// The picker has a tab per group, each listing its products; Cancel closes the dialog.
 #[gpui::test]
-fn an_empty_window_offers_every_kind(cx: &mut TestAppContext) {
-    let (_win, _, vcx) = open(cx, project(&[]));
+fn the_picker_has_a_tab_per_group(cx: &mut TestAppContext) {
+    let (win, events, vcx) = open(cx, project(&[]));
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    assert!(win.read_with(vcx, |w, _| w.picking()));
     let scroll = shown(vcx, "conn-window-scroll").expect("the body");
     for key in ["db", "msg", "s", "o", "b"] {
-        assert!(
-            shown(vcx, &format!("conn-kind-{key}")).is_some(),
-            "{key} card"
-        );
-        let b = shown(vcx, &format!("conn-new-{key}")).expect("add button");
+        let b = shown(vcx, &format!("conn-tab-{key}")).unwrap_or_else(|| panic!("{key} tab"));
         assert!(
             b.right() <= scroll.right() + px(0.5),
-            "conn-new-{key} inside the window: {b:?} {scroll:?}"
+            "conn-tab-{key} inside the dialog: {b:?} {scroll:?}"
         );
     }
-    // The raw file is one quiet link under the cards, not a button on them.
-    assert!(shown(vcx, "conn-file-s").is_some());
-    assert!(shown(vcx, "conn-file-o").is_some());
-    // The picker is the page: no Cancel to go back to. (The header buttons that would do
-    // nothing are checked in `qa_i11_empty_state`; the first loading frame leaves stale
-    // bounds here.)
-    assert!(
-        shown(vcx, "conn-new-cancel").is_none(),
-        "nothing to go back to"
-    );
-}
-
-/// With connections, New connection opens the picker (compact, with Cancel) and Cancel goes
-/// back to the list.
-#[gpui::test]
-fn new_connection_shows_the_picker_over_a_list(cx: &mut TestAppContext) {
-    let (win, _, vcx) = open(cx, project(&ALL_FILES[..1]));
-    assert!(shown(vcx, "conn-kind-s").is_none(), "the list first");
-    click(vcx, "conn-new");
-    assert!(win.read_with(vcx, |w, _| w.picking()));
-    for key in ["db", "msg", "s", "o", "b"] {
-        assert!(shown(vcx, &format!("conn-kind-{key}")).is_some(), "{key}");
+    for (tab, product) in [
+        ("db", "postgres"),
+        ("msg", "kafka"),
+        ("s", "minio"),
+        ("o", "loki"),
+        ("b", "browser"),
+    ] {
+        click(vcx, &format!("conn-tab-{tab}"));
+        assert!(
+            shown(vcx, &format!("conn-pick-{product}")).is_some(),
+            "{product}"
+        );
     }
     click(vcx, "conn-new-cancel");
     assert!(!win.read_with(vcx, |w, _| w.picking()));
-}
-
-/// Rows sit under their group's title, in order; storage, logs & traces and browser each
-/// show a copyable example naming their own connection.
-#[gpui::test]
-fn connections_are_grouped_by_what_they_are_for(cx: &mut TestAppContext) {
-    let (win, _, vcx) = open(cx, project(&ALL_FILES));
-    assert_eq!(win.read_with(vcx, |w, _| w.grid().rows.len()), 4);
-    let mut last = px(-1.);
-    for key in ["db", "msg", "s", "o", "b"] {
-        let g = shown(vcx, &format!("conn-group-{key}")).unwrap_or_else(|| panic!("{key}"));
-        assert!(g.top() > last, "{key} below the group before it");
-        last = g.top();
-    }
-    for key in ["s", "o", "b"] {
-        assert!(
-            shown(vcx, &format!("conn-copy-{key}")).is_some(),
-            "{key} example"
-        );
-    }
-    assert!(shown(vcx, "conn-copy-db").is_none());
-    assert!(
-        shown(vcx, "conn-kind-s").is_none(),
-        "no picker over the list"
-    );
-    click(vcx, "conn-copy-s");
-    let copied = vcx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
-    assert!(
-        copied.is_some_and(|t| t.contains("pm.storage.get(\"files\"")),
-        "the example names the storage connection"
+    assert_eq!(
+        events.borrow().last(),
+        Some(&ConnWindowEvent::Editor(false))
     );
 }
 
@@ -221,30 +180,35 @@ fn connections_are_grouped_by_what_they_are_for(cx: &mut TestAppContext) {
 #[gpui::test]
 fn new_connection_opens_each_kinds_form(cx: &mut TestAppContext) {
     let (win, events, vcx) = open(cx, project(&ALL_FILES[..1]));
-    for (key, family) in [
-        ("msg", Family::Messaging),
-        ("s", Family::Storage),
-        ("o", Family::Observability),
+    for (tab, product, family) in [
+        ("msg", "kafka", Family::Messaging),
+        ("s", "minio", Family::Storage),
+        ("o", "loki", Family::Observability),
     ] {
-        click(vcx, "conn-new");
+        win.update(vcx, |w, cx| w.show_picker(cx));
         assert!(win.read_with(vcx, |w, _| w.picking()));
         assert!(shown(vcx, "conn-new-cancel").is_some());
-        click(vcx, &format!("conn-new-{key}"));
-        assert!(form_open(&win, vcx, family), "{key} opens its form");
-        assert!(shown(vcx, "conn-form-save").is_some(), "{key} form drawn");
+        click(vcx, &format!("conn-tab-{tab}"));
+        click(vcx, &format!("conn-pick-{product}"));
+        assert!(form_open(&win, vcx, family), "{product} opens its form");
+        assert!(
+            shown(vcx, "conn-form-save").is_some(),
+            "{product} form drawn"
+        );
         close_forms(&win, vcx);
     }
-    click(vcx, "conn-new");
-    click(vcx, "conn-new-db");
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    click(vcx, "conn-pick-postgres");
     assert_eq!(
         events.borrow().last(),
         Some(&ConnWindowEvent::Database {
-            new: true,
+            new: Some("postgres"),
             edit: None
         })
     );
-    click(vcx, "conn-new");
-    click(vcx, "conn-new-b");
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    click(vcx, "conn-tab-b");
+    click(vcx, "conn-pick-browser");
     let (item, creating, _, _) = win.read_with(vcx, |w, _| w.file_state()).unwrap();
     assert_eq!((item.kind, creating), (FileKind::Browser, true));
     click(vcx, "conn-file-save");
@@ -252,9 +216,8 @@ fn new_connection_opens_each_kinds_form(cx: &mut TestAppContext) {
         win.read_with(c, |w, _| w.file_state().is_none())
     });
     assert!(config::load_browser(&item_root(&win, vcx)).unwrap().enabled);
-    wait_until(vcx, "the browser group", |c| {
-        c.update(|w, _| w.refresh());
-        c.debug_bounds("conn-group-b").is_some()
+    wait_until(vcx, "the browser file listed", |c| {
+        win.read_with(c, |w, _| w.grid().root.join("browser.toml").exists())
     });
 }
 
@@ -266,12 +229,13 @@ fn item_root(win: &Entity<ConnWindow>, cx: &mut VisualTestContext) -> PathBuf {
 /// secret; a good one is saved and listed without Refresh.
 #[gpui::test]
 fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
-    let (win, _, vcx) = open(cx, project(&ALL_FILES[2..3]));
-    click(vcx, "conn-new");
-    click(vcx, "conn-file-s");
-    let template = config::template(FileKind::Storage);
+    let (win, _, vcx) = open(cx, project(&ALL_FILES[3..4]));
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    click(vcx, "conn-tab-o");
+    click(vcx, "conn-pick-elasticsearch");
+    let template = config::template(FileKind::Observability);
     win.update_in(vcx, |w, window, cx| {
-        w.type_file("files", template, window, cx)
+        w.type_file("logs", template, window, cx)
     });
     click(vcx, "conn-file-save");
     wait_until(vcx, "the name check", |c| {
@@ -292,7 +256,7 @@ fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
     win.update_in(vcx, |w, window, cx| {
         w.type_file(
             "avatars",
-            "kind = \"minio\"\nsecret = \"hunter2\"\n",
+            "kind = \"elasticsearch\"\nsecret = \"hunter2\"\n",
             window,
             cx,
         )
@@ -309,7 +273,7 @@ fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
     );
     assert!(shown(vcx, "conn-file-error").is_some());
     let root = item_root(&win, vcx);
-    let path = crate::project_ui::conns(&root).join("storage/avatars.toml");
+    let path = crate::project_ui::conns(&root).join("observability/avatars.toml");
     assert!(!path.exists(), "nothing written");
 
     win.update_in(vcx, |w, window, cx| {
@@ -322,19 +286,14 @@ fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
     });
 }
 
-/// Edit on a storage row opens the same editor as databases (Default and environment
-/// tabs); saving keeps what the form does not show and the list follows.
+/// Edit on a storage row opens the same editor as databases: one set of values; saving
+/// keeps what the form does not show and the list follows.
 #[gpui::test]
 fn storage_connections_use_the_same_editor(cx: &mut TestAppContext) {
     let (win, _, vcx) = open(cx, project(&ALL_FILES[2..3]));
     let ri = win.read_with(vcx, |w, _| w.find("files")).unwrap();
-    click(vcx, &format!("conn-edit-{ri}"));
+    win.update_in(vcx, |w, window, cx| w.edit_row(ri, window, cx));
     let storage = win.read_with(vcx, |w, _| w.form(Family::Storage));
-    assert_eq!(
-        storage.read_with(vcx, |p, _| p.form_tab_shown()),
-        Some(None),
-        "opens on Default"
-    );
     let addr = storage
         .read_with(vcx, |p, _| p.form_input(Fld::Addr))
         .unwrap();
@@ -342,9 +301,12 @@ fn storage_connections_use_the_same_editor(cx: &mut TestAppContext) {
         addr.read_with(vcx, |i, _| i.value().to_string()),
         "http://localhost:9000"
     );
-    click(vcx, "conn-env-tab-prod");
+    assert!(
+        shown(vcx, "conn-env-tab-prod").is_none(),
+        "no environment tabs"
+    );
     vcx.update(|w, cx| {
-        crate::panels::protocols::form::set_text(&addr, "https://s3.prod.example", w, cx)
+        crate::panels::protocols::form::set_text(&addr, "http://{{files_host}}:9000", w, cx)
     });
     let events: Rc<RefCell<Vec<crate::panels::protocols::conn_panel::ConnEvent>>> = Rc::default();
     let e2 = events.clone();
@@ -366,38 +328,26 @@ fn storage_connections_use_the_same_editor(cx: &mut TestAppContext) {
             1,
             "{ev:?}"
         );
-        assert_eq!(
-            ev.iter().filter(|e| **e == ConnEvent::Changed).count(),
-            1,
-            "{ev:?}"
-        );
     }
     let root = item_root(&win, vcx);
     let text = std::fs::read_to_string(crate::project_ui::conns(&root).join("storage/files.toml"))
         .unwrap();
     let t: toml::Table = text.parse().unwrap();
-    assert_eq!(t["endpoint"].as_str(), Some("http://localhost:9000"));
-    assert_eq!(
-        rigel_model::connection::env_section(&t, "prod").unwrap()["endpoint"].as_str(),
-        Some("https://s3.prod.example")
-    );
+    assert_eq!(t["endpoint"].as_str(), Some("http://{{files_host}}:9000"));
+    assert!(t.get("env").is_none(), "no environment section");
     assert_eq!(t["bucket"].as_str(), Some("uploads"));
     assert_eq!(t["secret_key_var"].as_str(), Some("MINIO_SECRET"));
     assert_eq!(t["access_key"].as_str(), Some("{{MINIO_USER}}"));
-    // The prod column now says where it points, without Refresh.
     wait_until(vcx, "the list again", |c| {
         win.read_with(c, |w, _| {
-            !w.loading()
-                && w.grid().rows[ri]
-                    .cells
-                    .iter()
-                    .any(|cell| cell.endpoint.contains("s3.prod.example"))
+            !w.loading() && w.grid().rows[ri].endpoint.contains("files_host")
         })
     });
 }
 
-/// In the app: the rail's Connections item opens the window (no sidebar list), and New
-/// connection → Database opens the Database window on its own New connection form.
+/// In the app: the rail's Connections item shows the sidebar list (no window), + opens the
+/// picker dialog, and a database product opens the Database window on its own New connection
+/// form.
 #[gpui::test]
 fn database_opens_the_database_window(cx: &mut TestAppContext) {
     use crate::panels::host::Tool;
@@ -406,13 +356,15 @@ fn database_opens_the_database_window(cx: &mut TestAppContext) {
     c.env("dev", &[]);
     let (app, vcx) = super::open_app(cx, &c.dir);
     click(vcx, "rail-connections");
-    assert_eq!(
-        app.read_with(vcx, |v, _| v.tools.open),
-        Some(Tool::Connections)
-    );
+    assert_eq!(app.read_with(vcx, |v, _| v.tools.open), None);
     let win = app.read_with(vcx, |v, _| v.tools.conns.clone());
     wait_until(vcx, "the list", |c| win.read_with(c, |w, _| !w.loading()));
-    click(vcx, "conn-new-db");
+    click(vcx, "conn-new");
+    assert_eq!(
+        app.read_with(vcx, |v, _| v.tools.open),
+        Some(Tool::ConnEdit)
+    );
+    click(vcx, "conn-pick-sqlite");
     assert_eq!(
         app.read_with(vcx, |v, _| v.tools.open),
         Some(Tool::Database)
@@ -424,8 +376,9 @@ fn database_opens_the_database_window(cx: &mut TestAppContext) {
 #[gpui::test]
 fn opening_another_project_closes_the_editors(cx: &mut TestAppContext) {
     let (win, _, vcx) = open(cx, project(&ALL_FILES));
-    click(vcx, "conn-new");
-    click(vcx, "conn-new-msg");
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    click(vcx, "conn-tab-msg");
+    click(vcx, "conn-pick-kafka");
     assert!(form_open(&win, vcx, Family::Messaging));
     win.update_in(vcx, |w, window, cx| {
         w.new_file(FileKind::Storage, window, cx)
@@ -440,8 +393,8 @@ fn opening_another_project_closes_the_editors(cx: &mut TestAppContext) {
                 scopes: Default::default(),
                 trusted: true,
             }),
-            vec![],
             Default::default(),
+            false,
             cx,
         )
     });
@@ -457,15 +410,17 @@ fn opening_another_project_closes_the_editors(cx: &mut TestAppContext) {
 #[gpui::test]
 fn new_connection_closes_an_open_form(cx: &mut TestAppContext) {
     let (win, _, vcx) = open(cx, project(&ALL_FILES[..2]));
-    click(vcx, "conn-new");
-    click(vcx, "conn-new-s");
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    click(vcx, "conn-tab-s");
+    click(vcx, "conn-pick-s3");
     assert!(form_open(&win, vcx, Family::Storage));
-    click(vcx, "conn-new");
+    win.update(vcx, |w, cx| w.show_picker(cx));
     assert!(win.read_with(vcx, |w, _| w.picking()));
     assert!(!form_open(&win, vcx, Family::Storage));
-    assert!(shown(vcx, "conn-kind-s").is_some());
+    assert!(shown(vcx, "conn-tab-s").is_some());
     // From the picker, another kind replaces an open form too.
-    click(vcx, "conn-new-msg");
+    click(vcx, "conn-tab-msg");
+    click(vcx, "conn-pick-kafka");
     assert!(form_open(&win, vcx, Family::Messaging));
 }
 
@@ -476,7 +431,7 @@ fn no_project_shows_an_empty_state(cx: &mut TestAppContext) {
     let (host, vcx) = cx.add_window_view(|window, cx| {
         Host(cx.new(|cx| {
             let mut w = ConnWindow::new(window, cx);
-            w.open(None, vec![], Default::default(), cx);
+            w.open(None, Default::default(), false, cx);
             w
         }))
     });
@@ -484,8 +439,7 @@ fn no_project_shows_an_empty_state(cx: &mut TestAppContext) {
     let win = host.read_with(vcx, |h, _| h.0.clone());
     win.update(vcx, |w, cx| w.show_picker(cx));
     assert!(!win.read_with(vcx, |w, _| w.picking()));
-    assert!(shown(vcx, "conn-new-db").is_none());
-    assert!(shown(vcx, "conn-kind-db").is_none());
+    assert!(shown(vcx, "conn-tab-db").is_none());
 }
 
 /// A raw file that cannot be read shows why and opens no editor (an empty file could
@@ -517,7 +471,7 @@ fn editing_a_database_names_the_connection(cx: &mut TestAppContext) {
     assert_eq!(
         events.borrow().last(),
         Some(&ConnWindowEvent::Database {
-            new: false,
+            new: None,
             edit: Some("orders".into())
         })
     );

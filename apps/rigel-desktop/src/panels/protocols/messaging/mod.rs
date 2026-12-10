@@ -458,12 +458,6 @@ impl MessagingView {
         &self.out
     }
 
-    /// Turn the console's Allow writes on or off (tests).
-    #[cfg(test)]
-    pub fn set_allow_writes(&mut self, on: bool) {
-        self.allow_writes = on;
-    }
-
     /// Set the console line.
     pub fn set_console(&mut self, c: &str, window: &mut Window, cx: &mut Context<Self>) {
         form::set_text(&self.console, c, window, cx);

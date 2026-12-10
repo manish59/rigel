@@ -1327,7 +1327,6 @@ async fn run_collection_once(
                     value: v.clone(),
                     secret: secret(k),
                     enabled: true,
-                    ..Default::default()
                 })
                 .collect(),
             hosts: Default::default(),

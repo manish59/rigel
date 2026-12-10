@@ -848,7 +848,6 @@ fn var(key: &str, value: &str) -> Variable {
         secret: false,
         enabled: true,
         description: None,
-        ..Default::default()
     }
 }
 

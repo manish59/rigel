@@ -6,10 +6,10 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Stateful, div};
 
+use super::ConnWindow;
 use super::groups::Group;
 use super::list::{self, Row};
 use super::probe::{self, Outcome};
-use super::ConnWindow;
 use crate::theme::{Palette, font, pal, radius, s};
 
 /// What the status dot of a connection shows.
@@ -206,7 +206,11 @@ impl ConnWindow {
                 cx.notify();
             }))
             .child(crate::ui::icon(
-                if open { "chevron-down" } else { "chevron-right" },
+                if open {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                },
                 13.0,
                 p.c(p.faint),
             ))
@@ -271,9 +275,8 @@ impl ConnWindow {
                     .child("Browser settings"),
             )
             .child(
-                tool_btn("conn-edit-browser", "pencil", "Edit connection", false, p).on_click(
-                    cx.listener(|this, _, window, cx| this.add_browser(window, cx)),
-                ),
+                tool_btn("conn-edit-browser", "pencil", "Edit connection", false, p)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_browser(window, cx))),
             )
             .into_any_element()
     }
@@ -287,7 +290,9 @@ impl ConnWindow {
             None => dot_tip(outcome),
         };
         let dot_el: AnyElement = match (&row.problem, dot) {
-            (Some(_), _) | (None, Dot::Failed) => crate::ui::icon("x", 11.0, p.c(p.err)).into_any_element(),
+            (Some(_), _) | (None, Dot::Failed) => {
+                crate::ui::icon("x", 11.0, p.c(p.err)).into_any_element()
+            }
             (None, Dot::Running) => {
                 crate::ui::icon("loader-circle", 11.0, p.c(p.accent)).into_any_element()
             }
@@ -386,10 +391,19 @@ mod tests {
     fn dots_follow_the_last_test() {
         assert_eq!(dot_of(None), Dot::Untested);
         assert_eq!(dot_of(Some(&Outcome::Running)), Dot::Running);
-        assert_eq!(dot_of(Some(&Outcome::Ok("Connected in 42 ms".into()))), Dot::Passed);
-        assert_eq!(dot_of(Some(&Outcome::Failed("refused".into()))), Dot::Failed);
+        assert_eq!(
+            dot_of(Some(&Outcome::Ok("Connected in 42 ms".into()))),
+            Dot::Passed
+        );
+        assert_eq!(
+            dot_of(Some(&Outcome::Failed("refused".into()))),
+            Dot::Failed
+        );
         assert_eq!(dot_of(Some(&Outcome::Restricted)), Dot::Blocked);
-        assert_eq!(dot_of(Some(&Outcome::SignIn(vec!["PW".into()]))), Dot::Blocked);
+        assert_eq!(
+            dot_of(Some(&Outcome::SignIn(vec!["PW".into()]))),
+            Dot::Blocked
+        );
         assert_eq!(dot_of(Some(&Outcome::NotAvailable)), Dot::Untested);
     }
 
@@ -407,6 +421,9 @@ mod tests {
     fn groups_show_their_count() {
         assert_eq!(group_title(Group::Databases, 2), "Databases (2)");
         assert_eq!(group_title(Group::Logs, 1), "Logs & traces (1)");
-        assert_eq!(group_test_tip(Group::Databases), "Test all database connections");
+        assert_eq!(
+            group_test_tip(Group::Databases),
+            "Test all database connections"
+        );
     }
 }

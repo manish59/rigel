@@ -99,7 +99,6 @@ pub fn generated_collection(folders: usize, per_folder: usize) -> Collection {
                 value: "http://localhost".into(),
                 secret: false,
                 enabled: true,
-                ..Default::default()
             }],
             hosts: Default::default(),
         }],

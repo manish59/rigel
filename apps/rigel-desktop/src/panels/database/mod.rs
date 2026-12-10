@@ -18,7 +18,6 @@ mod qa_hooks;
 mod sqlfile;
 mod tab;
 
-pub use self::copy::collection_name;
 pub use self::copy::set_recent as set_recent_collections;
 pub use self::edit::ConnEdited;
 
@@ -1532,7 +1531,12 @@ impl DatabaseView {
     }
 
     /// Switch the form to `kind`: the port follows the kind unless the user changed it.
-    pub(super) fn set_form_kind(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_form_kind(
+        &mut self,
+        kind: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(fi) = &mut self.form else {
             return;
         };
@@ -1763,11 +1767,8 @@ impl DatabaseView {
         let create = self.form.as_ref().is_some_and(|f| f.create_file);
         let sqlite = (config.kind == "sqlite").then_some(create);
         // Typed secrets are tried from memory; nothing is stored until Save.
-        let typed: Vec<(String, String)> = plan
-            .secrets
-            .into_iter()
-            .map(|(_, n, v)| (n, v))
-            .collect();
+        let typed: Vec<(String, String)> =
+            plan.secrets.into_iter().map(|(_, n, v)| (n, v)).collect();
         let ctx = conn::with_unsaved_secrets(&ctx, &typed);
         self.test_config(ctx, config, sqlite, cx);
     }
@@ -3436,10 +3437,7 @@ impl DatabaseView {
                 });
                 self.run(true, cx);
             }
-            0 if self.ctx.is_some()
-                && scenario.starts_with("form")
-                && scenario != "form-saved" =>
-            {
+            0 if self.ctx.is_some() && scenario.starts_with("form") && scenario != "form-saved" => {
                 self.demo = Some((scenario.clone(), 1));
                 // Outside render, the way a click opens it.
                 cx.defer_in(window, move |this, window, cx| {
@@ -3755,7 +3753,6 @@ mod tests_bugs;
 #[cfg(test)]
 mod tests_edit;
 #[cfg(test)]
-mod tests_env;
 #[cfg(test)]
 mod tests_form;
 #[cfg(test)]

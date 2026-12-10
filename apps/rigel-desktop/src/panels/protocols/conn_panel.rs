@@ -237,9 +237,7 @@ impl ConnPanel {
                 std::fs::read_to_string(file)
                     .ok()
                     .and_then(|t| t.parse::<toml::Table>().ok())
-                    .map(|t| {
-                        connections::missing_secrets(&self.scope, self.store.as_ref(), &t)
-                    })
+                    .map(|t| connections::missing_secrets(&self.scope, self.store.as_ref(), &t))
                     .unwrap_or_default()
             }
             _ => Vec::new(),
@@ -400,12 +398,6 @@ impl ConnPanel {
     #[cfg(test)]
     pub fn form_input(&self, k: Fld) -> Option<Entity<InputState>> {
         self.form.as_ref().map(|f| f.inputs()[&k].clone())
-    }
-
-    /// The form's Name input (tests and QA).
-    #[cfg(test)]
-    pub fn form_name_input(&self) -> Option<Entity<InputState>> {
-        self.form.as_ref().map(|f| f.name.clone())
     }
 
     fn set_form_kind(&mut self, kind: &'static str, window: &mut Window, cx: &mut Context<Self>) {

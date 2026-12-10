@@ -151,7 +151,6 @@ impl AppView {
                     value: value.clone(),
                     secret: false,
                     enabled: true,
-                    ..Default::default()
                 }),
             }
             prev

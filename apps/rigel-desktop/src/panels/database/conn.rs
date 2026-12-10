@@ -166,33 +166,6 @@ pub fn write_env_values(
     Ok(())
 }
 
-/// Create `environments/<name>.toml` (blocking) when the collection has no environment of
-/// that name: a tab added with "+ environment" in a connection editor.
-pub fn create_env(root: &Path, name: &str) -> Result<(), String> {
-    let dir = rigel_model::project::context_for(root)
-        .map_err(|e| e.to_string())?
-        .env_dir;
-    let exists = std::fs::read_dir(&dir).is_ok_and(|rd| {
-        rd.filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| p.extension().is_some_and(|x| x == "toml"))
-            .filter_map(|p| rigel_model::fs::load_environment(&p).ok())
-            .any(|e| rigel_model::connection::same_env(&e.name, name))
-    });
-    if exists {
-        return Ok(());
-    }
-    let env = rigel_model::Environment {
-        name: name.to_owned(),
-        color: None,
-        variables: Vec::new(),
-        hosts: Default::default(),
-    };
-    rigel_model::fs::save_environment(root, &env)
-        .map(|_| ())
-        .map_err(|e| format!("Cannot create environment {name}: {e}"))
-}
-
 /// Secret variables (user, password, URL) with no value for the active environment
 /// (blocking: reads the keychain). Empty when the connection can resolve its credentials.
 pub fn missing_credentials(ctx: &DbContext, config: &ConnectionConfig) -> Vec<String> {
