@@ -110,11 +110,19 @@ impl MessageHub {
                  remove that line to let tests send mail"
             );
         }
+        // A `{{` left after filling in variables means a variable is unset. Only the raw file
+        // value is checked, so a real password that contains `{{` (from `password_var`) is
+        // fine, and the message never prints a value (it may be a secret).
         let value = |k: &str| {
             let v = super::s(&t, k).unwrap_or_default();
-            if v.contains("{{") {
+            let raw = conn
+                .table
+                .get(k)
+                .and_then(toml::Value::as_str)
+                .unwrap_or("");
+            if raw.contains("{{") && v.contains("{{") {
                 Err(anyhow!(
-                    "connection `{name}`: `{k}` uses a variable that is not set ({v})"
+                    "connection `{name}`: `{k}` uses a variable that is not set"
                 ))
             } else {
                 Ok(v)
@@ -141,7 +149,13 @@ impl MessageHub {
         // `password_var` fills `password`; `password = "{{VAR}}"` was interpolated above.
         let password = Some(value("password")?).filter(|p| !p.is_empty());
 
+        let connect_host = self
+            .context()
+            .aliases
+            .lookup(&host)
+            .map(|ip| ip.to_string());
         let mut cfg = SmtpConfig::new(host, port);
+        cfg.connect_host = connect_host;
         cfg.security = security;
         cfg.username = username;
         cfg.password = password;
@@ -149,7 +163,7 @@ impl MessageHub {
         cfg.timeout = remaining
             .min(Duration::from_secs(30))
             .max(Duration::from_secs(1));
-        if let Some(h) = super::s(&t, "helo").filter(|h| !h.is_empty()) {
+        if let Some(h) = Some(value("helo")?).filter(|h| !h.is_empty()) {
             cfg.helo = h;
         }
 

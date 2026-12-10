@@ -4,9 +4,10 @@
 //! screen; [`smtp_table`] and [`save_smtp_connection`] are the pure parts (no UI).
 //!
 //! A connection has ONE set of values (project scope); environments differ through
-//! `{{variables}}` in `host` and the like. The password is never typed here: the form takes
-//! a secret name (`SMTP_PASSWORD`, read from the vault or `RIGEL_SECRET_SMTP_PASSWORD`) or a
-//! `{{variable}}`, so the file can go to git.
+//! `{{variables}}` in `host` and the like. The password is a hidden field: what is typed goes
+//! to the project vault under `SMTP_<CONNECTION>_PASSWORD` and the file only gets
+//! `password_var = "<that name>"`, so the file can go to git. A `{{variable}}` typed instead
+//! is written as it is.
 
 use std::path::Path;
 
@@ -14,6 +15,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, Entity, Window, div};
 use gpui_component::input::InputState;
 use rigel_model::connection::{Family, valid_name};
+use rigel_secrets::{SecretKey, SecretStore};
 
 use super::MailView;
 use crate::panels::protocols::form::{self, boxed, button, cell, heading, seg_sized};
@@ -32,21 +34,48 @@ pub struct SmtpFields {
     pub security: usize,
     /// Login name (empty: no login).
     pub username: String,
-    /// Secret name or `{{variable}}` holding the password (empty: no password).
-    pub password_secret: String,
+    /// The password to keep in the vault, or a `{{variable}}` (empty: no password).
+    pub password: String,
 }
 
 /// The security choices, in the order of [`SmtpFields::security`].
 pub const SECURITY: [(&str, &str); 3] =
     [("None", "none"), ("STARTTLS", "starttls"), ("TLS", "tls")];
 
-fn is_secret_name(v: &str) -> bool {
-    let mut cs = v.chars();
-    matches!(cs.next(), Some(c) if c.is_ascii_uppercase())
-        && cs.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+fn is_reference(v: &str) -> bool {
+    v.starts_with("{{") && v.ends_with("}}")
 }
 
-/// The connection file for `f`, or why it cannot be saved.
+/// The vault name for the password of connection `name`: `SMTP_<NAME>_PASSWORD`.
+pub fn password_secret_name(name: &str) -> String {
+    let n: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_uppercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("SMTP_{n}_PASSWORD")
+}
+
+fn connection_name(f: &SmtpFields) -> &str {
+    if f.name.trim().is_empty() {
+        "smtp"
+    } else {
+        f.name.trim()
+    }
+}
+
+/// The password to put in the vault (not a `{{variable}}`), if one was typed.
+fn typed_password(f: &SmtpFields) -> Option<&str> {
+    Some(f.password.as_str()).filter(|p| !p.is_empty() && !is_reference(p.trim()))
+}
+
+/// The connection file for `f`, or why it cannot be saved. A typed password appears only as
+/// `password_var` (the vault name); its value is never in the table.
 pub fn smtp_table(f: &SmtpFields) -> Result<toml::Table, String> {
     let host = f.host.trim();
     if host.is_empty() {
@@ -70,39 +99,53 @@ pub fn smtp_table(f: &SmtpFields) -> Result<toml::Table, String> {
     if !user.is_empty() {
         t.insert("username".into(), user.into());
     }
-    let secret = f.password_secret.trim();
-    if !secret.is_empty() {
-        if secret.starts_with("{{") && secret.ends_with("}}") {
-            t.insert("password".into(), secret.into());
-        } else if is_secret_name(secret) {
-            t.insert("password_var".into(), secret.into());
-        } else {
-            return Err(
-                "Enter the NAME of the secret that holds the password (for example \
-                 SMTP_PASSWORD), not the password itself. Rigel never saves passwords in files."
-                    .into(),
-            );
-        }
+    if typed_password(f).is_some() {
+        t.insert(
+            "password_var".into(),
+            password_secret_name(connection_name(f)).into(),
+        );
+    } else if is_reference(f.password.trim()) {
+        t.insert("password".into(), f.password.trim().into());
     }
     rigel_model::connection::check_save(&t)?;
     Ok(t)
 }
 
 /// Write `connections/messaging/<name>.toml` of the project at `root` (refuses an existing
-/// name, a bad name and credentials). Returns the connection name.
-pub fn save_smtp_connection(root: &Path, f: &SmtpFields) -> Result<String, String> {
-    let name = if f.name.trim().is_empty() {
-        "smtp"
-    } else {
-        f.name.trim()
-    };
+/// name and a bad name) and keep a typed password in the vault. Returns the connection name.
+pub fn save_smtp_connection(
+    root: &Path,
+    f: &SmtpFields,
+    store: &dyn SecretStore,
+) -> Result<String, String> {
+    let name = connection_name(f);
     if !valid_name(name) {
         return Err("The connection name may not contain / \\ : or start with a dot.".into());
     }
     let t = smtp_table(f)?;
-    let (dir, _) = rigel_hubs::project_of(root);
-    rigel_model::connection::save(&dir, Family::Messaging, name, &t, true)?;
-    Ok(name.to_owned())
+    let (dir, scope) = rigel_hubs::project_of(root);
+    if rigel_model::connection::list(&dir, Family::Messaging)
+        .iter()
+        .any(|c| c.name == name)
+    {
+        return Err(format!("A connection named `{name}` already exists"));
+    }
+    let key =
+        typed_password(f).map(|pw| (SecretKey::new(&scope, None, password_secret_name(name)), pw));
+    if let Some((key, pw)) = &key {
+        store
+            .set(key, pw)
+            .map_err(|e| format!("could not save the password: {e}"))?;
+    }
+    match rigel_model::connection::save(&dir, Family::Messaging, name, &t, true) {
+        Ok(_) => Ok(name.to_owned()),
+        Err(e) => {
+            if let Some((key, _)) = &key {
+                let _ = store.delete(key);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Names of the project's saved SMTP connections.
@@ -121,7 +164,7 @@ pub struct ConnForm {
     host: Entity<InputState>,
     port: Entity<InputState>,
     username: Entity<InputState>,
-    password_secret: Entity<InputState>,
+    password: Entity<InputState>,
     security: usize,
 }
 
@@ -133,7 +176,7 @@ impl ConnForm {
             host: form::input(window, cx, "smtp.example.test or {{smtp_host}}", ""),
             port: form::input(window, cx, "587", ""),
             username: form::input(window, cx, "login (optional)", ""),
-            password_secret: form::input(window, cx, "SMTP_PASSWORD", ""),
+            password: form::secret(window, cx, "password (kept in the project vault)"),
             security: 1,
         }
     }
@@ -146,7 +189,7 @@ impl ConnForm {
             port: form::text(&self.port, cx),
             security: self.security,
             username: form::text(&self.username, cx),
-            password_secret: form::text(&self.password_secret, cx),
+            password: form::text(&self.password, cx),
         }
     }
 
@@ -157,13 +200,14 @@ impl ConnForm {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<String, String> {
-        let name = save_smtp_connection(root, &self.fields(cx))?;
+        let store = crate::panels::env::secrets::default_store();
+        let name = save_smtp_connection(root, &self.fields(cx), store.as_ref())?;
         for e in [
             &self.name,
             &self.host,
             &self.port,
             &self.username,
-            &self.password_secret,
+            &self.password,
         ] {
             form::set_text(e, "", window, cx);
         }
@@ -218,14 +262,14 @@ impl ConnForm {
                     ))
                     .child(cell("User name", None, boxed(&self.username, p), p))
                     .child(cell(
-                        "Password secret",
+                        "Password",
                         None,
-                        boxed(&self.password_secret, p),
+                        boxed(&self.password, p),
                         p,
                     )),
             )
             .child(help(
-                "Port left empty: 25, 587 (STARTTLS) or 465 (TLS). The password is read from the secret with that name (the project's secrets, or RIGEL_SECRET_<NAME>); it is never written to the file.",
+                "Port left empty: 25, 587 (STARTTLS) or 465 (TLS). The password is kept in the project vault (as SMTP_<NAME>_PASSWORD) and never written to the file; type {{variable}} to use a variable instead.",
             ))
             .child(div().flex().child(
                 button("mail-save-conn", "Save connection", true, p)
@@ -243,35 +287,29 @@ mod tests {
             host: "{{smtp_host}}".into(),
             security: 1,
             username: "mailer".into(),
-            password_secret: "SMTP_PASSWORD".into(),
+            password: "hunter2".into(),
             ..Default::default()
         }
     }
 
     #[test]
-    fn a_secret_name_becomes_password_var_and_a_variable_stays_a_reference() {
+    fn a_typed_password_goes_to_the_vault_name_and_a_variable_stays_a_reference() {
         let t = smtp_table(&fields()).unwrap();
         assert_eq!(t["kind"].as_str(), Some("smtp"));
         assert_eq!(t["security"].as_str(), Some("starttls"));
-        assert_eq!(t["password_var"].as_str(), Some("SMTP_PASSWORD"));
+        assert_eq!(t["password_var"].as_str(), Some("SMTP_SMTP_PASSWORD"));
         assert!(!t.contains_key("password") && !t.contains_key("port"));
+        assert!(!format!("{t:?}").contains("hunter2"));
         let mut f = fields();
-        f.password_secret = "{{SMTP_PASSWORD}}".into();
+        f.password = "{{SMTP_PASSWORD}}".into();
         f.port = "2525".into();
         let t = smtp_table(&f).unwrap();
         assert_eq!(t["password"].as_str(), Some("{{SMTP_PASSWORD}}"));
         assert_eq!(t["port"].as_integer(), Some(2525));
-    }
-
-    #[test]
-    fn a_typed_password_is_refused_not_saved() {
-        for typed in ["hunter2", "my password", "p@ss", "Secret1"] {
-            let mut f = fields();
-            f.password_secret = typed.into();
-            let e = smtp_table(&f).unwrap_err();
-            assert!(e.contains("NAME of the secret"), "{typed}: {e}");
-            assert!(!e.contains(typed), "the error must not echo it: {e}");
-        }
+        assert_eq!(
+            password_secret_name("staging-mail"),
+            "SMTP_STAGING_MAIL_PASSWORD"
+        );
     }
 
     #[test]
@@ -285,20 +323,40 @@ mod tests {
     }
 
     #[test]
-    fn saving_writes_the_project_file_once_and_never_a_password() {
+    fn saving_keeps_the_password_in_the_vault_and_never_in_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        let name = save_smtp_connection(dir.path(), &fields()).unwrap();
-        assert_eq!(name, "smtp");
+        let store = rigel_secrets::MemoryStore::new();
+        let mut f = fields();
+        f.name = "staging-mail".into();
+        let name = save_smtp_connection(dir.path(), &f, &store).unwrap();
+        assert_eq!(name, "staging-mail");
         let text =
-            std::fs::read_to_string(dir.path().join("connections/messaging/smtp.toml")).unwrap();
-        assert!(text.contains("password_var = \"SMTP_PASSWORD\""), "{text}");
+            std::fs::read_to_string(dir.path().join("connections/messaging/staging-mail.toml"))
+                .unwrap();
+        assert!(
+            text.contains("password_var = \"SMTP_STAGING_MAIL_PASSWORD\""),
+            "{text}"
+        );
+        assert!(!text.contains("hunter2"), "{text}");
         assert!(text.contains("host = \"{{smtp_host}}\""), "{text}");
         assert!(!text.contains("[env."), "one set of values: {text}");
-        assert_eq!(saved_smtp_connections(dir.path()), vec!["smtp".to_owned()]);
-        let again = save_smtp_connection(dir.path(), &fields()).unwrap_err();
-        assert!(again.contains("already exists"), "{again}");
-        let mut f = fields();
+        let (_, scope) = rigel_hubs::project_of(dir.path());
+        let key = SecretKey::new(&scope, None, "SMTP_STAGING_MAIL_PASSWORD");
+        assert_eq!(store.get(&key).unwrap().as_deref(), Some("hunter2"));
+        assert_eq!(
+            saved_smtp_connections(dir.path()),
+            vec!["staging-mail".to_owned()]
+        );
+        // A second save under the same name is refused and leaves the vault alone.
+        let mut g = f.clone();
+        g.password = "other".into();
+        let again = save_smtp_connection(dir.path(), &g, &store).unwrap_err();
+        assert!(
+            again.contains("already exists") && !again.contains("other"),
+            "{again}"
+        );
+        assert_eq!(store.get(&key).unwrap().as_deref(), Some("hunter2"));
         f.name = "../x".into();
-        assert!(save_smtp_connection(dir.path(), &f).is_err());
+        assert!(save_smtp_connection(dir.path(), &f, &store).is_err());
     }
 }

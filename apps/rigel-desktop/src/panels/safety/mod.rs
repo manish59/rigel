@@ -8,7 +8,7 @@
 
 mod app;
 mod demo;
-mod policy;
+pub(crate) mod policy;
 pub mod scan;
 pub mod secrets;
 #[cfg(test)]

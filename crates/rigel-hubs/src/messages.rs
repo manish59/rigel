@@ -687,12 +687,8 @@ pub(crate) fn apply_aliases(kind: &str, t: &mut toml::Table, a: &rigel_model::ho
                 t.insert("brokers".into(), toml::Value::String(m));
             }
         }
-        // Encrypted connections keep the host name: the certificate is checked against it.
-        "smtp" if s(t, "security").is_none_or(|v| matches!(v.trim(), "" | "none" | "plain")) => {
-            if let Some(ip) = s(t, "host").and_then(|h| a.lookup(&h)) {
-                t.insert("host".into(), toml::Value::String(ip.to_string()));
-            }
-        }
+        // `smtp` aliases are applied by the mail sender: it connects to the IP and still
+        // checks the certificate against the host name.
         "mqtt" => {
             if let Some(ip) = s(t, "host").and_then(|h| a.lookup(&h)) {
                 t.insert("host".into(), toml::Value::String(ip.to_string()));

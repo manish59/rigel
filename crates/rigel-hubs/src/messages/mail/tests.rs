@@ -187,3 +187,62 @@ fn address_lists_split_outside_quotes_and_angle_brackets() {
     );
     assert!(split_addresses("  ,; ").is_empty());
 }
+
+fn hub_with(dir: &Path, k: &str, v: &str) -> Arc<MessageHub> {
+    let mut vars = rigel_script::VariableScopes::default();
+    vars.environment.insert(k.into(), v.into());
+    vars.environment
+        .insert("smtp_host".into(), "127.0.0.1".into());
+    let h = MessageHub::new(dir.to_path_buf());
+    h.set_context(HubContext {
+        vars,
+        env_name: Some("dev".into()),
+        scope: "scope".into(),
+        store: Some(Arc::new(rigel_secrets::MemoryStore::new())),
+        ..HubContext::default()
+    });
+    h
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unset_variable_error_never_prints_a_secret_value() {
+    let dir = tempfile::tempdir().unwrap();
+    // `A` is set, `B` is not: the half-filled value must not be echoed.
+    write(
+        dir.path(),
+        "connections/messaging/smtp.toml",
+        "kind = \"smtp\"\nhost = \"127.0.0.1\"\nport = 1\nusername = \"{{A}}{{B}}\"\n",
+    );
+    let h = hub_with(dir.path(), "A", "topsecret");
+    let mut a = arg();
+    a["from"] = json!("t@example.test");
+    let e = err_of(h.run(a, Duration::from_secs(5)).await);
+    assert!(e.contains("`username`") && e.contains("not set"), "{e}");
+    assert!(!e.contains("topsecret") && !e.contains("{{"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_password_with_braces_from_password_var_is_not_mistaken_for_a_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    connection(dir.path(), 1, "");
+    let h = hub_with(dir.path(), "SMTP_PW", "p{{w}}d");
+    let mut a = arg();
+    a["from"] = json!("t@example.test");
+    let e = err_of(h.run(a, Duration::from_secs(5)).await);
+    assert!(!e.contains("not set") && !e.contains("p{{w}}d"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ehlo_name_with_a_line_break_is_refused() {
+    let (store, srv) = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    connection(
+        dir.path(),
+        srv.local_addr.port(),
+        "helo = \"a\\r\\nRCPT TO:<x@y>\"\n",
+    );
+    let h = hub(dir.path(), "dev", false);
+    let e = err_of(h.run(arg(), Duration::from_secs(5)).await);
+    assert!(e.contains("EHLO name"), "{e}");
+    assert!(store.list(&Filter::default()).is_empty());
+}

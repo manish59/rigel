@@ -171,10 +171,7 @@ impl MailView {
             payload_h: 0.0,
             vh: 800.0,
             scopes: VariableScopes::default(),
-            scope: Scope {
-                trusted: true,
-                ..Default::default()
-            },
+            scope: Scope::default(),
             sending: false,
             status: None,
             outcome: None,
@@ -222,6 +219,8 @@ impl MailView {
         if self.sending {
             return;
         }
+        // A typed confirmation is good for one send attempt, whatever happens to it.
+        let confirmed = std::mem::take(&mut self.confirmed);
         if !self.scope.trusted {
             self.fail("Restricted workspace: trust it to send mail.", cx);
             return;
@@ -238,7 +237,7 @@ impl MailView {
             self.fail(&e, cx);
             return;
         }
-        if self.scope.production && !self.confirmed {
+        if self.scope.production && !confirmed {
             self.confirming = true;
             self.status = Some(format!(
                 "Production environment: type {} below to send",
@@ -247,7 +246,6 @@ impl MailView {
             cx.notify();
             return;
         }
-        self.confirmed = false;
         self.confirming = false;
         self.status = None;
         self.sending = true;
@@ -270,7 +268,9 @@ impl MailView {
             self.scope.env.clone(),
             self.scope.production,
         );
-        let job = runtime().spawn(send_job(root, spec, scopes, env, production));
+        // Only a typed confirmation lifts the hub's production check.
+        let allow_prod = production && confirmed;
+        let job = runtime().spawn(send_job(root, spec, scopes, env, allow_prod, production));
         cx.spawn(async move |this, cx| {
             let r = job.await.unwrap_or_else(|e| Err(e.to_string()));
             this.update(cx, |t, cx| t.finish(r, cx)).ok();
@@ -536,21 +536,49 @@ async fn send_job(
     spec: MailSpec,
     scopes: VariableScopes,
     env: Option<String>,
+    allow_prod_publish: bool,
     production: bool,
 ) -> Result<serde_json::Value, String> {
     use rigel_script::MessageService as _;
     let arg = rigel_engine::protocol::mail_arg(&spec, &root).await?;
     let (_, scope) = rigel_hubs::project_of(&root);
+    // The same policy and `[hosts]` aliases a run applies (this screen only sends in a trusted
+    // project).
+    let loaded = crate::panels::safety::policy::effective(&root, true)
+        .map_err(|e| format!("Policy error, mail not sent: {e}"))?;
+    let aliases = {
+        let (root, env) = (root.clone(), env.clone());
+        tokio::task::spawn_blocking(move || {
+            let ctx = rigel_model::project::context_for(&root).ok()?;
+            let env = env?;
+            let (e, _) = rigel_model::fs::environment_files(&ctx.env_dir)
+                .ok()?
+                .into_iter()
+                .find(|(e, _)| e.name == env)?;
+            Some(ctx.with_overlay(&e).unwrap_or(e).host_aliases())
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    };
+    let collection = root.file_name().map(|n| n.to_string_lossy().into_owned());
+    let guard = (!loaded.policy.is_empty()).then(|| {
+        crate::panels::safety::policy::guard(loaded.policy, env.clone(), collection, false)
+    });
     let hub = rigel_hubs::MessageHub::new(root);
+    if let Some(g) = guard {
+        hub.set_guard(g);
+    }
     hub.set_context(rigel_hubs::HubContext {
         vars: scopes,
         env_name: env,
         scope,
         store: Some(crate::panels::env::secrets::default_store()),
         production,
-        // The production confirmation was typed in this screen before the job started.
-        allow_prod_publish: true,
-        aliases: Default::default(),
+        // True only when the production confirmation was typed for this send.
+        allow_prod_publish,
+        aliases,
     });
     // The hub's own calls block on its runtime handle: run them on a blocking thread.
     tokio::task::spawn_blocking(move || hub.call(arg, std::time::Duration::from_secs(60)))

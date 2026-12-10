@@ -31,6 +31,11 @@ use tokio::net::TcpStream;
 use crate::tls::TlsMaterial;
 use crate::{MessagingError, Result};
 
+/// Most recipients (To, Cc and Bcc together) of one message.
+pub const MAX_RECIPIENTS: usize = 100;
+/// Longest header line (name, separator and value) Rigel writes.
+const MAX_HEADER_BYTES: usize = 998;
+
 /// Attachments of one message may not add up to more than this many bytes (10 MiB).
 pub const MAX_ATTACHMENT_BYTES: usize = 10 * 1024 * 1024;
 
@@ -89,8 +94,11 @@ pub struct SmtpConfig {
     pub password: Option<String>,
     /// TLS trust settings (`insecure` skips certificate verification).
     pub tls: TlsMaterial,
-    /// Name announced in EHLO.
+    /// Name announced in EHLO (a host name or address literal; checked before connecting).
     pub helo: String,
+    /// Connect to this host or IP instead of `host` (a `[hosts]` alias); the certificate and
+    /// the TLS server name are still checked against `host`.
+    pub connect_host: Option<String>,
     /// Bound for each step (connect, one command and its reply).
     pub timeout: Duration,
 }
@@ -106,6 +114,7 @@ impl SmtpConfig {
             password: None,
             tls: TlsMaterial::default(),
             helo: "rigel.local".into(),
+            connect_host: None,
             timeout: Duration::from_secs(30),
         }
     }
@@ -520,6 +529,12 @@ impl Email {
         add("To", &self.to, Some(&mut header_to))?;
         add("Cc", &self.cc, Some(&mut header_cc))?;
         add("Bcc", &self.bcc, None)?;
+        if recipients.len() > MAX_RECIPIENTS {
+            return Err(config_err(format!(
+                "the message has {} recipients; the limit is {MAX_RECIPIENTS} (To, Cc and Bcc together)",
+                recipients.len()
+            )));
+        }
         if recipients.is_empty() {
             return Err(config_err(
                 "the message has no recipient: set To (or Cc / Bcc)",
@@ -539,6 +554,11 @@ impl Email {
                 )));
             }
             check_value(&format!("header `{name}`"), value)?;
+            if name.len() + value.len() + 2 > MAX_HEADER_BYTES {
+                return Err(config_err(format!(
+                    "header `{name}` is longer than {MAX_HEADER_BYTES} bytes"
+                )));
+            }
         }
         let total: usize = self.attachments.iter().map(|a| a.data.len()).sum();
         if total > MAX_ATTACHMENT_BYTES {
@@ -802,6 +822,21 @@ impl Session {
     }
 }
 
+/// An EHLO argument: a host name or `[address literal]`, nothing that could end the line.
+fn check_helo(h: &str) -> Result<()> {
+    let ok = !h.is_empty()
+        && h.len() <= 255
+        && h.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']'));
+    if ok {
+        Ok(())
+    } else {
+        Err(config_err(
+            "the EHLO name must be a host name or [address] (letters, digits, . - _ : only)",
+        ))
+    }
+}
+
 fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
         || host
@@ -828,6 +863,7 @@ async fn tls_wrap(
 /// Send `email` through the server in `cfg`.
 pub async fn send(cfg: &SmtpConfig, email: &Email) -> Result<SmtpReceipt> {
     let built = email.build()?;
+    check_helo(&cfg.helo)?;
     if cfg.username.is_some() && cfg.security == Security::None && !is_loopback(&cfg.host) {
         return Err(config_err(format!(
             "refusing to send a password to {} without encryption: set security to starttls or tls",
@@ -836,7 +872,10 @@ pub async fn send(cfg: &SmtpConfig, email: &Email) -> Result<SmtpReceipt> {
     }
     let tcp = tokio::time::timeout(
         cfg.timeout,
-        TcpStream::connect((cfg.host.as_str(), cfg.port)),
+        TcpStream::connect((
+            cfg.connect_host.as_deref().unwrap_or(cfg.host.as_str()),
+            cfg.port,
+        )),
     )
     .await
     .map_err(|_| MessagingError::Timeout("connect"))?
@@ -935,5 +974,7 @@ async fn run(s: &mut Session, built: &Built) -> Result<SmtpReceipt> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_more;
 #[cfg(test)]
 mod tests_tls;

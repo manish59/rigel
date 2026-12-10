@@ -43,3 +43,4 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0034](0034-test-services-and-fake-identity-provider.md) | Test services and a fake identity provider | Proposed |
 | [0036](0036-connections-in-one-window.md) | Every connection (databases, messaging, storage, logs & traces, browser) is listed, added, edited and tested in the Connections window, grouped by what a test uses it for; the settings Integrations tab and the sidebar list are removed | accepted |
 | [0037](0037-secrets-vault-with-one-master-key.md) | Secret values live in one AES-256-GCM vault file per project under one OS-protected master key (one keychain item, DPAPI on Windows): at most one prompt per process; amends the storage wording of 0030 | accepted |
+| [0038](0038-hand-written-smtp-client.md) | Outbound mail uses a small hand-written SMTP client (no `lettre`): no new dependency tree, full control over injection, TLS and secret handling | accepted |
