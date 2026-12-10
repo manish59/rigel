@@ -36,7 +36,6 @@ enum Tab {
     Scripts,
     Hooks,
     Fixtures,
-    Integrations,
     Network,
 }
 
@@ -48,7 +47,6 @@ impl Tab {
             Tab::Scripts => "Scripts",
             Tab::Hooks => "Setup / teardown",
             Tab::Fixtures => "Fixtures",
-            Tab::Integrations => "Connections",
             Tab::Network => "Network",
         }
     }
@@ -61,7 +59,6 @@ impl Tab {
             Tab::Hooks => "repeat",
             Tab::Network => "network",
             Tab::Fixtures => "package",
-            Tab::Integrations => "plug",
         }
     }
 }
@@ -80,7 +77,6 @@ pub struct CollSettingsView {
     hook_scripts: AnyView,
     network: AnyView,
     fixtures: Entity<fixtures::FixturesView>,
-    integrations: Entity<integrations::IntegrationsView>,
     tab: Tab,
     status: Option<String>,
     saving: bool,
@@ -110,8 +106,6 @@ impl CollSettingsView {
         let hook_scripts = scripts::build_labeled(&ctx(&hooks), ("Setup", "Teardown"), window, cx);
         let network = (settings::DEF.build)(&ctx(&main), window, cx);
         let fixtures = cx.new(|_| fixtures::FixturesView::new(root.clone()));
-        let integrations =
-            cx.new(|cx| integrations::IntegrationsView::new(root.clone(), window, cx));
         let name_text = settings.name.clone();
         let desc_text = settings.description.clone();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(name_text));
@@ -134,10 +128,8 @@ impl CollSettingsView {
             hook_scripts,
             network,
             fixtures,
-            integrations,
             tab: match std::env::var("RIGEL_DEMO_SETTINGS").as_deref() {
                 Ok("fixtures") if is_collection => Tab::Fixtures,
-                Ok("integrations") if is_collection => Tab::Integrations,
                 Ok("scripts") => Tab::Scripts,
                 _ => Tab::Overview,
             },
@@ -159,7 +151,6 @@ impl CollSettingsView {
                 Tab::Scripts,
                 Tab::Hooks,
                 Tab::Fixtures,
-                Tab::Integrations,
                 Tab::Network,
             ],
             Target::Folder(_) => vec![Tab::Overview, Tab::Auth, Tab::Scripts, Tab::Hooks],
@@ -328,10 +319,6 @@ impl Render for CollSettingsView {
             Tab::Fixtures => div()
                 .size_full()
                 .child(self.fixtures.clone())
-                .into_any_element(),
-            Tab::Integrations => div()
-                .size_full()
-                .child(self.integrations.clone())
                 .into_any_element(),
             Tab::Network => div()
                 .flex()

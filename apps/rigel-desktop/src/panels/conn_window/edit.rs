@@ -1,0 +1,795 @@
+//! Adding and editing from the Connections window: the New connection kind picker, the
+//! shared connection forms (messaging, storage, logs & traces; Default + per-environment
+//! values, ADR 0027), the raw file editor (browser settings, and storage / logs kinds the
+//! form does not offer) and the grouped grid with each group's script example.
+//!
+//! Nothing here connects. The raw file is checked the way a run loads it before it is
+//! written: valid name, unique in its group, no literal secret (a `*_var` names one).
+
+use gpui::prelude::*;
+use gpui::{ClipboardItem, Context, Entity, FontWeight, SharedString, Window, div};
+use gpui_component::input::Input;
+use rigel_integrations::config::{self, FileKind};
+use rigel_model::connection::Family;
+
+use super::groups::{self, Group};
+use super::list::{self, Folder};
+use super::{ConnWindow, ConnWindowEvent, Here};
+use crate::panels::coll_settings::integrations::{self, Item};
+use crate::panels::protocols::conn_panel::{ConnEvent, ConnPanel};
+use crate::panels::protocols::connections::{self, Scope};
+use crate::theme::{font, pal, radius, s};
+use crate::ui::{BtnKind, BtnSize, button, icon_btn, settings_card, settings_group};
+
+/// The connection forms the window opens (one per family).
+pub struct Forms {
+    /// Messaging (Kafka, AMQP, MQTT, NATS, Redis).
+    pub msg: Entity<ConnPanel>,
+    /// Storage (S3, MinIO, R2, GCS).
+    pub storage: Entity<ConnPanel>,
+    /// Logs & traces (Loki, Jaeger).
+    pub obs: Entity<ConnPanel>,
+}
+
+impl Forms {
+    /// The three forms, and subscriptions that list the window again after a save.
+    pub fn new(
+        window: &mut Window,
+        cx: &mut Context<ConnWindow>,
+    ) -> (Self, Vec<gpui::Subscription>) {
+        let make = |family: Family, window: &mut Window, cx: &mut Context<ConnWindow>| {
+            let kinds = connections::form_kinds(family)
+                .iter()
+                .map(|(_, k)| *k)
+                .collect();
+            cx.new(|cx| {
+                let mut c = ConnPanel::new(family, kinds, window, cx);
+                c.form_only = true;
+                c
+            })
+        };
+        let forms = Forms {
+            msg: make(Family::Messaging, window, cx),
+            storage: make(Family::Storage, window, cx),
+            obs: make(Family::Observability, window, cx),
+        };
+        let subs = forms
+            .all()
+            .into_iter()
+            .map(|f| {
+                cx.subscribe(&f, |this: &mut ConnWindow, _, ev: &ConnEvent, cx| {
+                    if *ev == ConnEvent::Changed {
+                        this.picking = false;
+                        this.reload(cx);
+                    }
+                })
+            })
+            .collect();
+        (forms, subs)
+    }
+
+    fn all(&self) -> [Entity<ConnPanel>; 3] {
+        [self.msg.clone(), self.storage.clone(), self.obs.clone()]
+    }
+
+    /// The form of `family`.
+    pub fn of(&self, family: Family) -> &Entity<ConnPanel> {
+        match family {
+            Family::Messaging => &self.msg,
+            Family::Storage => &self.storage,
+            Family::Observability => &self.obs,
+        }
+    }
+
+    /// Point every form at the open collection.
+    pub fn set_scope(&self, here: Option<&Here>, cx: &mut Context<ConnWindow>) {
+        let scope = Scope {
+            root: here.map(|h| h.root.clone()),
+            env: here.and_then(|h| h.env.clone()),
+            production: false,
+            trusted: here.is_none_or(|h| h.trusted),
+            scopes: here.map(|h| h.scopes.clone()).unwrap_or_default(),
+        };
+        for f in self.all() {
+            let scope = scope.clone();
+            f.update(cx, |f, cx| f.set_scope(scope, cx));
+        }
+    }
+
+    /// The form being filled, if any.
+    pub fn open_form(&self, cx: &gpui::App) -> Option<Entity<ConnPanel>> {
+        self.all().into_iter().find(|f| f.read(cx).form_open())
+    }
+}
+
+/// A raw connection file being edited.
+pub struct FileEdit {
+    /// The file (for a new storage / logs file the name comes from the Name field).
+    pub item: Item,
+    /// Not on disk yet.
+    pub creating: bool,
+    /// Delete was clicked once.
+    pub confirm_delete: bool,
+    /// What is wrong with the name (shown under it).
+    pub name_error: Option<String>,
+    /// What is wrong with the file (shown under it).
+    pub error: Option<String>,
+}
+
+/// The form kind a group's New connection opens on.
+fn first_kind(g: Group) -> &'static str {
+    match g {
+        Group::Messaging => "kafka",
+        Group::Storage => "s3",
+        Group::Logs => "loki",
+        _ => "",
+    }
+}
+
+impl ConnWindow {
+    /// Show the New connection kind picker.
+    pub fn show_picker(&mut self, cx: &mut Context<Self>) {
+        self.picking = true;
+        self.file = None;
+        cx.notify();
+    }
+
+    /// Add a connection of group `g`: its form (databases: the Database window's), or the
+    /// browser settings file.
+    pub fn add(&mut self, g: Group, window: &mut Window, cx: &mut Context<Self>) {
+        self.note = None;
+        match g {
+            Group::Databases => cx.emit(ConnWindowEvent::Database { new: true }),
+            Group::Messaging | Group::Storage | Group::Logs => {
+                let family = match g {
+                    Group::Messaging => Family::Messaging,
+                    Group::Storage => Family::Storage,
+                    _ => Family::Observability,
+                };
+                let kind = first_kind(g);
+                self.file = None;
+                self.forms
+                    .of(family)
+                    .update(cx, |f, cx| f.open_form(kind, window, cx));
+                self.picking = false;
+            }
+            Group::Browser => {
+                if self.browser {
+                    self.open_file(
+                        integrations::free_item(&self.root(), FileKind::Browser),
+                        false,
+                        window,
+                        cx,
+                    );
+                } else {
+                    self.new_file(FileKind::Browser, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn root(&self) -> std::path::PathBuf {
+        self.here
+            .as_ref()
+            .map(|h| h.root.clone())
+            .unwrap_or_default()
+    }
+
+    /// Start a new raw file of `kind` from its template.
+    pub fn new_file(&mut self, kind: FileKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.here.is_none() {
+            return;
+        }
+        let item = integrations::free_item(&self.root(), kind);
+        self.file_name
+            .update(cx, |st, cx| st.set_value(item.name.clone(), window, cx));
+        self.file_text.update(cx, |st, cx| {
+            st.set_value(config::template(kind), window, cx)
+        });
+        self.file = Some(FileEdit {
+            item,
+            creating: true,
+            confirm_delete: false,
+            name_error: None,
+            error: None,
+        });
+        self.picking = false;
+        cx.notify();
+    }
+
+    /// Edit the file of `item` as it is on disk.
+    fn open_file(
+        &mut self,
+        item: Item,
+        creating: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = integrations::path_of(&self.root(), item.kind, &item.rel);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        self.file_text
+            .update(cx, |st, cx| st.set_value(text, window, cx));
+        self.file = Some(FileEdit {
+            item,
+            creating,
+            confirm_delete: false,
+            name_error: None,
+            error: None,
+        });
+        self.picking = false;
+        cx.notify();
+    }
+
+    /// Edit row `ri`: its form, the Database window, or its file.
+    pub fn edit_row(&mut self, ri: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.grid.rows.get(ri).cloned() else {
+            return;
+        };
+        self.note = None;
+        match row.folder {
+            Folder::Databases => cx.emit(ConnWindowEvent::Database { new: false }),
+            Folder::Service(family) if row.problem.is_none() && form_kind(family, &row.kind) => {
+                self.file = None;
+                self.forms
+                    .of(family)
+                    .update(cx, |f, cx| f.open_edit(&row.name, None, window, cx));
+            }
+            Folder::Service(family @ (Family::Storage | Family::Observability)) => {
+                let kind = if family == Family::Storage {
+                    FileKind::Storage
+                } else {
+                    FileKind::Observability
+                };
+                self.open_file(integrations::named_item(kind, &row.name), false, window, cx);
+            }
+            Folder::Service(Family::Messaging) => {}
+        }
+        cx.notify();
+    }
+
+    /// Save the raw file after checking it (name, unique in its group, loads, no literal
+    /// secret).
+    pub fn save_file(&mut self, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.file else {
+            return;
+        };
+        let Some(root) = self.here.as_ref().map(|h| h.root.clone()) else {
+            return;
+        };
+        f.name_error = None;
+        f.error = None;
+        if f.creating && f.item.kind != FileKind::Browser {
+            let name = self.file_name.read(cx).value().trim().to_owned();
+            if !config::valid_name(&name) {
+                f.name_error = Some("Enter a name (letters, digits, - and _)".into());
+                cx.notify();
+                return;
+            }
+            let item = integrations::named_item(f.item.kind, &name);
+            if integrations::path_of(&root, item.kind, &item.rel).exists() {
+                f.name_error = Some(format!(
+                    "A {} connection named `{name}` already exists",
+                    if item.kind == FileKind::Storage {
+                        "storage"
+                    } else {
+                        "logs & traces"
+                    }
+                ));
+                cx.notify();
+                return;
+            }
+            f.item = item;
+        }
+        let text = self.file_text.read(cx).value().to_string();
+        match integrations::save(&root, &f.item, &text, f.creating) {
+            Ok(()) => {
+                self.note = Some((true, format!("Saved {}", shown_path(&f.item))));
+                self.file = None;
+                self.reload(cx);
+            }
+            Err(e) => f.error = Some(e),
+        }
+        cx.notify();
+    }
+
+    /// Delete (second click) or discard the raw file.
+    pub fn delete_file(&mut self, cx: &mut Context<Self>) {
+        let root = self.root();
+        let Some(f) = &mut self.file else {
+            return;
+        };
+        if f.creating {
+            self.file = None;
+        } else if !f.confirm_delete {
+            f.confirm_delete = true;
+        } else {
+            match integrations::delete(&root, &f.item) {
+                Ok(()) => {
+                    self.note = Some((true, format!("Deleted {}", shown_path(&f.item))));
+                    self.file = None;
+                    self.reload(cx);
+                }
+                Err(e) => f.error = Some(e),
+            }
+        }
+        cx.notify();
+    }
+
+    /// The Edit button of row `ri` (none when nothing here can edit it).
+    pub(super) fn edit_button(
+        &self,
+        ri: usize,
+        row: &list::Row,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let p = pal(cx);
+        let tip = match row.folder {
+            Folder::Databases => "Edit in the Database window",
+            Folder::Service(f) if row.problem.is_none() && form_kind(f, &row.kind) => {
+                "Edit: Default values and each environment's overrides"
+            }
+            Folder::Service(Family::Storage | Family::Observability) => "Edit the file",
+            Folder::Service(Family::Messaging) => return None,
+        };
+        Some(
+            icon_btn(
+                SharedString::from(format!("conn-edit-{ri}")),
+                "@pencil",
+                tip,
+                p,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| this.edit_row(ri, window, cx))),
+        )
+    }
+
+    // ------------------------------------------------------------------ render
+
+    /// The kind picker: one card per kind with its purpose and Add button. `cancel`: offer
+    /// to go back to the list.
+    pub(super) fn picker_el(&self, cancel: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap(s(10.)).p(s(14.)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .child(div().flex_1().child(settings_group(
+                    "Add a connection",
+                    "Pick what your tests need to reach. Passwords and keys go to the OS \
+                         keychain, never into the project.",
+                    p,
+                )))
+                .when(cancel, |d| {
+                    d.child(
+                        button(
+                            "conn-new-cancel",
+                            "Cancel",
+                            None,
+                            BtnKind::Ghost,
+                            BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.picking = false;
+                            cx.notify();
+                        })),
+                    )
+                }),
+        );
+        for g in Group::ALL {
+            let label = match g {
+                Group::Databases => "Add database",
+                Group::Messaging => "Add messaging connection",
+                Group::Storage => "Add storage connection",
+                Group::Logs => "Add logs / traces connection",
+                Group::Browser if self.browser => "Edit browser settings",
+                Group::Browser => "Turn on browser steps",
+            };
+            let file = match g {
+                Group::Storage => Some(("Write the file instead", FileKind::Storage)),
+                Group::Logs => Some((
+                    "Write the file instead (Elasticsearch, OpenSearch, Tempo)",
+                    FileKind::Observability,
+                )),
+                _ => None,
+            };
+            col = col.child(
+                crate::qa::idiv(SharedString::from(format!("conn-kind-{}", g.key())))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(s(12.))
+                    .px(s(16.))
+                    .py(s(12.))
+                    .rounded(s(radius::L))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .bg(p.c(p.panel))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(s(220.))
+                            .gap(s(2.))
+                            .child(
+                                div()
+                                    .text_size(s(font::M))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(g.kind_name()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(s(font::S))
+                                    .text_color(p.c(p.muted))
+                                    .child(g.purpose()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(s(8.))
+                            .children(file.map(|(l, kind)| {
+                                button(
+                                    SharedString::from(format!("conn-file-{}", g.key())),
+                                    l,
+                                    None,
+                                    BtnKind::Ghost,
+                                    BtnSize::Sm,
+                                    false,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| this.new_file(kind, window, cx),
+                                ))
+                            }))
+                            .child(
+                                button(
+                                    SharedString::from(format!("conn-new-{}", g.key())),
+                                    label,
+                                    Some("plus"),
+                                    BtnKind::Primary,
+                                    BtnSize::Sm,
+                                    false,
+                                    p,
+                                )
+                                .on_click(
+                                    cx.listener(move |this, _, window, cx| this.add(g, window, cx)),
+                                ),
+                            ),
+                    ),
+            );
+        }
+        col
+    }
+
+    /// The raw file editor.
+    pub(super) fn file_el(&self, f: &FileEdit, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let title = match (f.item.kind, f.creating) {
+            (FileKind::Browser, _) => "Browser settings".to_owned(),
+            (FileKind::Storage, true) => "New storage file".to_owned(),
+            (FileKind::Observability, true) => "New logs & traces file".to_owned(),
+            (_, false) => f.item.name.clone(),
+        };
+        let err = |id: &'static str, e: &Option<String>| {
+            e.clone().map(|e| {
+                crate::qa::idiv(id)
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.err))
+                    .child(e)
+            })
+        };
+        let named = f.creating && f.item.kind != FileKind::Browser;
+        div()
+            .flex()
+            .flex_col()
+            .gap(s(8.))
+            .p(s(14.))
+            .child(settings_group(
+                &title,
+                if named {
+                    "Name it, edit the values, then Save. The name must be unique in its group."
+                } else {
+                    "Edit the values, then Save. The file is checked the way a run loads it."
+                },
+                p,
+            ))
+            .when(named, |d| {
+                d.child(
+                    div().w(s(320.)).max_w_full().child(
+                        crate::ui::field_box(p).child(
+                            Input::new(&self.file_name)
+                                .appearance(false)
+                                .bordered(false),
+                        ),
+                    ),
+                )
+                .children(err("conn-file-name-error", &f.name_error))
+            })
+            .when(!named, |d| {
+                d.child(
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.muted))
+                        .font_family(font::MONO)
+                        .child(shown_path(&f.item)),
+                )
+            })
+            .child(
+                div()
+                    .h(s(260.))
+                    .p(s(8.))
+                    .rounded(s(radius::M))
+                    .bg(p.c(p.panel))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .font_family(font::MONO)
+                    .child(
+                        Input::new(&self.file_text)
+                            .appearance(false)
+                            .bordered(false),
+                    ),
+            )
+            .children(err("conn-file-error", &f.error))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        button(
+                            "conn-file-save",
+                            "Save",
+                            None,
+                            BtnKind::Primary,
+                            BtnSize::Md,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.save_file(cx))),
+                    )
+                    .child(
+                        button(
+                            "conn-file-cancel",
+                            "Cancel",
+                            None,
+                            BtnKind::Secondary,
+                            BtnSize::Md,
+                            false,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.file = None;
+                            cx.notify();
+                        })),
+                    )
+                    .when(!f.creating, |d| {
+                        d.child(
+                            button(
+                                "conn-file-del",
+                                if f.confirm_delete {
+                                    "Click again to delete"
+                                } else {
+                                    "Delete"
+                                },
+                                None,
+                                BtnKind::Danger,
+                                BtnSize::Md,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.delete_file(cx))),
+                        )
+                    }),
+            )
+            .child(div().text_size(s(font::XS)).text_color(p.c(p.faint)).child(
+                "Passwords and keys are named secrets (a *_var field names one), kept \
+                         in the OS keychain, never written in the file.",
+            ))
+    }
+
+    /// A group's copyable script example.
+    fn example_el(&self, g: Group, text: String, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let copied = self.copied == Some(g);
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .gap(s(6.))
+            .p(s(10.))
+            .rounded(s(radius::M))
+            .border_1()
+            .border_color(p.c(p.border))
+            .bg(p.c(p.panel))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child("In a test script"),
+                    )
+                    .child(
+                        button(
+                            SharedString::from(format!("conn-copy-{}", g.key())),
+                            if copied { "Copied" } else { "Copy" },
+                            Some(if copied { "check" } else { "copy" }),
+                            BtnKind::Ghost,
+                            BtnSize::Sm,
+                            false,
+                            p,
+                        )
+                        .on_click({
+                            let text = text.clone();
+                            cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                this.copied = Some(g);
+                                cx.notify();
+                            })
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .text_size(s(font::S))
+                    .font_family(font::MONO)
+                    .children(text.lines().map(|l| div().child(l.to_owned()))),
+            )
+    }
+
+    /// The grid, one titled table per group that has connections, each with its example.
+    pub(super) fn groups_el(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let p = pal(cx);
+        let mut col = div().flex().flex_col().gap(s(18.));
+        for g in Group::ALL {
+            let rows: Vec<(usize, list::Row)> = self
+                .grid
+                .rows
+                .iter()
+                .cloned()
+                .enumerate()
+                .filter(|(_, r)| Group::of(r.folder) == g)
+                .collect();
+            let table = if g == Group::Browser {
+                if !self.browser {
+                    continue;
+                }
+                settings_card(p).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(s(8.))
+                        .px(s(10.))
+                        .py(s(7.))
+                        .child(
+                            div()
+                                .text_size(s(font::S))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Browser settings"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .font_family(font::MONO)
+                                .text_size(s(font::XS))
+                                .text_color(p.c(p.muted))
+                                .child(rigel_integrations::config::BROWSER_FILE),
+                        )
+                        .child(
+                            icon_btn(
+                                "conn-edit-browser",
+                                "@pencil",
+                                "Edit the browser settings",
+                                p,
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| this.add(Group::Browser, window, cx),
+                            )),
+                        ),
+                )
+            } else {
+                if rows.is_empty() {
+                    continue;
+                }
+                let mut t = div()
+                    .flex()
+                    .flex_col()
+                    .rounded(s(radius::M))
+                    .border_1()
+                    .border_color(p.c(p.border))
+                    .bg(p.c(p.panel))
+                    .child(self.header_el(cx));
+                for (n, (ri, row)) in rows.iter().enumerate() {
+                    t = t.child(self.row_el(*ri, n == 0, row, cx));
+                }
+                t
+            };
+            let example = groups::snippet(g, &self.grid.rows).map(|t| self.example_el(g, t, cx));
+            col = col.child(
+                crate::qa::idiv(SharedString::from(format!("conn-group-{}", g.key())))
+                    .flex()
+                    .flex_col()
+                    .gap(s(8.))
+                    .child(settings_group(g.title(), g.purpose(), p))
+                    .child(table)
+                    .children(example),
+            );
+        }
+        col
+    }
+}
+
+/// Whether the shared form offers `kind` of `family`.
+fn form_kind(family: Family, kind: &str) -> bool {
+    connections::form_kinds(family)
+        .iter()
+        .any(|(_, k)| *k == kind)
+}
+
+/// The path of `item` as people see it in the project.
+fn shown_path(item: &Item) -> String {
+    match item.kind {
+        FileKind::Browser => item.rel.clone(),
+        _ => format!("connections/{}", item.rel),
+    }
+}
+
+/// Read access for tests.
+#[cfg(test)]
+impl ConnWindow {
+    /// The form of `family`.
+    pub fn form(&self, family: Family) -> Entity<ConnPanel> {
+        self.forms.of(family).clone()
+    }
+
+    /// The raw file being edited: item, new, name problem, file problem.
+    pub fn file_state(&self) -> Option<(Item, bool, Option<String>, Option<String>)> {
+        self.file.as_ref().map(|f| {
+            (
+                f.item.clone(),
+                f.creating,
+                f.name_error.clone(),
+                f.error.clone(),
+            )
+        })
+    }
+
+    /// Type into the raw file editor: its name (new files) and text.
+    pub fn type_file(&self, name: &str, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_name
+            .update(cx, |st, cx| st.set_value(name.to_owned(), window, cx));
+        self.file_text
+            .update(cx, |st, cx| st.set_value(text.to_owned(), window, cx));
+    }
+
+    /// The kind picker is shown.
+    pub fn picking(&self) -> bool {
+        self.picking
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_form_offers_the_common_kinds_and_files_cover_the_rest() {
+        assert!(form_kind(Family::Storage, "minio"));
+        assert!(form_kind(Family::Observability, "loki"));
+        assert!(!form_kind(Family::Observability, "elasticsearch"));
+        let item = integrations::named_item(FileKind::Storage, "files");
+        assert_eq!(shown_path(&item), "connections/storage/files.toml");
+    }
+}

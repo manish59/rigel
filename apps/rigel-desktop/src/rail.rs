@@ -4,13 +4,11 @@
 //! The top four items are sidebar sections: Collections (every collection of the open
 //! project in one tree, `ws_view.rs`), Environments, Connections and History. Clicking one
 //! shows it in the left sidebar; clicking the active one again collapses the sidebar (as
-//! ⌘B does). Runs, Load tests and Mocks open their existing tool windows
+//! ⌘B does). Connections has no sidebar list: it opens the Connections window, the one
+//! place connections are listed, added and tested. Runs, Load tests and Mocks open their existing tool windows
 //! (`panels/host.rs`); More lists the remaining tools; Settings at the bottom opens the
 //! Rigel settings. Every item has a tooltip with its shortcut and is reachable with Tab
 //! (Enter or Space activates it).
-
-use std::path::PathBuf;
-use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, FontWeight, SharedString, Window, div, px, uniform_list};
@@ -18,8 +16,6 @@ use gpui_component::layer::deferred;
 use gpui_component::scroll::ScrollableElement as _;
 
 use crate::app::AppView;
-use crate::exec::runtime;
-use crate::panels::conn_window::list::{Folder, Row as ConnRow, kind_label};
 use crate::panels::host::Tool;
 use crate::theme::{font, pal, radius, s};
 use crate::ui::{BtnKind, BtnSize, button, icon, icon_btn, label, menu_item, menu_sep};
@@ -35,7 +31,7 @@ pub enum Section {
     Collections,
     /// The project's environments; click one to select it.
     Environments,
-    /// The project's saved connections.
+    /// The project's connections: opens the Connections window (no sidebar list).
     Connections,
     /// Requests sent this session.
     History,
@@ -209,14 +205,6 @@ pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 14] = [
     ),
 ];
 
-/// The project's connections as the Connections section lists them.
-pub struct ConnList {
-    /// The collection root they were listed for.
-    pub root: PathBuf,
-    /// Databases first, then messaging, storage and observability; no credentials.
-    pub rows: Arc<Vec<ConnRow>>,
-}
-
 /// Navigation state of the window (the rail and its sections).
 #[derive(Default)]
 pub struct NavState {
@@ -224,10 +212,6 @@ pub struct NavState {
     pub section: Section,
     /// The More menu is open.
     pub more_open: bool,
-    /// The Connections section's list, once loaded.
-    pub conns: Option<ConnList>,
-    /// A connection listing is running for this root.
-    conns_loading: Option<PathBuf>,
     history_scroll: gpui::UniformListScrollHandle,
 }
 
@@ -286,20 +270,34 @@ impl AppView {
     /// sidebar; any other click opens it on that section.
     pub fn rail_select(&mut self, section: Section, cx: &mut Context<Self>) {
         self.nav.more_open = false;
+        if section == Section::Connections {
+            // The window is the one list of connections (a second click closes it).
+            let open = self.tools.open == Some(Tool::Connections);
+            self.close_tool(cx);
+            if !open {
+                self.git_panel = None;
+                self.open_connections(cx);
+            }
+            cx.notify();
+            return;
+        }
         if self.sidebar_open && self.nav.section == section {
             self.sidebar_open = false;
         } else {
             self.nav.section = section;
             self.sidebar_open = true;
-            if section == Section::Connections {
-                self.nav_load_conns(true, cx);
-            }
         }
         cx.notify();
     }
 
     /// Show `section` (a shortcut or menu command): never collapses the sidebar.
     pub fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        if section == Section::Connections {
+            if self.tools.open != Some(Tool::Connections) {
+                self.rail_select(section, cx);
+            }
+            return;
+        }
         if self.sidebar_open && self.nav.section == section {
             return;
         }
@@ -316,38 +314,6 @@ impl AppView {
             MoreItem::Coverage => self.show_coverage(cx),
         }
         cx.notify();
-    }
-
-    /// List the project's connections in the background (`force`: also when listed).
-    pub(crate) fn nav_load_conns(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
-            return;
-        };
-        let fresh = self.nav.conns.as_ref().is_some_and(|c| c.root == root);
-        if (fresh && !force) || self.nav.conns_loading.as_ref() == Some(&root) {
-            return;
-        }
-        self.nav.conns_loading = Some(root.clone());
-        let r2 = root.clone();
-        let job =
-            runtime().spawn_blocking(move || crate::panels::conn_window::list::rows_of(&r2, &[]));
-        cx.spawn(async move |this, cx| {
-            let rows = job.await.unwrap_or_default();
-            this.update(cx, |this, cx| {
-                if this.nav.conns_loading.as_ref() == Some(&root) {
-                    this.nav.conns_loading = None;
-                }
-                if this.ws.as_ref().is_some_and(|w| w.root == root) {
-                    this.nav.conns = Some(ConnList {
-                        root,
-                        rows: Arc::new(rows),
-                    });
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     // ---- the rail ----------------------------------------------------------------
@@ -405,7 +371,11 @@ impl AppView {
         let open = self.tools.open;
         let mut top: Vec<AnyElement> = Vec::new();
         for (n, sec) in Section::ALL.into_iter().enumerate() {
-            let on = self.sidebar_open && self.nav.section == sec;
+            let on = if sec == Section::Connections {
+                open == Some(Tool::Connections)
+            } else {
+                self.sidebar_open && self.nav.section == sec
+            };
             let tip = format!(
                 "{} ({})",
                 sec.title(),
@@ -539,7 +509,8 @@ impl AppView {
     /// The left sidebar for the current section.
     pub fn render_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.nav.section {
-            Section::Collections => {
+            // Connections opens its window; the sidebar never shows it.
+            Section::Collections | Section::Connections => {
                 return if self.ws_mode() {
                     self.render_ws_sidebar(cx)
                 } else {
@@ -547,7 +518,6 @@ impl AppView {
                 };
             }
             Section::Environments => self.render_envs_section(cx),
-            Section::Connections => self.render_conns_section(cx),
             Section::History => self.render_history_section(cx),
         };
         let p = pal(cx);
@@ -691,148 +661,6 @@ impl AppView {
             .into_any_element()
     }
 
-    fn render_conns_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let p = pal(cx);
-        let root = self.ws.as_ref().map(|w| w.root.clone());
-        if self
-            .nav
-            .conns
-            .as_ref()
-            .is_none_or(|c| Some(&c.root) != root.as_ref())
-        {
-            self.nav_load_conns(false, cx);
-        }
-        let project = self.project_name().unwrap_or_default();
-        let list = self
-            .nav
-            .conns
-            .as_ref()
-            .filter(|c| Some(&c.root) == root.as_ref())
-            .map(|c| c.rows.clone());
-        let mut body: Vec<AnyElement> = Vec::new();
-        match &list {
-            None => body.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(s(6.))
-                    .p(s(14.))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .child(crate::open_ui::spinner(
-                        "nav-conns-wait",
-                        12.0,
-                        p.c(p.faint),
-                    ))
-                    .child("Listing connections…")
-                    .into_any_element(),
-            ),
-            Some(rows) if rows.is_empty() => body.push(
-                div()
-                    .p(s(14.))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.muted))
-                    .child("No saved connections. Add one in the Connections window.")
-                    .into_any_element(),
-            ),
-            Some(rows) => {
-                let mut last: Option<Folder> = None;
-                for (i, r) in rows.iter().enumerate() {
-                    if last != Some(r.folder) {
-                        last = Some(r.folder);
-                        body.push(
-                            div()
-                                .px(s(8.))
-                                .pt(s(if i == 0 { 2. } else { 10. }))
-                                .pb(s(4.))
-                                .child(label(folder_title(r.folder), p))
-                                .into_any_element(),
-                        );
-                    }
-                    let tip = if r.endpoint.is_empty() {
-                        format!("{} ({})", r.name, kind_label(&r.kind))
-                    } else {
-                        format!("{} ({}) — {}", r.name, kind_label(&r.kind), r.endpoint)
-                    };
-                    body.push(
-                        crate::qa::idiv(("nav-conn", i))
-                            .flex()
-                            .items_center()
-                            .gap(s(8.))
-                            .h(s(crate::theme::row_h() + 2.))
-                            .px(s(8.))
-                            .rounded(s(radius::M))
-                            .cursor_pointer()
-                            .tab_index(0)
-                            .text_size(s(font::M))
-                            .text_color(p.c(p.text))
-                            .hover(move |h| h.bg(p.c(p.raised)))
-                            .tooltip(crate::ui::tip(tip))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.tools.open != Some(Tool::Connections) {
-                                    this.toggle_tool(Tool::Connections, window, cx);
-                                }
-                            }))
-                            .child(icon(
-                                folder_icon(r.folder),
-                                14.0,
-                                if r.problem.is_some() {
-                                    p.c(p.err)
-                                } else {
-                                    p.c(p.muted)
-                                },
-                            ))
-                            .child(div().flex_1().min_w_0().truncate().child(r.name.clone()))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(s(font::XS))
-                                    .text_color(p.c(p.faint))
-                                    .child(kind_label(&r.kind)),
-                            )
-                            .into_any_element(),
-                    );
-                }
-            }
-        }
-        let open = icon_btn(
-            "nav-conn-open",
-            "@external-link",
-            "Open the Connections window",
-            p,
-        )
-        .on_click(cx.listener(|this, _, w, cx| {
-            if this.tools.open != Some(Tool::Connections) {
-                this.toggle_tool(Tool::Connections, w, cx);
-            }
-        }))
-        .into_any_element();
-        let refresh = icon_btn("nav-conn-refresh", "@refresh-cw", "Refresh", p)
-            .on_click(cx.listener(|this, _, _, cx| this.nav_load_conns(true, cx)))
-            .into_any_element();
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(section_head(
-                "Connections",
-                project,
-                vec![refresh, open],
-                cx,
-            ))
-            .child(
-                div()
-                    .id("nav-conn-list")
-                    .flex_1()
-                    .min_h_0()
-                    .px(s(6.))
-                    .pb(s(6.))
-                    .overflow_y_scroll()
-                    .children(body),
-            )
-            .into_any_element()
-    }
-
     fn render_history_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
         let n = self.history.len();
@@ -941,28 +769,6 @@ impl AppView {
         self.open_new_tab(req);
         self.activate(ix, window, cx);
         cx.notify();
-    }
-}
-
-/// Group heading of a connection folder.
-fn folder_title(f: Folder) -> &'static str {
-    use rigel_model::connection::Family;
-    match f {
-        Folder::Databases => "Databases",
-        Folder::Service(Family::Messaging) => "Messaging",
-        Folder::Service(Family::Storage) => "Storage",
-        Folder::Service(Family::Observability) => "Observability",
-    }
-}
-
-/// Icon of a connection folder.
-fn folder_icon(f: Folder) -> &'static str {
-    use rigel_model::connection::Family;
-    match f {
-        Folder::Databases => "database",
-        Folder::Service(Family::Messaging) => "send",
-        Folder::Service(Family::Storage) => "package",
-        Folder::Service(Family::Observability) => "chart-pie",
     }
 }
 

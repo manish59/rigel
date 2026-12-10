@@ -510,7 +510,7 @@ async fn b4_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .unwrap_or_default();
     q.check(
         format!("folder settings tabs ({titles:?})"),
-        ["Variables", "Auth", "Scripts", "Fixtures", "Integrations"]
+        ["Variables", "Auth", "Scripts", "Fixtures"]
             .iter()
             .all(|t| titles.contains(t)),
     );

@@ -108,10 +108,10 @@ Screenshots: `docs/qa/screens/<ID>/`.
 
 - **Preconditions:** Collection open, env `local`
 - **Test data:** -
-- **Steps:** Click the collection settings button; click each tab (Overview, Auth, Variables, Scripts, Fixtures, Integrations, …).
+- **Steps:** Click the collection settings button; click each tab (Overview, Auth, Variables, Scripts, Fixtures, …).
 - **Expected:** Every tab renders.
 - **Automated:** `--qa=B4.1` (`apps/rigel-desktop/src/qa/b.rs`)
-- **Screenshots:** `01-tab-overview.png`, `02-tab-auth.png`, `03-tab-variables.png`, `04-tab-scripts.png`, `05-tab-setupteardown.png`, `06-tab-fixtures.png`, `07-tab-integrations.png`, `08-tab-network.png`
+- **Screenshots:** `01-tab-overview.png`, `02-tab-auth.png`, `03-tab-variables.png`, `04-tab-scripts.png`, `05-tab-setupteardown.png`, `06-tab-fixtures.png`, `07-tab-network.png`
 
 ## B4.2 Folder settings
 
