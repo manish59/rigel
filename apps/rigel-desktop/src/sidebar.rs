@@ -886,7 +886,7 @@ impl AppView {
 
     /// Move `path` of the top-level folder `from` into folder `dest` of the current one.
     /// Its open tabs follow; references to it inside `from` are not rewritten.
-    fn move_across(
+    pub(crate) fn move_across(
         &mut self,
         from: &std::path::Path,
         path: &str,
