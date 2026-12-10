@@ -224,7 +224,10 @@ fn new_connection_opens_each_kinds_form(cx: &mut TestAppContext) {
     click(vcx, "conn-new-db");
     assert_eq!(
         events.borrow().last(),
-        Some(&ConnWindowEvent::Database { new: true })
+        Some(&ConnWindowEvent::Database {
+            new: true,
+            edit: None
+        })
     );
     click(vcx, "conn-new");
     click(vcx, "conn-new-b");
@@ -257,6 +260,9 @@ fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
         w.type_file("files", template, window, cx)
     });
     click(vcx, "conn-file-save");
+    wait_until(vcx, "the name check", |c| {
+        win.read_with(c, |w, _| w.file_state().is_some_and(|s| s.2.is_some()))
+    });
     let (_, _, name_err, _) = win.read_with(vcx, |w, _| w.file_state()).unwrap();
     assert!(
         name_err
@@ -278,6 +284,9 @@ fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
         )
     });
     click(vcx, "conn-file-save");
+    wait_until(vcx, "the file check", |c| {
+        win.read_with(c, |w, _| w.file_state().is_some_and(|s| s.3.is_some()))
+    });
     let (_, _, name_err, err) = win.read_with(vcx, |w, _| w.file_state()).unwrap();
     assert!(name_err.is_none());
     assert!(
@@ -293,7 +302,7 @@ fn a_new_file_is_checked_before_it_is_written(cx: &mut TestAppContext) {
         w.type_file("avatars", template, window, cx)
     });
     click(vcx, "conn-file-save");
-    assert!(path.exists());
+    wait_until(vcx, "the file written", |_| path.exists());
     wait_until(vcx, "the new row", |c| {
         win.read_with(c, |w, _| w.find("avatars").is_some())
     });
@@ -323,10 +332,32 @@ fn storage_connections_use_the_same_editor(cx: &mut TestAppContext) {
     vcx.update(|w, cx| {
         crate::panels::protocols::form::set_text(&addr, "https://s3.prod.example", w, cx)
     });
+    let events: Rc<RefCell<Vec<crate::panels::protocols::conn_panel::ConnEvent>>> = Rc::default();
+    let e2 = events.clone();
+    vcx.update(|_, cx| {
+        cx.subscribe(&storage, move |_, ev: &_, _| {
+            e2.borrow_mut().push(ev.clone())
+        })
+        .detach()
+    });
     click(vcx, "conn-form-save");
     wait_until(vcx, "saved", |c| {
         !storage.read_with(c, |p, _| p.form_open())
     });
+    {
+        use crate::panels::protocols::conn_panel::ConnEvent;
+        let ev = events.borrow();
+        assert_eq!(
+            ev.iter().filter(|e| **e == ConnEvent::Saved).count(),
+            1,
+            "{ev:?}"
+        );
+        assert_eq!(
+            ev.iter().filter(|e| **e == ConnEvent::Changed).count(),
+            1,
+            "{ev:?}"
+        );
+    }
     let root = item_root(&win, vcx);
     let text = std::fs::read_to_string(crate::project_ui::conns(&root).join("storage/files.toml"))
         .unwrap();
@@ -371,5 +402,109 @@ fn database_opens_the_database_window(cx: &mut TestAppContext) {
     assert_eq!(
         app.read_with(vcx, |v, _| v.tools.open),
         Some(Tool::Database)
+    );
+}
+
+/// Opening the window on another project drops what was open for the first: a raw file,
+/// a form, the note.
+#[gpui::test]
+fn opening_another_project_closes_the_editors(cx: &mut TestAppContext) {
+    let (win, _, vcx) = open(cx, project(&ALL_FILES));
+    click(vcx, "conn-new");
+    click(vcx, "conn-new-msg");
+    assert!(form_open(&win, vcx, Family::Messaging));
+    win.update_in(vcx, |w, window, cx| {
+        w.new_file(FileKind::Storage, window, cx)
+    });
+    assert!(win.read_with(vcx, |w, _| w.file_state()).is_some());
+    let b = project(&[]);
+    win.update(vcx, |w, cx| {
+        w.open(
+            Some(Here {
+                root: b,
+                env: None,
+                scopes: Default::default(),
+                trusted: true,
+            }),
+            vec![],
+            Default::default(),
+            cx,
+        )
+    });
+    assert!(win.read_with(vcx, |w, _| w.file_state()).is_none());
+    assert!(!win.read_with(vcx, |w, _| w.picking()));
+    for f in [Family::Messaging, Family::Storage, Family::Observability] {
+        assert!(!form_open(&win, vcx, f), "{f:?} form closed");
+    }
+    assert!(win.read_with(vcx, |w, _| w.note_text()).is_none());
+}
+
+/// New connection works while a form or file is open: it closes them and shows the picker.
+#[gpui::test]
+fn new_connection_closes_an_open_form(cx: &mut TestAppContext) {
+    let (win, _, vcx) = open(cx, project(&ALL_FILES[..2]));
+    click(vcx, "conn-new");
+    click(vcx, "conn-new-s");
+    assert!(form_open(&win, vcx, Family::Storage));
+    click(vcx, "conn-new");
+    assert!(win.read_with(vcx, |w, _| w.picking()));
+    assert!(!form_open(&win, vcx, Family::Storage));
+    assert!(shown(vcx, "conn-kind-s").is_some());
+    // From the picker, another kind replaces an open form too.
+    click(vcx, "conn-new-msg");
+    assert!(form_open(&win, vcx, Family::Messaging));
+}
+
+/// No project: an empty state says so; no picker with dead buttons.
+#[gpui::test]
+fn no_project_shows_an_empty_state(cx: &mut TestAppContext) {
+    init(cx);
+    let (host, vcx) = cx.add_window_view(|window, cx| {
+        Host(cx.new(|cx| {
+            let mut w = ConnWindow::new(window, cx);
+            w.open(None, vec![], Default::default(), cx);
+            w
+        }))
+    });
+    vcx.simulate_resize(size(px(1000.), px(900.)));
+    let win = host.read_with(vcx, |h, _| h.0.clone());
+    win.update(vcx, |w, cx| w.show_picker(cx));
+    assert!(!win.read_with(vcx, |w, _| w.picking()));
+    assert!(shown(vcx, "conn-new-db").is_none());
+    assert!(shown(vcx, "conn-kind-db").is_none());
+}
+
+/// A raw file that cannot be read shows why and opens no editor (an empty file could
+/// otherwise be saved over it).
+#[gpui::test]
+fn an_unreadable_file_opens_no_editor(cx: &mut TestAppContext) {
+    let root = project(&[(
+        "connections/observability/es.toml",
+        "kind = \"elasticsearch\"\nurl = \"http://localhost:9200\"\n",
+    )]);
+    let (win, _, vcx) = open(cx, root.clone());
+    let ri = win.read_with(vcx, |w, _| w.find("es")).unwrap();
+    std::fs::remove_file(crate::project_ui::conns(&root).join("observability/es.toml")).unwrap();
+    click(vcx, &format!("conn-edit-{ri}"));
+    wait_until(vcx, "the read error", |c| {
+        win.read_with(c, |w, _| w.note_text().is_some())
+    });
+    let (ok, text) = win.read_with(vcx, |w, _| w.note_text()).unwrap();
+    assert!(!ok && text.starts_with("Cannot read"), "{text}");
+    assert!(win.read_with(vcx, |w, _| w.file_state()).is_none());
+}
+
+/// Edit on a database row asks the app to open the Database window on that connection.
+#[gpui::test]
+fn editing_a_database_names_the_connection(cx: &mut TestAppContext) {
+    let (win, events, vcx) = open(cx, project(&ALL_FILES[..1]));
+    let ri = win.read_with(vcx, |w, _| w.find("orders")).unwrap();
+    click(vcx, &format!("conn-edit-{ri}"));
+    assert_eq!(
+        events.borrow().last(),
+        Some(&ConnWindowEvent::Database {
+            new: false,
+            edit: Some("orders".into())
+        })
     );
 }

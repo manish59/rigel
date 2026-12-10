@@ -15,6 +15,7 @@ use rigel_model::connection::Family;
 use super::groups::{self, Group};
 use super::list::{self, Folder};
 use super::{ConnWindow, ConnWindowEvent, Here};
+use crate::exec::runtime;
 use crate::panels::coll_settings::integrations::{self, Item};
 use crate::panels::protocols::conn_panel::{ConnEvent, ConnPanel};
 use crate::panels::protocols::connections::{self, Scope};
@@ -58,7 +59,8 @@ impl Forms {
             .into_iter()
             .map(|f| {
                 cx.subscribe(&f, |this: &mut ConnWindow, _, ev: &ConnEvent, cx| {
-                    if *ev == ConnEvent::Changed {
+                    // Only a finished save lists again (a failed one keeps the test results).
+                    if *ev == ConnEvent::Saved {
                         this.picking = false;
                         this.reload(cx);
                     }
@@ -81,7 +83,8 @@ impl Forms {
         }
     }
 
-    /// Point every form at the open collection.
+    /// Point every form at the open collection (nothing is listed: a form reads the files
+    /// when it opens).
     pub fn set_scope(&self, here: Option<&Here>, cx: &mut Context<ConnWindow>) {
         let scope = Scope {
             root: here.map(|h| h.root.clone()),
@@ -92,7 +95,23 @@ impl Forms {
         };
         for f in self.all() {
             let scope = scope.clone();
-            f.update(cx, |f, cx| f.set_scope(scope, cx));
+            f.update(cx, |f, _| f.set_scope_lazy(scope));
+        }
+    }
+
+    /// Close every form and clear its note.
+    pub fn reset(&self, cx: &mut Context<ConnWindow>) {
+        for f in self.all() {
+            f.update(cx, |f, cx| f.reset(cx));
+        }
+    }
+
+    /// Close every open form (its note stays).
+    pub fn close_all(&self, cx: &mut Context<ConnWindow>) {
+        for f in self.all() {
+            if f.read(cx).form_open() {
+                f.update(cx, |f, cx| f.close_form(cx));
+            }
         }
     }
 
@@ -110,10 +129,20 @@ pub struct FileEdit {
     pub creating: bool,
     /// Delete was clicked once.
     pub confirm_delete: bool,
+    /// A save or delete is running (off the UI thread).
+    pub busy: bool,
     /// What is wrong with the name (shown under it).
     pub name_error: Option<String>,
     /// What is wrong with the file (shown under it).
     pub error: Option<String>,
+}
+
+/// Why a raw file was not written.
+enum SaveFail {
+    /// The name is taken.
+    Name(String),
+    /// The file is invalid or cannot be written.
+    File(String),
 }
 
 /// The form kind a group's New connection opens on.
@@ -129,17 +158,41 @@ fn first_kind(g: Group) -> &'static str {
 impl ConnWindow {
     /// Show the New connection kind picker.
     pub fn show_picker(&mut self, cx: &mut Context<Self>) {
+        if self.here.is_none() {
+            return;
+        }
+        self.close_editors(cx);
         self.picking = true;
-        self.file = None;
         cx.notify();
+    }
+
+    /// Close the raw file and every form (a read or write still running is dropped).
+    fn close_editors(&mut self, cx: &mut Context<Self>) {
+        self.file = None;
+        self.file_gen += 1;
+        self.forms.close_all(cx);
+    }
+
+    /// Forget everything of the previous project: file, forms, notes, picker.
+    pub(super) fn reset_editing(&mut self, cx: &mut Context<Self>) {
+        self.file = None;
+        self.file_gen += 1;
+        self.note = None;
+        self.copied = None;
+        self.picking = false;
+        self.forms.reset(cx);
     }
 
     /// Add a connection of group `g`: its form (databases: the Database window's), or the
     /// browser settings file.
     pub fn add(&mut self, g: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.note = None;
+        self.close_editors(cx);
         match g {
-            Group::Databases => cx.emit(ConnWindowEvent::Database { new: true }),
+            Group::Databases => cx.emit(ConnWindowEvent::Database {
+                new: true,
+                edit: None,
+            }),
             Group::Messaging | Group::Storage | Group::Logs => {
                 let family = match g {
                     Group::Messaging => Family::Messaging,
@@ -147,7 +200,6 @@ impl ConnWindow {
                     _ => Family::Observability,
                 };
                 let kind = first_kind(g);
-                self.file = None;
                 self.forms
                     .of(family)
                     .update(cx, |f, cx| f.open_form(kind, window, cx));
@@ -191,6 +243,7 @@ impl ConnWindow {
             item,
             creating: true,
             confirm_delete: false,
+            busy: false,
             name_error: None,
             error: None,
         });
@@ -198,7 +251,8 @@ impl ConnWindow {
         cx.notify();
     }
 
-    /// Edit the file of `item` as it is on disk.
+    /// Edit the file of `item` as it is on disk (read off the UI thread; a read that fails
+    /// shows why and opens no editor).
     fn open_file(
         &mut self,
         item: Item,
@@ -206,18 +260,44 @@ impl ConnWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let path = integrations::path_of(&self.root(), item.kind, &item.rel);
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-        self.file_text
-            .update(cx, |st, cx| st.set_value(text, window, cx));
-        self.file = Some(FileEdit {
-            item,
-            creating,
-            confirm_delete: false,
-            name_error: None,
-            error: None,
-        });
+        self.file = None;
         self.picking = false;
+        self.file_gen += 1;
+        let generation = self.file_gen;
+        let path = integrations::path_of(&self.root(), item.kind, &item.rel);
+        let job = runtime().spawn_blocking(move || std::fs::read_to_string(path));
+        cx.spawn_in(window, async move |this, cx| {
+            let read = match job.await {
+                Ok(r) => r.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            this.update_in(cx, |this, window, cx| {
+                if this.file_gen != generation {
+                    return;
+                }
+                match read {
+                    Ok(text) => {
+                        this.file_text
+                            .update(cx, |st, cx| st.set_value(text, window, cx));
+                        this.file = Some(FileEdit {
+                            item,
+                            creating,
+                            confirm_delete: false,
+                            busy: false,
+                            name_error: None,
+                            error: None,
+                        });
+                    }
+                    Err(e) => {
+                        this.note =
+                            Some((false, format!("Cannot read {}: {e}", shown_path(&item))));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -228,9 +308,13 @@ impl ConnWindow {
         };
         self.note = None;
         match row.folder {
-            Folder::Databases => cx.emit(ConnWindowEvent::Database { new: false }),
+            Folder::Databases => cx.emit(ConnWindowEvent::Database {
+                new: false,
+                edit: Some(row.name.clone()),
+            }),
             Folder::Service(family) if row.problem.is_none() && form_kind(family, &row.kind) => {
-                self.file = None;
+                self.close_editors(cx);
+                self.picking = false;
                 self.forms
                     .of(family)
                     .update(cx, |f, cx| f.open_edit(&row.name, None, window, cx));
@@ -241,6 +325,7 @@ impl ConnWindow {
                 } else {
                     FileKind::Observability
                 };
+                self.forms.close_all(cx);
                 self.open_file(integrations::named_item(kind, &row.name), false, window, cx);
             }
             Folder::Service(Family::Messaging) => {}
@@ -249,47 +334,82 @@ impl ConnWindow {
     }
 
     /// Save the raw file after checking it (name, unique in its group, loads, no literal
-    /// secret).
+    /// secret). The checks that read the disk and the write run off the UI thread.
     pub fn save_file(&mut self, cx: &mut Context<Self>) {
-        let Some(f) = &mut self.file else {
-            return;
-        };
         let Some(root) = self.here.as_ref().map(|h| h.root.clone()) else {
             return;
         };
+        let name = self.file_name.read(cx).value().trim().to_owned();
+        let text = self.file_text.read(cx).value().to_string();
+        let Some(f) = &mut self.file else {
+            return;
+        };
+        if f.busy {
+            return;
+        }
         f.name_error = None;
         f.error = None;
-        if f.creating && f.item.kind != FileKind::Browser {
-            let name = self.file_name.read(cx).value().trim().to_owned();
+        let named = f.creating && f.item.kind != FileKind::Browser;
+        let mut item = f.item.clone();
+        if named {
             if !config::valid_name(&name) {
                 f.name_error = Some("Enter a name (letters, digits, - and _)".into());
                 cx.notify();
                 return;
             }
-            let item = integrations::named_item(f.item.kind, &name);
-            if integrations::path_of(&root, item.kind, &item.rel).exists() {
-                f.name_error = Some(format!(
-                    "A {} connection named `{name}` already exists",
-                    if item.kind == FileKind::Storage {
-                        "storage"
-                    } else {
-                        "logs & traces"
-                    }
-                ));
-                cx.notify();
+            item = integrations::named_item(item.kind, &name);
+        }
+        f.busy = true;
+        let creating = f.creating;
+        self.file_gen += 1;
+        let generation = self.file_gen;
+        let job = runtime().spawn_blocking(move || {
+            if named && integrations::path_of(&root, item.kind, &item.rel).exists() {
+                let group = if item.kind == FileKind::Storage {
+                    "storage"
+                } else {
+                    "logs & traces"
+                };
+                let e = format!("A {group} connection named `{}` already exists", item.name);
+                return (item, Err(SaveFail::Name(e)));
+            }
+            let r = integrations::save(&root, &item, &text, creating).map_err(SaveFail::File);
+            (item, r)
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((item, r)) = job.await else {
                 return;
-            }
-            f.item = item;
-        }
-        let text = self.file_text.read(cx).value().to_string();
-        match integrations::save(&root, &f.item, &text, f.creating) {
-            Ok(()) => {
-                self.note = Some((true, format!("Saved {}", shown_path(&f.item))));
-                self.file = None;
-                self.reload(cx);
-            }
-            Err(e) => f.error = Some(e),
-        }
+            };
+            this.update(cx, |this, cx| {
+                let current = this.file_gen == generation;
+                match r {
+                    Ok(()) => {
+                        if current {
+                            this.note = Some((true, format!("Saved {}", shown_path(&item))));
+                            this.file = None;
+                        }
+                        // The file changed on disk either way.
+                        this.reload(cx);
+                    }
+                    Err(e) if current => {
+                        if let Some(f) = &mut this.file {
+                            f.busy = false;
+                            match e {
+                                SaveFail::Name(e) => f.name_error = Some(e),
+                                SaveFail::File(e) => {
+                                    f.item = item;
+                                    f.error = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -299,19 +419,50 @@ impl ConnWindow {
         let Some(f) = &mut self.file else {
             return;
         };
+        if f.busy {
+            return;
+        }
         if f.creating {
             self.file = None;
+            self.file_gen += 1;
         } else if !f.confirm_delete {
             f.confirm_delete = true;
         } else {
-            match integrations::delete(&root, &f.item) {
-                Ok(()) => {
-                    self.note = Some((true, format!("Deleted {}", shown_path(&f.item))));
-                    self.file = None;
-                    self.reload(cx);
-                }
-                Err(e) => f.error = Some(e),
-            }
+            f.busy = true;
+            let item = f.item.clone();
+            self.file_gen += 1;
+            let generation = self.file_gen;
+            let job = runtime().spawn_blocking(move || {
+                let r = integrations::delete(&root, &item);
+                (item, r)
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok((item, r)) = job.await else {
+                    return;
+                };
+                this.update(cx, |this, cx| {
+                    let current = this.file_gen == generation;
+                    match r {
+                        Ok(()) => {
+                            if current {
+                                this.note = Some((true, format!("Deleted {}", shown_path(&item))));
+                                this.file = None;
+                            }
+                            this.reload(cx);
+                        }
+                        Err(e) if current => {
+                            if let Some(f) = &mut this.file {
+                                f.busy = false;
+                                f.error = Some(e);
+                            }
+                        }
+                        Err(_) => {}
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
         }
         cx.notify();
     }
@@ -388,9 +539,15 @@ impl ConnWindow {
                 Group::Browser => "Turn on browser steps",
             };
             let file = match g {
-                Group::Storage => Some(("Write the file instead", FileKind::Storage)),
+                Group::Storage => Some((
+                    "Write a file",
+                    "Write the connection file by hand instead of filling the form",
+                    FileKind::Storage,
+                )),
                 Group::Logs => Some((
-                    "Write the file instead (Elasticsearch, OpenSearch, Tempo)",
+                    "Write a file",
+                    "Write the connection file by hand: the form covers Loki and Jaeger; \
+                     files also cover Elasticsearch, OpenSearch and Tempo",
                     FileKind::Observability,
                 )),
                 _ => None,
@@ -433,7 +590,7 @@ impl ConnWindow {
                             .flex_wrap()
                             .items_center()
                             .gap(s(8.))
-                            .children(file.map(|(l, kind)| {
+                            .children(file.map(|(l, tip, kind)| {
                                 button(
                                     SharedString::from(format!("conn-file-{}", g.key())),
                                     l,
@@ -443,6 +600,7 @@ impl ConnWindow {
                                     false,
                                     p,
                                 )
+                                .tooltip(crate::ui::tip(tip))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| this.new_file(kind, window, cx),
                                 ))
@@ -566,6 +724,7 @@ impl ConnWindow {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.file = None;
+                            this.file_gen += 1;
                             cx.notify();
                         })),
                     )
@@ -772,6 +931,11 @@ impl ConnWindow {
             .update(cx, |st, cx| st.set_value(name.to_owned(), window, cx));
         self.file_text
             .update(cx, |st, cx| st.set_value(text.to_owned(), window, cx));
+    }
+
+    /// The status line (ok, text).
+    pub fn note_text(&self) -> Option<(bool, String)> {
+        self.note.clone()
     }
 
     /// The kind picker is shown.

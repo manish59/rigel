@@ -257,13 +257,20 @@ impl Tools {
                     this.open_collection_root(root.clone(), window, cx);
                 }
                 // New / Edit of a database in the Connections window: its own form.
-                super::conn_window::ConnWindowEvent::Database { new } => {
+                super::conn_window::ConnWindowEvent::Database { new, edit } => {
                     this.close_tool(cx);
                     this.toggle_tool(Tool::Database, window, cx);
                     if *new && this.tools.open == Some(Tool::Database) {
                         this.tools
                             .database
                             .update(cx, |v, cx| v.open_form(window, cx));
+                    }
+                    if let Some(name) = edit
+                        && this.tools.open == Some(Tool::Database)
+                    {
+                        this.tools
+                            .database
+                            .update(cx, |v, cx| v.open_edit(name, window, cx));
                     }
                     cx.notify();
                 }

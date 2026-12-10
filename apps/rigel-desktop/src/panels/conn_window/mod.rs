@@ -72,6 +72,8 @@ pub enum ConnWindowEvent {
     Database {
         /// Open the New connection form.
         new: bool,
+        /// Open this connection for editing.
+        edit: Option<String>,
     },
 }
 
@@ -97,6 +99,9 @@ pub struct ConnWindow {
     file_text: Entity<InputState>,
     /// Name of a new raw storage / logs file.
     file_name: Entity<InputState>,
+    /// Bumped whenever the file editor is opened, closed or the project changes: a read or
+    /// write that finishes under an older number is dropped.
+    file_gen: u64,
     /// The New connection kind picker is shown.
     picking: bool,
     /// The group whose example was just copied.
@@ -132,6 +137,7 @@ impl ConnWindow {
             file: None,
             file_text,
             file_name,
+            file_gen: 0,
             picking: false,
             copied: None,
             note: None,
@@ -156,10 +162,11 @@ impl ConnWindow {
         run_values: VarMap,
         cx: &mut Context<Self>,
     ) {
+        // Nothing of the previous project stays open (a raw file, a form, a note).
+        self.reset_editing(cx);
         self.forms.set_scope(here.as_ref(), cx);
         self.here = here;
         self.run_values = run_values;
-        self.picking = false;
         self.reload(cx);
     }
 
@@ -629,6 +636,7 @@ impl Render for ConnWindow {
             .flex_none()
             .items_center()
             .gap(s(8.))
+            .flex_wrap()
             .px(s(14.))
             .py(s(8.))
             .border_b_1()
@@ -636,6 +644,10 @@ impl Render for ConnWindow {
             .child(
                 div()
                     .flex_1()
+                    .min_w(s(120.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(s(font::S))
                     .text_color(p.c(p.muted))
                     .child(if self.loading {
@@ -702,7 +714,15 @@ impl Render for ConnWindow {
         // A form being filled, then a file being edited, then the kind picker (also when
         // there is nothing yet), else the grouped grid.
         let form = self.forms.open_form(cx);
-        let content: gpui::AnyElement = if let Some(f) = form {
+        let content: gpui::AnyElement = if self.here.is_none() {
+            crate::ui::empty_state(
+                "Open a project first",
+                "Connections belong to a project: open one to add and test its connections.",
+                p,
+            )
+            .py(s(60.))
+            .into_any_element()
+        } else if let Some(f) = form {
             div().p(s(14.)).child(f).into_any_element()
         } else if let Some(f) = &self.file {
             self.file_el(f, cx).into_any_element()

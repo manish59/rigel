@@ -234,7 +234,7 @@ impl DatabaseView {
 
     /// "Edit connection…": read the file and the collection's environments, then open the
     /// form prefilled.
-    pub(super) fn open_edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_edit(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.open_edit_in(name, None, window, cx);
     }
 
