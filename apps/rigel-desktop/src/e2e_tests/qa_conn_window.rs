@@ -329,3 +329,23 @@ async fn qa_i11_live_test_all_services(cx: &mut TestAppContext) {
     }
     assert!(text("pg-down").starts_with("✗ "), "{}", text("pg-down"));
 }
+
+/// Clicking a connection's row opens it (as its Edit icon does); its Test icon only tests.
+#[gpui::test]
+async fn clicking_a_row_opens_the_connection(cx: &mut TestAppContext) {
+    let shop = fixture();
+    let (app, win, vcx) = open_section(cx, &shop, None);
+    let ri = row(&win, vcx, "local");
+    click_test(&win, vcx, "local");
+    assert_eq!(
+        app.read_with(vcx, |v, _| v.tools.open),
+        None,
+        "Test opens nothing"
+    );
+    click(vcx, &format!("conn-name-{ri}"));
+    assert_eq!(
+        app.read_with(vcx, |v, _| v.tools.open),
+        Some(crate::panels::host::Tool::Database),
+        "the row opens the database's form"
+    );
+}

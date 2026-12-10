@@ -327,7 +327,10 @@ impl ConnWindow {
             .pl(s(26.))
             .pr(s(4.))
             .rounded(s(radius::M))
+            .cursor_pointer()
             .hover(move |h| h.bg(p.c(p.raised)))
+            // Clicking the row opens the connection, like its Edit button.
+            .on_click(cx.listener(move |this, _, window, cx| this.edit_row(ri, window, cx)))
             .child(
                 crate::qa::idiv(SharedString::from(format!("conn-dot-{ri}")))
                     .flex()
@@ -364,7 +367,10 @@ impl ConnWindow {
                         running,
                         p,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.test(ri, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.test(ri, cx)
+                    })),
                 )
             })
             .child(
@@ -375,7 +381,10 @@ impl ConnWindow {
                     false,
                     p,
                 )
-                .on_click(cx.listener(move |this, _, window, cx| this.edit_row(ri, window, cx))),
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.edit_row(ri, window, cx)
+                })),
             )
             .into_any_element()
     }

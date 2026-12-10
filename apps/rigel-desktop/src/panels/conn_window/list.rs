@@ -216,6 +216,7 @@ pub fn kind_label(kind: &str) -> String {
         "kafka" => "Kafka",
         "mqtt" => "MQTT",
         "nats" => "NATS",
+        "smtp" => "SMTP",
         "sqs" => "SQS",
         "sns" => "SNS",
         "pubsub" => "Pub/Sub",

@@ -378,7 +378,11 @@ impl ConnPanel {
         };
         put(&mut f.tabs.defaults, connections::fields_of(kind, &t));
         let flag = |k: &str| t.get(k).and_then(toml::Value::as_bool).unwrap_or(false);
-        f.tls = flag("tls");
+        // SMTP keeps its TLS choice as `security` (`none`, `starttls`, `tls`).
+        f.tls = flag("tls")
+            || t.get("security")
+                .and_then(toml::Value::as_str)
+                .is_some_and(|v| !v.eq_ignore_ascii_case("none"));
         f.allow_writes = flag("allow_writes");
         f.declare = flag("declare");
         let sasl = t

@@ -239,6 +239,7 @@ pub fn form_kinds(family: Family) -> &'static [(&'static str, &'static str)] {
             ("MQTT", "mqtt"),
             ("NATS", "nats"),
             ("Redis", "redis"),
+            ("Email (SMTP)", "smtp"),
         ],
         Family::Storage => &[
             ("S3", "s3"),
@@ -274,6 +275,12 @@ pub fn form_labels(kind: &str) -> [&'static str; 4] {
             "",
         ],
         "redis" => ["URL (redis://host:6379)", "ACL user", "Password", ""],
+        "smtp" => [
+            "Host and port (smtp.example.com:587)",
+            "User",
+            "Password",
+            "From address (optional)",
+        ],
         "s3" | "minio" | "r2" | "gcs" => ["Endpoint URL", "Access key id", "Secret key", "Region"],
         _ => ["URL", "User", "Password", ""],
     }
@@ -356,6 +363,14 @@ pub fn fields_of(kind: &str, t: &toml::Table) -> [String; 3] {
             [servers, st("username"), String::new()]
         }
         "kafka" => [st("brokers"), st("sasl_username"), String::new()],
+        "smtp" => {
+            let host = st("host");
+            let addr = match t.get("port").and_then(toml::Value::as_integer) {
+                Some(p) if !host.is_empty() => format!("{host}:{p}"),
+                _ => host,
+            };
+            [addr, st("username"), st("from")]
+        }
         "s3" | "minio" | "r2" | "gcs" => {
             // A `{{variable}}` access key is not a secret: it shows in the field.
             let key = st("access_key");
@@ -394,6 +409,8 @@ const MANAGED: &[&str] = &[
     "allow_writes",
     "user",
     "tls",
+    "security",
+    "from",
     "env",
 ];
 
@@ -557,6 +574,31 @@ fn build_one(
                 secret(&mut t, "sasl_password", "password", &d.password);
             }
         }
+        "smtp" => {
+            let a = addr.split_once("://").map_or(addr, |(_, r)| r);
+            let port = match a.rsplit_once(':') {
+                Some((h, p)) if p.parse::<u16>().is_ok_and(|p| p > 0) => {
+                    set(&mut t, "host", h);
+                    let p = p.parse::<u16>().unwrap_or(587);
+                    t.insert("port".into(), toml::Value::Integer(i64::from(p)));
+                    p
+                }
+                _ => {
+                    set(&mut t, "host", a);
+                    587
+                }
+            };
+            // TLS on: implicit TLS on 465, STARTTLS elsewhere; off: plain (a local catcher).
+            let security = match (d.tls, port) {
+                (false, _) => "none",
+                (true, 465) => "tls",
+                (true, _) => "starttls",
+            };
+            t.insert("security".into(), toml::Value::String(security.into()));
+            set(&mut t, "username", &d.user);
+            secret(&mut t, "password", "password", &d.password);
+            set(&mut t, "from", &d.extra);
+        }
         "s3" | "minio" | "r2" | "gcs" => {
             set(&mut t, "endpoint", addr);
             set(&mut t, "region", &d.extra);
@@ -573,7 +615,7 @@ fn build_one(
         }
         other => return Err(format!("unknown kind `{other}`")),
     }
-    if d.tls && !matches!(family, Family::Storage | Family::Observability) {
+    if d.tls && !matches!(family, Family::Storage | Family::Observability) && d.kind != "smtp" {
         t.insert("tls".into(), toml::Value::Boolean(true));
     }
     connection::set_environments(&mut t, &d.environments);
@@ -914,5 +956,72 @@ mod tests {
         assert!(confirm_matches(" production ", "production"));
         assert!(!confirm_matches("prod", "production"));
         assert!(!confirm_matches("", ""));
+    }
+}
+
+#[cfg(test)]
+mod smtp_form_tests {
+    use super::*;
+
+    fn draft(addr: &str, tls: bool, password: &str) -> Draft {
+        Draft {
+            kind: "smtp".into(),
+            name: "mail".into(),
+            addr: addr.into(),
+            user: "me".into(),
+            password: password.into(),
+            extra: "app@example.com".into(),
+            tls,
+            ..Draft::default()
+        }
+    }
+
+    #[test]
+    fn email_is_offered_with_the_messaging_kinds() {
+        assert!(
+            form_kinds(Family::Messaging)
+                .iter()
+                .any(|(_, k)| *k == "smtp")
+        );
+    }
+
+    #[test]
+    fn an_smtp_draft_becomes_a_connection_table_with_its_password_in_the_vault() {
+        let (t, secrets) = build_all(
+            Family::Messaging,
+            &draft("smtp.example.com:587", true, "s3cret"),
+        )
+        .unwrap();
+        assert_eq!(t["kind"].as_str(), Some("smtp"));
+        assert_eq!(t["host"].as_str(), Some("smtp.example.com"));
+        assert_eq!(t["port"].as_integer(), Some(587));
+        assert_eq!(t["security"].as_str(), Some("starttls"));
+        assert_eq!(t["from"].as_str(), Some("app@example.com"));
+        assert!(!t.contains_key("tls"), "SMTP keeps TLS as `security`");
+        assert!(!toml::to_string(&t).unwrap().contains("s3cret"));
+        assert!(secrets.iter().any(|(_, _, v)| v == "s3cret"));
+        assert_eq!(
+            fields_of("smtp", &t),
+            [
+                "smtp.example.com:587".to_owned(),
+                "me".into(),
+                "app@example.com".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn smtp_security_follows_the_tls_switch_and_port() {
+        let sec = |addr: &str, tls: bool| {
+            build_all(Family::Messaging, &draft(addr, tls, ""))
+                .unwrap()
+                .0["security"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(sec("localhost:1025", false), "none");
+        assert_eq!(sec("smtp.example.com:465", true), "tls");
+        assert_eq!(sec("smtp.example.com", true), "starttls");
     }
 }
