@@ -2270,6 +2270,8 @@ impl AppView {
                 self.mark_saved(ix, path, &name, cx);
                 if let Some((old_root, old_src)) = old {
                     self.disk_forget_file(&old_root, &old_src);
+                    // A conflict banner belongs to the old file, not the new one.
+                    self.disk_forget(id);
                 }
                 self.proto_saved(ix, &req, cx);
                 self.toast("Saved", cx);

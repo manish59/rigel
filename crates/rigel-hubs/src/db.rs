@@ -84,12 +84,21 @@ fn strip_comments(sql: &str) -> String {
             }
             ('\'' | '"', _) => {
                 // A doubled quote inside is two adjacent literals: the same result.
+                // `E'…'` (Postgres escape string): a backslash skips the next character.
+                let escapes = c == '\''
+                    && i > 0
+                    && matches!(cs[i - 1], 'E' | 'e')
+                    && (i == 1 || !(cs[i - 2].is_alphanumeric() || cs[i - 2] == '_'));
                 out.push(c);
                 i += 1;
                 while i < cs.len() {
-                    out.push(cs[i]);
+                    let ch = cs[i];
+                    out.push(ch);
                     i += 1;
-                    if cs[i - 1] == c {
+                    if escapes && ch == '\\' && i < cs.len() {
+                        out.push(cs[i]);
+                        i += 1;
+                    } else if ch == c {
                         break;
                     }
                 }
@@ -1266,6 +1275,14 @@ mod vars_tests {
     fn a_comment_marker_in_a_string_does_not_hide_a_session_statement() {
         assert!(changes_session("select '--'; set x = 1"));
         assert!(changes_session("select '/*'; begin; select '*/'"));
+        // A backslash escapes the quote in an E'' string, so the comment marker is inside it.
+        assert!(changes_session("select E'\\' -- ', 1; set role x"));
+        assert_eq!(
+            strip_comments("select E'\\' -- ' -- c"),
+            "select E'\\' -- ' "
+        );
+        // Without the E prefix a backslash is an ordinary character.
+        assert_eq!(strip_comments("select '\\' -- c"), "select '\\' ");
     }
 }
 

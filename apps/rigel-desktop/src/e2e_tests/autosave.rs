@@ -641,7 +641,8 @@ fn the_real_move_across_keeps_the_tab_and_its_baseline(cx: &mut TestAppContext) 
     let (view, cx) = open_app(cx, &c.dir);
     open_tab(&view, cx, &a);
     // The tab belongs to another top-level folder (the file moved there, same bytes).
-    let other = tempfile::tempdir().unwrap().keep();
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = other_dir.path().to_path_buf();
     let root = view.read_with(cx, |v, _| v.ws.as_ref().unwrap().root.clone());
     std::fs::rename(root.join(&a), other.join(&a)).unwrap();
     view.update(cx, |v, _| {
