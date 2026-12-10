@@ -486,6 +486,23 @@ pub(crate) async fn prelisten(
     let mut seen = std::collections::BTreeSet::new();
     let mut calls = Vec::new();
     for req in items {
+        // Only message items: resolving other kinds would spend `seq()` and other counters.
+        let wants = match req.kind {
+            RequestKind::Kafka => req
+                .kafka
+                .as_ref()
+                .and_then(|k| k.consume.as_ref())
+                .is_some_and(|c| c.expect.trim() == "none"),
+            RequestKind::Message => req
+                .message
+                .as_ref()
+                .and_then(|m| m.wait.as_ref())
+                .is_some_and(|w| w.expect.trim() == "none"),
+            _ => false,
+        };
+        if !wants {
+            continue;
+        }
         let Ok(r) = resolve(req, vars) else { continue };
         let (source, profile, from, inline) = match r.kind {
             RequestKind::Kafka => {
