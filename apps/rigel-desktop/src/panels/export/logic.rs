@@ -319,6 +319,7 @@ mod tests {
                 value: "v".into(),
                 ..Default::default()
             }],
+            hosts: Default::default(),
         });
         for f in Format::ALL {
             assert!(!f.label().is_empty() && !f.blurb().is_empty() && !f.extension().is_empty());
@@ -353,6 +354,7 @@ mod tests {
             name: "Staging env".into(),
             color: None,
             variables: vec![],
+            hosts: Default::default(),
         });
         let tmp = tempfile::tempdir().unwrap();
         let out = export(&c, Format::Bruno);

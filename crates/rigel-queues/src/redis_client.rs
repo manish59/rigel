@@ -49,6 +49,10 @@ pub struct RedisConfig {
     pub connect_timeout: Duration,
     /// Timeout for ordinary commands (blocking reads add their block time).
     pub command_timeout: Duration,
+    /// The environment's host aliases: a server (or a Sentinel-announced master) at an aliased
+    /// name is reached at the mapped address. Not applied to `rediss://`, where the host name
+    /// is also the TLS server name.
+    pub aliases: rigel_model::hosts::HostAliases,
 }
 
 impl Default for RedisConfig {
@@ -64,6 +68,7 @@ impl Default for RedisConfig {
             sentinel: None,
             connect_timeout: Duration::from_secs(5),
             command_timeout: Duration::from_secs(30),
+            aliases: Default::default(),
         }
     }
 }
@@ -120,6 +125,12 @@ impl RedisConfig {
         }
         if let Some(db) = self.db {
             u.set_path(&format!("/{db}"));
+        }
+        if u.scheme() == "redis"
+            && let Some(ip) = u.host_str().and_then(|h| self.aliases.lookup(h))
+        {
+            u.set_ip_host(ip)
+                .map_err(|()| anyhow!("cannot apply the host alias"))?;
         }
         if self.insecure && u.scheme() == "rediss" {
             u.set_fragment(Some("insecure"));
@@ -187,7 +198,11 @@ impl RedisClient {
     /// Connect (resolving the master through Sentinel when configured).
     pub async fn connect(cfg: &RedisConfig) -> Result<Self> {
         let hp = match &cfg.sentinel {
-            Some(s) => Some(resolve_master(cfg, s).await?),
+            Some(s) => {
+                let (host, port) = resolve_master(cfg, s).await?;
+                ensure_resolvable(cfg, &host, port).await?;
+                Some((host, port))
+            }
             None => None,
         };
         let u = cfg.effective_url(hp.as_ref().map(|(h, p)| (h.as_str(), *p)))?;
@@ -420,7 +435,7 @@ impl RedisClient {
         group: Option<(&str, &str)>,
     ) -> Result<StreamReader> {
         let last = match (group, after_id) {
-            (Some(_), _) => ">".to_owned(),
+            (Some(_), _) => "0".to_owned(),
             (None, Some(id)) => id.to_owned(),
             (None, None) => self.last_id(stream).await?,
         };
@@ -429,6 +444,8 @@ impl RedisClient {
             stream: stream.to_owned(),
             last,
             group: group.map(|(g, c)| (g.to_owned(), c.to_owned())),
+            ack: AckMode::All,
+            pending: group.is_some(),
         })
     }
 }
@@ -479,24 +496,89 @@ pub struct StreamReader {
     stream: String,
     last: String,
     group: Option<(String, String)>,
+    ack: AckMode,
+    /// Still reading this consumer's own pending entries (delivered earlier, never acked)
+    /// before asking for new ones: a cancelled read must not lose what it had received.
+    pending: bool,
+}
+
+/// What a group reader acknowledges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AckMode {
+    /// Every entry read, as soon as it is read.
+    All,
+    /// Only the entry a wait matched (see [`BatchReceive::settle`]); the rest stay pending.
+    Matched,
+    /// Nothing.
+    Never,
+}
+
+impl StreamReader {
+    /// Leave entries read through a group unacknowledged (they stay in the group's pending
+    /// list for another consumer or a later `XACK`). No effect without a group.
+    pub fn without_ack(mut self) -> Self {
+        self.ack = AckMode::Never;
+        self
+    }
+
+    /// Read only new entries (`>`): never replay this consumer's older pending entries. For
+    /// test readers, whose group is their own and whose backlog is not today's evidence.
+    pub fn new_only(mut self) -> Self {
+        self.pending = false;
+        self
+    }
+
+    /// Acknowledge only the entry a wait matches; entries skipped stay pending.
+    pub fn ack_matched(mut self) -> Self {
+        self.ack = AckMode::Matched;
+        self
+    }
 }
 
 impl BatchReceive for StreamReader {
     fn receive_batch(&mut self, wait: Duration) -> BoxFuture<'_, Result<Vec<Message>>> {
         Box::pin(async move {
-            let streams = [(self.stream.clone(), self.last.clone())];
             let block = Some(wait.max(Duration::from_millis(1)));
-            let msgs = match &self.group {
+            let msgs = match self.group.clone() {
                 Some((g, c)) => {
-                    let m = self
+                    // Pending entries first (id `0`, then after the last one seen); only when
+                    // there are none, new entries (`>`).
+                    let id = if self.pending {
+                        self.last.as_str()
+                    } else {
+                        ">"
+                    };
+                    let streams = [(self.stream.clone(), id.to_owned())];
+                    let mut m = self
                         .client
-                        .xreadgroup(g, c, &streams, Some(100), block)
+                        .xreadgroup(&g, &c, &streams, Some(100), block)
                         .await?;
-                    let ids: Vec<String> = m.iter().filter_map(|m| m.id.clone()).collect();
-                    self.client.xack(&self.stream, g, &ids).await?;
+                    if self.pending {
+                        match m.last().and_then(|m| m.id.clone()) {
+                            Some(last) => self.last = last,
+                            None => {
+                                self.pending = false;
+                                m = self
+                                    .client
+                                    .xreadgroup(
+                                        &g,
+                                        &c,
+                                        &[(self.stream.clone(), ">".to_owned())],
+                                        Some(100),
+                                        block,
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
+                    if self.ack == AckMode::All {
+                        let ids: Vec<String> = m.iter().filter_map(|m| m.id.clone()).collect();
+                        self.client.xack(&self.stream, &g, &ids).await?;
+                    }
                     m
                 }
                 None => {
+                    let streams = [(self.stream.clone(), self.last.clone())];
                     let m = self.client.xread(&streams, Some(100), block).await?;
                     if let Some(id) = m.last().and_then(|m| m.id.clone()) {
                         self.last = id;
@@ -506,6 +588,41 @@ impl BatchReceive for StreamReader {
             };
             Ok(msgs)
         })
+    }
+
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        let target = match (&self.group, self.ack, matched.and_then(|m| m.id.clone())) {
+            (Some((g, _)), AckMode::Matched, Some(id)) => Some((g.clone(), id)),
+            _ => None,
+        };
+        Box::pin(async move {
+            if let Some((g, id)) = target {
+                self.client.xack(&self.stream, &g, &[id]).await?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Fails with [`rigel_model::hosts::UnresolvableHost`] when a Sentinel announced a master
+/// name that neither the aliases nor this computer's resolver knows.
+async fn ensure_resolvable(cfg: &RedisConfig, host: &str, port: u16) -> Result<()> {
+    if host.parse::<std::net::IpAddr>().is_ok() || cfg.aliases.lookup(host).is_some() {
+        return Ok(());
+    }
+    let found = match tokio::net::lookup_host((host, port)).await {
+        Ok(mut a) => a.next().is_some(),
+        Err(_) => false,
+    };
+    match found {
+        true => Ok(()),
+        false => Err(anyhow::Error::new(
+            rigel_model::hosts::UnresolvableHost::new(
+                host,
+                Some(&port.to_string()),
+                "cluster node",
+            ),
+        )),
     }
 }
 
@@ -972,6 +1089,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(m.id.as_deref(), Some("2-0"));
+    }
+
+    #[tokio::test]
+    async fn group_readers_for_tests_read_only_new_entries_but_the_cli_reads_pending_first() {
+        let fake = Arc::new(Fake::default());
+        let c = connect(&fake, |_| {}).await;
+        c.xadd("orders", None, &[("a".into(), b"1".to_vec())], None)
+            .await
+            .unwrap();
+        let ids = |fake: &Fake| -> Vec<String> {
+            fake.commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c[0].eq_ignore_ascii_case("XREADGROUP"))
+                .map(|c| c.last().unwrap().clone())
+                .collect()
+        };
+        let mut hub = c
+            .stream_reader("orders", None, Some(("g", "c")))
+            .await
+            .unwrap()
+            .new_only();
+        hub.receive_batch(Duration::from_millis(10)).await.unwrap();
+        assert_eq!(ids(&fake), vec![">"], "a hub reader never asks for pending");
+        let mut cli = c
+            .stream_reader("orders", None, Some(("g", "c")))
+            .await
+            .unwrap();
+        cli.receive_batch(Duration::from_millis(10)).await.unwrap();
+        assert_eq!(
+            ids(&fake)[1],
+            "0",
+            "the CLI reads its pending entries first"
+        );
     }
 
     #[test]

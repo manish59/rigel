@@ -633,6 +633,7 @@ mod tests {
                 var("b", "vault://kv/x#k", false),
                 var("c", "literal", true),
             ],
+            hosts: Default::default(),
         };
         let refs = references(Some(&env));
         let names: Vec<_> = refs.iter().map(|(_, n, _)| n.as_str()).collect();

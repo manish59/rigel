@@ -91,6 +91,7 @@ async fn project(f: &Fixture) {
                 ..Default::default()
             },
         ],
+        hosts: Default::default(),
     });
 }
 

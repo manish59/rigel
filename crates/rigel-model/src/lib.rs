@@ -9,6 +9,7 @@ pub mod connection;
 pub mod diff_rules;
 pub mod env;
 pub mod fs;
+pub mod hosts;
 pub mod load;
 pub mod portable;
 pub mod project;
@@ -1280,4 +1281,15 @@ pub struct Environment {
     pub color: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<Variable>,
+    /// `[hosts]`: host name to IP address, for Rigel's own connections only (see
+    /// [`hosts::HostAliases`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub hosts: std::collections::BTreeMap<String, std::net::IpAddr>,
+}
+
+impl Environment {
+    /// This environment's host aliases, ready to look up.
+    pub fn host_aliases(&self) -> hosts::HostAliases {
+        hosts::HostAliases::new(&self.hosts)
+    }
 }

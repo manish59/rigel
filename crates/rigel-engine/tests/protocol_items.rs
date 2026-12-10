@@ -178,6 +178,7 @@ async fn every_kind_runs_with_tests_and_steps() {
             }),
             limit: 2,
             timeout_ms: 500,
+            ..Default::default()
         }),
         ..Default::default()
     });
@@ -434,4 +435,95 @@ fn project_dir() -> tempfile::TempDir {
     )
     .unwrap();
     dir
+}
+
+/// Records every call; an `expect_none` reports `listenedBefore` only when a `listen` of the
+/// same source came first (as the real hub does), unless `deaf` ignores listens.
+#[derive(Debug, Default)]
+struct RaceMsg {
+    calls: Mutex<Vec<Value>>,
+    deaf: bool,
+}
+
+impl MessageService for RaceMsg {
+    fn call(&self, arg: Value, _: Duration) -> Result<Value, String> {
+        let mut calls = self.calls.lock().unwrap();
+        let listened = !self.deaf
+            && calls
+                .iter()
+                .any(|c| c["op"] == "listen" && c["source"] == arg["source"]);
+        calls.push(arg.clone());
+        match arg["op"].as_str() {
+            Some("publish") => Ok(json!({"published": true})),
+            Some("expect_none") => {
+                Ok(json!({"absent": true, "windowMs": 10, "listenedBefore": listened}))
+            }
+            _ => Ok(Value::Null),
+        }
+    }
+}
+
+fn race_collection(dir: &Path) -> rigel_model::Collection {
+    let mut send = Request::of_kind("send", RequestKind::Kafka);
+    send.seq = 1;
+    send.kafka = Some(KafkaSpec {
+        topic: "orders".into(),
+        value: "{}".into(),
+        ..Default::default()
+    });
+    let mut none = Request::of_kind("none", RequestKind::Kafka);
+    none.seq = 2;
+    none.kafka = Some(KafkaSpec {
+        topic: "orders".into(),
+        consume: Some(ConsumeSpec {
+            expect: "none".into(),
+            timeout_ms: 10,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    write(dir, vec![("a.req.toml", send), ("b.req.toml", none)]);
+    rigel_model::fs::load_collection(dir).unwrap()
+}
+
+fn race_opts(dir: &Path, msg: Arc<RaceMsg>) -> RunOptions {
+    let mut o = opts(
+        dir,
+        &Arc::new(FakeDb::default()),
+        &Arc::new(FakeMsg::default()),
+        &Arc::new(FakeProto(Mutex::default())),
+    );
+    o.messages = Some(msg);
+    o
+}
+
+#[tokio::test]
+async fn expect_none_listens_before_the_first_item_sends() {
+    let dir = project_dir();
+    let collection = race_collection(dir.path());
+    let msg = Arc::new(RaceMsg::default());
+    let o = race_opts(dir.path(), msg.clone());
+    let (summary, runtime) = Runner::default().run_full(&collection, &o, |_| {}).await;
+    let calls = msg.calls.lock().unwrap();
+    let ops: Vec<&str> = calls.iter().map(|c| c["op"].as_str().unwrap()).collect();
+    assert_eq!(ops, ["listen", "publish", "expect_none"], "{calls:?}");
+    assert!(
+        summary.results.iter().all(|r| r.error.is_none()),
+        "{summary:?}"
+    );
+    assert!(runtime.warnings.is_empty(), "{:?}", runtime.warnings);
+}
+
+#[tokio::test]
+async fn an_expect_none_that_attached_late_is_a_run_warning() {
+    let dir = project_dir();
+    let collection = race_collection(dir.path());
+    let msg = Arc::new(RaceMsg {
+        deaf: true,
+        ..Default::default()
+    });
+    let o = race_opts(dir.path(), msg);
+    let (_, runtime) = Runner::default().run_full(&collection, &o, |_| {}).await;
+    assert_eq!(runtime.warnings.len(), 1, "{:?}", runtime.warnings);
+    assert!(runtime.warnings[0].contains("attached when its step began"));
 }

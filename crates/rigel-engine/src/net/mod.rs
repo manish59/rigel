@@ -93,6 +93,9 @@ pub(crate) struct CacheKey {
     /// A per-request address filter is active: such requests never share a
     /// pooled connection with unfiltered ones.
     pub(crate) filtered: bool,
+    /// Fingerprint of the host aliases the client resolves with: one client (and pool) per
+    /// alias set, so a kept-alive connection made under other aliases is never reused.
+    pub(crate) aliases: String,
 }
 
 #[derive(Hash, PartialEq, Eq)]
@@ -145,6 +148,7 @@ pub(crate) async fn cache_key(
         http_version: net.http_version as u8,
         cert,
         filtered: false,
+        aliases: String::new(),
     }
 }
 

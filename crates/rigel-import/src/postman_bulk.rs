@@ -806,6 +806,7 @@ mod tests {
             name: "Dev".into(),
             color: None,
             variables: vec![],
+            hosts: Default::default(),
         });
         src.collections.push(Imported {
             variables: vec![],
@@ -816,6 +817,7 @@ mod tests {
             name: "Dev".into(),
             color: None,
             variables: vec![],
+            hosts: Default::default(),
         });
         let p = plan(src);
         assert_eq!(p.collections[0].environments, ["Dev 2"]);

@@ -19,6 +19,7 @@ rigel-integrations.workspace = true
 rigel-stream.workspace = true
 rigel-messaging.workspace = true
 rigel-queues.workspace = true
+url.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 toml.workspace = true

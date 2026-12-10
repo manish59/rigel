@@ -115,6 +115,7 @@ fn postman_export_warns_about_unrepresentable_things() {
             enabled: true,
             ..Default::default()
         }],
+        hosts: Default::default(),
     });
     let e = export::postman_with_warnings(&c);
     for needle in [
@@ -165,6 +166,7 @@ fn postman_environment_round_trip() {
                 ..Default::default()
             },
         ],
+        hosts: Default::default(),
     };
     let e = export::postman_environment_with_warnings(&env);
     assert!(!e.text.contains("hunter2"));

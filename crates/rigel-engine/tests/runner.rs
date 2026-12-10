@@ -135,6 +135,7 @@ async fn runs_collection_end_to_end() {
                     ..Default::default()
                 },
             ],
+            hosts: Default::default(),
         }),
         data: vec![row("ada"), row("grace")],
         base_dir: dir.path().to_owned(),

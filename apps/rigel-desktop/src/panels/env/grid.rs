@@ -216,6 +216,7 @@ mod tests {
             name: name.into(),
             color: None,
             variables: vars,
+            hosts: Default::default(),
         }
     }
 

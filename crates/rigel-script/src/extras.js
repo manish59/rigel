@@ -430,12 +430,99 @@ module.exports = function (env) {
     get: (conn, target, key, opts) => deliver(() => dbCall({ op: "nosql", nosql_op: "get", conn: String(conn), target: String(target), args: { key: key === undefined ? null : key } }, opts)),
   };
 
+  // ------------------------------------------------------- pm.redis
+  // Redis checks and setup against a named Redis database connection (`connections/db`, kind
+  // redis). Reads always work; writes follow the connection's own rule (read-only unless it
+  // allows writes; a production environment refuses them unless its section allows them).
+  const redisCall = (conn, cmd, args, shape, opts) => {
+    const o = opts || {};
+    const arg = { op: "redis", conn: String(conn), cmd, args: args.map((a) => (typeof a === "object" && a !== null ? JSON.stringify(a) : a)), shape };
+    if (o.timeout !== undefined) arg.timeout_ms = Number(o.timeout);
+    return hostCall("db", arg);
+  };
+  const redisNum = (v) => (v === null || v === undefined ? null : Number(v));
+  const redis = {
+    get: (conn, key, opts) => deliver(() => redisCall(conn, "get", [key], "one", opts)),
+    set: (conn, key, value, opts) => deliver(() => {
+      const o = opts || {};
+      const args = [key, value];
+      if (o.ex !== undefined) args.push("EX", o.ex);
+      if (o.px !== undefined) args.push("PX", o.px);
+      return redisCall(conn, "set", args, "one", opts);
+    }),
+    del: (conn, ...keys) => deliver(() => redisCall(conn, "del", keys, "one")),
+    exists: (conn, key, opts) => deliver(() => redisNum(redisCall(conn, "exists", [key], "one", opts)) > 0),
+    // Seconds to live: -1 no expiry, -2 no such key.
+    ttl: (conn, key, opts) => deliver(() => redisNum(redisCall(conn, "ttl", [key], "one", opts))),
+    hgetall: (conn, key, opts) => deliver(() => {
+      const r = redisCall(conn, "hgetall", [key], "one", opts);
+      return r === null || typeof r !== "object" ? {} : r;
+    }),
+    // Entries of a stream: `[{id, fields}]` (`start`/`end` default to `-`/`+`).
+    xrange: (conn, key, start, end, opts) => deliver(() => {
+      const args = [key, start === undefined || start === null ? "-" : start, end === undefined || end === null ? "+" : end];
+      if (opts && opts.count !== undefined) args.push("COUNT", opts.count);
+      return redisCall(conn, "xrange", args, "many", opts).map((e) => (Array.isArray(e) ? { id: e[0], fields: e[1] } : e));
+    }),
+    // Assert about a key: `{exists, equals, field, fieldEquals, ttlBetween: [min, max]}`.
+    // Throws (failing the test) with what was found.
+    expectKey: (conn, key, spec) => deliver(() => {
+      const s = spec || {};
+      const present = redisNum(redisCall(conn, "exists", [key], "one")) > 0;
+      const want = s.exists === undefined ? true : !!s.exists;
+      if (present !== want) throw new Error("pm.redis.expectKey: key `" + key + "` " + (present ? "exists but was expected to be absent" : "does not exist"));
+      if (!present) return null;
+      if (s.field !== undefined) {
+        const h = redisCall(conn, "hgetall", [key], "one");
+        const v = h && typeof h === "object" ? h[s.field] : undefined;
+        if (v === undefined) throw new Error("pm.redis.expectKey: hash `" + key + "` has no field `" + s.field + "`");
+        if (s.fieldEquals !== undefined && String(v) !== String(s.fieldEquals)) throw new Error("pm.redis.expectKey: `" + key + "`." + s.field + " is " + JSON.stringify(v) + ", expected " + JSON.stringify(String(s.fieldEquals)));
+      }
+      if (s.equals !== undefined) {
+        const v = redisCall(conn, "get", [key], "one");
+        if (String(v) !== String(s.equals)) throw new Error("pm.redis.expectKey: `" + key + "` is " + JSON.stringify(v) + ", expected " + JSON.stringify(String(s.equals)));
+      }
+      if (s.ttlBetween !== undefined) {
+        const t = redisNum(redisCall(conn, "ttl", [key], "one"));
+        const [lo, hi] = s.ttlBetween;
+        if (t === null || t < lo || t > hi) throw new Error("pm.redis.expectKey: `" + key + "` has ttl " + t + " s, expected between " + lo + " and " + hi + (t === -1 ? " (it has no expiry)" : ""));
+      }
+      return true;
+    }),
+  };
+
   // ------------------------------------------------------- pm.messages
+  // Match fields: `key`, `bodyContains`, `json: {path, value}`, `header` (a name, or
+  // `{name, value, contains}`), `keyRegex` and `bodyRegex` (a string or a RegExp).
+  const matchOf = (m) => {
+    const out = Object.assign({}, m || {});
+    for (const k of ["keyRegex", "bodyRegex"]) {
+      const r = out[k];
+      if (r instanceof RegExp) {
+        // Flags i, m and s become an inline group; others have no equivalent here.
+        let flags = "";
+        for (const f of r.flags) {
+          if ("ims".includes(f)) flags += f;
+          else if ("gyud".includes(f)) continue; // no meaning for a match
+          else throw new Error("pm.messages: RegExp flag `" + f + "` is not supported in " + k + " (use i, m or s)");
+        }
+        out[k] = (flags ? "(?" + flags + ")" : "") + r.source;
+      }
+    }
+    return out;
+  };
   const messages = {
     waitFor: (spec, options) => deliver(() => {
       const s = spec || {};
       const o = options || {};
-      return hostCall("messages", { op: "wait", source: String(s.source || ""), profile: s.profile, match: s.match || {}, timeout_ms: o.timeout, from: s.from });
+      return hostCall("messages", { op: "wait", source: String(s.source || ""), profile: s.profile, match: matchOf(s.match), timeout_ms: o.timeout, from: s.from });
+    }),
+    // Pass when NO message matching `match` arrives within `within` ms (default 5000);
+    // fails with the matching message's key when one does.
+    expectNone: (spec, options) => deliver(() => {
+      const s = spec || {};
+      const o = options || {};
+      return hostCall("messages", { op: "expect_none", source: String(s.source || ""), profile: s.profile, match: matchOf(s.match), timeout_ms: o.within !== undefined ? o.within : (o.timeout !== undefined ? o.timeout : 5000), from: s.from });
     }),
     // Publish a message: `{source, profile, key, value, headers, partition, schema}`.
     // `value` is a string or JSON-encoded; `schema: {subject|id}` uses the Schema Registry
@@ -662,5 +749,5 @@ module.exports = function (env) {
   // Used by the harness in codefirst.js; the host denies it outside `rigel test`.
   const rigelApi = (op, arg) => hostCall("rigel", Object.assign({ op: op }, arg || {}));
 
-  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, makeOauth, db, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
+  return { vault, rigelApi, urlObject, sendRequest, cookies, mail, webhook, sms, mock, makeOauth, db, redis, messages, storage, logs, traces, browser, eventually, otp, fixtures, makeFaker, dns, tcp, tls, jwt };
 };

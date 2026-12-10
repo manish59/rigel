@@ -428,6 +428,7 @@ async fn runner_end_to_end() {
                 enabled: true,
                 ..Default::default()
             }],
+            hosts: Default::default(),
         }),
         base_dir: dir.path().to_owned(),
         ..Default::default()

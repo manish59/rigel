@@ -208,6 +208,7 @@ pub fn carry_connections(
                             name: src.name.clone(),
                             color: src.color.clone(),
                             variables: Vec::new(),
+                            hosts: Default::default(),
                         });
                         let last = dst_envs.len() - 1;
                         &mut dst_envs[last]
@@ -310,6 +311,7 @@ mod tests {
                     value: "127.0.0.1".into(),
                     ..Variable::default()
                 }],
+                hosts: Default::default(),
             },
         )
         .unwrap();

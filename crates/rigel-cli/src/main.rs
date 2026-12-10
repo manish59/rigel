@@ -1309,6 +1309,7 @@ async fn run_collection_once(
             color: Default::default(),
             name: "exported".into(),
             variables: vec![],
+            hosts: Default::default(),
         });
         let secret = |k: &str| {
             secret_keys.contains(k) || template.variables.iter().any(|v| v.key == k && v.secret)
@@ -1329,6 +1330,7 @@ async fn run_collection_once(
                     ..Default::default()
                 })
                 .collect(),
+            hosts: Default::default(),
         };
         let path = save_environment(dir, &exported)?;
         eprintln!("environment written to {}", path.display());

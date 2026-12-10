@@ -141,6 +141,7 @@ fn env(blocks: &[Block], name: String) -> Environment {
         color: Default::default(),
         name,
         variables,
+        hosts: Default::default(),
     }
 }
 

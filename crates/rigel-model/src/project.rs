@@ -254,6 +254,7 @@ pub fn default_environment(base_url: Option<&str>) -> Environment {
             value: url.to_owned(),
             ..Default::default()
         }],
+        hosts: Default::default(),
     }
 }
 
@@ -487,6 +488,8 @@ pub fn apply_local_overlay(env_dir: &Path, env: &mut Environment) -> Result<bool
     }
     let over = crate::fs::load_environment(&path)?;
     overlay_variables(&mut env.variables, over.variables);
+    // Personal host aliases (a local broker, a dev machine) replace the shared ones by name.
+    env.hosts.extend(over.hosts);
     Ok(true)
 }
 

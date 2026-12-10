@@ -254,6 +254,7 @@ pub fn export_environment(
                 ..Default::default()
             })
             .collect(),
+        hosts: Default::default(),
     };
     // Into `dir` itself, never the project's environments: the export must not replace
     // the environment the run used.

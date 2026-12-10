@@ -330,6 +330,7 @@ pub(crate) mod tests {
                     ..Default::default()
                 },
             ],
+            hosts: Default::default(),
         });
         c
     }

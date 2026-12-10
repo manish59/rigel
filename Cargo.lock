@@ -9020,6 +9020,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "url",
  "wiremock",
 ]
 
@@ -9198,6 +9199,7 @@ dependencies = [
  "hmac 0.13.0",
  "rcgen",
  "redis",
+ "regex",
  "reqwest 0.13.5",
  "rigel-engine",
  "rigel-model",

@@ -27,6 +27,7 @@ fn secret_env(f: &Fixture, envname: &str, key: &str, val: &str) {
             enabled: true,
             ..Default::default()
         }],
+        hosts: Default::default(),
     };
     f.add_env(env);
     let k = format!("RIGEL_SECRET_{}", key.to_ascii_uppercase());

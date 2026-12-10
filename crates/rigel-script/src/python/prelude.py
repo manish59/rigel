@@ -1540,12 +1540,85 @@ class _Db:
         return self._call({"op": "nosql", "nosql_op": "get", "conn": str(conn), "target": str(target), "args": {"key": key}}, timeout)
 
 
+class _Redis:
+    """`pm.redis.get(conn, key)` and friends against a named Redis connection. Writes follow
+    the connection's own rule (read-only unless it allows writes; production refuses them)."""
+
+    def _call(self, conn, cmd, args, shape, timeout=None):
+        arg = {"op": "redis", "conn": str(conn), "cmd": cmd, "args": list(args), "shape": shape}
+        if timeout is not None:
+            arg["timeout_ms"] = int(timeout)
+        return _host("db", arg)
+
+    def get(self, conn, key, timeout=None):
+        return self._call(conn, "get", [key], "one", timeout)
+
+    def set(self, conn, key, value, ex=None, px=None, timeout=None):
+        args = [key, value]
+        if ex is not None:
+            args += ["EX", ex]
+        if px is not None:
+            args += ["PX", px]
+        return self._call(conn, "set", args, "one", timeout)
+
+    def delete(self, conn, *keys):
+        return self._call(conn, "del", keys, "one")
+
+    def exists(self, conn, key, timeout=None):
+        return int(self._call(conn, "exists", [key], "one", timeout) or 0) > 0
+
+    def ttl(self, conn, key, timeout=None):
+        v = self._call(conn, "ttl", [key], "one", timeout)
+        return None if v is None else int(v)
+
+    def hgetall(self, conn, key, timeout=None):
+        r = self._call(conn, "hgetall", [key], "one", timeout)
+        return r if isinstance(r, dict) else {}
+
+    def xrange(self, conn, key, start="-", end="+", count=None, timeout=None):
+        args = [key, "-" if start is None else start, "+" if end is None else end]
+        if count is not None:
+            args += ["COUNT", count]
+        rows = self._call(conn, "xrange", args, "many", timeout)
+        return [{"id": e[0], "fields": e[1]} if isinstance(e, list) and len(e) == 2 else e for e in rows]
+
+    def expect_key(self, conn, key, exists=True, equals=None, field=None, field_equals=None, ttl_between=None):
+        """Raise AssertionError unless the key looks as described."""
+        present = self.exists(conn, key)
+        if present != bool(exists):
+            raise AssertionError("pm.redis.expect_key: key `%s` %s" % (
+                key, "exists but was expected to be absent" if present else "does not exist"))
+        if not present:
+            return None
+        if field is not None:
+            h = self.hgetall(conn, key)
+            if field not in h:
+                raise AssertionError("pm.redis.expect_key: hash `%s` has no field `%s`" % (key, field))
+            if field_equals is not None and str(h[field]) != str(field_equals):
+                raise AssertionError("pm.redis.expect_key: `%s`.%s is %r, expected %r" % (key, field, h[field], str(field_equals)))
+        if equals is not None:
+            v = self.get(conn, key)
+            if str(v) != str(equals):
+                raise AssertionError("pm.redis.expect_key: `%s` is %r, expected %r" % (key, v, str(equals)))
+        if ttl_between is not None:
+            t = self.ttl(conn, key)
+            lo, hi = ttl_between
+            if t is None or t < lo or t > hi:
+                raise AssertionError("pm.redis.expect_key: `%s` has ttl %s s, expected between %s and %s" % (key, t, lo, hi))
+        return True
+
+
 class _Messages:
-    """`pm.messages.wait_for(source=..., match=...)` and `listen(source)`."""
+    """`pm.messages.wait_for(source=..., match=...)`, `expect_none(...)` and `listen(source)`."""
 
     def wait_for(self, source="", profile=None, match=None, timeout=None, **kw):
         return _host("messages", {"op": "wait", "source": str(source), "profile": profile, "match": match or {},
                                   "timeout_ms": timeout, "from": kw.get("from_")})
+
+    def expect_none(self, source="", profile=None, match=None, within=5000, **kw):
+        """Pass when no message matching `match` arrives within `within` ms."""
+        return _host("messages", {"op": "expect_none", "source": str(source), "profile": profile, "match": match or {},
+                                  "timeout_ms": within, "from": kw.get("from_")})
 
     def listen(self, source, profile=None):
         _host("messages", {"op": "listen", "source": str(source), "profile": profile})
@@ -2164,6 +2237,7 @@ class _PM:
         self.otp = _Otp()
         self._faker = None
         self.db = _Db()
+        self.redis = _Redis()
         self.messages = _Messages()
         self.storage = _Storage()
         self.logs = _Logs()

@@ -41,6 +41,32 @@ pub enum Trust {
     Restricted,
 }
 
+/// The environment's `[hosts]` aliases for this run. A restricted (untrusted) collection's
+/// aliases are ignored, like its proxy and TLS overrides: a cloned repo must not be able to
+/// route traffic (with the user's secrets) to an address of its choosing. Aliases to a
+/// non-loopback address are allowed but flagged.
+pub(crate) fn aliases_for(
+    env: Option<&Environment>,
+    trust: Trust,
+    log: &RuntimeLog,
+) -> rigel_model::hosts::HostAliases {
+    let Some(env) = env.filter(|e| !e.hosts.is_empty()) else {
+        return Default::default();
+    };
+    if trust == Trust::Restricted {
+        log.warn("[hosts] aliases ignored: workspace not trusted");
+        return Default::default();
+    }
+    for (host, ip) in &env.hosts {
+        if !ip.is_loopback() {
+            log.warn(&format!(
+                "host alias {host} -> {ip}: traffic to {host} goes to a non-loopback address"
+            ));
+        }
+    }
+    env.host_aliases()
+}
+
 /// Warning recorded when scripts are not run in restricted mode.
 pub const SCRIPTS_SKIPPED: &str = "scripts skipped: workspace not trusted";
 
@@ -701,6 +727,7 @@ pub(crate) async fn single_setup<'a>(
         keep_sent: true,
         ..RuntimeLog::default()
     });
+    http.set_host_aliases(aliases_for(opts.environment.as_ref(), opts.trust, &log));
     if let Some(resolver) = &opts.secret_resolver {
         let keys = secret_keys(opts.environment.as_ref());
         crate::secret_refs::resolve_in_scopes(

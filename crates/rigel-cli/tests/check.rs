@@ -122,6 +122,7 @@ fn collection(dir: &Path, base: &str) {
                 name: name.into(),
                 color: None,
                 variables: vec![var("token", token), var("base", base)],
+                hosts: Default::default(),
             },
         )
         .unwrap();

@@ -68,6 +68,7 @@ fn env(base: &str) -> Environment {
                 ..Default::default()
             },
         ],
+        hosts: Default::default(),
     }
 }
 

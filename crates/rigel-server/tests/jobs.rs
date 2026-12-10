@@ -113,6 +113,7 @@ fn bundle(base: &str, reqs: &[(&str, &str, Option<&str>)]) -> Value {
                     ..Default::default()
                 },
             ],
+            hosts: Default::default(),
         },
     )
     .unwrap();

@@ -465,6 +465,7 @@ fn env(name: &str, token: &str) -> Environment {
         name: name.into(),
         color: None,
         variables: vec![var("token", token)],
+        hosts: Default::default(),
     }
 }
 

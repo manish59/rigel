@@ -63,6 +63,8 @@ pub struct HubContext {
     pub production: bool,
     /// `--allow-prod-publish`: publishing in a production run is permitted.
     pub allow_prod_publish: bool,
+    /// The environment's `[hosts]` aliases, applied to the addresses of connections.
+    pub aliases: rigel_model::hosts::HostAliases,
 }
 
 impl std::fmt::Debug for HubContext {
@@ -167,6 +169,7 @@ impl MessageHub {
         resolve_named_secrets(&mut t, &conn.info.name, ctx.env_name.as_deref(), &|n| {
             ctx.lookup(n)
         })?;
+        apply_aliases(kind, &mut t, &ctx.aliases);
         Ok((conn, t))
     }
 
@@ -275,7 +278,22 @@ impl MessageHub {
                 .remove(target)
                 .ok_or_else(|| anyhow!("no in-process source `{target}`"));
         }
-        let (_, table) = self.settings(kind, profile, arg)?;
+        let (conn, table) = self.settings(kind, profile, arg)?;
+        if kind == "redis" && s(&table, "group").is_some() {
+            // Reading through a group moves its position and holds entries pending: a
+            // production stream's group is not touched without the same explicit allowance
+            // publishing needs.
+            let ctx = self.context();
+            let tagged_prod = ctx.env_name.is_none() && conn.info.production_only();
+            if (ctx.production || tagged_prod) && !ctx.allow_prod_publish {
+                bail!(
+                    "reading `{}` through a consumer group in a production environment is \
+                     refused: pass --allow-prod-publish to permit it (and use a group of your own, \
+                     never the app's)",
+                    conn.info.name
+                );
+            }
+        }
         open_source(kind, target, &table, &self.root, from).await
     }
 
@@ -300,6 +318,7 @@ impl MessageHub {
         if op == "publish" {
             return self.publish(&arg, &source, &profile).await;
         }
+        let listened_before = self.open.lock().await.contains_key(&key);
         let mut src = self.take(&key, &source, &profile, &from, &arg).await?;
         let out = match op.as_str() {
             "listen" => Ok(Value::Null),
@@ -315,6 +334,21 @@ impl MessageHub {
                     Err(e) => Err(anyhow!("{source}: {e}")),
                 }
             }
+            "expect_none" => {
+                let filter = filter_from(arg.get("match"))?;
+                let window = arg
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .map_or(remaining, Duration::from_millis)
+                    .min(remaining);
+                expect_none(src.as_mut(), &source, &filter, window)
+                    .await
+                    .map(|mut v| {
+                        // A source opened by this very call only sees what arrives after it.
+                        v["listenedBefore"] = json!(listened_before);
+                        v
+                    })
+            }
             other => Err(anyhow!("pm.messages: unknown operation `{other}`")),
         };
         // Keep the source (and anything it buffered) for the next call.
@@ -328,6 +362,34 @@ impl MessageService for MessageHub {
         self.handle
             .block_on(self.run(arg, timeout))
             .map_err(|e| format!("{e:#}"))
+    }
+}
+
+/// Passes (`{"absent": true}`) when no message matching `filter` arrives within `window`;
+/// a match is an error naming it. A source that ends early counts as "nothing arrived".
+pub(crate) async fn expect_none(
+    src: &mut dyn MessageSource,
+    source: &str,
+    filter: &MessageFilter,
+    window: Duration,
+) -> Result<Value> {
+    let started = std::time::Instant::now();
+    match wait_for_message(src, filter, window).await {
+        Ok(m) => Err(anyhow!(
+            "{source}: expected no matching message, but one arrived{}",
+            m.key
+                .as_deref()
+                .map(|k| format!(" (key {k})"))
+                .unwrap_or_default()
+        )),
+        Err(rigel_queues::WaitError::Source(e)) => Err(anyhow!("{source}: {e:#}")),
+        Err(rigel_queues::WaitError::Ended { .. }) => {
+            // An ended source says nothing about the rest of the window.
+            let left = window.saturating_sub(started.elapsed());
+            tokio::time::sleep(left).await;
+            Ok(json!({ "absent": true, "windowMs": window.as_millis() as u64, "ended": true }))
+        }
+        Err(_) => Ok(json!({ "absent": true, "windowMs": window.as_millis() as u64 })),
     }
 }
 
@@ -360,12 +422,28 @@ fn filter_from(m: Option<&Value>) -> Result<MessageFilter> {
                 .get("name")
                 .and_then(Value::as_str)
                 .context("match.header needs a `name`")?;
-            Some((
-                name.to_owned(),
-                h.get("value").and_then(Value::as_str).map(str::to_owned),
-            ))
+            if let Some(part) = h.get("contains").and_then(Value::as_str) {
+                f.header_contains = Some((name.to_owned(), part.to_owned()));
+            }
+            let value = h.get("value").and_then(Value::as_str).map(str::to_owned);
+            // `{name, contains}` alone must not also demand the header exists with any
+            // value twice; the contains check already requires it.
+            (value.is_some() || f.header_contains.is_none()).then(|| (name.to_owned(), value))
         }
     };
+    let text = |names: [&str; 2]| names.iter().find_map(|n| m.get(*n).and_then(Value::as_str));
+    if let Some(p) = text(["keyRegex", "key_regex"]) {
+        f.key_regex = Some(rigel_queues::wait::compile_match_regex(
+            "match.keyRegex",
+            p,
+        )?);
+    }
+    if let Some(p) = text(["bodyRegex", "body_regex"]) {
+        f.body_regex = Some(rigel_queues::wait::compile_match_regex(
+            "match.bodyRegex",
+            p,
+        )?);
+    }
     Ok(f)
 }
 
@@ -576,6 +654,52 @@ pub(crate) fn table_for(root: &Path, kind: &str, name: &str, arg: &Value) -> Res
     Ok(c.table)
 }
 
+/// Point the connection's address at the aliased IP when its host is aliased (the
+/// environment's `[hosts]`). Only the address keys are rewritten; TLS connections keep their
+/// host name, which is also the server name the certificate is checked against. A Kafka
+/// broker list is rewritten for the bootstrap only (brokers announce their own addresses).
+pub(crate) fn apply_aliases(kind: &str, t: &mut toml::Table, a: &rigel_model::hosts::HostAliases) {
+    if a.is_empty() || t.get("tls").and_then(toml::Value::as_bool) == Some(true) {
+        return;
+    }
+    let map_url = |t: &mut toml::Table, key: &str| {
+        let Some(mut u) = s(t, key).and_then(|v| url::Url::parse(&v).ok()) else {
+            return;
+        };
+        if matches!(u.scheme(), "rediss" | "amqps" | "mqtts" | "ssl") {
+            return;
+        }
+        if let Some(ip) = u.host_str().and_then(|h| a.lookup(h))
+            && u.set_ip_host(ip).is_ok()
+        {
+            t.insert(key.to_owned(), toml::Value::String(u.to_string()));
+        }
+    };
+    match kind {
+        "redis" | "amqp" => map_url(t, "url"),
+        "kafka" => {
+            if let Some((m, true)) = s(t, "brokers").map(|b| a.map_list(&b)) {
+                t.insert("brokers".into(), toml::Value::String(m));
+            }
+        }
+        "mqtt" => {
+            if let Some(ip) = s(t, "host").and_then(|h| a.lookup(&h)) {
+                t.insert("host".into(), toml::Value::String(ip.to_string()));
+            }
+        }
+        "nats" => {
+            if let Some(toml::Value::Array(list)) = t.get_mut("servers") {
+                for v in list.iter_mut() {
+                    if let Some(m) = v.as_str().and_then(|x| a.map_addr(x)) {
+                        *v = toml::Value::String(m);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Lay the item's saved connection settings over `t` (non-empty values only).
 pub(crate) fn apply_inline(kind: &str, m: &serde_json::Map<String, Value>, t: &mut toml::Table) {
     let text = |k: &str| {
@@ -589,6 +713,13 @@ pub(crate) fn apply_inline(kind: &str, m: &serde_json::Map<String, Value>, t: &m
     };
     if m.get("tls") == Some(&Value::Bool(true)) {
         t.insert("tls".into(), toml::Value::Boolean(true));
+    }
+    if kind == "redis" {
+        for k in ["group", "consumer"] {
+            if let Some(v) = text(k) {
+                set(t, k, v);
+            }
+        }
     }
     match kind {
         "kafka" => {
@@ -878,7 +1009,25 @@ async fn redis(target: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> 
         let sub = client.subscribe(&[name.to_owned()], &[], 1000).await?;
         return Ok(Box::new(sub));
     }
-    let reader = client.stream_reader(name, None, None).await?;
+    let group = match (s(t, "group"), s(t, "consumer")) {
+        (Some(g), Some(c)) => {
+            // Create the group (and the stream) when missing; an existing one is kept.
+            client.xgroup_create(name, &g, "$", true).await?;
+            Some((g, c))
+        }
+        (None, None) => None,
+        _ => bail!("a Redis consumer group needs both `group` and `consumer`"),
+    };
+    let reader = client
+        .stream_reader(
+            name,
+            None,
+            group.as_ref().map(|(g, c)| (g.as_str(), c.as_str())),
+        )
+        .await?;
+    // A test's group is its own: it sees only new entries (never yesterday's backlog) and
+    // every entry read is acknowledged, so nothing piles up in the pending list.
+    let reader = reader.new_only();
     Ok(Box::new(BatchSource::new(
         reader,
         Duration::from_millis(500),
@@ -1079,6 +1228,93 @@ mod inline_tests {
     }
 
     #[test]
+    fn filter_reads_header_and_regex_fields() {
+        let f = filter_from(Some(&json!({
+            "header": {"name": "type", "contains": "creat"},
+            "keyRegex": "^o-\\d+$",
+            "bodyRegex": "paid"
+        })))
+        .unwrap();
+        assert_eq!(f.header, None);
+        assert_eq!(f.header_contains, Some(("type".into(), "creat".into())));
+        assert!(f.key_regex.is_some() && f.body_regex.is_some());
+        let eq = filter_from(Some(&json!({"header": {"name": "type", "value": "x"}}))).unwrap();
+        assert_eq!(eq.header, Some(("type".into(), Some("x".into()))));
+        let err = filter_from(Some(&json!({"bodyRegex": "("}))).err().unwrap();
+        assert!(format!("{err:#}").contains("regular expression"), "{err:#}");
+    }
+
+    #[tokio::test]
+    async fn expect_none_passes_on_silence_and_fails_on_a_match() {
+        let (tx, mut rx) = mpsc::channel::<Message>(4);
+        let f = filter_from(Some(&json!({"bodyContains": "bad"}))).unwrap();
+        let w = Duration::from_millis(60);
+        // Silence, and a non-matching message: passes.
+        tx.send(Message::new("s", "fine")).await.unwrap();
+        let ok = expect_none(&mut rx, "mem:s", &f, w).await.unwrap();
+        assert_eq!(ok["absent"], true);
+        // A matching message inside the window: fails and names the source.
+        let mut m = Message::new("s", "bad news");
+        m.key = Some("k9".into());
+        tx.send(m).await.unwrap();
+        let e = expect_none(&mut rx, "mem:s", &f, w).await.unwrap_err();
+        assert!(
+            format!("{e}").contains("expected no matching message"),
+            "{e}"
+        );
+        assert!(format!("{e}").contains("k9"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn an_ended_source_is_not_a_pass_until_the_window_has_elapsed() {
+        let (tx, mut rx) = mpsc::channel::<Message>(4);
+        drop(tx);
+        let f = filter_from(Some(&json!({"bodyContains": "bad"}))).unwrap();
+        let w = Duration::from_millis(120);
+        let t = std::time::Instant::now();
+        let ok = expect_none(&mut rx, "mem:s", &f, w).await.unwrap();
+        assert!(t.elapsed() >= w, "returned after {:?}", t.elapsed());
+        assert_eq!(ok["ended"], true);
+        assert_eq!(ok["windowMs"], 120);
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_before_the_listener_attached_is_invisible_to_a_late_open() {
+        // The race behind `listenedBefore`: a source opened after the send never sees it,
+        // one opened before does.
+        let f = filter_from(Some(&json!({"bodyContains": "bad"}))).unwrap();
+        let w = Duration::from_millis(60);
+        let (tx, mut early) = mpsc::channel::<Message>(4);
+        tx.send(Message::new("s", "bad news")).await.unwrap();
+        assert!(expect_none(&mut early, "mem:s", &f, w).await.is_err());
+        let (_tx2, mut late) = mpsc::channel::<Message>(4);
+        assert_eq!(
+            expect_none(&mut late, "mem:s", &f, w).await.unwrap()["absent"],
+            true
+        );
+    }
+
+    #[test]
+    fn aliases_rewrite_addresses_but_not_tls() {
+        let mut hosts = std::collections::BTreeMap::new();
+        hosts.insert("kafka".to_owned(), "127.0.0.1".parse().unwrap());
+        hosts.insert("cache".to_owned(), "127.0.0.2".parse().unwrap());
+        let a = rigel_model::hosts::HostAliases::new(&hosts);
+        let mut t = toml::Table::new();
+        t.insert("brokers".into(), "kafka:9092,other:9092".into());
+        apply_aliases("kafka", &mut t, &a);
+        assert_eq!(s(&t, "brokers").unwrap(), "127.0.0.1:9092,other:9092");
+        let mut r = toml::Table::new();
+        r.insert("url".into(), "redis://cache:6379/2".into());
+        apply_aliases("redis", &mut r, &a);
+        assert_eq!(s(&r, "url").unwrap(), "redis://127.0.0.2:6379/2");
+        let mut tls = toml::Table::new();
+        tls.insert("url".into(), "rediss://cache:6379".into());
+        apply_aliases("redis", &mut tls, &a);
+        assert_eq!(s(&tls, "url").unwrap(), "rediss://cache:6379");
+    }
+
+    #[test]
     fn no_item_settings_and_no_profile_is_still_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let err = table_for(dir.path(), "kafka", "kafka", &json!({})).unwrap_err();
@@ -1170,6 +1406,7 @@ mod connection_tests {
             store: Some(store),
             production: rigel_model::env::is_production(env, false),
             allow_prod_publish: false,
+            aliases: Default::default(),
         }
     }
 

@@ -662,6 +662,7 @@ impl Cx {
                         n => n.to_owned(),
                     },
                     variables,
+                    hosts: Default::default(),
                 });
             }
         }
@@ -741,6 +742,7 @@ impl Cx {
                         n => n.to_owned(),
                     },
                     variables: self.env_vars(sub.get("data"), &label),
+                    hosts: Default::default(),
                 });
             }
         }
