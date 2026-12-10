@@ -76,7 +76,7 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
 - **Cause:** gpui panics when a deferred element (dropdown, context menu, popover) is drawn
   inside another deferred overlay: e.g. a dropdown in Settings or another tool window, or the
   right-click menu of a text field in a dialog.
-- **Fix (in progress):** `third_party/gpui-component/src/layer.rs`, a nesting-safe
+- **Fixed** in fb2095b (ships in v0.9.0-beta.2); GitHub #13 closed 2026-12-10. `third_party/gpui-component/src/layer.rs`, a nesting-safe
   `deferred` that draws in place when already inside a deferred layer; every `deferred(` in the
   vendored component library and in the desktop app uses it (RIGEL-PATCHES.md item 5).
 
