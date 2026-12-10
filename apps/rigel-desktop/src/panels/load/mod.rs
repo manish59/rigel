@@ -383,6 +383,9 @@ impl LoadView {
             self.env = ctx.env_name.clone();
             self.target.clear();
             self.setup.clear();
+            // Settings the form does not show (allow_hosts, timeouts) belong to the
+            // previous collection's profile: never carry them into another collection.
+            self.base = LoadProfile::default();
         } else if self.env.is_none() {
             self.env = ctx.env_name.clone();
         }
@@ -639,13 +642,21 @@ impl LoadView {
         }
         let job = runtime().spawn_blocking(move || {
             rigel_model::load::save_profile(&ctx.root, &profile)
-                .map(|p| (p, rigel_model::load::list_profiles(&ctx.root)))
+                .map(|p| (p, rigel_model::load::list_profiles_with_errors(&ctx.root)))
         });
         cx.spawn(async move |this, cx| {
             let res = job.await;
             this.update(cx, |this, cx| match res {
                 Ok(Ok((path, list))) => {
-                    this.profiles = list;
+                    let (mut profiles, mut broken) = (Vec::new(), Vec::new());
+                    for (p, r) in list {
+                        match r {
+                            Ok(prof) => profiles.push((p, prof)),
+                            Err(e) => broken.push(e.to_string()),
+                        }
+                    }
+                    this.profiles = profiles;
+                    this.broken = broken;
                     this.note(format!("Saved {}", path.display()), cx);
                 }
                 Ok(Err(e)) => this.note(format!("Cannot save the profile: {e}"), cx),
