@@ -3,6 +3,7 @@
 pub mod bulk;
 pub mod color;
 pub mod diff;
+pub mod flow;
 pub mod grid;
 pub mod host;
 pub mod ops;

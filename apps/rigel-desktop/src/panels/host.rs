@@ -25,7 +25,7 @@ use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
 use super::load::{LoadContext, LoadView};
 use super::protocols::Protocols;
-use super::runner::RunnerView;
+use super::runner::{RunnerEvent, RunnerView};
 use super::runs::{RunsContext, RunsView};
 use super::safety::{SafetyEvent, SafetyView};
 use super::traffic::{
@@ -954,6 +954,20 @@ impl AppView {
                     if folder.is_some() {
                         view.update(cx, |v, cx| v.select_path(folder, cx));
                     }
+                    // The missing-value check's buttons (`RunnerEvent`).
+                    this.tools.sub = Some(cx.subscribe_in(
+                        &view,
+                        window,
+                        |this: &mut Self, _, ev: &RunnerEvent, window, cx| match ev {
+                            RunnerEvent::AddToEnvironment(name) => {
+                                this.create_variable(name, window, cx)
+                            }
+                            RunnerEvent::OpenStep(path) => {
+                                this.close_tool(cx);
+                                this.open_request(path, window, cx);
+                            }
+                        },
+                    ));
                     this.tools.runner = Some(view);
                 } else {
                     let view = cx.new(|_| ExportView::new(c));

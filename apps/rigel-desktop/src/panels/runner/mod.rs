@@ -41,9 +41,25 @@ enum Msg {
     Hint(String),
     /// Paths of requests the saved runs show as flaky.
     Flaky(std::collections::HashSet<String>),
-    /// The environment leaves values the collection uses empty: ask first (ADR 0030).
-    Missing(String),
+    /// The environment leaves values the collection uses empty (ADR 0030), or a step uses
+    /// a name nothing gives a value: ask first.
+    Missing(Option<String>, Vec<Unset>),
 }
+
+/// A name a run's step uses that nothing gives a value, with the request path of the step
+/// before it ("Pick a step to pass it" opens that request; `None` at step 1).
+type Unset = (crate::panels::env::flow::Unset, Option<String>);
+
+/// What the runner asks the app to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunnerEvent {
+    /// "Add to environment": open the environment editor with this key added.
+    AddToEnvironment(String),
+    /// "Pick a step to pass it": open this request so the user can add an extract rule.
+    OpenStep(String),
+}
+
+impl gpui::EventEmitter<RunnerEvent> for RunnerView {}
 
 /// The runner view entity.
 pub struct RunnerView {
@@ -76,6 +92,8 @@ pub struct RunnerView {
     flaky_paths: std::collections::HashSet<String>,
     /// "prod is missing `user`. Fill them or run anyway?" before a run.
     missing: Option<SharedString>,
+    /// "`order_id` is used in step 2 but nothing gives it a value", before a run.
+    unset: Vec<Unset>,
     /// The next start skips the missing-values question ("Run anyway").
     run_anyway: bool,
     /// Name of the collection's project (ADR 0030), shown as `<project> / <env>`.
@@ -158,6 +176,7 @@ impl RunnerView {
             flaky_paths: Default::default(),
             folder_menu: false,
             missing: None,
+            unset: Vec::new(),
             run_anyway: false,
         }
     }
@@ -196,10 +215,11 @@ impl RunnerView {
             Msg::Note(n) => self.note = Some(n.into()),
             Msg::Hint(h) => self.trend_hint = Some(h.into()),
             Msg::Flaky(f) => self.flaky_paths = f,
-            Msg::Missing(m) => {
+            Msg::Missing(m, unset) => {
                 self.state = RunState::default();
                 self.cancel = None;
-                self.missing = Some(m.into());
+                self.missing = m.map(Into::into);
+                self.unset = unset;
             }
         }
         cx.notify();
@@ -292,6 +312,7 @@ impl RunnerView {
         self.run_id += 1;
         let id = self.run_id;
         self.missing = None;
+        self.unset.clear();
         let ask_missing = !std::mem::take(&mut self.run_anyway);
         let per_iter = model::planned_requests(&self.collection, self.config.only.as_deref());
         self.sync_option_inputs(cx);
@@ -344,11 +365,13 @@ impl RunnerView {
             }
             // Secret values from the keychain and the personal overlay, as Send fills them.
             let filled = crate::panels::env::host::fill_run_secrets(&base_dir, &mut base);
-            if ask_missing
-                && let Some(m) = crate::panels::env::host::run_missing(&collection, &base)
-            {
-                let _ = tx.send(Msg::Missing(m));
-                return;
+            if ask_missing {
+                let m = crate::panels::env::host::run_missing(&collection, &base);
+                let unset = crate::panels::env::flow::run_unset(&collection, &base);
+                if m.is_some() || !unset.is_empty() {
+                    let _ = tx.send(Msg::Missing(m, unset));
+                    return;
+                }
             }
             // Held until the run ends; dropping it stops the capture servers.
             let _capture = if options.capture {
@@ -1099,49 +1122,104 @@ impl RunnerView {
                     .clone()
                     .map(|h| div().text_size(s(font::S)).text_color(p.c(p.warn)).child(h)),
             )
-            .children(self.missing.clone().map(|m| {
-                crate::qa::idiv("run-missing")
-                    .flex()
-                    .items_center()
-                    .gap(s(8.))
-                    .p(s(8.))
-                    .rounded(s(radius::M))
-                    .border_1()
-                    .border_color(p.c(p.err).opacity(0.6))
-                    .bg(p.c(p.err).opacity(0.06))
-                    .text_size(s(font::S))
-                    .child(div().flex_1().text_color(p.c(p.text)).child(m))
-                    .child(
-                        crate::ui::button(
-                            "run-missing-cancel",
-                            "Cancel",
-                            None,
-                            crate::ui::BtnKind::Secondary,
-                            crate::ui::BtnSize::Sm,
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.missing = None;
-                            cx.notify();
-                        })),
+            .children(self.missing_box(p, cx))
+    }
+
+    /// The question before a run: values the environment leaves empty, and names a step
+    /// uses that nothing gives a value (each with "Add to environment" and "Pick a step to
+    /// pass it"), then Cancel / Run anyway.
+    fn missing_box(&self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.missing.is_none() && self.unset.is_empty() {
+            return None;
+        }
+        let small = |id: (&'static str, usize), text: &'static str| {
+            crate::ui::button(
+                id,
+                text,
+                None,
+                crate::ui::BtnKind::Secondary,
+                crate::ui::BtnSize::Sm,
+                false,
+                p,
+            )
+        };
+        let unset_rows = self.unset.iter().enumerate().map(|(i, (u, before))| {
+            let name = u.name.clone();
+            let before = before.clone();
+            crate::qa::idiv(("run-unset", i))
+                .flex()
+                .items_center()
+                .gap(s(8.))
+                .child(div().flex_1().text_color(p.c(p.text)).child(u.message()))
+                .child(
+                    small(("run-unset-env", i), "Add to environment").on_click(cx.listener(
+                        move |_, _, _, cx| cx.emit(RunnerEvent::AddToEnvironment(name.clone())),
+                    )),
+                )
+                .children(before.map(|path| {
+                    small(("run-unset-step", i), "Pick a step to pass it").on_click(
+                        cx.listener(move |_, _, _, cx| {
+                            cx.emit(RunnerEvent::OpenStep(path.clone()))
+                        }),
                     )
-                    .child(
-                        crate::ui::button(
-                            "run-anyway",
-                            "Run anyway",
-                            None,
-                            crate::ui::BtnKind::Danger,
-                            crate::ui::BtnSize::Sm,
-                            false,
-                            p,
+                }))
+        });
+        Some(
+            crate::qa::idiv("run-missing")
+                .flex()
+                .flex_col()
+                .gap(s(6.))
+                .p(s(8.))
+                .rounded(s(radius::M))
+                .border_1()
+                .border_color(p.c(p.err).opacity(0.6))
+                .bg(p.c(p.err).opacity(0.06))
+                .text_size(s(font::S))
+                .children(
+                    self.missing
+                        .clone()
+                        .map(|m| div().text_color(p.c(p.text)).child(m)),
+                )
+                .children(unset_rows)
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(s(8.))
+                        .child(
+                            crate::ui::button(
+                                "run-missing-cancel",
+                                "Cancel",
+                                None,
+                                crate::ui::BtnKind::Secondary,
+                                crate::ui::BtnSize::Sm,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.missing = None;
+                                this.unset.clear();
+                                cx.notify();
+                            })),
                         )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.run_anyway = true;
-                            this.start(cx);
-                        })),
-                    )
-            }))
+                        .child(
+                            crate::ui::button(
+                                "run-anyway",
+                                "Run anyway",
+                                None,
+                                crate::ui::BtnKind::Danger,
+                                crate::ui::BtnSize::Sm,
+                                false,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.run_anyway = true;
+                                this.start(cx);
+                            })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 }
 
