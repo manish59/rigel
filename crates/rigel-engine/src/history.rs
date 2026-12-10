@@ -223,6 +223,8 @@ mod tests {
 
     fn summary(results: Vec<RequestResult>) -> RunSummary {
         RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "c".into(),
             environment: None,
             results,

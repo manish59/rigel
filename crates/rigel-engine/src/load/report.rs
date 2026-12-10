@@ -65,9 +65,20 @@ pub struct LoadReport {
     pub profile: LoadProfile,
     /// Final numbers.
     pub stats: LiveStats,
+    /// Project the collection belongs to (ADR 0030); `None` in reports saved before it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 impl LoadReport {
+    /// `<project> / <environment>` (the collection name when no project is known).
+    pub fn scope_label(&self) -> String {
+        crate::scope::label(
+            self.project.as_deref().unwrap_or(&self.collection),
+            self.environment.as_deref(),
+        )
+    }
+
     /// Pretty JSON.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
@@ -224,7 +235,7 @@ pub fn summary_text(r: &LoadReport) -> String {
     let verdict = if r.passed { "PASSED" } else { "FAILED" };
     let _ = writeln!(
         o,
-        "load test: {}  [{}]  {} on {}",
+        "load test: {}  [{}]  {} ({}) on {}",
         if r.name.is_empty() {
             &r.collection
         } else {
@@ -232,6 +243,7 @@ pub fn summary_text(r: &LoadReport) -> String {
         },
         verdict,
         r.collection,
+        r.scope_label(),
         r.hosts.join(", ")
     );
     let _ = writeln!(
@@ -486,7 +498,7 @@ pub fn to_html(r: &LoadReport) -> String {
     );
     let _ = write!(
         o,
-        "<h1>{} <span class='{}'>{}</span></h1><div class=mut>{} · {} · {:.1}s · seed {}</div>",
+        "<h1>{} <span class='{}'>{}</span></h1><div class=mut>{} · <code>{}</code> · {} · {:.1}s · seed {}</div>",
         esc(if r.name.is_empty() {
             &r.collection
         } else {
@@ -495,6 +507,7 @@ pub fn to_html(r: &LoadReport) -> String {
         if r.passed { "ok" } else { "bad" },
         if r.passed { "passed" } else { "failed" },
         esc(&r.collection),
+        esc(&r.scope_label()),
         esc(&r.hosts.join(", ")),
         r.duration_ms as f64 / 1000.0,
         r.seed
@@ -693,6 +706,26 @@ mod tests {
         assert!(!h.contains("<script") && !h.contains("http://") && !h.contains("https://"));
         assert!(h.contains("Smoke &lt;load&gt;") && h.contains("Get &lt;x&gt;"));
         assert!(h.contains("FAIL"));
+    }
+
+    #[test]
+    fn summary_and_html_name_project_and_environment() {
+        let mut r = sample();
+        r.project = Some("Shop".into());
+        r.environment = Some("staging".into());
+        assert!(summary_text(&r).contains("(Shop / staging)"));
+        assert!(to_html(&r).contains("<code>Shop / staging</code>"));
+        assert_eq!(
+            LoadReport::from_json(&r.to_json())
+                .unwrap()
+                .project
+                .as_deref(),
+            Some("Shop")
+        );
+        // A report saved before the field: the collection stands in.
+        r.project = None;
+        r.environment = None;
+        assert_eq!(r.scope_label(), "Shop / no environment");
     }
 
     #[test]

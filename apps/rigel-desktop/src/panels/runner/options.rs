@@ -346,6 +346,8 @@ mod tests {
         let mut vars = rigel_script::VariableScopes::default();
         vars.environment.insert("token".into(), "T".into());
         let summary = RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "c".into(),
             environment: None,
             results: vec![],

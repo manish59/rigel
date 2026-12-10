@@ -23,6 +23,7 @@ pub mod report_html;
 pub mod report_junit;
 pub mod run_store;
 pub mod runner;
+pub mod scope;
 pub mod script_lib;
 pub mod secret_refs;
 pub mod single;

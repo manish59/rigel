@@ -577,6 +577,8 @@ mod tests {
         let mut s = RunState::default();
         s.start(1);
         let summary = RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "c".into(),
             environment: None,
             results: vec![],

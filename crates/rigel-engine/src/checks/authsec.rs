@@ -568,6 +568,8 @@ pub async fn run_auth_tests(
     }
     AuthTestReport {
         summary: RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: collection.meta.name.clone(),
             environment: base.environment.as_ref().map(|e| e.name.clone()),
             results,

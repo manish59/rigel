@@ -568,6 +568,9 @@ pub async fn run(
         name: profile.name.clone(),
         collection: collection.meta.name.clone(),
         environment: shared.template.environment.as_ref().map(|e| e.name.clone()),
+        // `<project> / <env>` in every report and panel header (ADR 0030).
+        project: (!shared.template.base_dir.as_os_str().is_empty())
+            .then(|| crate::scope::project_name(&shared.template.base_dir)),
         started_at: started_epoch,
         duration_ms,
         seed,

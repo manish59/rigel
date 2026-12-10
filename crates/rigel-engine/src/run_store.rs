@@ -1090,6 +1090,8 @@ mod tests {
     pub(crate) fn summary(rs: Vec<RequestResult>) -> RunSummary {
         let failed = rs.iter().filter(|r| r.failed()).count();
         RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "demo".into(),
             environment: Some("local".into()),
             stats: RunStats {
