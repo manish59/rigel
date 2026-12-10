@@ -10,13 +10,18 @@
 //! * [`serve_http`]: webhook catcher plus fake Twilio, AWS SNS and FCM v1.
 //! * [`Proxy`]: forward proxy that records the HTTP the app under test sends out.
 //! * [`Capture`]: starts both and refuses non-loopback binds unless allowed.
-//! * [`CaptureHandler`]: the `ScriptHost` backend for `pm.mail` and friends.
+//! * [`oidc`]: a fake OpenID Connect / OAuth 2 provider with provider presets.
+//! * [`services`]: the project's "Test services" (`services/services.toml`).
+//! * [`CaptureHandler`]: the `ScriptHost` backend for `pm.mail`, `pm.oauth` and friends.
 
+pub mod html;
 pub mod http;
 pub mod mime;
 pub mod model;
+pub mod oidc;
 pub mod proxy;
 pub mod service;
+pub mod services;
 pub mod smtp;
 pub mod store;
 
@@ -50,6 +55,8 @@ pub struct CaptureOptions {
     pub smtp_config: SmtpConfig,
     /// HTTP settings (the body limit is taken from `store`).
     pub http_config: HttpConfig,
+    /// The fake identity provider; `None` leaves it off.
+    pub oidc: Option<oidc::OidcOptions>,
 }
 
 impl Default for CaptureOptions {
@@ -61,6 +68,7 @@ impl Default for CaptureOptions {
             store: StoreConfig::default(),
             smtp_config: SmtpConfig::default(),
             http_config: HttpConfig::default(),
+            oidc: None,
         }
     }
 }
@@ -73,13 +81,26 @@ pub struct Capture {
     pub smtp_addr: Option<SocketAddr>,
     /// Bound HTTP address, when enabled.
     pub http_addr: Option<SocketAddr>,
+    /// Bound identity-provider address, when enabled.
+    pub oidc_addr: Option<SocketAddr>,
+    /// The identity provider, when enabled.
+    pub oidc: Option<Arc<oidc::Idp>>,
     _handles: Vec<ServerHandle>,
 }
 
 impl Capture {
     /// Bind and start the servers.
-    pub async fn start(mut opts: CaptureOptions) -> anyhow::Result<Self> {
-        for a in [opts.smtp, opts.http].into_iter().flatten() {
+    pub async fn start(opts: CaptureOptions) -> anyhow::Result<Self> {
+        Self::start_in(opts, None).await
+    }
+
+    /// Like [`start`](Self::start), keeping what an earlier run captured in `store`.
+    pub async fn start_in(
+        mut opts: CaptureOptions,
+        store: Option<Arc<CaptureStore>>,
+    ) -> anyhow::Result<Self> {
+        let oidc_bind = opts.oidc.as_ref().map(|o| o.addr);
+        for a in [opts.smtp, opts.http, oidc_bind].into_iter().flatten() {
             if !a.ip().is_loopback() && !opts.allow_remote {
                 anyhow::bail!(
                     "refusing to bind {a}: capture servers accept anything from anyone; \
@@ -89,7 +110,10 @@ impl Capture {
         }
         opts.smtp_config.max_message_bytes = opts.store.max_message_bytes;
         opts.http_config.max_body_bytes = opts.store.max_message_bytes;
-        let store = CaptureStore::open(opts.store.clone())?;
+        let store = match store {
+            Some(s) => s,
+            None => CaptureStore::open(opts.store.clone())?,
+        };
         let mut handles = Vec::new();
         let mut smtp_addr = None;
         let mut http_addr = None;
@@ -107,17 +131,27 @@ impl Capture {
             http_addr = Some(h.local_addr);
             handles.push(h);
         }
+        let mut oidc_addr = None;
+        let mut idp = None;
+        if let Some(o) = opts.oidc {
+            let (h, p) = oidc::serve_oidc(o).await?;
+            oidc_addr = Some(h.local_addr);
+            idp = Some(p);
+            handles.push(h);
+        }
         Ok(Self {
             store,
             smtp_addr,
             http_addr,
+            oidc_addr,
+            oidc: idp,
             _handles: handles,
         })
     }
 
     /// A script backend whose `runOnly` filters by `run_id`. Call inside a tokio runtime.
     pub fn handler(&self, run_id: Option<String>) -> Arc<CaptureHandler> {
-        Arc::new(CaptureHandler::new(self.store.clone(), run_id))
+        Arc::new(CaptureHandler::new(self.store.clone(), run_id).with_oidc(self.oidc.clone()))
     }
 }
 

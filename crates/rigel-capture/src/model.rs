@@ -80,6 +80,9 @@ pub struct Mail {
     pub links: Vec<String>,
     /// Size of the raw message.
     pub size: usize,
+    /// The raw message as received (lossy UTF-8), for the Raw view.
+    #[serde(default)]
+    pub raw: String,
 }
 
 /// A request received by the webhook catcher.
@@ -152,7 +155,8 @@ impl Item {
     /// Approximate memory use, for the store's byte accounting.
     pub fn size(&self) -> usize {
         match &self.payload {
-            Payload::Mail(m) => m.size.max(256),
+            // The raw text plus the parsed copy.
+            Payload::Mail(m) => (m.size * 2).max(256),
             Payload::Webhook(w) => w.body.len() + 256,
             Payload::Sms(s) => s.body.len() + 256,
         }

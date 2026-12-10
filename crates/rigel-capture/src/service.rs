@@ -1,5 +1,5 @@
 //! The script-facing side: `pm.mail`, `pm.webhook` and `pm.sms` calls served
-//! from a [`CaptureStore`].
+//! from a [`CaptureStore`], and `pm.oauth` calls served by the fake identity provider.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 
 use crate::model::{Channel, Item, Mailbox, Payload};
+use crate::oidc::Idp;
 use crate::store::{CaptureStore, Filter};
 
 /// Default `waitFor` timeout when the script gives none.
@@ -23,6 +24,7 @@ pub struct CaptureHandler {
     store: Arc<CaptureStore>,
     run_id: Option<String>,
     handle: Handle,
+    oidc: Option<Arc<Idp>>,
 }
 
 impl CaptureHandler {
@@ -32,7 +34,14 @@ impl CaptureHandler {
             store,
             run_id,
             handle: Handle::current(),
+            oidc: None,
         }
+    }
+
+    /// Serve `pm.oauth` from `idp` as well.
+    pub fn with_oidc(mut self, idp: Option<Arc<Idp>>) -> Self {
+        self.oidc = idp;
+        self
     }
 }
 
@@ -105,6 +114,16 @@ pub fn item_json(item: &Item) -> Value {
 
 impl CaptureService for CaptureHandler {
     fn call(&self, arg: Value, timeout: Duration) -> Result<Value, String> {
+        if arg.get("channel").and_then(Value::as_str) == Some("oauth") {
+            return match &self.oidc {
+                Some(idp) => idp.call(&arg),
+                None => Err(
+                    "pm.oauth is not enabled (turn on OAuth/OIDC in Test services, \
+                             or run with --capture --oidc)"
+                        .into(),
+                ),
+            };
+        }
         let channel = arg
             .get("channel")
             .and_then(Value::as_str)
