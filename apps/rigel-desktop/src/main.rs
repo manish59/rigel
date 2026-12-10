@@ -101,6 +101,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("New Folder", NewFolder),
                 MenuItem::separator(),
                 MenuItem::action("Save", Save),
+                MenuItem::action("Save All", SaveAll),
                 MenuItem::action("Save As…", SaveAs),
                 MenuItem::separator(),
                 MenuItem::action("Import…", ToggleImport),

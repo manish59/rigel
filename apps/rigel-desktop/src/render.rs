@@ -395,6 +395,7 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &CancelRequest, _, cx| this.cancel(cx)))
             .on_action(cx.listener(|this, _: &GetOAuthToken, w, cx| this.get_oauth_token(w, cx)))
             .on_action(cx.listener(|this, _: &Save, w, cx| this.save(w, cx)))
+            .on_action(cx.listener(|this, _: &SaveAll, w, cx| this.save_everything(w, cx)))
             .on_action(cx.listener(|this, _: &FocusUrl, w, cx| {
                 if !this.focus_proto_target(w, cx) {
                     this.url_input.update(cx, |s, cx| s.focus(w, cx))

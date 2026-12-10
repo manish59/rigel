@@ -1999,6 +1999,38 @@ impl AppView {
         }
     }
 
+    /// Tabs with unsaved changes (the title bar's Save all count).
+    pub fn unsaved_count(&self) -> usize {
+        self.tabs.iter().filter(|t| t.dirty).count()
+    }
+
+    /// Save all (title bar, ⌥⌘S, File menu): every tab with unsaved changes, then says how
+    /// many were saved. In the scratch space it asks where to save, like Save.
+    pub fn save_everything(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_scratch() {
+            self.save_scratch(window, cx);
+            return;
+        }
+        let n = self.unsaved_count();
+        if n == 0 {
+            self.toast("Everything is saved", cx);
+            return;
+        }
+        if self.save_all(cx) {
+            self.toast(
+                if n == 1 {
+                    "Saved 1 request".to_owned()
+                } else {
+                    format!("Saved {n} requests")
+                },
+                cx,
+            );
+            self.revalidate(cx);
+            self.save_session(cx);
+        }
+        cx.notify();
+    }
+
     /// Save every tab with unsaved changes; stops at the first failure.
     fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
         for ix in 0..self.tabs.len() {

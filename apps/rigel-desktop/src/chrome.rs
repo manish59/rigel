@@ -346,6 +346,34 @@ impl AppView {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_split(cx))),
             )
+            .child({
+                // Save all: always in the same place, says how many changes are waiting.
+                let n = self.unsaved_count();
+                let label = match n {
+                    0 => "Saved".to_owned(),
+                    n => format!("Save all ({n})"),
+                };
+                // Outlined, not filled: Send stays the one main action on screen.
+                let kind = if n == 0 {
+                    BtnKind::Ghost
+                } else {
+                    BtnKind::Secondary
+                };
+                button(
+                    "save-all",
+                    &label,
+                    Some("save"),
+                    kind,
+                    BtnSize::Sm,
+                    false,
+                    p,
+                )
+                .tooltip(crate::ui::tip(format!(
+                    "Save every request with unsaved changes ({}⌥S)",
+                    mod_key()
+                )))
+                .on_click(cx.listener(|this, _, window, cx| this.save_everything(window, cx)))
+            })
             .child(
                 icon_btn(
                     "open-palette",

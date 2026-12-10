@@ -518,3 +518,31 @@ async fn picker_and_palette_create_tabs_not_sheets(cx: &mut TestAppContext) {
         assert!(a.tabs[1].src.is_none() && a.tabs[1].dirty);
     });
 }
+
+/// Save all in the title bar saves every edited request at once and shows the count first.
+#[gpui::test]
+fn save_all_saves_every_edited_request(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let b = c.request("b", "GET", "/b", "", "");
+    let (app, vcx) = open_app(cx, &c.dir);
+    for (p, url) in [(&a, "http://x/a-edited"), (&b, "http://x/b-edited")] {
+        let p2 = p.clone();
+        vcx.update(|w, ac| app.update(ac, |v, cx| v.open_request(&p2, w, cx)));
+        wait_until(vcx, "the tab", |c| {
+            app.read_with(c, |v, _| {
+                v.tabs.iter().any(|t| t.src.as_deref() == Some(&*p2))
+            })
+        });
+        let input = app.read_with(vcx, |v, _| v.url_input.clone());
+        let u = url.to_owned();
+        vcx.update(|w, ac| input.update(ac, |s, cx| s.set_value(u, w, cx)));
+        vcx.run_until_parked();
+    }
+    assert_eq!(app.read_with(vcx, |v, _| v.unsaved_count()), 2);
+    vcx.update(|w, ac| app.update(ac, |v, cx| v.save_everything(w, cx)));
+    vcx.run_until_parked();
+    assert_eq!(app.read_with(vcx, |v, _| v.unsaved_count()), 0);
+    assert!(read(&c, &a).contains("a-edited"), "{}", read(&c, &a));
+    assert!(read(&c, &b).contains("b-edited"), "{}", read(&c, &b));
+}
