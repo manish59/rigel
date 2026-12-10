@@ -1167,7 +1167,7 @@ impl AppView {
                 continue;
             }
             if active {
-                if live == 0 && !(q.is_empty() && v.members.len() == 1) {
+                if live == 0 && v.members.len() != 1 {
                     items.push(WsItem::Note("No requests yet".into()));
                 }
                 items.extend((0..live).map(WsItem::Live));
@@ -1175,7 +1175,7 @@ impl AppView {
             }
             match (&m.tree, &m.error) {
                 (Some(t), _) => {
-                    if t.len() == 0 && !(q.is_empty() && v.members.len() == 1) {
+                    if t.len() == 0 && v.members.len() != 1 {
                         items.push(WsItem::Note("No requests yet".into()));
                     }
                     items.extend(
@@ -1829,6 +1829,8 @@ fn empty_project_hint(rows: usize, lead: &'static str, cx: &mut Context<AppView>
             .cursor_pointer()
             .text_color(p.c(p.accent))
             .hover(|d| d.underline())
+            .tab_index(0)
+            .focus(|d| d.underline())
             .child(text)
     };
     crate::qa::idiv("ws-empty")

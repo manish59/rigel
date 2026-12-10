@@ -502,7 +502,7 @@ impl ConnWindow {
     pub(super) fn picker_el(&self, compact: bool, cx: &mut Context<Self>) -> gpui::Div {
         let p = pal(cx);
         let (title, desc) = if compact {
-            ("New connection", "What does the test need to reach?")
+            ("New connection", "What do your tests need to reach?")
         } else {
             (
                 "Add a connection",
@@ -540,11 +540,14 @@ impl ConnWindow {
                 }),
         );
         for g in Group::ALL {
-            let name = match g {
-                Group::Browser if self.browser => "Browser (edit settings)",
-                g => g.title(),
+            let name = g.title();
+            let line = if g == Group::Browser && self.browser {
+                "Browser steps are on. Click to edit the settings."
+            } else if compact {
+                g.short()
+            } else {
+                g.purpose()
             };
-            let line = if compact { g.short() } else { g.purpose() };
             col = col.child(
                 crate::qa::idiv(SharedString::from(format!("conn-kind-{}", g.key())))
                     .flex()
@@ -562,6 +565,8 @@ impl ConnWindow {
                             .bg(p.c(p.panel))
                             .cursor_pointer()
                             .hover(move |d| d.bg(p.c(p.raised)).border_color(p.c(p.accent)))
+                            .tab_index(0)
+                            .focus(move |d| d.border_color(p.c(p.accent)))
                             .child(
                                 div()
                                     .flex()
@@ -605,6 +610,8 @@ impl ConnWindow {
                 .cursor_pointer()
                 .text_color(p.c(p.accent))
                 .hover(|d| d.underline())
+                .tab_index(0)
+                .focus(|d| d.underline())
                 .child(text)
                 .on_click(cx.listener(move |this, _, window, cx| this.new_file(kind, window, cx)))
         };
@@ -617,7 +624,7 @@ impl ConnWindow {
                 .pt(s(6.))
                 .text_size(s(font::S))
                 .text_color(p.c(p.faint))
-                .child("Prefer editing files? Write a connection file by hand:")
+                .child("Prefer editing files? Write a connection file by hand (needed for Elasticsearch, OpenSearch, Tempo):")
                 .child(file_link("conn-file-s", "Storage", FileKind::Storage))
                 .child("\u{b7}")
                 .child(file_link(
