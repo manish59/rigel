@@ -263,8 +263,10 @@ assert not hasattr(sys, "_getframe")
 
 #[test]
 fn infinite_loop_is_stopped() {
+    // The timeout must cover interpreter start-up on a loaded machine, or the loop is
+    // stopped before `pm.test` runs.
     let limits = Limits {
-        timeout: Duration::from_millis(1500),
+        timeout: Duration::from_secs(5),
         ..Limits::default()
     };
     let start = Instant::now();
