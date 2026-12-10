@@ -432,3 +432,68 @@ async fn the_guide_is_a_resource_and_a_prompt() {
     let prompts = s.client.list_prompts(Default::default()).await.unwrap();
     assert_eq!(prompts.prompts[0].name, "write_rigel_tests");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn summarize_prove_and_coverage_check_the_tests_themselves() {
+    let f = Fixture::new().await;
+    project(&f).await;
+    let mut s = f.connect(no()).await;
+    let spec = json!({
+        "folder": "flows/proven",
+        "name": "Create item -> DB row",
+        "steps": [
+            {"type": "http", "name": "Create item", "method": "POST", "url": "{{base_url}}/items",
+             "json": {"name": "x"}, "expect_status": 201,
+             "save": [{"var": "order_id", "path": "id"}]},
+            {"type": "db", "name": "Order row", "connection": "app",
+             "sql": "SELECT status FROM orders WHERE id = ?", "params": ["{{order_id}}"],
+             "expect_rows": 1, "expect": [{"path": "status", "equals": "NEW"}]}
+        ]
+    });
+    let v = s.call_json("create_cross_test", spec).await;
+    assert_eq!(v["written"], true, "{v}");
+    assert!(
+        v["summary"].to_string().contains("HTTP status is 201"),
+        "{v:#}"
+    );
+    // A step that checks nothing.
+    write(
+        &f.root,
+        "flows/proven/03-list.req.toml",
+        "name = \"List\"\nseq = 3\nmethod = \"GET\"\nurl = \"{{base_url}}/items\"\n",
+    );
+
+    let v = s
+        .call_json("summarize", json!({"path": "flows/proven"}))
+        .await;
+    let text = v["summary"].to_string();
+    assert!(
+        text.contains("reads orders on app where id = {{order_id}}"),
+        "{v:#}"
+    );
+    assert!(text.contains("no check"), "{v:#}");
+    assert_eq!(v["steps_without_check"], 1, "{v:#}");
+
+    let v = s
+        .call_json("prove", json!({"path": "flows/proven", "env": "dev"}))
+        .await;
+    assert_eq!(v["baseline_ok"], true, "{v:#}");
+    let cannot = v["cannot_fail"].to_string();
+    assert!(cannot.contains("“List”"), "{v:#}");
+    assert!(!cannot.contains("“Order row”"), "{v:#}");
+    assert_eq!(v["ok"], false, "{v:#}");
+
+    let v = s.call_json("coverage", json!({})).await;
+    assert!(
+        v["tables"].to_string().contains("\"name\":\"orders\""),
+        "{v:#}"
+    );
+    assert_blind(&s.outputs);
+
+    // Untrusted projects cannot be proven (their scripts do not run).
+    let mut u = f.connect_untrusted(no()).await;
+    let (text, err) = u
+        .call("prove", json!({"path": "flows/proven", "env": "dev"}))
+        .await;
+    assert!(err && text.contains("--trust"), "{text}");
+}

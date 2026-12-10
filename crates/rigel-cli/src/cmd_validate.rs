@@ -20,15 +20,40 @@ pub struct ValidateArgs {
     /// Treat warnings as errors (exit 1 when there is any problem).
     #[arg(long)]
     strict: bool,
+    /// Also print what the path tests, in plain English (as `rigel summary`).
+    #[arg(long)]
+    summary: bool,
 }
 
 /// Run `rigel validate`.
 pub fn run(args: ValidateArgs, json: bool) -> Result<bool> {
     let report = validate::validate(&args.path);
     let ok = report.ok() && !(args.strict && report.warnings > 0);
+    let summary = args
+        .summary
+        .then(|| rigel_assure::summarize_path(&args.path));
     if json {
-        json_out::emit("validate", ok, &report, &[]);
+        match summary {
+            Some(s) => {
+                let s = match s {
+                    Ok(s) => serde_json::to_value(&s).unwrap_or_default(),
+                    Err(e) => serde_json::json!({ "error": e }),
+                };
+                json_out::emit(
+                    "validate",
+                    ok,
+                    &serde_json::json!({ "report": report, "summary": s }),
+                    &[],
+                );
+            }
+            None => json_out::emit("validate", ok, &report, &[]),
+        }
         return Ok(ok);
+    }
+    match summary {
+        Some(Ok(s)) => println!("{}", s.to_text()),
+        Some(Err(e)) => println!("summary: {e}\n"),
+        None => {}
     }
     for p in &report.problems {
         println!("{p}");

@@ -13,13 +13,16 @@ mod about;
 mod actions;
 mod app;
 mod assets;
+mod assure_ui;
 mod bench;
 mod bench_scale;
 mod bulk_import;
 mod chrome;
 mod coll_tabs;
+mod cross_wizard;
 mod demo;
 mod demo_server;
+mod disk_conflict;
 #[cfg(test)]
 mod e2e_tests;
 mod exec;

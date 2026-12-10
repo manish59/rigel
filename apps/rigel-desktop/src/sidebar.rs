@@ -166,6 +166,13 @@ impl AppView {
                                         let f = this.default_folder();
                                         this.new_folder_in(&f, cx)
                                     })),
+                            )
+                            .child(
+                                icon_btn("sb-new-cross", "@waypoints", "New cross test", p)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let f = this.default_folder();
+                                        this.open_cross_wizard(f, window, cx)
+                                    })),
                             ),
                     ),
             )

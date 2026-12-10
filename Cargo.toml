@@ -32,6 +32,7 @@ rigel-spec = { path = "crates/rigel-spec" }
 rigel-plugin = { path = "crates/rigel-plugin" }
 rigel-integrations = { path = "crates/rigel-integrations" }
 rigel-update = { path = "crates/rigel-update" }
+rigel-assure = { path = "crates/rigel-assure" }
 
 anyhow = "1"
 thiserror = "2"

@@ -262,6 +262,73 @@ Options: `--env`, `--grep REGEX`, `-r junit|json|markdown|html`, `--parallel N`
 Each file is one result (method `TEST`) whose tests are the file's tests, so
 reporters and exit codes match `rigel run`. TypeScript is not supported yet.
 
+## Checking the tests themselves
+
+### `rigel validate [path]`
+
+Checks a project, collection folder or file without running anything: every problem as
+`file:line`, a code and a fix hint (TOML errors, unknown keys, connections that do not exist,
+`{{var}}` inside SQL, params vs placeholders, script `lang`, variables no environment
+defines, literal secrets). Exit 1 on errors; `--strict` also fails on warnings.
+`--summary` prints what the path tests (as `rigel summary`) before the problems; with
+`--json` the payload is `{"report", "summary"}`.
+
+### `rigel summary <path>`
+
+What a folder or item tests, in plain English, read from the test itself (no AI, no run):
+
+```text
+Create order (3 steps)
+1. Create order: POST {{base_url}}/orders
+   ✓ HTTP status is 201
+   → saves order_id from response field `id`
+2. Order row: reads orders on app where id = {{order_id}}
+   ✓ the number of rows is 1
+   ✓ column `status` of the first row is "NEW"
+3. Notify: GET {{base_url}}/notify
+   ⚠ no check: this step asserts nothing
+```
+
+Recognised: Python `assert` and JS `pm.expect` / `pm.response.to.have.status` comparisons
+(`==`, `!=`, `in`, ranges, `is None`), `pm.test` names, database steps (connection, table,
+filter, expected rows and columns), message waits (source, match, timeout) and Redis keys.
+A step without any check is flagged `⚠ no check`. Code that is not recognised shows its
+test name and `custom logic, review the code` instead of a guess.
+
+### `rigel prove <path>`
+
+Checks that the tests of a folder can fail. It runs them once as written (they must pass),
+then once per deliberate fault and reports every test that still passes:
+
+1. **Altered response**: for each step with tests, the response its test scripts see is
+   replaced (status 599, every JSON value changed, query results emptied). The request is
+   still sent; only what the tests read changes.
+2. **Changed expected value**: each recognised literal in a check (`== 201`, `== "NEW"`,
+   `True`) is flipped in a copy of the test.
+3. **Skipped step**: a step that saves a value a later step uses is left out.
+
+Steps with no tests at all are reported directly. A test that passes through every fault
+"cannot fail" and is listed with the reason, for example
+`this test cannot fail: “Health” still passes when the response is replaced`.
+
+| Flag | Meaning |
+|---|---|
+| `-e, --env <name>` | Environment (default: the collection's default) |
+| `--max-faults <n>` | Faults to try (default 40); the rest are counted as not tried |
+| `--trust` | Trust the project for this run (scripts must run) |
+
+Refused in a production environment (`env.is_production`) and for untrusted projects.
+Every fault is a full run of the folder, so prove a folder rather than a large collection.
+Exit 0 when every fault was caught, 1 otherwise.
+
+### `rigel coverage [path]`
+
+Which endpoints, tables, topics and Redis keys the project's tests check, only call, or
+never touch. Endpoints come from an OpenAPI/Swagger file in the project
+(`openapi.*`, `swagger.*`, `*.openapi.*`, two levels deep; or `--spec <file>`); without one,
+from the requests themselves. A request counts as **checked** when its step has a test
+script; message waits count as checked.
+
 ## Lint
 
 `rigel lint <spec>` validates and lints an OpenAPI 3.0/3.1 or Swagger 2.0 file

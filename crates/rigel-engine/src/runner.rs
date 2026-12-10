@@ -124,6 +124,16 @@ pub struct RunOptions {
     /// Attach a [`crate::load::sample::FailureSample`] to the first failures of each
     /// distinct error (load tests); `None` never copies a response.
     pub failure_sampling: Option<Arc<crate::load::sample::FailureSampling>>,
+    /// Changes what test scripts see of a response (fault injection for `rigel prove`).
+    pub response_fault: Option<Arc<dyn ResponseFault>>,
+}
+
+/// Alters the response view handed to an item's test scripts. `rigel prove` uses it to
+/// check that tests fail when the system returns something else; the real response (and
+/// what is reported as sent and received) is unchanged.
+pub trait ResponseFault: Send + Sync + std::fmt::Debug {
+    /// Change `response` as the test scripts of the item at `path` will see it.
+    fn alter(&self, path: &str, response: &mut rigel_script::ScriptResponse);
 }
 
 /// Workers used by a folder that opts in when no worker count is given.
@@ -214,6 +224,7 @@ impl Default for RunOptions {
             contract: None,
             responses: None,
             failure_sampling: None,
+            response_fault: None,
         }
     }
 }
@@ -603,6 +614,7 @@ impl Runner {
             run: scope.clone(),
             contract: opts.contract.clone(),
             default_network: default_net.clone(),
+            response_fault: opts.response_fault.clone(),
         };
         let cancelled = || {
             opts.cancel

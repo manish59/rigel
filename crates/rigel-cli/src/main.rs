@@ -1,5 +1,6 @@
 //! `rigel` — run API collections from the terminal and CI.
 
+mod cmd_assure;
 mod cmd_bug_report;
 mod cmd_capture;
 mod cmd_check;
@@ -136,6 +137,15 @@ enum Command {
     /// Check a project, collection or file: TOML, unknown keys, connections, SQL params,
     /// variables, script languages and literal secrets, each with file:line and a fix hint.
     Validate(cmd_validate::ValidateArgs),
+    /// What a folder, item or collection tests, in plain English (one line per check;
+    /// steps that check nothing are flagged).
+    Summary(cmd_assure::SummaryArgs),
+    /// Check that tests can fail: re-run with deliberate faults (altered response, changed
+    /// expected value, skipped step) and report every fault no test noticed.
+    Prove(cmd_assure::ProveArgs),
+    /// Coverage by service: endpoints (OpenAPI), tables, topics and keys checked, only
+    /// called, or never touched by a test.
+    Coverage(cmd_assure::CoverageArgs),
     /// Serve a collection's saved examples (or an OpenAPI spec) as a mock HTTP server;
     /// `rigel mock record` saves real responses as examples.
     Mock(cmd_mock::MockArgs),
@@ -1496,6 +1506,9 @@ async fn main() -> ExitCode {
         Command::Policy(a) => cmd_policy::run(a, json),
         Command::Scan(a) => cmd_scan::run(a, json),
         Command::Validate(a) => cmd_validate::run(a, json),
+        Command::Summary(a) => cmd_assure::summary(a, json),
+        Command::Prove(a) => cmd_assure::prove(a, json).await,
+        Command::Coverage(a) => cmd_assure::coverage(a, json),
         Command::Mock(a) => cmd_mock::run(a, json).await,
         Command::Lint(a) => cmd_spec::lint(a, json),
         Command::Docs(a) => cmd_spec::docs(a, json).map(|()| true),
@@ -1557,6 +1570,9 @@ fn command_name(c: &Command) -> &'static str {
         Command::Policy(_) => "policy",
         Command::Scan(_) => "scan",
         Command::Validate(_) => "validate",
+        Command::Summary(_) => "summary",
+        Command::Prove(_) => "prove",
+        Command::Coverage(_) => "coverage",
         Command::Lint(_) => "lint",
         Command::Docs(_) => "docs",
         Command::Spec(_) => "spec",

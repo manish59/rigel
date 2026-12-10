@@ -1,0 +1,31 @@
+[package]
+name = "rigel-assure"
+publish = false
+description = "Trust your tests: plain-English test summaries, proof that tests can fail, coverage by service, cross-service test authoring"
+version.workspace = true
+repository.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rigel-model.workspace = true
+rigel-engine.workspace = true
+rigel-script.workspace = true
+rigel-workspace.workspace = true
+rigel-spec.workspace = true
+rigel-secrets.workspace = true
+rigel-hubs = { path = "../rigel-hubs" }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+regex.workspace = true
+# Already in the lockfile (rigel-mcp): the cross-test spec is also an MCP tool argument.
+schemars = "1.2.3"
+
+[dev-dependencies]
+tempfile.workspace = true
+wiremock.workspace = true
+tokio.workspace = true
+rigel-script = { workspace = true, features = ["python"] }

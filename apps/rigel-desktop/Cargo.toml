@@ -53,6 +53,7 @@ rigel-diag = { path = "../../crates/rigel-diag" }
 rigel-spec.workspace = true
 rigel-mock = { path = "../../crates/rigel-mock" }
 rigel-update.workspace = true
+rigel-assure.workspace = true
 
 anyhow.workspace = true
 regex.workspace = true

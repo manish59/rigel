@@ -95,11 +95,13 @@ pub enum MoreItem {
     Tool(Tool),
     /// The Compare drawer.
     Compare,
+    /// Coverage by service (`assure_ui.rs`).
+    Coverage,
 }
 
 /// The More menu: (item, element id, icon, title, shortcut). The same tools as the View
 /// menu, minus those with their own rail button.
-pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 13] = [
+pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 14] = [
     (
         MoreItem::Tool(Tool::Database),
         "more-database",
@@ -189,6 +191,13 @@ pub const MORE_ITEMS: [(MoreItem, &str, &str, &str, &str); 13] = [
         "more-compare",
         "columns-2",
         "Compare…",
+        "",
+    ),
+    (
+        MoreItem::Coverage,
+        "more-coverage",
+        "chart-pie",
+        "Coverage by service",
         "",
     ),
 ];
@@ -297,6 +306,7 @@ impl AppView {
         match item {
             MoreItem::Tool(t) => self.toggle_tool(t, window, cx),
             MoreItem::Compare => self.toggle_compare(window, cx),
+            MoreItem::Coverage => self.show_coverage(cx),
         }
         cx.notify();
     }
@@ -422,6 +432,7 @@ impl AppView {
             || MORE_ITEMS.iter().any(|m| match m.0 {
                 MoreItem::Tool(t) => open == Some(t),
                 MoreItem::Compare => self.compare_panel.is_some(),
+                MoreItem::Coverage => false,
             });
         let menu = self.nav.more_open.then(|| self.more_menu(cx));
         top.push(

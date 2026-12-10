@@ -57,7 +57,10 @@ with TLS.
 | `update_item` | Replace an existing item file, validated the same way. |
 | `create_cross_test` | Write a cross-service test: a folder of numbered `http` / `db` / `message` / `redis` steps with Python test scripts; `save` passes values to later steps, `expect` checks them. |
 | `validate` | The `rigel validate` report for the project or one file/folder. |
-| `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline. |
+| `run` | Run an item or folder; one compact entry per step: ok, status, what was sent, failing assertions, output lines, end-to-end timeline; plus `what_this_tests` (the plain-English summary). |
+| `summarize` | What a folder or item tests, in plain English (as `rigel summary`): one line per check, `no check` warnings, `custom logic, review the code` for code it does not recognise. |
+| `prove` | Re-run a folder with deliberate faults (altered response, changed expected value, skipped step) and list every test that cannot fail (as `rigel prove`). Trusted projects only; refused in production environments. |
+| `coverage` | Endpoints (OpenAPI or requests), tables, topics and keys: checked, called only, never touched (as `rigel coverage`). |
 
 The server also offers the file-format guide as the resource `rigel://docs/file-format`
 (text/markdown) and the prompt `write_rigel_tests`.
@@ -77,6 +80,9 @@ sees in the app, edits, runs and commits with their own git tool:
    fix hint (TOML errors, unknown keys, connections that do not exist, `{{var}}` inside SQL,
    params vs placeholders, script `lang`, variables no environment defines, literal secrets).
 5. `run` the folder and fix what failed.
+6. `summarize` to read back what the tests check (`create_cross_test` already returns it as
+   `summary`), then `prove` to make sure they can fail. A test that still passes when the
+   response is replaced checks nothing real.
 
 Write guards:
 
@@ -98,7 +104,9 @@ Write guards:
 
 The desktop app has no file watcher. It reloads the collection from disk when its window
 becomes active again (and with the palette command "Revalidate collection from disk"), so
-files an agent wrote appear when the user switches back to Rigel.
+files an agent wrote appear when the user switches back to Rigel. An open tab without edits
+follows the file; a tab with unsaved edits keeps them and shows "Changed on disk: Reload /
+Keep mine", and saving is refused until the user picks one.
 
 Compact result of `run_request`: `status`, `time_ms`, `size`, `url`, the useful
 headers (content-type, link, retry-after, rate-limit, ...), and the body as:

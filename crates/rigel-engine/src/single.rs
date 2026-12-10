@@ -494,6 +494,8 @@ pub(crate) struct ExecParams<'a> {
     /// never stored on the shared client, so one collection's proxy or TLS choice
     /// cannot leak into another collection's sends.
     pub default_network: Option<NetworkSettings>,
+    /// Alters the response view test scripts get (`rigel prove`).
+    pub response_fault: Option<Arc<dyn crate::runner::ResponseFault>>,
 }
 
 /// The network defaults of a send or run: explicit options win, then a trusted
@@ -710,6 +712,7 @@ pub(crate) async fn single_setup<'a>(
         },
         contract: opts.contract.clone(),
         default_network: default_network(opts.network.as_ref(), collection, opts.trust),
+        response_fault: None,
     };
     Ok((ancestors, vars, params))
 }
@@ -1086,7 +1089,7 @@ async fn execute_request_inner(
         vec![]
     };
     if !tests.is_empty() {
-        let response_view = ScriptResponse {
+        let mut response_view = ScriptResponse {
             code: response.status,
             status: response.status_text.clone(),
             headers: response.headers.clone(),
@@ -1095,6 +1098,9 @@ async fn execute_request_inner(
             size: response.body.len() as u64,
             timings: response.timing.to_json(),
         };
+        if let Some(fault) = &p.response_fault {
+            fault.alter(&result.path, &mut response_view);
+        }
         // Built once; only `variables` changes between scripts.
         let mut input = Arc::new(ScriptInput {
             phase: Phase::Test,
