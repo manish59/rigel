@@ -73,6 +73,7 @@ actions!(
         ShowEnvironments,
         ShowConnections,
         ShowHistory,
+        ShowHiddenFolders,
         // Viewer-local
         ViewerCopy,
         ViewerSelectAll,

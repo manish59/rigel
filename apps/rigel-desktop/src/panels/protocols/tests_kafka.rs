@@ -124,3 +124,56 @@ fn literal_passwords_are_refused_on_save() {
             .contains("URL")
     );
 }
+
+/// Hosts the request tab's Connection sub-tab of a Kafka item.
+struct ConnTab(gpui::Entity<KafkaView>);
+
+impl gpui::Render for ConnTab {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::prelude::*;
+        let el = self
+            .0
+            .update(cx, |k, cx| k.tab_panel("connection", window, cx));
+        gpui::div().size_full().children(el)
+    }
+}
+
+/// BUG-022: the Connection sub-tab is a labelled vertical form: one field per row, wide
+/// enough to read its placeholder, no second Connect button, at 900 px and at the minimum.
+#[gpui::test]
+fn kafka_connection_tab_is_a_labelled_form(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use gpui::{point, px, size};
+    use gpui_component::PixelsExt as _;
+    let (view, vcx) = open_view(cx, |w, cx| {
+        let k = cx.new(|cx| KafkaView::new(0, w, cx));
+        ConnTab(k)
+    });
+    for width in [900.0_f32, 760.0] {
+        vcx.simulate_resize(size(px(width), px(700.)));
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+        let _ = (&view, point(px(0.), px(0.)));
+        let mut last_bottom = 0.0_f32;
+        for cap in ["Brokers", "Security", "Schema Registry URL (optional)"] {
+            let id: &'static str = Box::leak(format!("field-{cap}").into_boxed_str());
+            let b = vcx
+                .debug_bounds(id)
+                .unwrap_or_else(|| panic!("{cap} has no labelled field at {width}"));
+            let (x, y) = (b.origin.x.as_f32(), b.origin.y.as_f32());
+            assert!(
+                x >= 0.0 && x + b.size.width.as_f32() <= width,
+                "{cap} is cut off at {width}"
+            );
+            assert!(b.size.width.as_f32() >= 300.0, "{cap} is too narrow");
+            assert!(y >= last_bottom, "{cap} shares a row with the field above");
+            last_bottom = y + b.size.height.as_f32() - 1.0;
+        }
+    }
+    // The top bar owns Connect: the form has no button of its own.
+    assert!(vcx.debug_bounds("kafka-connect").is_none());
+}

@@ -41,7 +41,7 @@ use probe::{Outcome, Target};
 pub const MAX_PARALLEL: usize = 4;
 
 /// Width of the connection column.
-const NAME_W: f32 = 250.;
+const NAME_W: f32 = 210.;
 
 /// Shown in a cell whose connection has no values for that environment.
 pub const NOT_SET_UP: &str = "— not set up";
@@ -372,7 +372,7 @@ impl ConnWindow {
             row = row.child(
                 crate::qa::idiv(SharedString::from(format!("conn-env-{ci}")))
                     .flex_1()
-                    .min_w(s(150.))
+                    .min_w(s(130.))
                     .flex()
                     .items_center()
                     .gap(s(6.))
@@ -491,7 +491,7 @@ impl ConnWindow {
         let id = format!("conn-cell-{ri}-{ci}");
         let base = crate::qa::idiv(SharedString::from(id))
             .flex_1()
-            .min_w(s(150.))
+            .min_w(s(130.))
             .flex()
             .flex_col()
             .justify_center()
@@ -764,7 +764,14 @@ impl Render for ConnWindow {
                          Credentials come from your keychain for this project and each \
                          environment.",
                 ))
-                .child(self.groups_el(cx))
+                // Narrow window: the grid scrolls sideways instead of cutting columns off.
+                .child(
+                    div()
+                        .id("conn-grid-x")
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .child(self.groups_el(cx)),
+                )
                 .into_any_element()
         };
         // Saved / deleted notes of the forms (no form open) and of the file editor.
