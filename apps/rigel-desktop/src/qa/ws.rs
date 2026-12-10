@@ -29,11 +29,14 @@ fn tiny(dir: &Path, name: &str) {
     );
 }
 
-/// Three copies of the test collection in `<scratch>/<sub>`.
+/// Three copies of the test collection in `<scratch>/<sub>`, as plain collections (the test
+/// folder is a project too; a folder of projects shows the chooser instead, see A2.2).
 fn three(q: &Qa, sub: &str) -> PathBuf {
     let parent = q.scratch().join(sub);
     for name in ["shop-api", "billing-api", "auth-api"] {
-        super::a::copy_dir(&q.collection(), &parent.join(name));
+        let dir = parent.join(name);
+        super::a::copy_dir(&q.collection(), &dir);
+        let _ = std::fs::remove_file(dir.join(rigel_model::project::PROJECT_FILE));
     }
     parent
 }
@@ -108,8 +111,9 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     if !open_as_workspace(q, cx, parent, 3).await {
         return;
     }
+    // One project tree, no Project | Folder switch (ADR 0035).
     let toggle = q.shown(cx, "sb-view").await;
-    q.check("the Workspace | Folder toggle is shown", toggle);
+    q.check("there is no Project | Folder switch", !toggle);
     q.shot(cx, "workspace").await;
     let first = q
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
@@ -160,7 +164,7 @@ pub async fn a2_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
             )
         })
         .unwrap_or_default();
-    q.check("still the workspace view", mode);
+    q.check("still the project tree", mode);
     q.check(
         format!("both folders are in the project tree ({tabs})"),
         tabs >= 2,
@@ -290,24 +294,33 @@ pub async fn m1_22(q: &mut Qa, cx: &mut AsyncWindowContext) {
         &toast,
         "shared by every folder",
     );
-    let shop = rigel_model::fs::load_collection(&q.scratch().join("imported/shop-api"));
-    match shop {
+    // The target becomes a project: one folder per collection under `collections/`, and
+    // the environments and globals in the project's one `environments/` (ADR 0030).
+    let imported = q.scratch().join("imported");
+    let shop = imported.join("collections/shop-api");
+    match rigel_model::fs::load_collection(&shop) {
         Ok(c) => {
-            let envs: Vec<String> = c.environments.iter().map(|e| e.name.clone()).collect();
-            q.eq(
-                "Shop API environments",
-                envs,
-                vec!["Shop local".into(), "Staging".into()],
-            );
-            q.check(
-                "globals are in its environments",
-                c.environments
-                    .iter()
-                    .all(|e| e.variables.iter().any(|v| v.key == "tenant")),
-            );
+            q.check("Shop API has its requests", !c.flatten().is_empty());
         }
         Err(e) => q.fail(format!("shop-api was not written: {e}")),
     }
+    let envs = rigel_model::project::context_for(&shop)
+        .and_then(|c| c.load_environments())
+        .unwrap_or_default();
+    let names: Vec<String> = envs.iter().map(|e| e.name.clone()).collect();
+    q.check(
+        format!("the project has the environments Shop local and Staging ({names:?})"),
+        ["Shop local", "Staging"]
+            .iter()
+            .all(|n| names.iter().any(|x| x == n)),
+    );
+    q.check(
+        "globals are in its environments",
+        !envs.is_empty()
+            && envs
+                .iter()
+                .all(|e| e.variables.iter().any(|v| v.key == "tenant")),
+    );
     q.shot(cx, "workspace").await;
 }
 

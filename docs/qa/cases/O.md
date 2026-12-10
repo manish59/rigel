@@ -1,4 +1,8 @@
-# Suite O: Version control (git panel, semantic diff, merge, pull requests)
+# Suite O: Version control (removed) (git panel, semantic diff, merge, pull requests)
+
+> **Removed.** In-app git is gone (ADR 0030 update: git through the user's own tools). `--qa=O*`
+> is no longer run and its driver (`apps/rigel-desktop/src/qa/o.rs`) was deleted; the cases below
+> are kept for history only.
 
 Automated cases run with `scripts/qa/run.sh <ID>` (see [`../README.md`](../README.md)).
 Every case uses **local repositories only**: the case's copy of the test collection is made a

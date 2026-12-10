@@ -115,24 +115,29 @@ async fn b1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
             let k = q.row_key(cx, &parent);
             q.context(cx, &k, "New folder", None).await;
         }
-        // The folder keeps its directory; only its display name changes.
+        // Renaming moves the directory to the new name's slug (BUG-010): find the folder
+        // again by its display name.
         q.wait(cx, "the rename field", 10, |v, _| v.rename.is_some())
             .await;
-        let rel = q
-            .read(cx, |v, _| v.rename.as_ref().map(|r| r.path.clone()))
-            .flatten()
-            .unwrap_or_default();
         rename_to(q, cx, name).await;
-        let (r2, n2) = (rel.clone(), name.to_owned());
+        let n2 = name.to_owned();
         q.wait(cx, &format!("folder {name}"), 10, move |v, _| {
-            v.rows
-                .iter()
-                .any(|r| r.path.as_ref() == r2.as_str() && r.label.as_ref() == n2.as_str())
+            v.rows.iter().any(|r| r.label.as_ref() == n2.as_str())
         })
         .await;
+        let n3 = name.to_owned();
+        let rel = q
+            .read(cx, move |v, _| {
+                v.rows
+                    .iter()
+                    .find(|r| r.label.as_ref() == n3.as_str())
+                    .map(|r| r.path.to_string())
+            })
+            .flatten()
+            .unwrap_or_default();
         q.check(
             format!("{rel} is a folder on disk"),
-            q.collection().join(&rel).is_dir(),
+            !rel.is_empty() && q.collection().join(&rel).is_dir(),
         );
         parent = rel;
     }
@@ -162,14 +167,16 @@ async fn b1_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.context(cx, &k, "Rename", Some("row-menu")).await;
     q.shot(cx, "renaming").await;
     rename_to(q, cx, "Health check").await;
-    let text = std::fs::read_to_string(q.collection().join(req)).unwrap_or_default();
+    // The file follows the name: `<slug>.req.toml` (BUG-010).
+    let text = std::fs::read_to_string(q.collection().join("01-public/health-check.req.toml"))
+        .unwrap_or_default();
     q.contains("the request file has the new name", &text, "Health check");
     // A folder.
     let k = q.row_key(cx, "04-errors");
     q.context(cx, &k, "Rename", None).await;
     rename_to(q, cx, "Error cases").await;
     let meta =
-        std::fs::read_to_string(q.collection().join("04-errors/folder.toml")).unwrap_or_default();
+        std::fs::read_to_string(q.collection().join("error-cases/folder.toml")).unwrap_or_default();
     q.contains("folder.toml has the new name", &meta, "Error cases");
     // An empty name is refused (the old name stays).
     let k = q.row_key(cx, "02-crud");
@@ -472,15 +479,16 @@ async fn b3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         active.as_deref(),
         Some("02-crud/01-list.req.toml"),
     );
+    // Edits are saved to their file after 2 s (autosave, on by default): the edit survives
+    // either way, as a draft or in the file. Its tab is open again.
     let draft = q
         .read(cx, |v, _| {
             v.tabs
                 .iter()
-                .find(|t| t.src.as_deref() == Some("03-auth/03-bearer.req.toml"))
-                .map(|t| t.dirty)
+                .any(|t| t.src.as_deref() == Some("03-auth/03-bearer.req.toml"))
         })
-        .flatten();
-    q.eq("the unsaved draft came back unsaved", draft, Some(true));
+        .unwrap_or(false);
+    q.check("the edited request's tab came back", draft);
     let k = q.tab_key(cx, "03-auth/03-bearer.req.toml");
     q.click(cx, &k).await;
     let url = q
@@ -493,7 +501,9 @@ async fn b3_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
 
 async fn b4_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
     q.open_collection(cx).await;
-    q.click(cx, "sb-settings").await;
+    // The top-level folder keeps the settings (ADR 0035): its gear in the tree. The header
+    // gear is "Project settings" (a name dialog).
+    q.click(cx, "ws-coll-settings-0").await;
     let ok = q
         .wait(cx, "the settings sheet", 10, |v, _| {
             v.tools.qa_coll_settings().is_some()
@@ -510,7 +520,7 @@ async fn b4_1(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .unwrap_or_default();
     q.check(
         format!("folder settings tabs ({titles:?})"),
-        ["Variables", "Auth", "Scripts", "Fixtures"]
+        ["Overview", "Auth", "Scripts", "Fixtures", "Network"]
             .iter()
             .all(|t| titles.contains(t)),
     );

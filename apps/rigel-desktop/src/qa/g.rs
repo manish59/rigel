@@ -43,6 +43,10 @@ async fn script_tab(q: &mut Qa, cx: &mut AsyncWindowContext, which: &str, code: 
     q.key(cx, "escape");
     q.panel(cx, "scripts").await;
     q.click(cx, which).await;
+    // New scripts start in Python (the default script language setting): these cases
+    // type JavaScript, so pick it from the language menu first.
+    q.click(cx, "script-lang").await;
+    q.click(cx, "script-lang-item-1").await;
     q.type_in_editor(cx, code).await;
 }
 

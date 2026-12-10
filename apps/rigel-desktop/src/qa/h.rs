@@ -291,15 +291,17 @@ async fn h1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
         Some((None, 0)),
     );
     let depth_of = |p: &str| list.iter().find(|f| f.0.as_deref() == Some(p)).map(|f| f.2);
+    // One project tree (ADR 0035): the project's top-level folder is one level in, its
+    // folders two, the nested one three.
     q.eq(
-        "a top-level folder is one level in",
+        "a folder of the top-level folder is two levels in",
         depth_of("02-crud"),
-        Some(1),
+        Some(2),
     );
     q.eq(
-        "the nested folder is two levels in",
+        "the nested folder is three levels in",
         depth_of("02-crud/qa-nested"),
-        Some(2),
+        Some(3),
     );
     let parent = list.iter().position(|f| f.0.as_deref() == Some("02-crud"));
     let child = list
@@ -339,7 +341,7 @@ async fn h1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     };
     q.eq("one result per request in 01-public", s.results.len(), 18);
     // Close the runner; collapse the folders and right-click the empty sidebar: Run
-    // collection… opens it on the whole collection.
+    // project… opens it on the whole project.
     q.key(cx, "cmd-alt-r");
     q.wait(cx, "the runner to close", 5, |v, _| {
         v.tools.qa_runner().is_none()
@@ -357,18 +359,18 @@ async fn h1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
     }
     sleep(cx, 300).await;
     if !q
-        .context(cx, "sidebar-body", "Run folder…", Some("collection-menu"))
+        .context(cx, "sidebar-body", "Run project", Some("collection-menu"))
         .await
     {
         return;
     }
     let ok = q
-        .wait(cx, "the runner on the whole folder", 10, |v, cx| {
+        .wait(cx, "the runner on the whole project", 10, |v, cx| {
             v.tools
                 .qa_runner()
                 .is_some_and(|r| r.read(cx).qa_state().1.is_none())
         })
         .await;
-    q.check("Run folder… opens the runner on the whole folder", ok);
+    q.check("Run project… opens the runner on the whole project", ok);
     q.shot(cx, "runner-on-collection").await;
 }

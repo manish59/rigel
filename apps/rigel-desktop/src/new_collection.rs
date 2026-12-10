@@ -522,7 +522,7 @@ impl AppView {
         if name.is_empty() {
             d.error = Some(match d.kind {
                 Kind::Collection => "Give the folder a name.".into(),
-                _ => "Give the folder a name.".into(),
+                Kind::Project | Kind::Import(_) => "Give the project a name.".into(),
             });
             cx.notify();
             return;

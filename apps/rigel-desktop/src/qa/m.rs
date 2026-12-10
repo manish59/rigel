@@ -3,7 +3,7 @@
 //! Every user step is a click, a key press or typing on the drawn window. The OS file and
 //! folder pickers, the "Change…" target picker, the save dialog and a drag from Finder have
 //! no in-app UI to click: the case feeds the path the picker would answer through the same
-//! call the answer makes (`qa_pick`, `qa_set_target`, `qa_save_to`, `import_dropped`).
+//! call the answer makes (`qa_pick`, `qa_save_to`, `import_dropped`).
 //! Those dialogs are in the manual checklist.
 
 use std::path::{Path, PathBuf};
@@ -103,7 +103,7 @@ pub fn cases() -> Vec<Case> {
         ("M3.1", "Code snippet: every language", m3_1),
         (
             "M3.2",
-            "Code snippet follows edits and the environment",
+            "Code snippet follows edits, with the environment's host",
             m3_2
         ),
     ]
@@ -133,9 +133,9 @@ fn import_dir(q: &Qa) -> PathBuf {
     d
 }
 
-/// Open the import dialog: ⇧⌘I with a collection open, "Import…" on the welcome screen.
-/// The "Save to" folder is set to the case's scratch folder (its "Change…" button is an
-/// OS folder picker).
+/// Open the import dialog: ⇧⌘I with a project open, "Import…" on the welcome screen.
+/// With a project open an import goes into its `collections/` folder; without one the
+/// dialog asks which project (see [`commit_import`]).
 async fn open_import(q: &mut Qa, cx: &mut AsyncWindowContext) -> Option<Entity<ImportView>> {
     let has_ws = q.read(cx, |v, _| v.ws.is_some()).unwrap_or(false);
     if has_ws {
@@ -152,8 +152,6 @@ async fn open_import(q: &mut Qa, cx: &mut AsyncWindowContext) -> Option<Entity<I
         return None;
     }
     let i = imp(q, cx)?;
-    let dir = import_dir(q);
-    let _ = cx.update(|_, app| i.update(app, |v, cx| v.qa_set_target(dir, cx)));
     sleep(cx, 200).await;
     Some(i)
 }
@@ -212,21 +210,49 @@ fn expect_plan(
     }
 }
 
-/// Click Import; wait for the new collection to open from the scratch folder. Returns its
-/// root.
+/// No project open (or only scratch): the import asks where it goes.
+fn asks_project(q: &mut Qa, cx: &mut AsyncWindowContext) -> bool {
+    q.read(cx, |v, _| {
+        v.ws.as_ref()
+            .is_none_or(|w| crate::scratch::is_scratch_root(&w.root))
+    })
+    .unwrap_or(false)
+}
+
+/// The "Import into a project" dialog that follows Import (or a drop) when no project is
+/// open: it suggests a new project named after the import, in the collections folder.
+/// Clicks **Create project and import**.
+async fn create_project_for_import(q: &mut Qa, cx: &mut AsyncWindowContext) -> bool {
+    if !q
+        .wait(cx, "the Import into a project dialog", 10, |v, _| {
+            v.welcome.new_collection.is_some()
+        })
+        .await
+    {
+        return false;
+    }
+    q.shot(cx, "project-dialog").await;
+    q.click(cx, "nc-create").await
+}
+
+/// Click Import; with no project open answer the "Import into a project" dialog with a new
+/// project; wait for the new folder to open. Returns its root.
 async fn commit_import(q: &mut Qa, cx: &mut AsyncWindowContext) -> Option<PathBuf> {
     let before = q
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
         .flatten();
+    let asks = asks_project(q, cx);
     q.click(cx, "imp-go").await;
-    let dir = import_dir(q);
+    if asks && !create_project_for_import(q, cx).await {
+        return None;
+    }
     let ok = q
         .wait(cx, "the imported folder to open", 30, move |v, _| {
             v.tools.qa_import().is_none()
+                && v.welcome.new_collection.is_none()
                 && v.opening.is_none()
                 && v.ws.as_ref().is_some_and(|w| {
-                    Some(&w.root) != before.as_ref()
-                        && (under(&w.root, &dir) || w.root.join("rigel.toml").is_file())
+                    Some(&w.root) != before.as_ref() && w.root.join("rigel.toml").is_file()
                 })
         })
         .await;
@@ -245,12 +271,20 @@ fn under(p: &Path, dir: &Path) -> bool {
     p.starts_with(d)
 }
 
-/// The collection on disk: (requests, environments).
+/// The environments of the project the folder `root` is in (ADR 0030: one shared set).
+fn project_envs(root: &Path) -> Vec<rigel_model::Environment> {
+    rigel_model::project::context_for(root)
+        .and_then(|c| c.load_environments())
+        .unwrap_or_default()
+}
+
+/// The collection on disk.
 fn on_disk(root: &Path) -> Option<rigel_model::Collection> {
     rigel_model::fs::load_collection(root).ok()
 }
 
-/// Check the opened collection holds `requests` requests and `envs` environments, named.
+/// Check the opened folder holds `requests` requests and its project `envs` environments
+/// (every new project has at least `local`), and the named requests.
 fn expect_disk(q: &mut Qa, root: &Path, requests: usize, envs: usize, names: &[&str]) {
     let Some(c) = on_disk(root) else {
         q.fail(format!("{} is not a readable folder", root.display()));
@@ -258,7 +292,7 @@ fn expect_disk(q: &mut Qa, root: &Path, requests: usize, envs: usize, names: &[&
     };
     let flat = c.flatten();
     q.eq("requests written", flat.len(), requests);
-    q.eq("environments written", c.environments.len(), envs);
+    q.eq("environments written", project_envs(root).len(), envs);
     for n in names {
         let found = flat.iter().any(|(_, r)| r.request.name == *n);
         q.check(format!("request {n:?} was written"), found);
@@ -292,7 +326,8 @@ async fn import_file_case(
     expect_plan(q, &plan, format, counts.0, counts.1, counts.2);
     q.shot(cx, "preview").await;
     let root = commit_import(q, cx).await?;
-    expect_disk(q, &root, counts.0, counts.2, names);
+    // The new project has its imported environments, or `local` when there were none.
+    expect_disk(q, &root, counts.0, counts.2.max(1), names);
     expect_untrusted(q, cx);
     q.shot(cx, "imported").await;
     Some(root)
@@ -387,7 +422,8 @@ async fn m1_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let Some(root) = commit_import(q, cx).await else {
         return;
     };
-    expect_disk(q, &root, 1, 0, &[]);
+    // A new project starts with `local` when the import had no environment.
+    expect_disk(q, &root, 1, 1, &[]);
     q.shot(cx, "imported").await;
 }
 
@@ -397,7 +433,7 @@ async fn m1_3(q: &mut Qa, cx: &mut AsyncWindowContext) {
         cx,
         "import/postman-v21.postman_collection.json",
         "postman",
-        (4, 1, 0),
+        (4, 1, 1),
         &["List users", "Create user", "Health", "Upload note"],
     )
     .await;
@@ -459,7 +495,7 @@ async fn m1_5(q: &mut Qa, cx: &mut AsyncWindowContext) {
         cx,
         "import/openapi3.yaml",
         "openapi",
-        (4, 2, 0),
+        (4, 2, 1),
         &["List users", "Create a user", "Get a user", "List orders"],
     )
     .await;
@@ -471,7 +507,7 @@ async fn m1_6(q: &mut Qa, cx: &mut AsyncWindowContext) {
         cx,
         "import/openapi-split/openapi.yaml",
         "openapi",
-        (1, 1, 0),
+        (1, 1, 1),
         &["Create a user"],
     )
     .await;
@@ -495,7 +531,7 @@ async fn m1_7(q: &mut Qa, cx: &mut AsyncWindowContext) {
         cx,
         "import/swagger2.json",
         "openapi",
-        (3, 1, 0),
+        (3, 1, 1),
         &["List items", "Create an item", "Delete an item"],
     )
     .await;
@@ -539,8 +575,9 @@ async fn m1_11(q: &mut Qa, cx: &mut AsyncWindowContext) {
         &[],
     )
     .await;
-    if let Some(c) = root.as_deref().and_then(on_disk) {
-        let env = c.environments.first();
+    if let Some(root) = root.as_deref() {
+        let envs = project_envs(root);
+        let env = envs.first();
         q.check(
             "the environment is named QA staging",
             env.is_some_and(|e| e.name == "QA staging"),
@@ -576,7 +613,7 @@ async fn m1_12(q: &mut Qa, cx: &mut AsyncWindowContext) {
 }
 
 async fn m1_13(q: &mut Qa, cx: &mut AsyncWindowContext) {
-    import_file_case(q, cx, "import/shop.graphql", "graphql", (3, 2, 0), &[]).await;
+    import_file_case(q, cx, "import/shop.graphql", "graphql", (3, 2, 1), &[]).await;
 }
 
 async fn m1_14(q: &mut Qa, cx: &mut AsyncWindowContext) {
@@ -608,7 +645,7 @@ async fn m1_14(q: &mut Qa, cx: &mut AsyncWindowContext) {
     expect_plan(q, &plan, "postman", 2, 0, 0);
     q.shot(cx, "as-postman").await;
     if let Some(root) = commit_import(q, cx).await {
-        expect_disk(q, &root, 2, 0, &["Ping", "Echo"]);
+        expect_disk(q, &root, 2, 1, &["Ping", "Echo"]);
     }
     q.shot(cx, "imported").await;
 }
@@ -682,7 +719,7 @@ async fn m1_17(q: &mut Qa, cx: &mut AsyncWindowContext) {
         cx,
         "import/postman-v21.postman_collection.json",
         "postman",
-        (4, 1, 0),
+        (4, 1, 1),
         &[],
     )
     .await;
@@ -691,7 +728,7 @@ async fn m1_17(q: &mut Qa, cx: &mut AsyncWindowContext) {
         cx,
         "import/postman-v21.postman_collection.json",
         "postman",
-        (4, 1, 0),
+        (4, 1, 1),
         &[],
     )
     .await;
@@ -705,11 +742,16 @@ async fn m1_17(q: &mut Qa, cx: &mut AsyncWindowContext) {
 }
 
 async fn m1_18(q: &mut Qa, cx: &mut AsyncWindowContext) {
-    // A file dropped on the welcome window: the drop handler's own call.
+    // A file dropped on the welcome window: the drop handler's own call. With no project
+    // open it asks which project the import goes into (a new one, named after it).
     let spec = q.data("import/openapi-split/openapi.yaml");
     q.act(cx, move |v, w, cx| v.import_dropped(&[spec], w, cx));
+    if !create_project_for_import(q, cx).await {
+        return;
+    }
     q.wait(cx, "the dropped spec to open", 20, |v, _| {
         v.opening.is_none()
+            && v.welcome.new_collection.is_none()
             && v.ws
                 .as_ref()
                 .is_some_and(|w| w.index.collection_name == "QA Split Spec")
@@ -728,11 +770,19 @@ async fn m1_18(q: &mut Qa, cx: &mut AsyncWindowContext) {
         q.contains("the dropped spec resolved its relative $ref", &body, "Ada");
     }
     q.shot(cx, "dropped-spec").await;
-    // A Bruno folder dropped on the window is imported, not opened as an empty folder.
+    // Close the project; a Bruno folder dropped on the window is imported, not opened as an
+    // empty folder.
+    q.act(cx, |v, _, cx| v.close_workspace(cx));
+    q.wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
+        .await;
     let bru = q.data("import/bruno-shop");
     q.act(cx, move |v, w, cx| v.import_dropped(&[bru], w, cx));
+    if !create_project_for_import(q, cx).await {
+        return;
+    }
     q.wait(cx, "the dropped Bruno folder to open", 20, |v, _| {
         v.opening.is_none()
+            && v.welcome.new_collection.is_none()
             && v.ws
                 .as_ref()
                 .is_some_and(|w| w.index.collection_name == "QA Bruno Shop")
@@ -769,17 +819,10 @@ async fn m1_19(q: &mut Qa, cx: &mut AsyncWindowContext) {
         })
         .await;
     q.check("Escape closes the import dialog", closed);
-    // A small collection leaves empty sidebar space: right-click it for the collection
-    // menu, which has Import….
-    import_file_case(
-        q,
-        cx,
-        "import/postman-v21.postman_collection.json",
-        "postman",
-        (4, 1, 0),
-        &[],
-    )
-    .await;
+    // Collapse the project: the empty sidebar space has the project menu, which has
+    // Import….
+    q.click(cx, "ws-coll-0").await;
+    sleep(cx, 300).await;
     if !q.context(cx, "sidebar-body", "Import", Some("menu")).await {
         return;
     }
@@ -1274,27 +1317,14 @@ async fn m3_2(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let after = snippet_for(q, cx, t).await.unwrap_or_default();
     q.contains("the snippet follows the unsaved edit", &after, "probe=qa");
     q.shot(cx, "edited").await;
-    // Without an environment, {{base_url}} cannot resolve: the sheet says so.
-    q.click(cx, "cg-close").await;
-    q.click(cx, "env-switch").await;
-    q.click(cx, "env-0").await;
-    q.key(cx, "cmd-shift-c");
-    q.wait(cx, "the code snippet sheet", 10, |v, _| {
-        v.tools.qa_codegen().is_some()
-    })
-    .await;
-    sleep(cx, 600).await;
-    let res = q
-        .read(cx, |v, cx| {
-            v.tools.qa_codegen().map(|c| c.read(cx).qa_snippet())
-        })
-        .flatten();
-    q.note(format!("without an environment: {res:?}"));
-    q.check(
-        "without an environment the snippet does not invent a host",
-        !matches!(&res, Some(Ok(s)) if s.contains(&q.base_url())),
+    // A project always has an environment picked (ADR 0030): the snippet keeps the host
+    // `local` gives it.
+    q.contains(
+        "the edited snippet still has the host of the environment",
+        &after,
+        &q.base_url(),
     );
-    q.shot(cx, "no-environment").await;
+    q.click(cx, "cg-close").await;
 }
 
 async fn m1_20(q: &mut Qa, cx: &mut AsyncWindowContext) {
@@ -1407,11 +1437,11 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
         return;
     };
     q.eq(
-        "the folders folder is the one New folder uses",
+        "the folders folder is the one New project uses",
         crate::paths::collections_dir(),
         base.clone(),
     );
-    // The welcome screen's Import…: "Save to" is the collections folder; Change… stays.
+    // The welcome screen's Import…: no project is open, so the import asks which one.
     if !q.click(cx, "w-import").await {
         return;
     }
@@ -1419,23 +1449,41 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
         v.tools.qa_import().is_some()
     })
     .await;
-    let target = read_imp(q, cx, |i| i.qa_target());
-    q.eq("Save to is the folders folder", target, Some(base.clone()));
-    let change = q.shown(cx, "imp-target").await;
-    q.check("Change… is shown", change);
     q.shot(cx, "dialog").await;
-    // Import a file from the dialog without changing the folder.
     if pick(q, cx, q.data("import/postman-v21.postman_collection.json"))
         .await
         .is_none()
     {
         return;
     }
+    let change = q.shown(cx, "imp-target").await;
+    q.check("there is no Change… (the project is asked next)", !change);
     q.click(cx, "imp-go").await;
+    if !q
+        .wait(cx, "the Import into a project dialog", 10, |v, _| {
+            v.welcome.new_collection.is_some()
+        })
+        .await
+    {
+        return;
+    }
+    let parent = q
+        .read(cx, |v, _| {
+            v.welcome.new_collection.as_ref().map(|d| d.parent.clone())
+        })
+        .flatten();
+    q.eq(
+        "the new project goes in the folders folder",
+        parent,
+        Some(base.clone()),
+    );
+    q.shot(cx, "project-dialog").await;
+    q.click(cx, "nc-create").await;
     let b2 = base.clone();
     let ok = q
         .wait(cx, "the imported folder to open", 30, move |v, _| {
             v.tools.qa_import().is_none()
+                && v.welcome.new_collection.is_none()
                 && v.opening.is_none()
                 && v.ws.as_ref().is_some_and(|w| under(&w.root, &b2))
         })
@@ -1445,16 +1493,22 @@ async fn m1_21(q: &mut Qa, cx: &mut AsyncWindowContext) {
         .read(cx, |v, _| v.ws.as_ref().map(|w| w.root.clone()))
         .flatten();
     q.shot(cx, "imported").await;
-    // Close it; a file dropped on the welcome window goes to the same place.
+    // Close it; a file dropped on the welcome window goes to the same place, in a project
+    // of its own.
     q.act(cx, |v, _, cx| v.close_workspace(cx));
     q.wait(cx, "the welcome screen", 10, |v, _| v.ws.is_none())
         .await;
     let spec = q.data("import/openapi3.yaml");
     q.act(cx, move |v, w, cx| v.import_dropped(&[spec], w, cx));
+    if !create_project_for_import(q, cx).await {
+        return;
+    }
     let b3 = base.clone();
     let ok = q
         .wait(cx, "the dropped file to open", 30, move |v, _| {
-            v.opening.is_none() && v.ws.as_ref().is_some_and(|w| under(&w.root, &b3))
+            v.opening.is_none()
+                && v.welcome.new_collection.is_none()
+                && v.ws.as_ref().is_some_and(|w| under(&w.root, &b3))
         })
         .await;
     q.check("the dropped file is imported into the folders folder", ok);

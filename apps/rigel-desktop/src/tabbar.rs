@@ -287,7 +287,8 @@ impl AppView {
                     .pl(s(12.))
                     .pr(s(6.))
                     .w(s(tab_w))
-                    .tooltip(crate::ui::tip(tip_text))
+                    // No tooltip over an open tab menu: it would cover the menu's items.
+                    .when(self.menu.is_none(), |d| d.tooltip(crate::ui::tip(tip_text)))
                     .overflow_hidden()
                     .rounded_t(s(radius::L))
                     .cursor_pointer()

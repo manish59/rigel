@@ -101,7 +101,8 @@ async fn i1_10(q: &mut Qa, cx: &mut AsyncWindowContext) {
     let tabs = q.shown(cx, "conn-env-tab-prod").await || q.shown(cx, "conn-env-tab-add").await;
     q.check("the editor has no environment tabs", !tabs);
     q.shot(cx, "storage-form").await;
-    q.fill_nth(cx, "conn-form", 0, "http://minio.{{region}}:9000")
+    // Field 0 is the connection's name; field 1 is the endpoint URL.
+    q.fill_nth(cx, "conn-form", 1, "http://minio.{{region}}:9000")
         .await;
     q.click(cx, "conn-form-save").await;
     let f2 = file.clone();

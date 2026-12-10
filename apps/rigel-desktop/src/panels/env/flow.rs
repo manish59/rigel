@@ -94,7 +94,12 @@ fn script_code(s: &Option<Script>) -> &str {
 
 /// The `{{names}}` a request uses (URL, headers, body, auth, its scripts).
 fn request_uses(r: &Request, out: &mut BTreeSet<String>) {
-    if let Ok(text) = toml::to_string(r) {
+    // Docs and saved examples are prose and recorded responses: a `{{name}}` written in
+    // them is not a value the request needs.
+    let mut sent = r.clone();
+    sent.docs = None;
+    sent.examples.clear();
+    if let Ok(text) = toml::to_string(&sent) {
         rigel_model::env::placeholders(&text, out);
     }
 }
@@ -208,6 +213,24 @@ mod tests {
         ];
         let env = ["base_url", "user"];
         assert!(unset_values(&steps, |n| env.contains(&n)).is_empty());
+    }
+
+    #[test]
+    fn a_name_written_in_docs_is_not_a_use() {
+        let mut login = Request::new("Login", "POST", "{{base_url}}/login");
+        login.docs = Some("Then request 07 uses Bearer {{token}}.".into());
+        login.scripts.tests = Some(Script {
+            code: "pm.environment.set(\"token\", 1);".into(),
+            lang: Default::default(),
+        });
+        let mut col = crate::panels::traffic::demo::collection();
+        col.root.items = vec![rigel_model::Item::Request(rigel_model::RequestItem {
+            path: "login.toml".into(),
+            request: login,
+        })];
+        let steps = collection_steps(&col, None);
+        assert!(steps[0].1.uses.contains("base_url"));
+        assert!(!steps[0].1.uses.contains("token"));
     }
 
     #[test]

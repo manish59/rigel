@@ -172,7 +172,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Preconditions:** Collection open, env `local`
 - **Test data:** `03-auth/06..09`
 - **Steps:** Send JWT login, me, refresh, me again.
-- **Expected:** All 200; tokens saved by scripts are used. They are held in memory only: no file of the collection changes, and the Scripts tab says "Variables scripts set last for this session; they are never saved to files."
+- **Expected:** All 200; tokens saved by scripts are used. They are held in memory only, as run values ("From earlier steps"): no file of the project changes, and the Scripts tab says "Variables scripts set last for this session; they are never saved to files."
 - **Automated:** `--qa=D3.8` (`apps/rigel-desktop/src/qa/d.rs`), `e2e_tests::http::http_script_variables_are_never_written_to_files`
 - **Screenshots:** `01-refreshed.png`, `02-scripts-note.png`
 

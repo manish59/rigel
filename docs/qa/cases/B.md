@@ -19,7 +19,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Preconditions:** Collection open, env `local`
 - **Test data:** -
 - **Steps:** Click **New folder**, name it; right-click it ▸ New folder, twice more (3 deep); right-click the deepest ▸ New request.
-- **Expected:** Folders nest 3 deep (each keeps its `new-folder` directory, only the display name changes); the new folder's name field is scrolled into view.
+- **Expected:** Folders nest 3 deep (renaming moves each directory to its name's slug, BUG-010); the new folder's name field is scrolled into view.
 - **Automated:** `--qa=B1.2` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-folder-menu.png`, `02-nested.png`
 
@@ -28,7 +28,7 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Preconditions:** Collection open, env `local`
 - **Test data:** -
 - **Steps:** Right-click `01 Health` ▸ Rename, type `Health check`, Enter; same for folder `04-errors`; rename to an empty name; Rename then Escape.
-- **Expected:** Files renamed (name in TOML); empty name refused; Escape cancels.
+- **Expected:** Name in the TOML and the file or directory moved to the name's slug (`health-check.req.toml`, `error-cases/`, BUG-010); empty name refused; Escape cancels.
 - **Automated:** `--qa=B1.3` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-row-menu.png`, `02-renaming.png`, `03-renamed.png`
 
@@ -95,20 +95,20 @@ Screenshots: `docs/qa/screens/<ID>/`.
 - **Automated:** `--qa=B2.3` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-confirm-close.png`
 
-## B3.1 Session restore after quit: tabs, drafts, collection
+## B3.1 Session restore after quit: tabs, edits, project
 
-- **Preconditions:** Collection open, env `local`
-- **Test data:** requests open, one with a draft
+- **Preconditions:** Project open, env `local`
+- **Test data:** requests open, one edited
 - **Steps:** Quit and relaunch (same settings).
-- **Expected:** Tabs, the draft and the active collection are restored.
+- **Expected:** Tabs, the edit (saved by autosave after 2 s, or kept as a draft) and the project are restored.
 - **Automated:** `--qa=B3.1` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-before-quit.png`, `51-restored.png`
 
-## B4.1 Collection settings: every tab
+## B4.1 Top-level folder settings: every tab
 
-- **Preconditions:** Collection open, env `local`
+- **Preconditions:** Project open, env `local`
 - **Test data:** -
-- **Steps:** Click the collection settings button; click each tab (Overview, Auth, Variables, Scripts, Fixtures, …).
+- **Steps:** Click the gear on the top-level folder node (the header gear is **Project settings**, a name dialog); click each tab (Overview, Auth, Scripts, Setup / teardown, Fixtures, Network).
 - **Expected:** Every tab renders.
 - **Automated:** `--qa=B4.1` (`apps/rigel-desktop/src/qa/b.rs`)
 - **Screenshots:** `01-tab-overview.png`, `02-tab-auth.png`, `03-tab-variables.png`, `04-tab-scripts.png`, `05-tab-setupteardown.png`, `06-tab-fixtures.png`, `07-tab-network.png`
