@@ -614,3 +614,169 @@ fn scale_30_collections_by_500_requests(cx: &mut TestAppContext) {
     );
     assert!(rebuild.as_millis() < 250, "rebuild took {rebuild:?}");
 }
+
+/// BUG-023: hiding a folder says so and offers Undo in the toast; Undo brings it back.
+#[gpui::test]
+fn hide_from_the_tree_can_be_undone_from_the_toast(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    let (folder, _a, _b) = two(t.path());
+    let (view, cx) = app(cx, false);
+    open_workspace(&view, cx, &folder);
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    cx.run_until_parked();
+    assert_eq!(coll_names(&view, cx), ["Alpha"]);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.toast.clone()).as_deref(),
+        Some("Beta hidden from the tree")
+    );
+    click(cx, "toast-undo-hide");
+    wait_until(cx, "Beta back in the tree", |c| {
+        view.read_with(c, |v, _| {
+            v.wsh.view.as_ref().is_some_and(|w| w.members.len() == 2)
+        })
+    });
+    assert_eq!(coll_names(&view, cx), ["Alpha", "Beta"]);
+    assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 0);
+}
+
+/// BUG-023: hidden folders are listed and come back one at a time.
+#[gpui::test]
+fn hidden_folders_list_shows_one_folder_at_a_time(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    for n in ["a", "b", "c"] {
+        coll(&t.path().join(n), &n.to_uppercase(), n, 1);
+    }
+    let folder = rigel_model::portable::canonicalize(t.path()).unwrap();
+    let (view, cx) = app(cx, false);
+    open_workspace(&view, cx, &folder);
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    cx.run_until_parked();
+    assert_eq!(coll_names(&view, cx), ["A"]);
+    assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 2);
+    click(cx, "ws-show-hidden");
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("hidden-folders").is_some(),
+        "the list is open"
+    );
+    click(cx, "hidden-show-0");
+    wait_until(cx, "one folder back", |c| {
+        view.read_with(c, |v, _| {
+            v.wsh.view.as_ref().is_some_and(|w| w.members.len() == 2)
+        })
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 1);
+}
+
+/// BUG-023: an Undo offered for one project is void in another; Escape closes the list.
+#[gpui::test]
+fn undo_is_void_in_another_project_and_escape_closes_the_list(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    let (folder, _a, _b) = two(t.path());
+    let (view, cx) = app(cx, false);
+    open_workspace(&view, cx, &folder);
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    redraw(cx);
+    assert!(cx.debug_bounds("toast-undo-hide").is_some(), "Undo shows");
+    view.update(cx, |v, cx| {
+        v.wsh.undo_hide.as_mut().unwrap().project = PathBuf::from("/elsewhere");
+        cx.notify();
+    });
+    assert!(
+        view.update(cx, |v, cx| v.hide_undo_link(cx).is_none()),
+        "no Undo for another project"
+    );
+    view.update(cx, |v, cx| v.open_hidden_folders(cx));
+    redraw(cx);
+    assert!(cx.debug_bounds("hidden-folders").is_some());
+    cx.update(|window, app| view.update(app, |v, _| window.focus(&v.focus)));
+    redraw(cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(
+        !view.read_with(cx, |v, _| v.wsh.hidden_list),
+        "Escape closes the list"
+    );
+}
+
+/// BUG-015: a sheet's size is kept under a stable key (not its title), within the minimum.
+#[gpui::test]
+fn tool_sizes_use_a_stable_key_and_respect_the_minimum(cx: &mut TestAppContext) {
+    use crate::panels::host::{ResizeDrag, Tool};
+    let (view, cx) = app(cx, false);
+    let r = ResizeDrag {
+        tool: Tool::NetCheck,
+        grab: (true, true),
+        drawer: false,
+    };
+    view.update(cx, |v, _| {
+        // The pointer on the window's center asks for a zero-size sheet: the minimum wins.
+        v.resize_tool_to(r, (680.0, 430.0), (1360.0, 860.0));
+        let sizes = &v.settings.tool_sizes;
+        assert!(sizes.contains_key("NetCheck"), "{sizes:?}");
+        assert!(
+            sizes.keys().all(|k| !k.contains(' ')),
+            "keys are ids, not titles"
+        );
+        let (w, h) = sizes["NetCheck"];
+        assert!(w >= crate::window_size::MIN_SHEET.0 - 0.01);
+        assert!(h >= crate::window_size::MIN_SHEET.1 - 0.01);
+    });
+}
+
+/// BUG-015: dragging a drawer's edge beyond where it is widens it (the drag follows the
+/// pointer outside the drawer), a plain click on the grip changes nothing.
+#[gpui::test]
+fn dragging_a_drawer_edge_widens_it_and_a_click_does_nothing(cx: &mut TestAppContext) {
+    use crate::panels::host::Tool;
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px};
+    let (view, cx) = app(cx, false);
+    cx.update(|window, app| view.update(app, |v, cx| v.toggle_tool(Tool::History, window, cx)));
+    redraw(cx);
+    let grip = cx
+        .debug_bounds("tool-grip-l")
+        .expect("the drawer has a grip");
+    let start = grip.center();
+    // A click without movement: no size is stored, the drawer stays open.
+    cx.simulate_click(start, Modifiers::none());
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(v.settings.tool_sizes.is_empty());
+        assert_eq!(v.tools.open, Some(Tool::History));
+    });
+    // Drag left: the pointer leaves the drawer, the drawer keeps following it.
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: start,
+        modifiers: Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    let mut x = start.x;
+    for _ in 0..12 {
+        x -= px(30.);
+        cx.simulate_event(MouseMoveEvent {
+            position: point(x, start.y),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::none(),
+        });
+    }
+    cx.simulate_event(MouseUpEvent {
+        button: MouseButton::Left,
+        position: point(x, start.y),
+        modifiers: Modifiers::none(),
+        click_count: 1,
+    });
+    cx.run_until_parked();
+    let w = view.read_with(cx, |v, _| v.settings.tool_sizes.get("History").copied());
+    let (w, _) = w.expect("the drag stored a size");
+    let scale = crate::theme::ui_scale();
+    let vw = f32::from(cx.update(|w, _| w.viewport_size().width));
+    let expected = (vw - f32::from(x)) / scale;
+    assert!(w > 400.0, "wider than the default 400: {w}");
+    assert!(
+        (w - expected).abs() < 40.0,
+        "{w} follows the pointer ({expected})"
+    );
+}

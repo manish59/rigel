@@ -89,6 +89,7 @@ impl AppView {
         if self.ws.is_none() {
             return;
         }
+        self.autosave_flush(cx);
         let count = self.dirty_count();
         if count > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
             // The drafts could not be kept: ask, as when quitting.
@@ -109,6 +110,8 @@ impl AppView {
             self.dismiss_opening(window, cx);
         }
         self.close_workspace(cx);
+        // The session's open database connections belong to the project: close them.
+        crate::exec::evict_hubs();
         self.wsh.view = None;
         self.wsh.items.clear();
         self.restore_window_title(window);

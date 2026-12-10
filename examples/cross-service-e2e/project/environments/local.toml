@@ -102,3 +102,23 @@ description = "Garbage bearer value for the negative security tests"
 key = "customer_email"
 value = "customer01@shop.test"
 description = "Default customer for the load journey (each virtual user gets its own row of data/customers.csv)"
+
+[[variables]]
+key = "pg_host"
+value = "127.0.0.1"
+
+[[variables]]
+key = "pg_port"
+value = "25432"
+
+[[variables]]
+key = "redis_host"
+value = "127.0.0.1"
+
+[[variables]]
+key = "redis_port"
+value = "26379"
+
+[[variables]]
+key = "kafka_brokers"
+value = "127.0.0.1:29092"

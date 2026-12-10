@@ -45,6 +45,7 @@ pub enum Executor {
 
 /// What a profile runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoadTarget {
     /// Path or name of a request or folder; empty runs the whole collection.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -53,6 +54,7 @@ pub struct LoadTarget {
 
 /// One ramp stage: reach `target` (VUs, or iterations/s) over `duration`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Stage {
     /// Length of the stage (`30s`, `2m`, `500ms`).
     pub duration: String,
@@ -62,6 +64,7 @@ pub struct Stage {
 
 /// A pass/fail rule over the run's metrics.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThresholdSpec {
     /// `p95<300ms`, `error_rate<1%`, `rps>100`; optional `[Request name] ` prefix.
     pub expr: String,
@@ -358,9 +361,8 @@ pub fn save_profile(root: &Path, p: &LoadProfile) -> Result<PathBuf, FsError> {
     Ok(path)
 }
 
-/// All load profiles of a collection, sorted by file name; unparsable files
-/// are skipped.
-pub fn list_profiles(root: &Path) -> Vec<(PathBuf, LoadProfile)> {
+/// Every `*.load.toml` under `<root>/load`, sorted by file name.
+pub fn profile_files(root: &Path) -> Vec<PathBuf> {
     let Ok(rd) = std::fs::read_dir(root.join(LOAD_DIR)) else {
         return vec![];
     };
@@ -373,8 +375,26 @@ pub fn list_profiles(root: &Path) -> Vec<(PathBuf, LoadProfile)> {
         .collect();
     paths.sort();
     paths
+}
+
+/// All load profile files of a collection with their parse result, so a broken
+/// profile can be shown with its error instead of vanishing.
+pub fn list_profiles_with_errors(root: &Path) -> Vec<(PathBuf, Result<LoadProfile, FsError>)> {
+    profile_files(root)
         .into_iter()
-        .filter_map(|p| load_profile(&p).ok().map(|c| (p, c)))
+        .map(|p| {
+            let r = load_profile(&p);
+            (p, r)
+        })
+        .collect()
+}
+
+/// All load profiles of a collection, sorted by file name; unparsable files
+/// are skipped (see [`list_profiles_with_errors`]).
+pub fn list_profiles(root: &Path) -> Vec<(PathBuf, LoadProfile)> {
+    list_profiles_with_errors(root)
+        .into_iter()
+        .filter_map(|(p, r)| r.ok().map(|c| (p, c)))
         .collect()
 }
 
@@ -422,6 +442,32 @@ mod tests {
         let m = load_profile(&dir.path().join("load/min.load.toml")).unwrap();
         assert_eq!(m, LoadProfile::named("m"));
         delete_profile(&path).unwrap();
+    }
+
+    #[test]
+    fn misplaced_profile_key_is_an_error_and_top_level_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.load.toml");
+        std::fs::write(
+            &f,
+            "name = \"a\"\nallow_hosts = [\"gateway\"]\n[[thresholds]]\nexpr = \"p95<1s\"\n",
+        )
+        .unwrap();
+        assert_eq!(load_profile(&f).unwrap().allow_hosts, vec!["gateway"]);
+        std::fs::write(
+            &f,
+            "name = \"a\"\n[[thresholds]]\nexpr = \"p95<1s\"\n\nallow_hosts = [\"gateway\"]\n",
+        )
+        .unwrap();
+        let e = load_profile(&f).unwrap_err().to_string();
+        assert!(e.contains("allow_hosts"), "{e}");
+        let all = list_profiles_with_errors(dir.path());
+        assert!(all.is_empty());
+        std::fs::create_dir_all(dir.path().join("load")).unwrap();
+        std::fs::copy(&f, dir.path().join("load/a.load.toml")).unwrap();
+        let all = list_profiles_with_errors(dir.path());
+        assert!(all.len() == 1 && all[0].1.is_err());
+        assert!(list_profiles(dir.path()).is_empty());
     }
 
     #[test]

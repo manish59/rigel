@@ -37,6 +37,9 @@ pub struct ProtoLive {
     /// Edits that are not visible as a difference to `saved` (a scratch tab,
     /// a restored unsaved draft).
     pub force_dirty: bool,
+    /// The request as of the last refresh (starts as the loaded one): autosave starts
+    /// only when this changes, not on every redraw.
+    pub last_now: Option<Request>,
     /// Active sub-tab.
     pub sub: usize,
     /// Active response view (`resp_tabs().len()` is Tests).
@@ -186,6 +189,7 @@ impl AppView {
         }
         ProtoLive {
             view,
+            last_now: Some(saved.clone()),
             saved,
             force_dirty: dirty,
             sub: 0,
@@ -213,6 +217,15 @@ impl AppView {
             .filter(|d| d.connection == old)
         {
             d.connection = new.to_owned();
+        }
+        // The rename rewrote this item's file itself: that is its new baseline.
+        if let Some(src) = self
+            .tabs
+            .iter()
+            .find(|t| t.id == id)
+            .and_then(|t| t.src.clone())
+        {
+            self.note_disk_open_tabs(&[src]);
         }
         self.proto_refresh(id, cx);
     }
@@ -272,11 +285,19 @@ impl AppView {
         }
         let dirty = pr.force_dirty || now != pr.saved;
         let badge = tab_badge(&now);
+        // Content edited since the last refresh.
+        let edited = pr.last_now.as_ref().is_some_and(|l| *l != now);
+        if pr.last_now.as_ref() != Some(&now) {
+            pr.last_now = Some(now.clone());
+        }
         let changed = t.dirty != dirty || t.method != badge;
         t.dirty = dirty;
         t.method = badge;
         if changed {
             self.schedule_session_save(cx);
+        }
+        if dirty && edited {
+            self.autosave_after_edit(id, cx);
         }
         self.proto_poll_scripts(id, cx);
         cx.notify();

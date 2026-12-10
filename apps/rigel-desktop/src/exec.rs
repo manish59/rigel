@@ -283,6 +283,19 @@ pub struct Hubs {
     pub messages: Option<Arc<rigel_hubs::MessageHub>>,
 }
 
+/// The database connections of this session: runs lease them from here, one run at a
+/// time per connection, and give them back reset (a cancelled run drops its own).
+fn db_pool() -> &'static Arc<rigel_hubs::DbPool> {
+    static P: OnceLock<Arc<rigel_hubs::DbPool>> = OnceLock::new();
+    P.get_or_init(rigel_hubs::DbPool::new)
+}
+
+/// Close the session's idle database connections (the project closed). Connections a run
+/// is using are not touched; they go back to the pool, or close, when that run ends.
+pub fn evict_hubs() {
+    runtime().spawn(async { db_pool().close_idle().await });
+}
+
 impl Hubs {
     /// The backends for the collection at `root`. Call inside the runtime.
     pub fn new(
@@ -312,7 +325,34 @@ impl Hubs {
             },
             vars,
         );
+        // Re-running a db item must not reconnect: connections come from the session's
+        // pool (keyed by project, effective settings and variable values).
+        if let Some(h) = &db {
+            h.use_pool(db_pool().clone());
+        }
         Self { db, messages }
+    }
+
+    /// Build the backends of a run from its options and attach them (`db`, `messages`).
+    /// The one place the editor, the Runner panel and the Runs window do this, so they
+    /// cannot drift. Call after the secrets are filled into `opts`; close when the run ends.
+    pub(crate) fn attach_run(root: &std::path::Path, opts: &mut rigel_engine::RunOptions) -> Self {
+        let hubs = Self::new(
+            root,
+            opts.environment.as_ref(),
+            run_scopes(opts),
+            opts.trust,
+            opts.guard.clone(),
+        );
+        opts.db = hubs
+            .db
+            .clone()
+            .map(|h| h as Arc<dyn rigel_script::DbService>);
+        opts.messages = hubs
+            .messages
+            .clone()
+            .map(|h| h as Arc<dyn rigel_script::MessageService>);
+        hubs
     }
 
     /// The backends of a send in `env`.
@@ -338,7 +378,17 @@ impl Hubs {
             .map(|h| h as Arc<dyn rigel_script::MessageService>);
     }
 
-    /// Close every connection a script opened.
+    /// The run was cancelled: drop its database connections instead of returning them.
+    pub async fn discard(&self) {
+        if let Some(h) = &self.db {
+            h.discard_all().await;
+        }
+        if let Some(h) = &self.messages {
+            h.close_all().await;
+        }
+    }
+
+    /// Close every connection a script opened (database ones go back to the pool).
     pub async fn close(&self) {
         if let Some(h) = &self.db {
             h.close_all().await;
@@ -347,6 +397,18 @@ impl Hubs {
             h.close_all().await;
         }
     }
+}
+
+/// The variables a run's hubs resolve `{{name}}` in connection files against.
+fn run_scopes(opts: &rigel_engine::RunOptions) -> VariableScopes {
+    let mut v = VariableScopes::default();
+    if let Some(e) = &opts.environment {
+        for var in e.variables.iter().filter(|x| x.enabled) {
+            v.environment.insert(var.key.clone(), var.value.clone());
+        }
+    }
+    v.environment.extend(opts.environment_overrides.clone());
+    v
 }
 
 /// The shared script engines.
@@ -902,6 +964,46 @@ mod tests {
                 .unwrap_err();
             assert!(!format!("{e:#}").contains("production"), "{e:#}");
             h.close().await;
+        });
+    }
+
+    #[test]
+    fn run_options_get_hubs_for_a_project_with_connections() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(
+            root.join(rigel_model::fs::COLLECTION_FILE),
+            "name = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("connections/databases")).unwrap();
+        std::fs::create_dir_all(root.join("connections/messaging")).unwrap();
+        std::fs::write(
+            root.join("connections/databases/d.toml"),
+            "kind = \"postgres\"\nhost = \"127.0.0.1\"\nport = 1\ndatabase = \"x\"\nuser = \"u\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("connections/messaging/bus.toml"),
+            "kind = \"redis\"\nurl = \"redis://127.0.0.1:1\"\n",
+        )
+        .unwrap();
+        runtime().block_on(async {
+            // What the Runner panel, the Runs window and Send all call.
+            let mut opts = rigel_engine::RunOptions {
+                trust: rigel_engine::Trust::Full,
+                ..Default::default()
+            };
+            let h = Hubs::attach_run(root, &mut opts);
+            assert!(opts.db.is_some() && opts.messages.is_some());
+            h.close().await;
+            // Restricted: none.
+            let mut opts = rigel_engine::RunOptions {
+                trust: rigel_engine::Trust::Restricted,
+                ..Default::default()
+            };
+            Hubs::attach_run(root, &mut opts);
+            assert!(opts.db.is_none() && opts.messages.is_none());
         });
     }
 

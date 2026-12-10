@@ -16,6 +16,9 @@ use crate::ui::{empty_state, kbd, mod_key};
 
 impl AppView {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_hidden_folders(cx) {
+            return;
+        }
         if self.dismiss_opening(window, cx)
             || self.close_bulk_import(cx)
             || self.close_export_dialog(cx)
@@ -50,6 +53,7 @@ impl AppView {
             self.close_palette(window, cx);
         } else if self.confirm.is_some() {
             self.confirm = None;
+            self.autosave_resume(cx);
             cx.notify();
         } else if self.menu.is_some() {
             self.menu = None;
@@ -354,6 +358,7 @@ impl Render for AppView {
         let assure = self.render_assure_dialog(cx);
         let cross_wizard = self.render_cross_wizard(cx);
         let project_settings = self.render_project_settings(cx);
+        let hidden_folders = self.render_hidden_folders(cx);
         let var_complete = self.var_complete.clone();
         let env_overlays = self.render_env_overlays(cx);
 
@@ -421,6 +426,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ShowConnections, _, cx| {
                 this.show_section(crate::rail::Section::Connections, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowHiddenFolders, _, cx| this.open_hidden_folders(cx)),
+            )
             .on_action(cx.listener(|this, _: &ShowHistory, _, cx| {
                 this.show_section(crate::rail::Section::History, cx)
             }))
@@ -576,18 +584,20 @@ impl Render for AppView {
             .children(assure)
             .children(cross_wizard)
             .children(project_settings)
+            .children(hidden_folders)
             .children(self.render_git_drawer(cx))
             .children(self.render_cookie_drawer(cx))
             .children(self.render_compare_drawer(cx))
             .children(self.render_github_sheets(cx))
             .children(self.render_report(cx))
             .children(self.render_about(cx))
-            .children(self.render_tool_window(cx))
+            .children(self.render_tool_window(window, cx))
             .children(env_overlays)
             .child(var_complete)
             .children(self.toast.clone().map(|msg| {
                 let p = crate::theme::pal(cx);
                 let err = self.toast_err.is_some() || crate::ui::is_error_msg(&msg);
+                let undo = self.hide_undo_link(cx);
                 // An error's text can be selected (and copied in part).
                 let body = err.then(|| {
                     crate::widgets::errors::selectable("toast-text", &msg, window, cx)
@@ -598,7 +608,7 @@ impl Render for AppView {
                         .absolute()
                         .right(crate::theme::s(16.))
                         .bottom(crate::theme::s(38.))
-                        .child(crate::ui::toast(&msg, err, self.toast_err, body, p)),
+                        .child(crate::ui::toast(&msg, err, self.toast_err, body, p).children(undo)),
                 )
                 .with_priority(90)
             }))

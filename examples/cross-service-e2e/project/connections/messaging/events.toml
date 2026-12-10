@@ -1,5 +1,3 @@
+# Brokers come from the environment (local: 127.0.0.1:29092, docker: kafka:9092).
 kind = "kafka"
-brokers = "127.0.0.1:29092"
-
-[env.docker]
-brokers = "kafka:9092"
+brokers = "{{kafka_brokers}}"

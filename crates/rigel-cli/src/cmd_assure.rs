@@ -101,7 +101,9 @@ pub async fn prove(a: ProveArgs, json: bool) -> Result<bool> {
         |c, fault| {
             let local = local.clone();
             let scope = scope.clone();
-            async move { local.run(c, &scope, fault).await }
+            // Boxed: unboxed, the nested runner future overflows rustc 1.97's layout query
+            // depth when `prove`'s own future is laid out.
+            Box::pin(async move { local.run(c, &scope, fault).await })
         },
     )
     .await

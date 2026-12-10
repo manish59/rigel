@@ -200,7 +200,9 @@ pub fn resolve(
     }
     if info.kind != kind {
         return Err(OpenError::Other(format!(
-            "`{name}` is a {} connection, not {kind}",
+            "`{name}` (connections/{}/{name}.toml) is a {} connection, but this item's source is {kind}: change the item's source to `{}:<target>`, or pick a {kind} connection",
+            family.dir(),
+            info.kind,
             info.kind
         )));
     }

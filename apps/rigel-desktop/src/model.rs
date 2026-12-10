@@ -84,6 +84,29 @@ pub struct Settings {
     pub projects: Vec<WorkspacePref>,
     /// Language of new scripts (Settings > Scripting); existing scripts keep theirs.
     pub default_script_lang: rigel_model::ScriptLang,
+    /// The main window's last bounds (restored, clamped to the screen, at startup).
+    pub window: Option<crate::window_size::WinRect>,
+    /// The display (its stable id) the main window was on; the bounds are relative to it.
+    pub window_display: Option<String>,
+    /// The main window was maximized when it closed.
+    pub window_maximized: bool,
+    /// Each tool window's last size in px (before UI scale), by window title.
+    pub tool_sizes: std::collections::BTreeMap<String, (f32, f32)>,
+    /// When edited requests are written to their files (Settings > Requests).
+    pub autosave: AutosaveMode,
+}
+
+/// When an edited request is written to its file without pressing Save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutosaveMode {
+    /// A couple of seconds after the last edit.
+    #[default]
+    Pause,
+    /// When the tab loses focus, the window deactivates or the app quits.
+    Switch,
+    /// Only on Save / Save all (edits stay as drafts meanwhile).
+    Off,
 }
 
 /// What picking a file outside the collection does (Rigel settings, BUG-011).
@@ -127,6 +150,11 @@ impl Default for Settings {
             open_project: None,
             projects: Vec::new(),
             default_script_lang: rigel_model::ScriptLang::Python,
+            window: None,
+            window_display: None,
+            window_maximized: false,
+            tool_sizes: Default::default(),
+            autosave: AutosaveMode::Pause,
         }
     }
 }
@@ -142,6 +170,17 @@ impl Settings {
         self.recent.truncate(10);
         self.recent_projects.truncate(10);
         self.projects.truncate(32);
+        if self
+            .window
+            .is_some_and(|w| ![w.x, w.y, w.w, w.h].iter().all(|v| v.is_finite()))
+        {
+            self.window = None;
+        }
+        self.tool_sizes
+            .retain(|_, (w, h)| w.is_finite() && h.is_finite() && *w > 0.0 && *h >= 0.0);
+        while self.tool_sizes.len() > 40 {
+            self.tool_sizes.pop_last();
+        }
     }
 
     /// Zoom the editor font by `steps` (`0` resets).

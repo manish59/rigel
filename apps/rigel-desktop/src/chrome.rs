@@ -1109,6 +1109,7 @@ impl AppView {
                                     .child(btn("confirm-cancel", "Cancel", false).on_click(
                                         cx.listener(|this, _, window, cx| {
                                             this.confirm = None;
+                                            this.autosave_resume(cx);
                                             window.focus(&this.focus);
                                             cx.notify();
                                         }),

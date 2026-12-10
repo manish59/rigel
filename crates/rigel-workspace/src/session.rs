@@ -18,7 +18,8 @@ use crate::error::WorkspaceError;
 use crate::response_cache::ResponseRef;
 use crate::util::write_atomic;
 
-const SESSION_VERSION: u32 = 1;
+/// Version of the session file layout; files of any other version are dropped.
+pub const SESSION_VERSION: u32 = 2;
 
 /// One open tab.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -30,6 +31,9 @@ pub struct TabState {
     /// Unsaved edits (or the whole scratch request).
     #[serde(with = "draft_toml")]
     pub draft: Option<Request>,
+    /// Hash of the request file as the draft was based on it (a stable hash of its bytes), so
+    /// a change made while the app was closed still shows as a conflict after restore.
+    pub file_hash: Option<u64>,
     /// Scroll offsets (request pane, response pane).
     pub scroll: (f32, f32),
     /// Last response, memory-mapped from the response cache on open.

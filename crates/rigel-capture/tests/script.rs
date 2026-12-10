@@ -243,3 +243,40 @@ async fn disabled_without_capture() {
     assert_eq!(t.status, TestStatus::Failed);
     assert!(t.error.as_deref().unwrap().contains("not enabled"), "{t:?}");
 }
+
+/// One run id: the capture store's id, `pm.run.id` and `pm.run.email()` agree, so a
+/// `runOnly` filter finds mail sent to `pm.run.email(..)` (BUG-019).
+#[tokio::test]
+async fn run_only_matches_mail_sent_to_pm_run_email() {
+    let cap = capture().await;
+    let server = ok_server().await;
+    let smtp = cap.smtp_addr.unwrap();
+    let run_id = rigel_capture::new_run_id();
+    let to = format!("run-{run_id}+x@test.local");
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        send_mail(smtp, &to, "Subject: Hello\r\n\r\nbody").await;
+    });
+    let c = collection(
+        r#"
+        pm.test("runOnly matches run email", async () => {
+          pm.expect(pm.run.email("x")).to.eql("run-" + pm.run.id + "+x@test.local");
+          const m = await pm.mail.waitFor({ runOnly: true }, { timeout: 5000 });
+          pm.expect(m.subject).to.eql("Hello");
+          pm.expect((await pm.mail.list({ runOnly: true })).length).to.eql(1);
+        });
+        "#,
+        format!("{}/", server.uri()),
+    );
+    let mut o = opts(&cap, &run_id);
+    o.run_id = Some(run_id);
+    let summary = Runner::default().run(&c, &o, |_| {}).await;
+    let r = &summary.results[0];
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let failed: Vec<_> = r
+        .tests
+        .iter()
+        .filter(|t| t.status != TestStatus::Passed)
+        .collect();
+    assert!(failed.is_empty() && r.tests.len() == 1, "{:?}", r.tests);
+}
