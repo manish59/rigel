@@ -32,6 +32,8 @@ enum Msg {
     Started(usize),
     Result(Box<RequestResult>),
     Done(Box<RunSummary>),
+    /// "What this tests" for the scope that ran (plain-English, rigel-assure).
+    Plain(Box<rigel_assure::summary::Summary>),
     Error(String),
     /// A line for the status strip (reports written, environment exported).
     Note(String),
@@ -76,6 +78,12 @@ pub struct RunnerView {
     missing: Option<SharedString>,
     /// The next start skips the missing-values question ("Run anyway").
     run_anyway: bool,
+    /// Name of the collection's project (ADR 0030), shown as `<project> / <env>`.
+    project: String,
+    /// "What this tests" of the scope that ran (shown above the results).
+    plain: Option<rigel_assure::summary::Summary>,
+    /// The plain-English summary is expanded.
+    plain_open: bool,
 }
 
 impl RunnerView {
@@ -108,7 +116,12 @@ impl RunnerView {
     ) -> Self {
         let folders = model::folder_choices(&collection);
         let base_dir_for_scan = base_dir.clone();
+        // One small file read (`rigel-project.toml`), like the collection load before it.
+        let project = rigel_engine::scope::project_name(&base_dir);
         Self {
+            project,
+            plain: None,
+            plain_open: false,
             collection,
             base_dir,
             trust,
@@ -165,6 +178,7 @@ impl RunnerView {
                 self.state.finish(&s);
                 self.cancel = None;
             }
+            Msg::Plain(p) => self.plain = Some(*p),
             Msg::Error(e) => {
                 self.state.fail(e);
                 self.cancel = None;
@@ -277,6 +291,8 @@ impl RunnerView {
         self.note = None;
         self.trend_hint = None;
         self.flaky_paths.clear();
+        self.plain = None;
+        let project = self.project.clone();
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Msg>();
         let (ctx, mut crx) = tokio::sync::oneshot::channel::<()>();
@@ -398,6 +414,15 @@ impl RunnerView {
                         s.stats = model::stats_of(&all);
                         s.results = all;
                         s.duration_ms = total_ms;
+                        // `<project> / <env>` and "what this tests" for the reports and the panel.
+                        s.project = Some(project);
+                        if let Ok(plain) = rigel_assure::summarize(
+                            &collection,
+                            config.only.as_deref().unwrap_or(""),
+                        ) {
+                            s.plain_summary = plain.lines();
+                            let _ = tx.send(Msg::Plain(Box::new(plain)));
+                        }
                         if let Some(w) = writer.borrow_mut().take() {
                             let info = rigel_engine::run_store::RunInfo {
                                 environment,
@@ -531,8 +556,13 @@ impl RunnerView {
         if self.state.results.is_empty() {
             return;
         }
-        let name = self.collection.meta.name.clone();
         let env = self.config.environment.clone();
+        // `rigel: <collection> (<project> / <env>)`, as the CLI's JUnit report.
+        let name = if junit {
+            format!("{} ({})", self.collection.meta.name, self.scope_label())
+        } else {
+            self.collection.meta.name.clone()
+        };
         let results = self.state.results.clone();
         let stats = self
             .state
@@ -594,6 +624,85 @@ impl RunnerView {
             .text_color(p.c(if on { p.accent } else { p.muted }))
             .hover(move |st| st.bg(p.c(p.raised)))
             .child(text.into())
+    }
+
+    /// `<project> / <environment>` of the run (the environment picked below).
+    pub(crate) fn scope_label(&self) -> String {
+        rigel_engine::scope::label(&self.project, self.config.environment.as_deref())
+    }
+
+    /// The panel header: which project and environment a run uses (ADR 0030).
+    fn scope_header(&self, p: Palette) -> gpui::Stateful<gpui::Div> {
+        crate::qa::idiv("runner-scope")
+            .flex()
+            .items_center()
+            .gap(s(6.))
+            .px(s(12.))
+            .pt(s(10.))
+            .text_size(s(font::S))
+            .text_color(p.c(p.muted))
+            .child(crate::ui::icon("layers", 13.0, p.c(p.faint)))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.c(p.text))
+                    .child(self.scope_label()),
+            )
+    }
+
+    /// "What this tests": the plain-English summary of what ran, collapsed to one line
+    /// (its counts) until clicked.
+    fn plain_section(&self, p: Palette, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let sum = self.plain.as_ref()?;
+        let open = self.plain_open;
+        let head = crate::qa::idiv("runner-plain-toggle")
+            .flex()
+            .items_center()
+            .gap(s(6.))
+            .cursor_pointer()
+            .tab_index(0)
+            .text_size(s(font::S))
+            .text_color(p.c(p.muted))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.plain_open = !this.plain_open;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.c(p.text))
+                    .child(if open {
+                        "▾ What this tests"
+                    } else {
+                        "▸ What this tests"
+                    }),
+            )
+            .child(format!(
+                "{} check(s), {} to review, {} step(s) without a check",
+                sum.checks, sum.custom, sum.unchecked_steps
+            ));
+        Some(
+            crate::qa::idiv("runner-plain")
+                .flex()
+                .flex_col()
+                .gap(s(2.))
+                .px(s(12.))
+                .py(s(6.))
+                .border_b_1()
+                .border_color(p.c(p.border))
+                .child(head)
+                .when(open, |d| {
+                    d.child(
+                        crate::qa::idiv("runner-plain-rows")
+                            .flex()
+                            .flex_col()
+                            .max_h(s(180.))
+                            .overflow_y_scroll()
+                            .children(crate::assure_ui::summary_rows(sum, p)),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     fn field(name: &str, p: Palette) -> gpui::Div {
@@ -1201,8 +1310,10 @@ impl Render for RunnerView {
             .flex_col()
             .size_full()
             .bg(p.c(p.bg))
+            .child(self.scope_header(p))
             .child(self.config_panel(p, window, cx))
             .child(self.progress_bar(p, cx))
+            .children(self.plain_section(p, cx))
             .when(!self.shown.is_empty(), |d| d.child(result_header(p)))
             .child(body)
     }

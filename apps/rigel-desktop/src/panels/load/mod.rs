@@ -275,6 +275,8 @@ pub struct LoadView {
     pub(crate) open_error: Option<String>,
     /// Error-log entry of the note, when the note is an error.
     pub(crate) note_err: Option<u64>,
+    /// Name of the collection's project (ADR 0030), shown as `<project> / <env>`.
+    pub(crate) project: Option<String>,
     next_id: u64,
 }
 
@@ -353,6 +355,7 @@ impl LoadView {
             next_id: 0,
             open_error: None,
             note_err: None,
+            project: None,
         }
     }
 
@@ -388,13 +391,15 @@ impl LoadView {
             let profiles = rigel_model::load::list_profiles(&root);
             let past = store::list(&root, 30);
             let collection = rigel_model::fs::load_collection(&root).ok();
-            (profiles, past, collection)
+            let project = rigel_engine::scope::project_name(&root);
+            (profiles, past, collection, project)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok((profiles, past, collection)) = job.await else {
+            let Ok((profiles, past, collection, project)) = job.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
+                this.project = Some(project);
                 this.profiles = profiles;
                 this.past = past;
                 if let Some(c) = collection {

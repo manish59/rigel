@@ -86,6 +86,49 @@ async fn runner_failure_is_counted_fails_correctly(cx: &mut TestAppContext) {
     assert_eq!(o.phase, RunPhase::Finished);
 }
 
+/// The panel header names the project and environment; after a run, "What this tests"
+/// (the plain-English summary) sits above the results and expands to one line per check.
+#[gpui::test]
+async fn runner_shows_project_env_and_what_this_tests(cx: &mut TestAppContext) {
+    let app = Fixture::start();
+    let mut c = Collection::new();
+    c.request("a", "GET", "/echo?n=1", "", STATUS_200);
+    c.request("b", "GET", "/echo?n=2", "", "");
+    c.env("dev", &[("base", &app.url())]);
+    let coll = Arc::new(rigel_model::fs::load_collection(&c.dir).unwrap());
+    let dir = c.dir.clone();
+    let (view, vcx) = open_view(cx, move |_, _| {
+        RunnerView::new(coll, dir, rigel_engine::Trust::Full, Some("dev".into()))
+    });
+    view.read_with(vcx, |v, _| assert_eq!(v.scope_label(), "t / dev"));
+    assert!(vcx.debug_bounds("runner-scope").is_some());
+    assert!(
+        vcx.debug_bounds("runner-plain").is_none(),
+        "nothing ran yet"
+    );
+    view.update(vcx, |v, cx| {
+        v.e2e_configure(None, Some("dev"), 1, 0, false, None);
+        v.e2e_start(cx);
+    });
+    wait_until(vcx, "the summary", |c| {
+        view.read_with(c, |v, _| {
+            v.e2e_plain().is_some() && v.e2e_state().phase == RunPhase::Finished
+        })
+    });
+    view.read_with(vcx, |v, _| {
+        let sum = v.e2e_plain().unwrap();
+        assert_eq!(sum.steps.len(), 2);
+        assert_eq!(sum.checks, 1, "{}", sum.to_text());
+        assert_eq!(sum.unchecked_steps, 1, "{}", sum.to_text());
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("runner-plain-toggle").is_some());
+    assert!(vcx.debug_bounds("runner-plain-rows").is_none(), "collapsed");
+    view.update(vcx, |v, cx| v.e2e_toggle_plain(cx));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("runner-plain-rows").is_some());
+}
+
 #[gpui::test]
 async fn runner_iterations_pass(cx: &mut TestAppContext) {
     let app = Fixture::start();
