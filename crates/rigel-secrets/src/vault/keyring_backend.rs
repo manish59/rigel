@@ -403,7 +403,7 @@ mod tests {
         let e = load_with(&f, t.path(), false).unwrap_err();
         assert!(matches!(e, SecretError::KeyMissing(_)), "{e}");
         let text = e.to_string();
-        assert!(text.contains("rigel secrets reset --all") && text.contains("GitHub"));
+        assert!(text.contains("reset all saved secrets"), "{text}");
         assert!(
             text.contains(&t.path().display().to_string()),
             "names the folder"
