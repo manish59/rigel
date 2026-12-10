@@ -65,6 +65,7 @@ mod updater;
 mod varpop;
 mod welcome;
 mod widgets;
+mod window_size;
 mod ws_export;
 mod ws_view;
 
@@ -133,6 +134,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Environments", ShowEnvironments),
                 MenuItem::action("Connections", ShowConnections),
                 MenuItem::action("History", ShowHistory),
+                MenuItem::action("Hidden Folders…", ShowHiddenFolders),
                 MenuItem::separator(),
                 MenuItem::action("Runs", ToggleRuns),
                 MenuItem::action("Load Test", ToggleLoad),
@@ -167,6 +169,36 @@ fn menus() -> Vec<Menu> {
             ],
         },
     ]
+}
+
+/// Where the main window opens: its remembered bounds fitted to the screens, else centered.
+fn initial_bounds(cx: &App, saved: Option<&model::Settings>) -> WindowBounds {
+    use gpui_component::PixelsExt as _;
+    use window_size::{WinRect, fit_main};
+    let screens: Vec<WinRect> = cx
+        .displays()
+        .iter()
+        .map(|d| {
+            let b = d.bounds();
+            WinRect {
+                x: b.origin.x.as_f32(),
+                y: b.origin.y.as_f32(),
+                w: b.size.width.as_f32(),
+                h: b.size.height.as_f32(),
+            }
+        })
+        .collect();
+    match saved.and_then(|s| fit_main(s.window, &screens).map(|r| (r, s.window_maximized))) {
+        Some((r, maximized)) => {
+            let b = Bounds::new(point(px(r.x), px(r.y)), size(px(r.w), px(r.h)));
+            if maximized {
+                WindowBounds::Maximized(b)
+            } else {
+                WindowBounds::Windowed(b)
+            }
+        }
+        None => WindowBounds::Windowed(Bounds::centered(None, size(px(1360.), px(860.)), cx)),
+    }
 }
 
 fn main() {
@@ -258,6 +290,8 @@ fn main() {
             cx.set_menus(menus());
             theme::set_dark(cx, true);
 
+            let saved_window = (!demo_mode && !qa::active())
+                .then(|| model::Settings::load(&model::settings_path()));
             let opts = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Rigel".into()),
@@ -267,15 +301,15 @@ fn main() {
                     appears_transparent: cfg!(any(target_os = "macos", windows)),
                     traffic_light_position: Some(point(px(16.), px(13.))),
                 }),
-                window_bounds: Some(WindowBounds::Windowed(if qa::active() {
+                window_bounds: Some(if qa::active() {
                     // QA screenshots: a fixed size at a fixed place.
-                    Bounds::new(
+                    WindowBounds::Windowed(Bounds::new(
                         point(px(0.), px(30.)),
                         size(px(qa::WINDOW.0), px(qa::WINDOW.1)),
-                    )
+                    ))
                 } else {
-                    Bounds::centered(None, size(px(1360.), px(860.)), cx)
-                })),
+                    initial_bounds(cx, saved_window.as_ref())
+                }),
                 window_min_size: Some(size(px(760.), px(520.))),
                 ..Default::default()
             };
@@ -289,6 +323,7 @@ fn main() {
                     ),
                 );
                 let view = cx.new(|cx| AppView::new(window, cx, root.clone(), demo_mode));
+                view.update(cx, |v, cx| v.track_window_bounds(window, cx));
                 if let Some(scene) = scene.clone() {
                     let weak = view.downgrade();
                     window

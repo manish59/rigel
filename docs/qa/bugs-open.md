@@ -186,23 +186,6 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
   environment + keychain secrets + `.local`, trust), with a test that runs the same db item
   through both entry points.
 
-## BUG-015: windows are squeezed and cannot all be resized
-
-- **Reported:** 2026-12-09 by the owner ("is it possible to give an option to resize any window").
-- **What happens:** some windows open too small for their content and cannot be resized.
-- **Cause (from the code):** there is one OS window (`main.rs:261-282`, 1360×860 centered,
-  min 760×520, resizable, size never persisted); the tools are sheets inside it sized by
-  `Tool::size()` (`panels/host.rs:142-168`) and clamped to 96 % width / 92 % height
-  (`host.rs:1281-1305`), so they cannot be resized and shrink with the main window. Fixed inner
-  widths squeeze content (`conn_window/mod.rs` `NAME_W`, `min_w(150/120)`; `kafka/mod.rs:798-846`;
-  `messaging/mod.rs:857`).
-- **Fix:** persist the main window bounds in `Settings` and restore them; sheets get a resize
-  handle (or open as their own OS windows) with per-tool remembered size; inner fixed widths
-  become flexible with minimums.
-- **Done when:** every window (main, Connections, Load test, Settings, Test services/Mail,
-  Kafka, Messaging, error log, dialogs that show content) is resizable with a sensible minimum
-  size, opens at a size that fits its content, and remembers its last size per window kind.
-
 ## BUG-016: macOS asks for the keychain password once per secret (about 10 times a run)
 
 - **Reported:** 2026-12-09 by the owner: "developers will stop using it on the first day".
@@ -295,34 +278,3 @@ for `localhost`) and say which address failed instead of a bare transport failur
 - **Done when:** a username written in the file stays in the file on save (only fields the user
   marked secret, or passwords, go to the keychain); saving keeps comments and key order
   (`toml_edit`); a test edits only the host of a hand-written connection and diffs the file.
-
-## BUG-022: the Kafka request's Connection tab crams everything into one row
-
-- **Reported:** 2026-12-09 by the owner (screenshot), installed build from `32cbc28`.
-- **Area:** `apps/rigel-desktop/src/panels/protocols/kafka/` (request tab Connection sub-tab);
-  check the other protocol tabs (messaging, Redis, MQTT, …) for the same layout.
-- **What happens:** brokers field, TLS checkbox, the SASL segmented control (No SASL / PLAIN /
-  SCRAM-256 / SCRAM-512 / OAuth), the Schema Registry URL and a second Connect button sit in one
-  row with no labels; placeholders are cut off ("localhost:9092 or {{kafka_br…",
-  "Schema Registry URL, optic…"); the rest of the page is empty. "Item fields" / "events" chips
-  do not say what they mean. Two Connect buttons (top bar and inline).
-- **Fix:** a labelled vertical form (one field per row, full-width inputs, helper text) like the
-  Connections editor; one Connect button (the top bar's) with the status next to it; the
-  connection choice reads "Use a saved connection: events" vs "Custom for this request", and a
-  saved connection shows its values read-only with "Edit in Connections" (connection policy:
-  requests reference connections by name).
-- **Done when:** at 900 px and at the minimum window width every field has a label and an
-  uncut placeholder, there is one Connect button, and a test checks the layout bounds.
-
-## BUG-023: no visible way to unhide a folder hidden from the tree
-
-- **Reported:** 2026-12-09 by the owner: "when I click Hide from tree it hides, then how do I unhide?"
-- **What exists:** the only way back is a small faint link in the sidebar footer, "N hidden ·
-  Show" (`apps/rigel-desktop/src/ws_view.rs:~1523`, `ws_show_hidden`), and it unhides
-  everything at once. The owner did not find it. Hiding (`ws_view.rs:264`, "Hide from the
-  tree") gives no feedback about where it went or how to undo it.
-- **Done when:** after hiding, a toast says "<name> hidden from the tree · Undo"; hidden
-  folders can be brought back one by one (a "Hidden folders" list from the footer link, the
-  project's right-click menu "Show hidden folders…", View menu and the command palette); the
-  footer link reads as a control, not as faint text. Test: hide, undo from the toast; hide two,
-  show one from the list.
