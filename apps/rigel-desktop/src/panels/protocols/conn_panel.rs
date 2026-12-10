@@ -747,8 +747,13 @@ impl ConnPanel {
                     .child("Connection"),
             )
             .child(
-                Self::chip("conn-inline", "Item fields", self.selected.is_none(), p)
-                    .on_click(cx.listener(|t, _, _, cx| t.select(None, cx))),
+                Self::chip(
+                    "conn-inline",
+                    "Custom for this request",
+                    self.selected.is_none(),
+                    p,
+                )
+                .on_click(cx.listener(|t, _, _, cx| t.select(None, cx))),
             );
         for (ix, e) in self.entries.iter().enumerate() {
             let on = self.selected.as_deref() == Some(e.name.as_str());
@@ -822,13 +827,40 @@ impl ConnPanel {
             }
             Err(_) => format!("kafka/{name}.kafka.toml (deprecated folder: move it to messaging/)"),
         };
-        let mut col = div().flex().flex_col().gap(s(6.)).child(
-            div()
-                .pl(s(96.))
-                .text_size(s(font::XS))
-                .text_color(p.c(p.faint))
-                .child(line),
-        );
+        let (n3, e3) = (name.clone(), env.clone());
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .gap(s(6.))
+            .child(
+                div()
+                    .pl(s(96.))
+                    .text_size(s(font::S))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.c(p.text))
+                    .child(format!("Use a saved connection: {name}")),
+            )
+            .child(
+                div()
+                    .pl(s(96.))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(s(8.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child(line),
+                    )
+                    .child(
+                        form::button("conn-edit-in-connections", "Edit in Connections", false, p)
+                            .on_click(cx.listener(move |t, _, w, cx| {
+                                t.open_edit(&n3, e3.clone(), w, cx);
+                            })),
+                    ),
+            );
         if not_set_up {
             let env = env.clone().unwrap_or_default();
             let (n2, e2) = (name.clone(), env.clone());
@@ -1257,6 +1289,17 @@ impl Render for ConnPanel {
             col = col.child(self.picker_row(p, cx));
             if let Some(sum) = self.summary(p, cx) {
                 col = col.child(sum);
+            } else {
+                col = col.child(
+                    div()
+                        .pl(s(96.))
+                        .text_size(s(font::XS))
+                        .text_color(p.c(p.faint))
+                        .child(
+                            "Custom for this request: the fields below are stored in this \
+                             request. Pick a saved connection to share them.",
+                        ),
+                );
             }
         }
         if let Some((m, bad)) = &self.note {
