@@ -558,6 +558,7 @@ pub async fn test(args: TestArgs, json: bool) -> Result<bool> {
     if show_cli {
         printer.header(
             &collection.meta.name,
+            &args.collection,
             env_a.as_ref().map(|e| e.name.as_str()),
         );
     }

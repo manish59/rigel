@@ -1010,6 +1010,7 @@ async fn run_collection_once(
     if stream {
         printer.header(
             &collection.meta.name,
+            dir,
             environment.as_ref().map(|e| e.name.as_str()),
         );
     }
@@ -1092,9 +1093,20 @@ async fn run_collection_once(
             &cmd_secrets::redactor(secret_resolver.as_deref(), &extra),
         );
     }
+    // `<project> / <environment>` and "what this tests" for the reports (ADR 0030).
+    summary.project = Some(rigel_engine::scope::project_name(dir));
+    let wants_plain = json
+        || args.reporters.contains(&Reporter::Json)
+        || args.reporters.contains(&Reporter::Html);
+    if wants_plain {
+        summary.plain_summary = rigel_assure::summary::summarize(&collection, "")
+            .map(|p| p.lines())
+            .unwrap_or_default();
+    }
     if show_cli && multi {
         printer.header(
             &collection.meta.name,
+            dir,
             environment.as_ref().map(|e| e.name.as_str()),
         );
         for r in &summary.results {
@@ -1141,6 +1153,7 @@ async fn run_collection_once(
             .into(),
         );
         o.insert("incomplete".into(), incomplete.into());
+        o.insert("scope".into(), summary.scope_label().into());
     }
 
     let mut record: Option<String> = None;
@@ -1349,9 +1362,9 @@ fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<
         bail!("{} already contains a collection", out.display());
     }
     let imported = load_import(input, format)?;
-    let count = imported.collection.flatten().len();
     // A project root: the import lands in its `collections/` folder (ADR 0033). Otherwise the
     // folder is the collection, and becomes a project too unless it is inside one already.
+    let count = imported.collection.flatten().len();
     let root = if into_project {
         let name = rigel_model::project::load_project(out)?.name;
         rigel_model::project::import_into_project(out, &name, imported.collection)?
