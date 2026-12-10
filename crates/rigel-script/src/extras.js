@@ -503,6 +503,7 @@ module.exports = function (env) {
         let flags = "";
         for (const f of r.flags) {
           if ("ims".includes(f)) flags += f;
+          else if ("gyud".includes(f)) continue; // no meaning for a match
           else throw new Error("pm.messages: RegExp flag `" + f + "` is not supported in " + k + " (use i, m or s)");
         }
         out[k] = (flags ? "(?" + flags + ")" : "") + r.source;

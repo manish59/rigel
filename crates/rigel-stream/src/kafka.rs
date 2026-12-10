@@ -42,6 +42,8 @@ pub struct KafkaCtx {
     token_served: Arc<AtomicBool>,
     /// A broker address librdkafka failed to resolve (see [`rigel_model::hosts::UnresolvableHost`]).
     unresolved: Arc<std::sync::Mutex<Option<rigel_model::hosts::UnresolvableHost>>>,
+    /// Error reasons already printed (librdkafka repeats them on every reconnect).
+    seen: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl KafkaCtx {
@@ -50,6 +52,7 @@ impl KafkaCtx {
             tokens,
             token_served: Arc::default(),
             unresolved: Arc::default(),
+            seen: Arc::default(),
         }
     }
 
@@ -89,7 +92,14 @@ impl ClientContext for KafkaCtx {
             *self.unresolved.lock().unwrap_or_else(|p| p.into_inner()) = Some(u);
         }
         // The default implementation logs; keep that visible on stderr.
-        eprintln!("librdkafka: {error}: {reason}");
+        let first = self
+            .seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(format!("{error}: {reason}"));
+        if first {
+            eprintln!("librdkafka: {error}: {reason}");
+        }
     }
 
     fn generate_oauth_token(&self, _cfg: Option<&str>) -> Result<OAuthToken, Box<dyn Error>> {

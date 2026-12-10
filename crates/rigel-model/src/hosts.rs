@@ -275,6 +275,11 @@ pub fn add_alias_to_environment(
         path: dir.clone(),
         source,
     })?;
+    // Whatever the repository's own ignore rules say, nothing here is ever committed.
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        crate::fs::atomic_write(&ignore, b"*\n")?;
+    }
     crate::fs::atomic_write(&path, out.as_bytes())?;
     Ok(path)
 }
@@ -529,6 +534,33 @@ mod tests {
         let e = add_alias_to_environment(&root, "ghost", "kafka", "127.0.0.1".parse().unwrap());
         assert!(e.is_err());
         assert!(!dir.path().join("environments/ghost.toml").exists());
+    }
+
+    #[test]
+    fn a_mapping_goes_to_the_ignored_personal_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("rigel-project.toml"),
+            "name = \"p\"\nid = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+        std::fs::write(
+            dir.path().join("environments/local.toml"),
+            "name = \"local\"\n",
+        )
+        .unwrap();
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let path = add_alias_to_environment(dir.path(), "local", "kafka", ip).unwrap();
+        assert_eq!(path, dir.path().join("environments/.local/local.toml"));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("environments/.local/.gitignore")).unwrap(),
+            "*\n"
+        );
+        let shared = std::fs::read_to_string(dir.path().join("environments/local.toml")).unwrap();
+        assert!(!shared.contains("kafka"), "the shared file is untouched");
+        let loaded = crate::fs::load_environment(&path).unwrap();
+        assert_eq!(loaded.hosts.get("kafka"), Some(&ip));
     }
 
     #[test]

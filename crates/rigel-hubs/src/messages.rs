@@ -1025,12 +1025,9 @@ async fn redis(target: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> 
             group.as_ref().map(|(g, c)| (g.as_str(), c.as_str())),
         )
         .await?;
-    // Only the entry a wait matches is acknowledged; skipped entries stay pending.
-    let reader = if group.is_some() {
-        reader.ack_matched()
-    } else {
-        reader
-    };
+    // A test's group is its own: it sees only new entries (never yesterday's backlog) and
+    // every entry read is acknowledged, so nothing piles up in the pending list.
+    let reader = reader.new_only();
     Ok(Box::new(BatchSource::new(
         reader,
         Duration::from_millis(500),

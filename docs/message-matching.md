@@ -62,7 +62,9 @@ await pm.messages.expectNone(
 pm.messages.expect_none(source="kafka:orders", match={"bodyRegex": "payment_failed"}, within=3000)
 ```
 
-**Attach time.** The window starts when the step runs. A consumer that attaches then (Kafka
+**Attach time.** A collection run opens (listens on) the source of every Kafka/message item
+with `expect = "none"` before its first item, so it sees everything sent since the run began.
+An item whose settings do not resolve at that point attaches when its own step runs; the window starts when the step runs. A consumer that attaches then (Kafka
 `latest`, a group at `$`) never sees a message sent before it, so a silent pass could hide an
 earlier send. The step result says so: "the consumer attached when this step began", and
 `listenedBefore` in the body is `false`. Call `pm.messages.listen` (or an earlier wait on the
@@ -77,10 +79,9 @@ A wait consumes what it reads from the source (topics and streams) for that call
 
 A message item on `redis:stream:<name>` reads through a consumer group when `group` and
 `consumer` are set. The group is created (with the stream) if missing, starting at new
-entries. Reading through a group refuses in a production environment unless
-`--allow-prod-publish` is given. Only the entry a wait matched is acknowledged (XACK); entries
-skipped stay pending, and the next read returns this consumer's pending entries first, so a
-cancelled read loses nothing. Use a group of your own, never the application's: reading
+entries (never an older backlog), and every entry read is acknowledged, so nothing piles up.
+The CLI's `xreadgroup` reads its own pending entries first. Reading through a group refuses in a production environment unless
+`--allow-prod-publish` is given. Use a group of your own, never the application's: reading
 through its group takes entries from it.
 
 ```toml

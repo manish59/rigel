@@ -28,6 +28,10 @@ aliases.
 carry its own `[hosts]`; its entries replace the shared ones by name. The Kafka window's
 **Map** button writes there, never to the shared committed file.
 
+**Limit.** Aliases are set on the shared HTTP client per run (each alias set has its own
+pool), so two runs with different environments sharing one client at the same moment would
+overwrite each other's aliases; the app and CLI run one environment at a time.
+
 **Proxies.** Aliases do not apply to requests sent through an HTTP proxy: the proxy resolves
 the name, not Rigel.
 

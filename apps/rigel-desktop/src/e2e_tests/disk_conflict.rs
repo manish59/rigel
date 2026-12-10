@@ -79,7 +79,7 @@ fn dirty_tab_and_outside_change_asks_reload_or_keep_mine(cx: &mut TestAppContext
     let blocked = view.read_with(cx, |v, _| v.disk_blocks_save(v.active));
     assert!(blocked.is_some_and(|m| m.contains("changed on disk")));
     cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     cx.run_until_parked();
     assert!(
         std::fs::read_to_string(c.dir.join(FILE))
@@ -110,7 +110,7 @@ fn keep_mine_then_save_overwrites_deliberately(cx: &mut TestAppContext) {
     assert_eq!(url(&view, cx), "http://mine/edited");
     assert!(view.read_with(cx, |v, _| v.disk_blocks_save(v.active).is_none()));
     cx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
-    cx.simulate_keystrokes("cmd-s");
+    cx.simulate_keystrokes("secondary-s");
     wait_until(cx, "the save", |_| {
         std::fs::read_to_string(c.dir.join(FILE))
             .unwrap()

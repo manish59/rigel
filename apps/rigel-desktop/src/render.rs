@@ -50,6 +50,7 @@ impl AppView {
             self.close_palette(window, cx);
         } else if self.confirm.is_some() {
             self.confirm = None;
+            self.autosave_resume(cx);
             cx.notify();
         } else if self.menu.is_some() {
             self.menu = None;

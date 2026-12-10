@@ -78,6 +78,9 @@ pub struct MessagingView {
     headers: Entity<InputState>,
     console: Entity<InputState>,
     tls: bool,
+    /// A loaded item the screen cannot run (unknown source scheme): why. Publish and
+    /// Wait stay off until the source is chosen again.
+    blocked: Option<String>,
     insecure: bool,
     /// `insecure` came from a saved file and the user has not chosen it since.
     insecure_from_file: bool,
@@ -177,9 +180,10 @@ impl MessagingView {
             conn,
             _conn_sub: conn_sub,
             scope: Scope {
-                trusted: true,
+                trusted: false,
                 ..Default::default()
             },
+            blocked: None,
             confirming: false,
             confirmed: false,
             confirm_console: false,
@@ -200,7 +204,7 @@ impl MessagingView {
             tls: false,
             insecure: false,
             insecure_from_file: false,
-            trusted: true,
+            trusted: false,
             qos: 0,
             format: 0,
             allow_writes: false,
@@ -284,6 +288,11 @@ impl MessagingView {
     /// The form to connect with: the chosen named connection (resolved: variables, keychain)
     /// or the item's own fields. `None` (with the reason shown) when it cannot be used.
     fn conn_form(&mut self, cx: &mut Context<Self>) -> Option<Form> {
+        if let Some(why) = self.blocked.clone() {
+            self.status = Some(why);
+            cx.notify();
+            return None;
+        }
         let mut f = self.form(cx);
         // `mut`: a named connection's settings are laid over the form.
         let kind = super::bind::scheme(self.source);
@@ -462,6 +471,7 @@ impl MessagingView {
 
     /// Choose the source and relabel the fields.
     pub fn set_source(&mut self, src: Source, window: &mut Window, cx: &mut Context<Self>) {
+        self.blocked = None;
         if self.source != src {
             self.stop(cx);
         }
@@ -527,6 +537,7 @@ impl MessagingView {
         f.extra = form::text(&self.extra, cx);
         f.tls = self.tls;
         f.insecure = self.insecure;
+        f.trusted = self.trusted;
         f.target = form::text(&self.target, cx);
         f.sub = form::text(&self.sub, cx);
         if f.sub.trim().is_empty() {

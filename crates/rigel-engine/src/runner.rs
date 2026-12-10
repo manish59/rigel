@@ -677,6 +677,16 @@ impl Runner {
             }
         }
 
+        // ---- expect-none consumers attach now, before anything is sent
+        if !aborted
+            && opts.trust == Trust::Full
+            && let Some(svc) = &opts.messages
+        {
+            let reqs: Vec<&rigel_model::Request> =
+                flat.iter().map(|(_, item)| &item.request).collect();
+            crate::protocol::prelisten(&reqs, &vars, svc.clone()).await;
+        }
+
         // ---- before_all, then collection setup
         if !aborted && let Some(script) = &opts.before_all {
             let p = params(0, &scope);

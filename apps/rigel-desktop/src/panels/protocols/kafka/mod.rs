@@ -85,6 +85,8 @@ pub struct KafkaView {
     aliases: Option<((PathBuf, String), rigel_model::hosts::HostAliases)>,
     /// Hosts of the bootstrap list the last connection used (before aliases).
     bootstrap: Vec<String>,
+    /// The aliases were just re-read for the Connect in progress (every Connect re-reads).
+    aliases_fresh: bool,
     // metadata
     cluster: Option<ClusterInfo>,
     topic_info: Option<TopicInfo>,
@@ -204,6 +206,7 @@ impl KafkaView {
             trusted: false,
             aliases: None,
             bootstrap: Vec::new(),
+            aliases_fresh: false,
             cluster: None,
             topic_info: None,
             groups: Vec::new(),
@@ -460,15 +463,10 @@ impl KafkaView {
         }
     }
 
-    /// True when the aliases of the current (root, environment) are loaded or none apply.
+    /// True when no aliases apply, or they were re-read for this Connect.
     fn aliases_ready(&self) -> bool {
-        match (&self.scope.root, &self.scope.env) {
-            (Some(root), Some(env)) if self.trusted => self
-                .aliases
-                .as_ref()
-                .is_some_and(|((r, e), _)| r == root && e == env),
-            _ => true,
-        }
+        !(self.trusted && self.scope.root.is_some() && self.scope.env.is_some())
+            || self.aliases_fresh
     }
 
     /// Read the environment's aliases off the UI thread, then connect.
@@ -491,6 +489,7 @@ impl KafkaView {
                 .unwrap_or_default();
             this.update(cx, |t, cx| {
                 t.aliases = Some((key, table));
+                t.aliases_fresh = true;
                 t.connect(cx);
             })
             .ok();
@@ -613,6 +612,7 @@ impl KafkaView {
             self.load_aliases_then_connect(cx);
             return;
         }
+        self.aliases_fresh = false;
         if self.conn.read(cx).selected().is_none() {
             let f = self.adhoc(cx);
             let topic = self.resolved_topic(cx);

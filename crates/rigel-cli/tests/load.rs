@@ -259,3 +259,40 @@ async fn dry_run_reports_the_worker_count_and_profiles_may_set_it() {
         assert!(out.contains(&format!("{n} worker thread(s)")), "{p}: {out}");
     }
 }
+
+#[tokio::test]
+async fn allow_hosts_in_a_profile_passes_and_a_misplaced_key_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    collection(dir.path(), "http://gateway/health");
+    let load = dir.path().join("load");
+    std::fs::create_dir_all(&load).unwrap();
+    let args = |p: &str| {
+        s(&[
+            "load",
+            dir.path().to_str().unwrap(),
+            "--profile",
+            p,
+            "--dry-run",
+        ])
+    };
+    std::fs::write(
+        load.join("ok.load.toml"),
+        "allow_hosts = [\"gateway:80\"]\n[[thresholds]]\nexpr = \"p95<1s\"\n",
+    )
+    .unwrap();
+    let o = rigel(args("ok")).await;
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(o.status.success() && !out.contains("need --yes"), "{out}");
+    std::fs::write(
+        load.join("bad.load.toml"),
+        "[[thresholds]]\nexpr = \"p95<1s\"\nallow_hosts = [\"gateway:80\"]\n",
+    )
+    .unwrap();
+    let o = rigel(args("bad")).await;
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("allow_hosts"), "{err}");
+    // Selected by profile name, not file name: the broken sibling is reported.
+    let o = rigel(args("nope")).await;
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("allow_hosts"), "{err}");
+}

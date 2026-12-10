@@ -203,15 +203,20 @@ fn unsupported_regexp_flags_are_refused() {
         r#"
         pm.test("flags", async () => {
             let err = null;
-            try { await pm.messages.expectNone({ source: "kafka:o", match: { keyRegex: /a/g } }); }
+            const odd = /a/; Object.defineProperty(odd, "flags", { value: "x" });
+            await pm.messages.expectNone({ source: "kafka:o", match: { keyRegex: /b/gi } });
+            try { await pm.messages.expectNone({ source: "kafka:o", match: { keyRegex: odd } }); }
             catch (e) { err = e.message; }
-            pm.expect(err).to.contain("flag `g`");
+            pm.expect(err).to.contain("flag `x`");
         });
         "#,
         Some(host.clone()),
     );
     assert_all_pass(&out);
-    assert!(host.messages.lock().unwrap().is_empty());
+    // `g` is ignored, `i` kept; the unsupported one never reached the host.
+    let seen = host.messages.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0]["match"]["keyRegex"], "(?i)b");
 }
 
 #[test]

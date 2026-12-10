@@ -808,6 +808,9 @@ async fn run_collection_once(
 
     // The capture and mock addresses are run values (ADR 0030).
     let mut globals = VarMap::new();
+    // One run id for the whole run: capture store, `{{rigel_run_id}}`, `{{$runId}}`,
+    // `pm.run.id` and `pm.run.email()` all use it, so `runOnly` filters match.
+    let run_id = rigel_capture::new_run_id();
     // Held until the run ends; dropping it stops the capture servers.
     // A running `rigel services up` for this project: share its servers and inbox.
     let attached = if args.capture {
@@ -817,7 +820,6 @@ async fn run_collection_once(
     };
     let capture = if args.capture && attached.is_none() {
         let cap = cmd_capture::start(&args.capture_server).await?;
-        let run_id = rigel_capture::new_run_id();
         let smtp = cap.smtp_addr.unwrap_or(rigel_capture::DEFAULT_SMTP);
         let http = cap.http_addr.unwrap_or(rigel_capture::DEFAULT_HTTP);
         globals.insert("rigel_run_id".into(), run_id.clone());
@@ -828,7 +830,7 @@ async fn run_collection_once(
             globals.insert("rigel_oidc_base".into(), format!("http://{o}"));
         }
         eprintln!("capture: SMTP {smtp}, HTTP {http}, run id {run_id}");
-        let handler = cap.handler(Some(run_id));
+        let handler = cap.handler(Some(run_id.clone()));
         Some((cap, handler))
     } else {
         None
@@ -846,14 +848,13 @@ async fn run_collection_once(
     let capture_service: Option<std::sync::Arc<dyn rigel_script::CaptureService>> = match &attached
     {
         Some(st) => {
-            let run_id = rigel_capture::new_run_id();
             globals.extend(cmd_services::run_values(st, &run_id));
             eprintln!(
                 "capture: attached to `rigel services up` (pid {}), run id {run_id}",
                 st.pid
             );
             Some(std::sync::Arc::new(
-                rigel_capture::services::RemoteCapture::new(st.clone(), Some(run_id)),
+                rigel_capture::services::RemoteCapture::new(st.clone(), Some(run_id.clone())),
             ))
         }
         None => capture
@@ -924,7 +925,6 @@ async fn run_collection_once(
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
     });
 
-    let run_id = rigel_capture::new_run_id();
     let integ_hub = e2e_db::build_integrations(
         &e2e_db::HubInputs {
             dir,

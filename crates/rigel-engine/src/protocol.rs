@@ -473,6 +473,73 @@ async fn expect_none(
     .await
 }
 
+/// Open the sources of every Kafka/message item that expects no message, before the first
+/// item runs, so each sees everything sent since the run began (a consumer that attaches
+/// only when its own step starts would miss an earlier send). Best effort: an item whose
+/// settings do not resolve yet (they depend on a later step) is left to attach on its own,
+/// and says so (`listenedBefore` false, plus a run warning).
+pub(crate) async fn prelisten(
+    items: &[&Request],
+    vars: &VariableScopes,
+    svc: Arc<dyn rigel_script::MessageService>,
+) {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut calls = Vec::new();
+    for req in items {
+        let Ok(r) = resolve(req, vars) else { continue };
+        let (source, profile, from, inline) = match r.kind {
+            RequestKind::Kafka => {
+                let Some(k) = r.kafka.as_ref() else { continue };
+                let Some(c) = k.consume.as_ref().filter(|c| c.expect.trim() == "none") else {
+                    continue;
+                };
+                (
+                    format!("kafka:{}", k.topic),
+                    k.connection_name().to_owned(),
+                    c.from.clone(),
+                    kafka_inline(k),
+                )
+            }
+            RequestKind::Message => {
+                let Some(m) = r.message.as_ref() else {
+                    continue;
+                };
+                let Some(w) = m.wait.as_ref().filter(|w| w.expect.trim() == "none") else {
+                    continue;
+                };
+                (
+                    m.source.clone(),
+                    m.connection_name().to_owned(),
+                    w.from.clone(),
+                    message_inline(m),
+                )
+            }
+            _ => continue,
+        };
+        if source.is_empty() || !seen.insert((source.clone(), profile.clone(), inline.to_string()))
+        {
+            continue;
+        }
+        let mut arg = json!({
+            "op": "listen", "source": source, "profile": profile, "inline": inline,
+        });
+        if !from.is_empty() {
+            arg["from"] = json!(from);
+        }
+        calls.push(arg);
+    }
+    if calls.is_empty() {
+        return;
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        for arg in calls {
+            // A failure surfaces when the item itself runs.
+            let _ = svc.call(arg, Duration::from_secs(10));
+        }
+    })
+    .await;
+}
+
 /// Whether an item's `expect` asks for the absence of a match.
 fn expects_none(expect: &str) -> Result<bool, String> {
     match expect.trim() {
@@ -494,6 +561,17 @@ fn finish_messages(kind: &str, items: Vec<Value>, target: String) -> Finished {
         body: Value::Object(body),
         summary: format!("{n} message(s)"),
         target,
+    }
+}
+
+/// A run warning (counted in the run's notices) when an expect-none consumer attached only
+/// as its own step began.
+fn warn_if_unattached(sv: &Services, out: &Value, target: &str) {
+    if out.get("listenedBefore").and_then(Value::as_bool) != Some(true) {
+        sv.log.warn(&format!(
+            "{target}: expected-none check attached when its step began; \
+             anything sent earlier was not seen"
+        ));
     }
 }
 
@@ -588,6 +666,7 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
                 inline,
             )
             .await?;
+            warn_if_unattached(sv, &out, &target);
             return Ok(finish_absent("kafka", &out, target));
         }
         let items = wait_n(
@@ -634,6 +713,7 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
             inline,
         )
         .await?;
+        warn_if_unattached(sv, &out, &target);
         return Ok(finish_absent("message", &out, target));
     }
     let items = wait_n(

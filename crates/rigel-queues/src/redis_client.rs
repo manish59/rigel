@@ -521,6 +521,13 @@ impl StreamReader {
         self
     }
 
+    /// Read only new entries (`>`): never replay this consumer's older pending entries. For
+    /// test readers, whose group is their own and whose backlog is not today's evidence.
+    pub fn new_only(mut self) -> Self {
+        self.pending = false;
+        self
+    }
+
     /// Acknowledge only the entry a wait matches; entries skipped stay pending.
     pub fn ack_matched(mut self) -> Self {
         self.ack = AckMode::Matched;
@@ -1082,6 +1089,41 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(m.id.as_deref(), Some("2-0"));
+    }
+
+    #[tokio::test]
+    async fn group_readers_for_tests_read_only_new_entries_but_the_cli_reads_pending_first() {
+        let fake = Arc::new(Fake::default());
+        let c = connect(&fake, |_| {}).await;
+        c.xadd("orders", None, &[("a".into(), b"1".to_vec())], None)
+            .await
+            .unwrap();
+        let ids = |fake: &Fake| -> Vec<String> {
+            fake.commands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| c[0].eq_ignore_ascii_case("XREADGROUP"))
+                .map(|c| c.last().unwrap().clone())
+                .collect()
+        };
+        let mut hub = c
+            .stream_reader("orders", None, Some(("g", "c")))
+            .await
+            .unwrap()
+            .new_only();
+        hub.receive_batch(Duration::from_millis(10)).await.unwrap();
+        assert_eq!(ids(&fake), vec![">"], "a hub reader never asks for pending");
+        let mut cli = c
+            .stream_reader("orders", None, Some(("g", "c")))
+            .await
+            .unwrap();
+        cli.receive_batch(Duration::from_millis(10)).await.unwrap();
+        assert_eq!(
+            ids(&fake)[1],
+            "0",
+            "the CLI reads its pending entries first"
+        );
     }
 
     #[test]
