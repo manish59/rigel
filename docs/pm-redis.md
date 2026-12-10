@@ -5,7 +5,8 @@ so it uses the same credentials, environments and safety rules as the Redis cons
 `pm.db`. Reads always work. Writes (`set`, `del`) follow the connection's rule: refused unless
 the connection allows writes, and in a production environment refused unless that
 environment's own section allows them (ADR 0027). Dangerous commands (`FLUSHALL`, `CONFIG`,
-...) are never allowed.
+...) are never allowed. Script helpers send only `get`, `set`, `del`, `exists`, `ttl`, `hgetall`
+and `xrange` (`xrange` is capped at the row limit); anything else is for the Redis console.
 
 JavaScript (every call can be awaited; the last argument may carry `{timeout}`):
 

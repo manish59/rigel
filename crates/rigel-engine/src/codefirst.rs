@@ -274,12 +274,6 @@ impl Runner {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()[..8].to_owned());
         self.http.set_base_dir(opts.base_dir.clone());
-        self.http.set_host_aliases(
-            opts.environment
-                .as_ref()
-                .map(|e| e.host_aliases())
-                .unwrap_or_default(),
-        );
         let collection = Arc::new(collection.clone());
         let template = SendOptions {
             environment: opts.environment.clone(),

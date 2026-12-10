@@ -98,7 +98,12 @@ pub fn copy_environment(src: &Environment, name: &str, mode: CopyMode) -> Enviro
         name: name.to_owned(),
         color: if red { None } else { src.color.clone() },
         variables,
-        hosts: src.hosts.clone(),
+        // Aliases send traffic to a chosen address: never copied into a production environment.
+        hosts: if red || is_production(name, false) {
+            Default::default()
+        } else {
+            src.hosts.clone()
+        },
     }
 }
 

@@ -61,9 +61,22 @@ impl KafkaCtx {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
+        // Only a transport failure or a timeout is a consequence of the unresolved name;
+        // an auth, topic or protocol error keeps its own message.
+        let text = format!("{e:#}").to_ascii_lowercase();
+        let transport = [
+            "timed out",
+            "timeout",
+            "transport",
+            "all brokers down",
+            "no brokers",
+            "resolve",
+        ]
+        .iter()
+        .any(|w| text.contains(w));
         match found {
-            Some(u) => anyhow::Error::new(u),
-            None => e,
+            Some(u) if transport => anyhow::Error::new(u),
+            _ => e,
         }
     }
 }
@@ -75,7 +88,8 @@ impl ClientContext for KafkaCtx {
         if let Some(u) = rigel_model::hosts::UnresolvableHost::from_kafka_text(reason) {
             *self.unresolved.lock().unwrap_or_else(|p| p.into_inner()) = Some(u);
         }
-        let _ = error;
+        // The default implementation logs; keep that visible on stderr.
+        eprintln!("librdkafka: {error}: {reason}");
     }
 
     fn generate_oauth_token(&self, _cfg: Option<&str>) -> Result<OAuthToken, Box<dyn Error>> {

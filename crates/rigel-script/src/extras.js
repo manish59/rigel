@@ -497,7 +497,16 @@ module.exports = function (env) {
   const matchOf = (m) => {
     const out = Object.assign({}, m || {});
     for (const k of ["keyRegex", "bodyRegex"]) {
-      if (out[k] instanceof RegExp) out[k] = out[k].source;
+      const r = out[k];
+      if (r instanceof RegExp) {
+        // Flags i, m and s become an inline group; others have no equivalent here.
+        let flags = "";
+        for (const f of r.flags) {
+          if ("ims".includes(f)) flags += f;
+          else throw new Error("pm.messages: RegExp flag `" + f + "` is not supported in " + k + " (use i, m or s)");
+        }
+        out[k] = (flags ? "(?" + flags + ")" : "") + r.source;
+      }
     }
     return out;
   };

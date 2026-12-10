@@ -444,7 +444,7 @@ async fn expect_none(
     filter: Value,
     window: Duration,
     inline: Value,
-) -> Result<Vec<Value>, String> {
+) -> Result<Value, String> {
     let svc = msg_service(sv)?;
     let mut arg = json!({
         "op": "expect_none",
@@ -465,10 +465,12 @@ async fn expect_none(
         "expect_none",
         source,
         move || svc.call(arg, window),
-        |_| "no matching message".into(),
+        |v| {
+            let ms = v.get("windowMs").and_then(Value::as_u64).unwrap_or(0);
+            format!("no matching message in {ms} ms")
+        },
     )
-    .await?;
-    Ok(Vec::new())
+    .await
 }
 
 /// Whether an item's `expect` asks for the absence of a match.
@@ -495,12 +497,27 @@ fn finish_messages(kind: &str, items: Vec<Value>, target: String) -> Finished {
     }
 }
 
-fn finish_absent(kind: &str, items: Vec<Value>, target: String) -> Finished {
-    let mut f = finish_messages(kind, items, target);
+fn finish_absent(kind: &str, out: &Value, target: String) -> Finished {
+    let mut f = finish_messages(kind, Vec::new(), target);
+    let ms = out.get("windowMs").and_then(Value::as_u64).unwrap_or(0);
+    let listened = out
+        .get("listenedBefore")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if let Value::Object(o) = &mut f.body {
         o.insert("absent".into(), json!(true));
+        o.insert("windowMs".into(), json!(ms));
+        o.insert("listenedBefore".into(), json!(listened));
     }
-    f.summary = "no matching message arrived".into();
+    f.summary = if listened {
+        format!("no matching message arrived in {ms} ms")
+    } else {
+        format!(
+            "no matching message arrived in {ms} ms (the consumer attached when this step \
+             began: anything sent earlier was not seen; add pm.messages.listen to the step \
+             before the action to cover it)"
+        )
+    };
     f
 }
 
@@ -561,7 +578,7 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
     let inline = kafka_inline(&k);
     if let Some(c) = &k.consume {
         if expects_none(&c.expect)? {
-            let items = expect_none(
+            let out = expect_none(
                 sv,
                 source,
                 k.connection_name().to_owned(),
@@ -571,7 +588,7 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
                 inline,
             )
             .await?;
-            return Ok(finish_absent("kafka", items, target));
+            return Ok(finish_absent("kafka", &out, target));
         }
         let items = wait_n(
             sv,
@@ -607,7 +624,7 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
     }
     let w = m.wait.unwrap_or_default();
     if expects_none(&w.expect)? {
-        let items = expect_none(
+        let out = expect_none(
             sv,
             m.source,
             conn,
@@ -617,7 +634,7 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
             inline,
         )
         .await?;
-        return Ok(finish_absent("message", items, target));
+        return Ok(finish_absent("message", &out, target));
     }
     let items = wait_n(
         sv,

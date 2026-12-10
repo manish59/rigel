@@ -53,6 +53,9 @@ pub enum FsError {
         file = crate::project::PROJECT_FILE
     )]
     NotInProject(PathBuf),
+    /// A file's content is not usable (for example a bad `[hosts]` key).
+    #[error("{0}")]
+    Invalid(String),
 }
 
 /// A hint for the most common hand-edit mistake: a Windows path such as
@@ -175,6 +178,8 @@ pub fn load_collection(root: &Path) -> Result<Collection, FsError> {
 
 pub fn load_environment(path: &Path) -> Result<Environment, FsError> {
     let file: EnvFile = parse(path)?;
+    crate::hosts::check_table(&file.hosts)
+        .map_err(|m| FsError::Invalid(format!("{}: [hosts] {m}", path.display())))?;
     let stem = path
         .file_name()
         .and_then(|n| n.to_str())

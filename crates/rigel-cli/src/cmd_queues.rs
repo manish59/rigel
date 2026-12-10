@@ -216,8 +216,8 @@ pub enum RedisCommand {
         #[command(flatten)]
         recv: RecvArgs,
     },
-    /// XREADGROUP: read new entries as a consumer of a group (created with MKSTREAM when
-    /// missing) and acknowledge them, unless `--no-ack`.
+    /// XREADGROUP: read entries as a consumer of a group (created with MKSTREAM when missing).
+    /// Entries stay pending unless `--ack`. Use a group of your own, never the app's.
     Xreadgroup {
         stream: String,
         /// Consumer group.
@@ -229,9 +229,9 @@ pub enum RedisCommand {
         /// Id a newly created group starts after (`$`: only new entries, `0`: the whole stream).
         #[arg(long, default_value = "$")]
         start: String,
-        /// Leave the entries pending (do not XACK); acknowledge later with `redis xack`.
+        /// Acknowledge (XACK) the entries read. Without it they stay pending.
         #[arg(long)]
-        no_ack: bool,
+        ack: bool,
         #[command(flatten)]
         recv: RecvArgs,
     },
@@ -331,14 +331,14 @@ pub async fn redis(args: RedisArgs, json: bool) -> Result<bool> {
             group,
             consumer,
             start,
-            no_ack,
+            ack,
             recv,
         } => {
             c.xgroup_create(&stream, &group, &start, true).await?;
             let mut reader = c
                 .stream_reader(&stream, None, Some((group.as_str(), consumer.as_str())))
                 .await?;
-            if no_ack {
+            if !ack {
                 reader = reader.without_ack();
             }
             let mut src = BatchSource::new(reader, Duration::from_millis(500));

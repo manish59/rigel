@@ -626,18 +626,12 @@ pub struct HttpClient {
 
 /// A resolver table that answers aliased names first, then asks `next`.
 fn alias_override(
-    aliases: Arc<std::sync::RwLock<rigel_model::hosts::HostAliases>>,
+    aliases: rigel_model::hosts::HostAliases,
     next: Option<crate::net::HostOverride>,
 ) -> crate::net::HostOverride {
-    Arc::new(move |host: &str| {
-        let hit = aliases
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .lookup(host);
-        match hit {
-            Some(ip) => Some(vec![ip]),
-            None => next.as_ref().and_then(|n| n(host)),
-        }
+    Arc::new(move |host: &str| match aliases.lookup(host) {
+        Some(ip) => Some(vec![ip]),
+        None => next.as_ref().and_then(|n| n(host)),
     })
 }
 
@@ -653,8 +647,8 @@ struct Inner {
     /// Client-wide resolve-time address policy (see [`HttpClient::with_address_filter`]).
     address_filter: Mutex<Option<Arc<dyn crate::net::AddressFilter>>>,
     host_override: Mutex<Option<crate::net::HostOverride>>,
-    /// The active environment's `[hosts]` aliases; read at resolve time, so changing them
-    /// needs no new connection pool. Shared with forks.
+    /// The active environment's `[hosts]` aliases. Each distinct set gets its own client and
+    /// connection pool (the fingerprint is part of the client cache key). Shared with forks.
     aliases: Arc<std::sync::RwLock<rigel_model::hosts::HostAliases>>,
     /// Loaded PAC scripts by source (and file stamp).
     pacs: tokio::sync::Mutex<std::collections::HashMap<String, Arc<crate::net::pac::Pac>>>,
@@ -906,6 +900,13 @@ impl HttpClient {
         let cert = crate::net::select_cert(net, url);
         let mut key = crate::net::cache_key(verify_tls, net, cert, &base_dir).await;
         key.filtered = filtered;
+        let aliases = self
+            .inner
+            .aliases
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        key.aliases = aliases.fingerprint();
         // Held across the build so concurrent misses build once.
         let mut clients = self.inner.clients.lock().await;
         if let Some(c) = clients.get(&key) {
@@ -917,7 +918,7 @@ impl HttpClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let host_override = Some(alias_override(self.inner.aliases.clone(), host_override));
+        let host_override = Some(alias_override(aliases, host_override));
         let connect_timeout = Duration::from_millis(
             self.inner
                 .connect_timeout_ms

@@ -137,14 +137,81 @@ fn toml_key(host: &str) -> String {
     }
 }
 
+/// Why a host key is not usable: only letters, digits, `-` and `.` between labels, with an
+/// optional leading `*.`; no port, no trailing dot.
+pub fn check_host_key(key: &str) -> Result<(), String> {
+    let k = key.trim();
+    let body = k.strip_prefix("*.").unwrap_or(k);
+    if body.is_empty() {
+        return Err("a host name is empty".into());
+    }
+    if body.contains(':') {
+        return Err(format!("`{k}` has a port; aliases are by host name only"));
+    }
+    if body.ends_with('.') || body.starts_with('.') || body.contains("..") {
+        return Err(format!("`{k}` has a misplaced dot"));
+    }
+    if !body
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')
+    {
+        return Err(format!(
+            "`{k}` is not a host name (letters, digits, `-` and `.` only)"
+        ));
+    }
+    Ok(())
+}
+
+/// Check every key of a `[hosts]` table, and that no two differ only by letter case.
+pub fn check_table(table: &BTreeMap<String, IpAddr>) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for k in table.keys() {
+        check_host_key(k)?;
+        if !seen.insert(k.trim().to_ascii_lowercase()) {
+            return Err(format!("`{k}` appears twice (host names ignore case)"));
+        }
+    }
+    Ok(())
+}
+
+/// `[hosts]` header line, with spaces and a trailing comment tolerated.
+fn is_hosts_header(line: &str) -> bool {
+    let t = line.trim();
+    if t.starts_with("[[") {
+        return false;
+    }
+    let Some(rest) = t.strip_prefix('[') else {
+        return false;
+    };
+    let Some((inner, tail)) = rest.split_once(']') else {
+        return false;
+    };
+    inner.trim() == "hosts" && {
+        let tail = tail.trim();
+        tail.is_empty() || tail.starts_with('#')
+    }
+}
+
+/// A line that defines `hosts` another way (`hosts = {..}`, `hosts.kafka = ..`).
+fn defines_hosts_inline(line: &str) -> bool {
+    let t = line.trim_start();
+    t.strip_prefix("hosts")
+        .map(str::trim_start)
+        .is_some_and(|r| r.starts_with('=') || r.starts_with('.'))
+}
+
 /// Add `host = "ip"` to the `[hosts]` table of environment file text, keeping everything
-/// else (comments, order) as it is. An existing entry for `host` is replaced.
-pub fn with_alias(text: &str, host: &str, ip: IpAddr) -> String {
-    let key = toml_key(&host.trim().to_ascii_lowercase());
-    let line = format!("{key} = \"{ip}\"");
+/// else (comments, order) as it is. An existing entry for `host` is replaced. Refuses a bad
+/// host name, and a file that writes `hosts` inline (it cannot be edited as text safely).
+pub fn with_alias(text: &str, host: &str, ip: IpAddr) -> Result<String, String> {
+    check_host_key(host)?;
+    if text.lines().any(defines_hosts_inline) {
+        return Err("`hosts` is written inline in this file; edit it by hand".into());
+    }
+    let host = host.trim().to_ascii_lowercase();
+    let line = format!("{} = \"{ip}\"", toml_key(&host));
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
-    let header = lines.iter().position(|l| l.trim() == "[hosts]");
-    match header {
+    match lines.iter().position(|l| is_hosts_header(l)) {
         None => {
             if lines.last().is_some_and(|l| !l.trim().is_empty()) {
                 lines.push(String::new());
@@ -158,9 +225,9 @@ pub fn with_alias(text: &str, host: &str, ip: IpAddr) -> String {
                 .position(|l| l.trim_start().starts_with('['))
                 .map_or(lines.len(), |n| h + 1 + n);
             let existing = (h + 1..end).find(|&i| {
-                lines[i].split_once('=').is_some_and(|(k, _)| {
-                    k.trim().trim_matches('"').eq_ignore_ascii_case(host.trim())
-                })
+                lines[i]
+                    .split_once('=')
+                    .is_some_and(|(k, _)| k.trim().trim_matches('"').eq_ignore_ascii_case(&host))
             });
             match existing {
                 Some(i) => lines[i] = line,
@@ -170,26 +237,61 @@ pub fn with_alias(text: &str, host: &str, ip: IpAddr) -> String {
     }
     let mut out = lines.join("\n");
     out.push('\n');
-    out
+    Ok(out)
 }
 
-/// Map `host` to `ip` in the saved environment `env_name` of the project of `root`
-/// (`environments/<env>.toml`). Returns the file written.
+/// Map `host` to `ip` for the environment `env_name` of the project of `root`, in the
+/// personal overlay (`environments/.local/<env>.toml`, git-ignored), never in the shared
+/// committed environment file: an address on your machine is yours alone. Returns the file
+/// written. An unknown environment is an error (nothing is created).
 pub fn add_alias_to_environment(
     root: &std::path::Path,
     env_name: &str,
     host: &str,
     ip: IpAddr,
 ) -> Result<std::path::PathBuf, crate::fs::FsError> {
-    let dir = crate::project::context_for(root)?.env_dir;
-    let path = crate::fs::environment_files(&dir)?
-        .into_iter()
-        .find(|(e, _)| e.name == env_name)
-        .map(|(_, p)| p)
-        .unwrap_or_else(|| dir.join(format!("{}.toml", crate::fs::slugify(env_name))));
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    crate::fs::atomic_write(&path, with_alias(&text, host, ip).as_bytes())?;
+    use crate::fs::FsError;
+    let ctx = crate::project::context_for(root)?;
+    if !crate::fs::environment_files(&ctx.env_dir)?
+        .iter()
+        .any(|(e, _)| e.name == env_name)
+    {
+        return Err(FsError::Invalid(format!(
+            "no environment named `{env_name}`"
+        )));
+    }
+    let dir = ctx.local_env_dir();
+    let path = dir.join(format!("{}.toml", crate::fs::slugify(env_name)));
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            format!("name = {}\n", toml_string(env_name))
+        }
+        Err(source) => return Err(FsError::Io { path, source }),
+    };
+    let out = with_alias(&text, host, ip)
+        .map_err(|m| FsError::Invalid(format!("{}: {m}", path.display())))?;
+    std::fs::create_dir_all(&dir).map_err(|source| FsError::Io {
+        path: dir.clone(),
+        source,
+    })?;
+    crate::fs::atomic_write(&path, out.as_bytes())?;
     Ok(path)
+}
+
+/// A TOML basic string for `s`.
+fn toml_string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 /// The line to add to the system hosts file to make `host` resolve to `ip` (`127.0.0.1 kafka`).
@@ -339,12 +441,12 @@ mod tests {
     fn an_alias_is_added_without_touching_the_rest() {
         let ip: IpAddr = "127.0.0.1".parse().unwrap();
         let base = "# local\nname = \"local\"\n\n[[variables]]\nkey = \"a\"\nvalue = \"1\"\n";
-        let once = with_alias(base, "kafka", ip);
+        let once = with_alias(base, "kafka", ip).unwrap();
         assert!(once.starts_with(base));
         assert!(once.ends_with("[hosts]\nkafka = \"127.0.0.1\"\n"));
-        let twice = with_alias(&once, "api.myapp.local", ip);
+        let twice = with_alias(&once, "api.myapp.local", ip).unwrap();
         assert!(twice.contains("[hosts]\n\"api.myapp.local\" = \"127.0.0.1\"\nkafka"));
-        let replaced = with_alias(&twice, "kafka", "10.0.0.5".parse().unwrap());
+        let replaced = with_alias(&twice, "kafka", "10.0.0.5".parse().unwrap()).unwrap();
         assert_eq!(replaced.matches("kafka").count(), 1);
         assert!(replaced.contains("kafka = \"10.0.0.5\""));
         // The result still parses as an environment.
@@ -377,6 +479,56 @@ mod tests {
         std::fs::write(&path, "[hosts]\nkafka = \"not-an-ip\"\n").unwrap();
         let e = crate::fs::load_environment(&path).unwrap_err().to_string();
         assert!(e.contains("local.toml"), "{e}");
+    }
+
+    #[test]
+    fn alias_editing_is_tolerant_and_strict_where_it_matters() {
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let spaced = "name = \"x\"\n[ hosts ]  # mine\nold = \"10.0.0.1\"\n";
+        let out = with_alias(spaced, "kafka", ip).unwrap();
+        assert_eq!(out.matches("hosts").count(), 1, "{out}");
+        assert!(out.contains("kafka = \"127.0.0.1\""));
+        assert!(with_alias("hosts = { a = \"1.1.1.1\" }\n", "kafka", ip).is_err());
+        assert!(with_alias("hosts.a = \"1.1.1.1\"\n", "kafka", ip).is_err());
+        for bad in ["", "a b", "k:9092", "x.", "a\"b", "a\nb", "*"] {
+            assert!(with_alias("", bad, ip).is_err(), "{bad:?}");
+        }
+        assert!(with_alias("", "*.app.local", ip).is_ok());
+    }
+
+    #[test]
+    fn tables_with_ports_dots_or_case_twins_are_refused() {
+        let t = |pairs: &[(&str, &str)]| -> BTreeMap<String, IpAddr> {
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), v.parse().unwrap()))
+                .collect()
+        };
+        assert!(check_table(&t(&[("kafka", "127.0.0.1")])).is_ok());
+        assert!(check_table(&t(&[("kafka:9092", "127.0.0.1")])).is_err());
+        assert!(check_table(&t(&[("kafka.", "127.0.0.1")])).is_err());
+        assert!(check_table(&t(&[("Kafka", "127.0.0.1"), ("kafka", "127.0.0.2")])).is_err());
+    }
+
+    #[test]
+    fn adding_to_an_unknown_environment_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("rigel-project.toml"),
+            "name = \"p\"\nid = \"x\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("environments")).unwrap();
+        std::fs::create_dir_all(dir.path().join("collections/c")).unwrap();
+        std::fs::write(
+            dir.path().join("collections/c/rigel.toml"),
+            "name = \"c\"\n",
+        )
+        .unwrap();
+        let root = dir.path().join("collections/c");
+        let e = add_alias_to_environment(&root, "ghost", "kafka", "127.0.0.1".parse().unwrap());
+        assert!(e.is_err());
+        assert!(!dir.path().join("environments/ghost.toml").exists());
     }
 
     #[test]

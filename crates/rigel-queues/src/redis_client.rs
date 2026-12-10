@@ -435,7 +435,7 @@ impl RedisClient {
         group: Option<(&str, &str)>,
     ) -> Result<StreamReader> {
         let last = match (group, after_id) {
-            (Some(_), _) => ">".to_owned(),
+            (Some(_), _) => "0".to_owned(),
             (None, Some(id)) => id.to_owned(),
             (None, None) => self.last_id(stream).await?,
         };
@@ -444,7 +444,8 @@ impl RedisClient {
             stream: stream.to_owned(),
             last,
             group: group.map(|(g, c)| (g.to_owned(), c.to_owned())),
-            ack: true,
+            ack: AckMode::All,
+            pending: group.is_some(),
         })
     }
 }
@@ -495,14 +496,34 @@ pub struct StreamReader {
     stream: String,
     last: String,
     group: Option<(String, String)>,
-    ack: bool,
+    ack: AckMode,
+    /// Still reading this consumer's own pending entries (delivered earlier, never acked)
+    /// before asking for new ones: a cancelled read must not lose what it had received.
+    pending: bool,
+}
+
+/// What a group reader acknowledges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AckMode {
+    /// Every entry read, as soon as it is read.
+    All,
+    /// Only the entry a wait matched (see [`BatchReceive::settle`]); the rest stay pending.
+    Matched,
+    /// Nothing.
+    Never,
 }
 
 impl StreamReader {
     /// Leave entries read through a group unacknowledged (they stay in the group's pending
     /// list for another consumer or a later `XACK`). No effect without a group.
     pub fn without_ack(mut self) -> Self {
-        self.ack = false;
+        self.ack = AckMode::Never;
+        self
+    }
+
+    /// Acknowledge only the entry a wait matches; entries skipped stay pending.
+    pub fn ack_matched(mut self) -> Self {
+        self.ack = AckMode::Matched;
         self
     }
 }
@@ -510,21 +531,47 @@ impl StreamReader {
 impl BatchReceive for StreamReader {
     fn receive_batch(&mut self, wait: Duration) -> BoxFuture<'_, Result<Vec<Message>>> {
         Box::pin(async move {
-            let streams = [(self.stream.clone(), self.last.clone())];
             let block = Some(wait.max(Duration::from_millis(1)));
-            let msgs = match &self.group {
+            let msgs = match self.group.clone() {
                 Some((g, c)) => {
-                    let m = self
+                    // Pending entries first (id `0`, then after the last one seen); only when
+                    // there are none, new entries (`>`).
+                    let id = if self.pending {
+                        self.last.as_str()
+                    } else {
+                        ">"
+                    };
+                    let streams = [(self.stream.clone(), id.to_owned())];
+                    let mut m = self
                         .client
-                        .xreadgroup(g, c, &streams, Some(100), block)
+                        .xreadgroup(&g, &c, &streams, Some(100), block)
                         .await?;
-                    let ids: Vec<String> = m.iter().filter_map(|m| m.id.clone()).collect();
-                    if self.ack {
-                        self.client.xack(&self.stream, g, &ids).await?;
+                    if self.pending {
+                        match m.last().and_then(|m| m.id.clone()) {
+                            Some(last) => self.last = last,
+                            None => {
+                                self.pending = false;
+                                m = self
+                                    .client
+                                    .xreadgroup(
+                                        &g,
+                                        &c,
+                                        &[(self.stream.clone(), ">".to_owned())],
+                                        Some(100),
+                                        block,
+                                    )
+                                    .await?;
+                            }
+                        }
+                    }
+                    if self.ack == AckMode::All {
+                        let ids: Vec<String> = m.iter().filter_map(|m| m.id.clone()).collect();
+                        self.client.xack(&self.stream, &g, &ids).await?;
                     }
                     m
                 }
                 None => {
+                    let streams = [(self.stream.clone(), self.last.clone())];
                     let m = self.client.xread(&streams, Some(100), block).await?;
                     if let Some(id) = m.last().and_then(|m| m.id.clone()) {
                         self.last = id;
@@ -533,6 +580,19 @@ impl BatchReceive for StreamReader {
                 }
             };
             Ok(msgs)
+        })
+    }
+
+    fn settle(&mut self, matched: Option<&Message>) -> BoxFuture<'_, Result<()>> {
+        let target = match (&self.group, self.ack, matched.and_then(|m| m.id.clone())) {
+            (Some((g, _)), AckMode::Matched, Some(id)) => Some((g.clone(), id)),
+            _ => None,
+        };
+        Box::pin(async move {
+            if let Some((g, id)) = target {
+                self.client.xack(&self.stream, &g, &[id]).await?;
+            }
+            Ok(())
         })
     }
 }

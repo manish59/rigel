@@ -80,6 +80,11 @@ pub struct KafkaView {
     state: ConnState,
     status: Option<String>,
     trusted: bool,
+    /// The environment's host aliases (shared file plus personal overlay), loaded off the UI
+    /// thread, with the (collection root, environment) they belong to.
+    aliases: Option<((PathBuf, String), rigel_model::hosts::HostAliases)>,
+    /// Hosts of the bootstrap list the last connection used (before aliases).
+    bootstrap: Vec<String>,
     // metadata
     cluster: Option<ClusterInfo>,
     topic_info: Option<TopicInfo>,
@@ -197,6 +202,8 @@ impl KafkaView {
             state: ConnState::Idle,
             status: None,
             trusted: false,
+            aliases: None,
+            bootstrap: Vec::new(),
             cluster: None,
             topic_info: None,
             groups: Vec::new(),
@@ -438,17 +445,57 @@ impl KafkaView {
         .detach();
     }
 
-    /// The active environment's `[hosts]` aliases (none when no environment is selected).
+    /// The active environment's `[hosts]` aliases, as loaded (none in a workspace that is not
+    /// trusted, or before the load finished).
     fn host_aliases(&self) -> rigel_model::hosts::HostAliases {
+        if !self.trusted {
+            return Default::default();
+        }
         let (Some(root), Some(env)) = (&self.scope.root, &self.scope.env) else {
             return Default::default();
         };
-        rigel_model::project::context_for(root)
-            .ok()
-            .and_then(|c| rigel_model::fs::environment_files(&c.env_dir).ok())
-            .and_then(|v| v.into_iter().find(|(e, _)| &e.name == env))
-            .map(|(e, _)| e.host_aliases())
-            .unwrap_or_default()
+        match &self.aliases {
+            Some(((r, e), a)) if r == root && e == env => a.clone(),
+            _ => Default::default(),
+        }
+    }
+
+    /// True when the aliases of the current (root, environment) are loaded or none apply.
+    fn aliases_ready(&self) -> bool {
+        match (&self.scope.root, &self.scope.env) {
+            (Some(root), Some(env)) if self.trusted => self
+                .aliases
+                .as_ref()
+                .is_some_and(|((r, e), _)| r == root && e == env),
+            _ => true,
+        }
+    }
+
+    /// Read the environment's aliases off the UI thread, then connect.
+    fn load_aliases_then_connect(&mut self, cx: &mut Context<Self>) {
+        let (Some(root), Some(env)) = (self.scope.root.clone(), self.scope.env.clone()) else {
+            return;
+        };
+        let key = (root.clone(), env.clone());
+        cx.spawn(async move |this, cx| {
+            let table = cx
+                .background_spawn(async move {
+                    let ctx = rigel_model::project::context_for(&root).ok()?;
+                    let (e, _) = rigel_model::fs::environment_files(&ctx.env_dir)
+                        .ok()?
+                        .into_iter()
+                        .find(|(e, _)| e.name == env)?;
+                    Some(ctx.with_overlay(&e).unwrap_or(e).host_aliases())
+                })
+                .await
+                .unwrap_or_default();
+            this.update(cx, |t, cx| {
+                t.aliases = Some((key, table));
+                t.connect(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// A host the brokers announced that this computer cannot resolve, read from the
@@ -465,26 +512,40 @@ impl KafkaView {
             .find_map(rigel_model::hosts::UnresolvableHost::from_message)
     }
 
-    /// Map `host` to 127.0.0.1 in the active environment's file and connect again.
+    /// Map `host` to 127.0.0.1 in your personal overlay of the active environment (never the
+    /// shared file) and connect again.
     fn map_host_and_retry(&mut self, host: &str, cx: &mut Context<Self>) {
         let (Some(root), Some(env)) = (self.scope.root.clone(), self.scope.env.clone()) else {
             self.status = Some("Select an environment to save the mapping in".into());
             cx.notify();
             return;
         };
-        let ip = std::net::IpAddr::from([127, 0, 0, 1]);
-        match rigel_model::hosts::add_alias_to_environment(&root, &env, host, ip) {
-            Ok(_) => {
-                self.status = None;
-                self.state = ConnState::Idle;
-                self.client = None;
-                self.connect(cx);
-            }
-            Err(e) => {
-                self.status = Some(format!("Could not save the mapping: {e}"));
-                cx.notify();
-            }
-        }
+        let host = host.to_owned();
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_spawn(async move {
+                    let ip = std::net::IpAddr::from([127, 0, 0, 1]);
+                    rigel_model::hosts::add_alias_to_environment(&root, &env, &host, ip)
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                })
+                .await;
+            this.update(cx, |t, cx| match r {
+                Ok(()) => {
+                    t.status = None;
+                    t.state = ConnState::Idle;
+                    t.client = None;
+                    t.aliases = None;
+                    t.connect(cx);
+                }
+                Err(e) => {
+                    t.status = Some(format!("Could not save the mapping: {e}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// The row offering to fix an unresolvable broker name (see [`Self::unresolved_host`]).
@@ -494,7 +555,9 @@ impl KafkaView {
         let host = u.host.clone();
         let line =
             rigel_model::hosts::hosts_file_line(&host, std::net::IpAddr::from([127, 0, 0, 1]));
-        let can_map = self.scope.root.is_some() && self.scope.env.is_some();
+        // Mapping fixes a name we dialled; a name the brokers announced is theirs to fix.
+        let in_bootstrap = self.bootstrap.iter().any(|b| b.eq_ignore_ascii_case(&host));
+        let can_map = in_bootstrap && self.scope.root.is_some() && self.scope.env.is_some();
         let h2 = host.clone();
         Some(
             div()
@@ -525,6 +588,12 @@ impl KafkaView {
                         .on_click(cx.listener(move |t, _, _, cx| t.map_host_and_retry(&h2, cx))),
                     )
                 })
+                .when(!in_bootstrap, |d| {
+                    d.child(div().text_size(s(font::S)).text_color(p.c(p.muted)).child(
+                        "Set advertised.listeners on the broker to an address \
+                                 clients can reach",
+                    ))
+                })
                 .child(
                     button("kafka-copy-hosts", "Copy hosts line", false, p).on_click(cx.listener(
                         move |_, _, _, cx| {
@@ -538,6 +607,10 @@ impl KafkaView {
     /// Build the client and list topics.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         if self.state == ConnState::Connecting {
+            return;
+        }
+        if !self.aliases_ready() {
+            self.load_aliases_then_connect(cx);
             return;
         }
         if self.conn.read(cx).selected().is_none() {
@@ -569,6 +642,11 @@ impl KafkaView {
         self.log.update(cx, |l, _| l.set_secrets(secrets.clone()));
         self.produced.update(cx, |l, _| l.set_secrets(secrets));
         // The environment's `[hosts]` aliases apply to the bootstrap servers.
+        self.bootstrap = profile
+            .brokers
+            .split(',')
+            .map(|a| rigel_model::hosts::split_host_port(a).0.to_owned())
+            .collect();
         profile.brokers = self.host_aliases().map_list(&profile.brokers).0;
         let client = match session::client(&profile, self.trusted) {
             Ok(c) => c,

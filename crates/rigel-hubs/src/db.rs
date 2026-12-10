@@ -250,7 +250,7 @@ impl DbHub {
                         open.kind
                     ));
                 }
-                let q = redis_query(&text("cmd"), arg.get("args"))?;
+                let q = redis_query(&text("cmd"), arg.get("args"), defaults.max_rows)?;
                 // `statement` marks writes, so the connection's read-only rule (ADR 0027:
                 // production refuses writes unless its own section allows them) applies.
                 let sql = rigel_db_nosql::statement(&open.kind, &q).map_err(|e| e.to_string())?;
@@ -272,6 +272,10 @@ impl DbHub {
 
 /// Replace a driver's name-lookup failure with the plain "can't find that host" message.
 fn explain_hosts(e: String) -> String {
+    // Only the MongoDB driver's topology errors carry this shape.
+    if !e.contains("Topology") && !e.contains("Server selection") && !e.contains("Servers:") {
+        return e;
+    }
     match rigel_model::hosts::UnresolvableHost::from_mongo_text(&e) {
         Some(u) => u.to_string(),
         None => e,
@@ -322,22 +326,36 @@ pub(crate) fn apply_spec_aliases(
 
 /// A Redis command (`cmd`, then its arguments as scalars) as a store query: the first
 /// argument is the key (target), the rest are the arguments.
-fn redis_query(cmd: &str, args: Option<&Value>) -> Result<Query, String> {
-    if cmd.trim().is_empty() || !cmd.chars().all(|c| c.is_ascii_alphabetic()) {
-        return Err(format!("pm.redis: `{cmd}` is not a Redis command name"));
+fn redis_query(cmd: &str, args: Option<&Value>, max_rows: usize) -> Result<Query, String> {
+    // Only what the pm.redis helpers send; anything else goes through the Redis console.
+    const ALLOWED: &[&str] = &["get", "set", "del", "exists", "ttl", "hgetall", "xrange"];
+    let cmd = cmd.trim().to_ascii_lowercase();
+    if !ALLOWED.contains(&cmd.as_str()) {
+        return Err(format!(
+            "pm.redis: `{cmd}` is not available (get, set, del, exists, ttl, hgetall, xrange)"
+        ));
     }
-    let all: Vec<Value> = match args {
+    let mut all: Vec<Value> = match args {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(a)) => a.clone(),
         Some(_) => return Err("pm.redis: arguments must be an array".into()),
     };
+    if cmd == "xrange"
+        && !all
+            .iter()
+            .any(|v| v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("COUNT")))
+    {
+        // Bound the reply at the row cap (plus one, so truncation is visible).
+        all.push(json!("COUNT"));
+        all.push(json!(max_rows + 1));
+    }
     let mut it = all.into_iter();
     let target = it.next().map(|v| match v {
         Value::String(s) => s,
         other => other.to_string(),
     });
     let rest: Vec<Value> = it.collect();
-    let q = Query::new(&cmd.to_ascii_lowercase(), target.as_deref());
+    let q = Query::new(&cmd, target.as_deref());
     Ok(if rest.is_empty() {
         q
     } else {
@@ -478,11 +496,17 @@ mod tests {
 
     #[test]
     fn redis_commands_become_store_queries() {
-        let q = redis_query("HGETALL", Some(&json!(["k"]))).unwrap();
+        let q = redis_query("HGETALL", Some(&json!(["k"])), 10).unwrap();
         assert_eq!((q.op.as_str(), q.target.as_deref()), ("hgetall", Some("k")));
-        let q = redis_query("set", Some(&json!(["k", "v", "EX", 5]))).unwrap();
+        let q = redis_query("set", Some(&json!(["k", "v", "EX", 5])), 10).unwrap();
         assert_eq!(q.args, json!(["v", "EX", 5]));
-        assert!(redis_query("GET;DROP", None).is_err());
+        assert!(redis_query("GET;DROP", None, 10).is_err());
+        assert!(redis_query("flushdb", None, 10).is_err());
+        assert!(redis_query("eval", Some(&json!(["x"])), 10).is_err());
+        let x = redis_query("xrange", Some(&json!(["s", "-", "+"])), 10).unwrap();
+        assert_eq!(x.args, json!(["-", "+", "COUNT", 11]));
+        let c = redis_query("xrange", Some(&json!(["s", "-", "+", "COUNT", 2])), 10).unwrap();
+        assert_eq!(c.args, json!(["-", "+", "COUNT", 2]));
         assert_eq!(unwrap_value(json!({"value": 3})), json!(3));
         assert_eq!(unwrap_value(json!({"a": 1})), json!({"a": 1}));
     }

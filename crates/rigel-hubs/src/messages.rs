@@ -278,7 +278,22 @@ impl MessageHub {
                 .remove(target)
                 .ok_or_else(|| anyhow!("no in-process source `{target}`"));
         }
-        let (_, table) = self.settings(kind, profile, arg)?;
+        let (conn, table) = self.settings(kind, profile, arg)?;
+        if kind == "redis" && s(&table, "group").is_some() {
+            // Reading through a group moves its position and holds entries pending: a
+            // production stream's group is not touched without the same explicit allowance
+            // publishing needs.
+            let ctx = self.context();
+            let tagged_prod = ctx.env_name.is_none() && conn.info.production_only();
+            if (ctx.production || tagged_prod) && !ctx.allow_prod_publish {
+                bail!(
+                    "reading `{}` through a consumer group in a production environment is \
+                     refused: pass --allow-prod-publish to permit it (and use a group of your own, \
+                     never the app's)",
+                    conn.info.name
+                );
+            }
+        }
         open_source(kind, target, &table, &self.root, from).await
     }
 
@@ -303,6 +318,7 @@ impl MessageHub {
         if op == "publish" {
             return self.publish(&arg, &source, &profile).await;
         }
+        let listened_before = self.open.lock().await.contains_key(&key);
         let mut src = self.take(&key, &source, &profile, &from, &arg).await?;
         let out = match op.as_str() {
             "listen" => Ok(Value::Null),
@@ -325,7 +341,13 @@ impl MessageHub {
                     .and_then(Value::as_u64)
                     .map_or(remaining, Duration::from_millis)
                     .min(remaining);
-                expect_none(src.as_mut(), &source, &filter, window).await
+                expect_none(src.as_mut(), &source, &filter, window)
+                    .await
+                    .map(|mut v| {
+                        // A source opened by this very call only sees what arrives after it.
+                        v["listenedBefore"] = json!(listened_before);
+                        v
+                    })
             }
             other => Err(anyhow!("pm.messages: unknown operation `{other}`")),
         };
@@ -351,6 +373,7 @@ pub(crate) async fn expect_none(
     filter: &MessageFilter,
     window: Duration,
 ) -> Result<Value> {
+    let started = std::time::Instant::now();
     match wait_for_message(src, filter, window).await {
         Ok(m) => Err(anyhow!(
             "{source}: expected no matching message, but one arrived{}",
@@ -360,6 +383,12 @@ pub(crate) async fn expect_none(
                 .unwrap_or_default()
         )),
         Err(rigel_queues::WaitError::Source(e)) => Err(anyhow!("{source}: {e:#}")),
+        Err(rigel_queues::WaitError::Ended { .. }) => {
+            // An ended source says nothing about the rest of the window.
+            let left = window.saturating_sub(started.elapsed());
+            tokio::time::sleep(left).await;
+            Ok(json!({ "absent": true, "windowMs": window.as_millis() as u64, "ended": true }))
+        }
         Err(_) => Ok(json!({ "absent": true, "windowMs": window.as_millis() as u64 })),
     }
 }
@@ -996,6 +1025,12 @@ async fn redis(target: &str, t: &toml::Table) -> Result<Box<dyn MessageSource>> 
             group.as_ref().map(|(g, c)| (g.as_str(), c.as_str())),
         )
         .await?;
+    // Only the entry a wait matches is acknowledged; skipped entries stay pending.
+    let reader = if group.is_some() {
+        reader.ack_matched()
+    } else {
+        reader
+    };
     Ok(Box::new(BatchSource::new(
         reader,
         Duration::from_millis(500),
@@ -1231,6 +1266,35 @@ mod inline_tests {
             "{e}"
         );
         assert!(format!("{e}").contains("k9"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn an_ended_source_is_not_a_pass_until_the_window_has_elapsed() {
+        let (tx, mut rx) = mpsc::channel::<Message>(4);
+        drop(tx);
+        let f = filter_from(Some(&json!({"bodyContains": "bad"}))).unwrap();
+        let w = Duration::from_millis(120);
+        let t = std::time::Instant::now();
+        let ok = expect_none(&mut rx, "mem:s", &f, w).await.unwrap();
+        assert!(t.elapsed() >= w, "returned after {:?}", t.elapsed());
+        assert_eq!(ok["ended"], true);
+        assert_eq!(ok["windowMs"], 120);
+    }
+
+    #[tokio::test]
+    async fn a_message_sent_before_the_listener_attached_is_invisible_to_a_late_open() {
+        // The race behind `listenedBefore`: a source opened after the send never sees it,
+        // one opened before does.
+        let f = filter_from(Some(&json!({"bodyContains": "bad"}))).unwrap();
+        let w = Duration::from_millis(60);
+        let (tx, mut early) = mpsc::channel::<Message>(4);
+        tx.send(Message::new("s", "bad news")).await.unwrap();
+        assert!(expect_none(&mut early, "mem:s", &f, w).await.is_err());
+        let (_tx2, mut late) = mpsc::channel::<Message>(4);
+        assert_eq!(
+            expect_none(&mut late, "mem:s", &f, w).await.unwrap()["absent"],
+            true
+        );
     }
 
     #[test]

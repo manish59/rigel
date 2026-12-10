@@ -181,7 +181,7 @@ fn expect_none_and_new_match_fields_reach_the_host() {
         r#"
         pm.test("none", async () => {
             const r = await pm.messages.expectNone(
-                { source: "kafka:orders", match: { bodyRegex: /fail(ed)?/, header: { name: "type", contains: "x" } } },
+                { source: "kafka:orders", match: { bodyRegex: /fail(ed)?/i, header: { name: "type", contains: "x" } } },
                 { within: 750 });
             pm.expect(r.absent).to.equal(true);
         });
@@ -192,8 +192,26 @@ fn expect_none_and_new_match_fields_reach_the_host() {
     let seen = host.messages.lock().unwrap();
     assert_eq!(seen[0]["op"], "expect_none");
     assert_eq!(seen[0]["timeout_ms"], 750);
-    assert_eq!(seen[0]["match"]["bodyRegex"], "fail(ed)?");
+    assert_eq!(seen[0]["match"]["bodyRegex"], "(?i)fail(ed)?");
     assert_eq!(seen[0]["match"]["header"]["contains"], "x");
+}
+
+#[test]
+fn unsupported_regexp_flags_are_refused() {
+    let host = Arc::new(Host::default());
+    let out = run(
+        r#"
+        pm.test("flags", async () => {
+            let err = null;
+            try { await pm.messages.expectNone({ source: "kafka:o", match: { keyRegex: /a/g } }); }
+            catch (e) { err = e.message; }
+            pm.expect(err).to.contain("flag `g`");
+        });
+        "#,
+        Some(host.clone()),
+    );
+    assert_all_pass(&out);
+    assert!(host.messages.lock().unwrap().is_empty());
 }
 
 #[test]

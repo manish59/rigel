@@ -15,7 +15,24 @@ kafka = "127.0.0.1"
 ```
 
 Keys are host names (case-insensitive) or `*.suffix`; values are IP addresses (a wrong value
-is a parse error naming the file).
+is a parse error naming the file). A key with a port (`kafka:9092`), a trailing dot, or two
+keys that differ only by case is refused with a message naming the file.
+
+**Trust.** Aliases decide where traffic (and the secrets in it) goes, so a workspace you have
+not trusted has its `[hosts]` ignored, with a warning, like proxy and TLS overrides. In a
+trusted one, an alias to an address that is not loopback (`127.x`, `::1`) is allowed but
+flagged with a warning on the run. Copying an environment to a production one clears its
+aliases.
+
+**Personal aliases.** `environments/.local/<env>.toml` (git-ignored, see environments.md) may
+carry its own `[hosts]`; its entries replace the shared ones by name. The Kafka window's
+**Map** button writes there, never to the shared committed file.
+
+**Proxies.** Aliases do not apply to requests sent through an HTTP proxy: the proxy resolves
+the name, not Rigel.
+
+**One pool per alias set.** Each distinct set of aliases gets its own HTTP client and
+connection pool, so switching environments never reuses a connection made under other aliases.
 
 ## Where it applies
 
@@ -37,9 +54,11 @@ addresses. When one does not resolve, Rigel reports (plain words, with the host 
 > The broker says it is at kafka:9092, which this computer can't find.
 
 (`replica set member` and `cluster node` for the others.) The Kafka window shows this line
-with two buttons: **Map kafka to 127.0.0.1 for this environment** (adds the entry to the
-active environment file, keeping its comments, and connects again) and **Copy hosts line**
-(`127.0.0.1 kafka`, for the system hosts file).
+with **Copy hosts line** (`127.0.0.1 kafka`, for the system hosts file) and, only when the
+name is one in the bootstrap servers you typed, **Map kafka to 127.0.0.1 for this
+environment** (adds it to your personal overlay and connects again). A name the brokers
+announce (not in your bootstrap list) cannot be fixed by an alias: the window says to set
+`advertised.listeners` on the broker to an address clients can reach.
 
 **Limit.** rdkafka 0.38 has no hook for address resolution (librdkafka's
 `rd_kafka_conf_set_resolve_cb` is not exposed by the Rust crate and cannot be reached without

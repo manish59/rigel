@@ -16,6 +16,8 @@ Used by `pm.messages.waitFor`, `pm.messages.expectNone`, Kafka consume items and
 | `keyRegex` (string or `RegExp`) | `key_regex` | The key matches this regular expression (unanchored). |
 | `bodyRegex` (string or `RegExp`) | `body_regex` | The body matches this regular expression (unanchored). |
 
+A JavaScript `RegExp` keeps its `i`, `m` and `s` flags (sent as an inline `(?ims)` group); any other flag throws.
+
 Every field that is set must match. Regular expressions use Rust `regex` syntax (no
 look-around, no backtracking), with a size limit; an invalid one fails the step with a clear
 message.
@@ -60,6 +62,14 @@ await pm.messages.expectNone(
 pm.messages.expect_none(source="kafka:orders", match={"bodyRegex": "payment_failed"}, within=3000)
 ```
 
+**Attach time.** The window starts when the step runs. A consumer that attaches then (Kafka
+`latest`, a group at `$`) never sees a message sent before it, so a silent pass could hide an
+earlier send. The step result says so: "the consumer attached when this step began", and
+`listenedBefore` in the body is `false`. Call `pm.messages.listen` (or an earlier wait on the
+same source) before the action to cover it. A source that ends early still waits out the
+window. `windowMs` is the window actually used (shortened when the script's time budget is
+smaller).
+
 A wait consumes what it reads from the source (topics and streams) for that call; use
 `listen` first when the message may arrive before the check.
 
@@ -67,7 +77,11 @@ A wait consumes what it reads from the source (topics and streams) for that call
 
 A message item on `redis:stream:<name>` reads through a consumer group when `group` and
 `consumer` are set. The group is created (with the stream) if missing, starting at new
-entries, and entries read are acknowledged (XACK).
+entries. Reading through a group refuses in a production environment unless
+`--allow-prod-publish` is given. Only the entry a wait matched is acknowledged (XACK); entries
+skipped stay pending, and the next read returns this consumer's pending entries first, so a
+cancelled read loses nothing. Use a group of your own, never the application's: reading
+through its group takes entries from it.
 
 ```toml
 [message]
@@ -76,5 +90,5 @@ group = "billing"
 consumer = "rigel"
 ```
 
-CLI: `rigel redis xreadgroup orders --group billing --consumer rigel [--start 0] [--no-ack]`.
-With `--no-ack` the entries stay pending for another consumer.
+CLI: `rigel redis xreadgroup orders --group billing --consumer rigel [--start 0] [--ack]`.
+Without `--ack` the entries stay pending.
