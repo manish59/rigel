@@ -30,6 +30,7 @@ impl AppView {
             updater: self.updater.clone(),
             open_updates: updates,
             script_lang: self.settings.default_script_lang,
+            autosave: self.settings.autosave,
         };
         let view = cx.new(|cx| AppSettingsView::new(init, window, cx));
         self.tools.sub = Some(cx.subscribe_in(
@@ -59,6 +60,10 @@ impl AppView {
                 AppSettingsEvent::ScriptLang(l) => {
                     this.settings.default_script_lang = *l;
                     crate::panels::request::scripts::set_default_lang(*l);
+                    this.save_settings();
+                }
+                AppSettingsEvent::Autosave(m) => {
+                    this.settings.autosave = *m;
                     this.save_settings();
                 }
                 AppSettingsEvent::ReportProblem => {

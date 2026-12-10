@@ -58,14 +58,28 @@ pub struct Database {
     defaults: QueryOptions,
 }
 
+/// Longest a connect may take: a host that does not answer fails at once instead of
+/// waiting for the operating system's TCP timeout (minutes).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 impl Database {
     /// Connect using the registry and wrap the connection in the policy from `spec`.
+    /// Gives up after [`CONNECT_TIMEOUT`] (the spec's timeout is per query, not per connect).
     pub async fn open(
         registry: &Registry,
         spec: &ConnectionSpec,
         policy: WritePolicy,
     ) -> DbResult<Self> {
-        let conn = registry.connect(spec).await?;
+        let limit = CONNECT_TIMEOUT;
+        let conn = tokio::time::timeout(limit, registry.connect(spec))
+            .await
+            .map_err(|_| {
+                DbError::Connect(format!(
+                    "timed out after {} s connecting to the {} server",
+                    limit.as_secs().max(1),
+                    spec.kind
+                ))
+            })??;
         Ok(Self::new(Arc::from(conn), spec, policy))
     }
 

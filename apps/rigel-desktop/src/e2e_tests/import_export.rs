@@ -19,7 +19,7 @@ fn shortcuts_work_after_an_import(cx: &mut TestAppContext) {
     let out = tempfile::tempdir().unwrap();
     let (view, vcx) = open_app(cx, &c.dir);
     vcx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
-    vcx.simulate_keystrokes("cmd-shift-i");
+    vcx.simulate_keystrokes("secondary-shift-i");
     wait_until(vcx, "the import dialog", |c| {
         view.read_with(c, |v, _| v.tools.qa_import().is_some())
     });
@@ -45,7 +45,7 @@ fn shortcuts_work_after_an_import(cx: &mut TestAppContext) {
                     .is_some_and(|w| w.root.canonicalize().is_ok_and(|r| r.starts_with(&want)))
         })
     });
-    vcx.simulate_keystrokes("cmd-shift-i");
+    vcx.simulate_keystrokes("secondary-shift-i");
     wait_until(vcx, "the import dialog again (keyboard alive)", |c| {
         view.read_with(c, |v, _| v.tools.open == Some(Tool::Import))
     });
@@ -113,7 +113,7 @@ fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
     let mut first: Option<Vec<u8>> = None;
     for (round, want) in [(1, "QA staging"), (2, "QA staging-2")] {
         vcx.update(|w, a| view.update(a, |v, _| w.focus(&v.focus)));
-        vcx.simulate_keystrokes("cmd-shift-i");
+        vcx.simulate_keystrokes("secondary-shift-i");
         wait_until(vcx, "the import dialog", |c| {
             view.read_with(c, |v, _| v.tools.qa_import().is_some())
         });

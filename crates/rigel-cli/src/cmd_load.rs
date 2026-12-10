@@ -99,16 +99,28 @@ fn find_profile(dir: &Path, sel: &str) -> Result<LoadProfile> {
     if as_path.is_file() {
         return Ok(rigel_model::load::load_profile(as_path)?);
     }
-    let all = rigel_model::load::list_profiles(dir);
-    all.into_iter()
-        .find(|(p, c)| {
-            c.name == sel
-                || c.slug() == sel
-                || p.file_name()
-                    .is_some_and(|n| n.to_string_lossy() == format!("{sel}.load.toml"))
-        })
-        .map(|(_, c)| c)
-        .with_context(|| format!("no load profile {sel:?} in {}/load", dir.display()))
+    // A file named after the selector is loaded directly so a parse error surfaces.
+    let file = format!("{sel}.load.toml");
+    let files = rigel_model::load::profile_files(dir);
+    if let Some(p) = files
+        .iter()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy() == file))
+    {
+        return Ok(rigel_model::load::load_profile(p)?);
+    }
+    let mut broken = Vec::new();
+    for p in &files {
+        match rigel_model::load::load_profile(p) {
+            Ok(c) if c.name == sel || c.slug() == sel => return Ok(c),
+            Ok(_) => {}
+            Err(e) => broken.push(e.to_string()),
+        }
+    }
+    let mut msg = format!("no load profile {sel:?} in {}/load", dir.display());
+    for b in broken {
+        msg.push_str(&format!("\n  unreadable profile: {b}"));
+    }
+    bail!(msg)
 }
 
 fn apply_flags(p: &mut LoadProfile, a: &LoadArgs) -> Result<()> {

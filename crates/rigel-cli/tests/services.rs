@@ -118,6 +118,7 @@ fn up_status_run_and_down() {
     req.scripts.tests = Some(Script {
         lang: ScriptLang::Js,
         code: "pm.test('ok', () => pm.response.to.have.status(200));\n\
+               pm.test('one run id', () => pm.expect(pm.run.id).to.eql(pm.variables.get('rigel_run_id')));\n\
                pm.test('email', () => pm.expect(pm.variables.get('email')).to.eql('alice@example.test'));\n\
                pm.test('token', () => pm.expect(pm.globals.get('oauth_id_token').length).to.be.above(100));"
             .into(),
@@ -151,4 +152,40 @@ fn only_and_bad_names() {
     let out = text(&o);
     assert!(out.contains("not running"), "{out}");
     assert!(out.contains("SMTP_PORT=1025"), "{out}");
+}
+
+/// `rigel run --capture` without a services set: the capture run id is the script's run id.
+#[test]
+fn local_capture_shares_one_run_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = tmp.path().join("config");
+    let coll = tmp.path().join("collections/api");
+    std::fs::create_dir_all(&coll).unwrap();
+    std::fs::write(
+        tmp.path().join("rigel-project.toml"),
+        "name = \"p\"\nid = \"svc-test-2\"\n",
+    )
+    .unwrap();
+    std::fs::write(coll.join("rigel.toml"), "name = \"api\"\n").unwrap();
+    let mut req = Request::new("Ping", "GET", "{{rigel_http_base}}/");
+    req.scripts.tests = Some(Script {
+        lang: ScriptLang::Js,
+        code: "pm.test('one run id', () => pm.expect(pm.run.id).to.eql(pm.variables.get('rigel_run_id')));"
+            .into(),
+    });
+    save_request(&coll.join("ping.req.toml"), &req).unwrap();
+    let o = rigel(
+        &cfg,
+        &[
+            "run",
+            coll.to_str().unwrap(),
+            "--capture",
+            "--smtp",
+            "127.0.0.1:0",
+            "--http",
+            "127.0.0.1:0",
+        ],
+    );
+    let out = text(&o);
+    assert!(o.status.success() && out.contains("one run id"), "{out}");
 }

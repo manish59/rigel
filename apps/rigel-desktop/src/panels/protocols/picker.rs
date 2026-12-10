@@ -87,6 +87,7 @@ impl Choice {
             Choice::Messaging(Source::Sqs | Source::Sns) => "SQS / SNS",
             Choice::Messaging(Source::PubSub) => "Google Pub/Sub",
             Choice::Messaging(Source::ServiceBus) => "Azure Service Bus",
+            Choice::Messaging(Source::Kafka) => "Kafka",
             Choice::Database => "Database",
         }
     }
@@ -108,6 +109,7 @@ impl Choice {
             Choice::Messaging(Source::Sqs | Source::Sns) => "AWS queues and topics",
             Choice::Messaging(Source::PubSub) => "Publish and pull subscriptions",
             Choice::Messaging(Source::ServiceBus) => "Queues and topic subscriptions",
+            Choice::Messaging(Source::Kafka) => "Topics, live consume, produce, group lag",
             Choice::Database => "SQL, Mongo, Redis and Dynamo",
         }
     }

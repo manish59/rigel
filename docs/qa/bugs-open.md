@@ -278,3 +278,12 @@ for `localhost`) and say which address failed instead of a bare transport failur
 - **Done when:** a username written in the file stays in the file on save (only fields the user
   marked secret, or passwords, go to the keychain); saving keeps comments and key order
   (`toml_edit`); a test edits only the host of a hand-written connection and diffs the file.
+
+## BUG-024: saving a request rewrites `code = '''…'''` literal strings as `"""…"""`
+
+Reported 2026-12-10 by the cross-service e2e session. Saving a request in the desktop turns
+TOML literal strings (`'''…'''`) in script `code` into basic strings (`"""…"""`). The value
+stays the same only if backslashes are escaped (a Python regex like `\d` must round-trip), and
+every save churns the diff of hand-written files. Expected: scripts keep their literal-string
+form, or at least round-trip byte for byte when unchanged (same "keep formatting" goal as
+BUG-021). Check first: a script containing `\d` and `\n` survives save → reload → run unchanged.

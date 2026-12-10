@@ -27,11 +27,13 @@ pub enum Source {
     PubSub,
     /// Azure Service Bus.
     ServiceBus,
+    /// Apache Kafka (a `kafka:topic` message item).
+    Kafka,
 }
 
 impl Source {
     /// All sources in display order.
-    pub const ALL: [Source; 8] = [
+    pub const ALL: [Source; 9] = [
         Source::Redis,
         Source::Mqtt,
         Source::Amqp,
@@ -40,6 +42,7 @@ impl Source {
         Source::Sns,
         Source::PubSub,
         Source::ServiceBus,
+        Source::Kafka,
     ];
 
     /// Button caption.
@@ -53,6 +56,7 @@ impl Source {
             Source::Sns => "SNS",
             Source::PubSub => "Pub/Sub",
             Source::ServiceBus => "Service Bus",
+            Source::Kafka => "Kafka",
         }
     }
 
@@ -177,6 +181,14 @@ impl Source {
                 "Queue or topic",
                 "Queue or topic/subscriptions/name",
             ),
+            Source::Kafka => l(
+                "host:9092, comma separated",
+                "SASL user",
+                "SASL password",
+                "",
+                "Topic",
+                "Topic",
+            ),
         }
     }
 }
@@ -230,6 +242,11 @@ pub struct Form {
     /// AMQP: declare the watched queue when the broker says it is missing (the
     /// connection's opt-in `declare = true`; off by default).
     pub declare: bool,
+    /// Kafka: the whole resolved connection file (SASL mechanism, TLS, registry), kept so
+    /// a saved connection's settings reach the client, not only the fields above.
+    pub kafka: Option<toml::Table>,
+    /// The project is trusted (a Kafka token command may run).
+    pub trusted: bool,
 }
 
 impl Form {
@@ -250,6 +267,8 @@ impl Form {
             qos: 0,
             headers: String::new(),
             declare: false,
+            kafka: None,
+            trusted: false,
         }
     }
 
@@ -310,6 +329,39 @@ impl Form {
 
     fn opt(s: &str) -> Option<String> {
         Some(s.trim().to_owned()).filter(|s| !s.is_empty())
+    }
+
+    /// The Kafka client settings: the saved connection when one was applied, else the
+    /// brokers typed in the item (PLAIN SASL when a user is set).
+    pub fn kafka_profile(&self) -> Result<rigel_stream::config::KafkaProfile, String> {
+        if let Some(t) = &self.kafka {
+            return rigel_stream::config::KafkaProfile::from_table(t).map_err(|e| format!("{e:#}"));
+        }
+        let brokers = self.addr.trim();
+        if brokers.is_empty() {
+            return Err(
+                "Enter bootstrap servers, e.g. localhost:9092, or pick a connection".into(),
+            );
+        }
+        let user = self.user.trim();
+        let sasl = (!user.is_empty()).then(|| rigel_stream::config::SaslConfig {
+            mechanism: Some(rigel_stream::config::SaslMechanism::Plain),
+            username: Some(user.to_owned()),
+            password: Some(self.secret.clone()),
+            ..Default::default()
+        });
+        let tls = (self.tls || self.insecure).then(|| rigel_stream::config::TlsConfig {
+            enabled: true,
+            insecure_skip_verify: self.insecure,
+            ..Default::default()
+        });
+        Ok(rigel_stream::config::KafkaProfile {
+            brokers: brokers.to_owned(),
+            client_id: Some("rigel-desktop".to_owned()),
+            sasl,
+            tls,
+            ..Default::default()
+        })
     }
 
     /// Redis settings.
@@ -507,6 +559,19 @@ impl Form {
             Source::Sqs | Source::Sns => {
                 self.addr = s("endpoint");
                 self.extra = s("region");
+            }
+            Source::Kafka => {
+                self.addr = match t.get("brokers") {
+                    Some(toml::Value::Array(a)) => a
+                        .iter()
+                        .filter_map(toml::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(","),
+                    _ => s("brokers"),
+                };
+                self.user = s("sasl_username");
+                self.secret = s("sasl_password");
+                self.kafka = Some(t.clone());
             }
             Source::PubSub | Source::ServiceBus => {
                 return Err(format!(

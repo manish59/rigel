@@ -388,6 +388,14 @@ pub struct AppView {
     /// Background session writer (debounced, off the UI thread).
     pub(crate) writer: SessionWriter,
     session_timer: bool,
+    /// Autosave: per tab, a counter bumped by each edit (a timer saves only if still current).
+    pub(crate) autosave_gen: HashMap<u64, u64>,
+    /// Tabs whose last autosave failed (the error was shown once).
+    pub(crate) autosave_failed: HashSet<u64>,
+    /// Tabs edited this session (a restored draft is not saved until the user edits it).
+    pub(crate) autosave_edited: HashSet<u64>,
+    /// How long a tab stays unchanged before "After a pause" saves it.
+    pub(crate) autosave_delay: std::time::Duration,
     open_gen: u64,
     reval_gen: u64,
     /// The open flow: loading card, collection chooser, errors (`open_ui.rs`).
@@ -606,6 +614,10 @@ impl AppView {
             history: crate::panels::host::new_history(),
             writer: SessionWriter::new(std::time::Duration::from_millis(250)),
             session_timer: false,
+            autosave_gen: HashMap::new(),
+            autosave_failed: HashSet::new(),
+            autosave_edited: HashSet::new(),
+            autosave_delay: crate::autosave::PAUSE,
             open_gen: 0,
             reval_gen: 0,
             opening: None,
@@ -620,6 +632,7 @@ impl AppView {
         };
         // Last chance: write the session synchronously when the app quits.
         let quit_sub = cx.on_app_quit(|this: &mut Self, cx| {
+            this.autosave_flush(cx);
             this.flush_session(cx);
             async {}
         });
@@ -770,6 +783,7 @@ impl AppView {
                 return;
             }
         }
+        self.autosave_flush(cx);
         let count = self.dirty_count();
         // Scratch tabs are kept in the session store, so leaving needs no prompt.
         if self.ws.is_some() && count > 0 && !self.is_scratch() && !self.drafts_parked(cx) {
@@ -802,6 +816,8 @@ impl AppView {
     fn open_workspace_now(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the collection we are leaving restorable.
         self.flush_session(cx);
+        // Idle pooled database connections belong to the project we are leaving.
+        crate::exec::evict_hubs();
         // Windows: `C:\…`, not `\\?\C:\…`, in titles, recents and session keys.
         let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
         let cache_dir = self.cache_dir.clone();
@@ -963,6 +979,8 @@ impl AppView {
         });
         self.close_all_protos(cx);
         self.tabs.clear();
+        self.disk.clear_seen();
+        self.autosave_forget_all();
         self.active = 0;
         self.reval_gen += 1;
         self.expanded.clear();
@@ -1093,6 +1111,8 @@ impl AppView {
                 t.folder = None;
                 t.dirty = true;
             }
+            // Nothing remembered about a file that is gone.
+            self.disk_forget_file(root, path);
         }
     }
 
@@ -1330,9 +1350,12 @@ impl AppView {
             {
                 window.focus(&h);
             }
-        } else if let Some(h) = window.focused(cx) {
-            self.parked_focus = Some(h);
-            window.blur();
+        } else {
+            self.autosave_on_deactivate(cx);
+            if let Some(h) = window.focused(cx) {
+                self.parked_focus = Some(h);
+                window.blur();
+            }
         }
     }
 
@@ -1424,6 +1447,17 @@ impl AppView {
 
     /// Make tab `ix` active, materializing it if needed.
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.tabs.len() && ix != self.active {
+            let left = self.tabs.get(self.active).map(|t| t.id);
+            if let Some(id) = left {
+                self.autosave_on_leave(id, cx);
+            }
+        }
+        self.activate_now(ix, window, cx);
+    }
+
+    /// [`Self::activate`] without the autosave-on-leave hook (the tab left is gone).
+    fn activate_now(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         if ix >= self.tabs.len() {
             return;
         }
@@ -1460,6 +1494,7 @@ impl AppView {
             .clone()
             .or_else(|| self.ws.as_ref().map(|w| w.root.clone()));
         let t = &mut self.tabs[ix];
+        let from_draft = t.pending.is_some() && t.dirty;
         let req = match t.pending.take() {
             Some(r) => r,
             None => match (&t.src, &root) {
@@ -1471,7 +1506,9 @@ impl AppView {
         let id = t.id;
         let dirty = t.dirty;
         if let (Some(src), Some(root)) = (t.src.clone(), root)
-            && !self.disk.seen_has(&root.join(&src))
+            // Read from disk now: that is the baseline. A restored draft keeps an
+            // earlier one when there is one.
+            && (!from_draft || !self.disk.seen_has(&root.join(&src)))
         {
             self.note_disk(&root, &src);
         }
@@ -1509,7 +1546,9 @@ impl AppView {
                         let t = &mut this.tabs[pos];
                         t.dirty = d.dirty;
                         t.method = d.request.method.to_uppercase();
+                        let id = t.id;
                         this.schedule_session_save(cx);
+                        this.autosave_after_edit(id, cx);
                         cx.notify();
                     }
                     DraftEvent::UrlChanged => {
@@ -1678,7 +1717,12 @@ impl AppView {
             c.cancel();
         }
         self.close_proto(ix, cx);
-        self.tabs.remove(ix);
+        let gone = self.tabs.remove(ix);
+        if let (Some(root), Some(src)) = (&gone.folder, &gone.src) {
+            self.disk_forget_file(root, src);
+        }
+        self.autosave_forget(gone.id);
+        self.disk_forget(gone.id);
         if self.tabs.is_empty() {
             self.active = 0;
             self.save_session(cx);
@@ -1689,7 +1733,7 @@ impl AppView {
             } else {
                 self.active
             };
-            self.activate(next, window, cx);
+            self.activate_now(next, window, cx);
         }
     }
 
@@ -2008,13 +2052,11 @@ impl AppView {
     }
 
     /// Write tab `ix` to its file (a scratch tab gets a new file at the root).
-    fn save_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Result<(), String> {
+    pub(crate) fn save_tab(&mut self, ix: usize, cx: &mut Context<Self>) -> Result<(), String> {
         if self.ws.is_none() {
             return Err("Open a project first".into());
         }
-        if let Some(why) = self.disk_blocks_save(ix) {
-            return Err(why);
-        }
+        self.disk_check_before_write(ix, cx)?;
         let root = match self.tabs.get(ix).and_then(|t| t.folder.clone()) {
             Some(r) => r,
             // A new file goes into the current folder (the first one is made if needed).
@@ -2044,7 +2086,10 @@ impl AppView {
         rigel_model::fs::save_request(&root.join(&path), &req).map_err(|e| e.to_string())?;
         self.note_disk(&root, &path);
         self.tabs[ix].folder = Some(root);
-        self.mark_saved(ix, path, &req.name, cx);
+        let id = self.tabs[ix].id;
+        self.autosave_failed.remove(&id);
+        self.autosave_edited.remove(&id);
+        self.mark_saved(ix, path.clone(), &req.name, cx);
         self.proto_saved(ix, &req, cx);
         Ok(())
     }
@@ -2111,6 +2156,7 @@ impl AppView {
 
     /// Drop unsaved edits: scratch tabs close, file tabs reload from disk.
     fn discard_dirty(&mut self) {
+        self.autosave_forget_all();
         self.tabs.retain(|t| !(t.dirty && t.src.is_none()));
         for t in self.tabs.iter_mut().filter(|t| t.dirty) {
             t.dirty = false;
@@ -2181,7 +2227,10 @@ impl AppView {
         };
         let Some(tab) = self.tabs.get(ix) else { return };
         let mut req = match (&tab.live, &tab.pending) {
-            (Some(l), _) => l.draft.read(cx).request.clone(),
+            (Some(l), _) => match &l.proto {
+                Some(pr) => pr.view.to_request(&l.draft.read(cx).request, cx),
+                None => l.draft.read(cx).request.clone(),
+            },
             (None, Some(p)) => p.clone(),
             _ => return,
         };
@@ -2209,8 +2258,13 @@ impl AppView {
         })();
         match res {
             Ok(path) => {
+                self.note_disk(&root, &path);
+                let id = self.tabs[ix].id;
+                self.autosave_failed.remove(&id);
+                self.autosave_edited.remove(&id);
                 self.tabs[ix].folder = Some(root);
                 self.mark_saved(ix, path, &name, cx);
+                self.proto_saved(ix, &req, cx);
                 self.toast("Saved", cx);
                 self.expanded.extend(opened);
                 self.revalidate(cx);
@@ -2235,6 +2289,7 @@ impl AppView {
     /// Window-close / quit gate: `true` when it is fine to go (the session is
     /// flushed); otherwise the unsaved-changes prompt is shown.
     pub fn should_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.autosave_flush(cx);
         let count = self.dirty_count();
         if count > 0 && !self.ephemeral && !self.is_scratch() {
             self.confirm = Some(Confirm::Unsaved {
@@ -2245,6 +2300,8 @@ impl AppView {
             return false;
         }
         self.flush_session(cx);
+        // Closing the window drops the app before any quit hook: write the settings now.
+        self.save_settings();
         true
     }
 
@@ -2266,6 +2323,7 @@ impl AppView {
         match then {
             AfterUnsaved::Quit => {
                 self.flush_session(cx);
+                self.save_settings();
                 cx.quit();
             }
             AfterUnsaved::Open(root) => self.open_workspace_now(root, window, cx),
@@ -2279,14 +2337,20 @@ impl AppView {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
             return;
         };
+        let mut moved = Vec::new();
         for t in self
             .tabs
             .iter_mut()
             .filter(|t| t.folder.as_deref() == Some(root.as_path()))
         {
             if let Some(n) = t.src.as_deref().and_then(|s| remap_path(s, from, to)) {
-                t.src = Some(n);
+                t.src = Some(n.clone());
+                moved.push(n);
             }
+        }
+        // The move's own rewrite is the baseline, not an outside change.
+        for n in moved {
+            self.note_disk(&root, &n);
         }
     }
 
@@ -2307,6 +2371,7 @@ impl AppView {
         if let Some(ws) = &mut self.ws {
             Arc::make_mut(&mut ws.index).invalidate(&[to]);
         }
+        self.note_disk_open_tabs(&[to.to_owned()]);
         if from == to {
             return Ok(());
         }
@@ -2368,6 +2433,10 @@ impl AppView {
                 TabState {
                     request_path: t.src.clone(),
                     collection,
+                    file_hash: draft
+                        .as_ref()
+                        .and(t.folder.as_deref().zip(t.src.as_deref()))
+                        .and_then(|(f, s)| self.disk.seen_hash(&f.join(s))),
                     draft,
                     scroll: (0.0, 0.0),
                     response: t.resp_ref.clone(),
@@ -2435,7 +2504,12 @@ impl AppView {
         .detach();
     }
 
-    fn restore_session(&mut self, s: SessionState, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_session(
+        &mut self,
+        s: SessionState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ws) = &self.ws else { return };
         let project = ws.project.project_root.clone();
         // Tabs of folders that left the project (moved, deleted) are dropped.
@@ -2486,6 +2560,15 @@ impl AppView {
                 None => (title, method),
             };
             let dirty = ts.draft.is_some();
+            // The version the draft was based on: a change made while closed is a conflict.
+            if let (true, Some(h), Some(f), Some(p)) = (
+                dirty,
+                ts.file_hash,
+                folder.as_deref(),
+                ts.request_path.as_deref(),
+            ) {
+                self.disk.set_seen(f.join(p), h);
+            }
             let id = self.next_id;
             self.next_id += 1;
             self.tabs.push(Tab {

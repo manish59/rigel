@@ -14,6 +14,7 @@ mod actions;
 mod app;
 mod assets;
 mod assure_ui;
+mod autosave;
 mod bench;
 mod bench_scale;
 mod bulk_import;
@@ -181,6 +182,7 @@ fn initial_bounds(
     use gpui_component::PixelsExt as _;
     use window_size::{WinRect, choose_screen, fit_main};
     // Windows: keep clear of the taskbar (gpui has no work-area query).
+    // (48 px assumes a bottom taskbar.)
     let reserve = if cfg!(windows) { 48.0 } else { 0.0 };
     let rect = |d: &std::rc::Rc<dyn gpui::PlatformDisplay>| {
         let b = d.bounds();

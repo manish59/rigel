@@ -73,9 +73,13 @@ impl AppView {
     pub fn close_workspace(&mut self, cx: &mut Context<Self>) {
         self.flush_session(cx);
         self.close_all_protos(cx);
+        // Close idle pooled database connections of the project being closed.
+        crate::exec::evict_hubs();
         self.ws = None;
         self.welcome.scratch_saved = None;
         self.tabs.clear();
+        self.autosave_forget_all();
+        self.disk.clear_seen();
         self.rows.clear();
         cx.notify();
     }

@@ -249,8 +249,13 @@ pub struct LoadView {
     pub(crate) env_names: Vec<String>,
     pub(crate) targets: Vec<PickItem>,
     pub(crate) profiles: Vec<(PathBuf, LoadProfile)>,
+    /// Profile files that did not parse, with the reason (shown under Saved).
+    pub(crate) broken: Vec<String>,
     pub(crate) past: Vec<store::Entry>,
     pub(crate) fields: Fields,
+    /// The profile last applied to the form: source of the fields the form has no input
+    /// for (`allow_hosts`, `description`, `timeout_ms`, `grace`), so Run and Save keep them.
+    pub(crate) base: LoadProfile,
     pub(crate) executor: Executor,
     pub(crate) target: String,
     /// Setup step path (empty: none).
@@ -333,8 +338,10 @@ impl LoadView {
             env_names: Vec::new(),
             targets: Vec::new(),
             profiles: Vec::new(),
+            broken: Vec::new(),
             past: Vec::new(),
             fields,
+            base: LoadProfile::default(),
             executor: Executor::Vus,
             target: String::new(),
             setup: String::new(),
@@ -376,6 +383,9 @@ impl LoadView {
             self.env = ctx.env_name.clone();
             self.target.clear();
             self.setup.clear();
+            // Settings the form does not show (allow_hosts, timeouts) belong to the
+            // previous collection's profile: never carry them into another collection.
+            self.base = LoadProfile::default();
         } else if self.env.is_none() {
             self.env = ctx.env_name.clone();
         }
@@ -388,19 +398,27 @@ impl LoadView {
         self.missing = None;
         let root = ctx.root;
         let job = runtime().spawn_blocking(move || {
-            let profiles = rigel_model::load::list_profiles(&root);
+            let mut profiles = Vec::new();
+            let mut broken = Vec::new();
+            for (path, r) in rigel_model::load::list_profiles_with_errors(&root) {
+                match r {
+                    Ok(p) => profiles.push((path, p)),
+                    Err(e) => broken.push(e.to_string()),
+                }
+            }
             let past = store::list(&root, 30);
             let collection = rigel_model::fs::load_collection(&root).ok();
             let project = rigel_engine::scope::project_name(&root);
-            (profiles, past, collection, project)
+            (profiles, broken, past, collection, project)
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok((profiles, past, collection, project)) = job.await else {
+            let Ok((profiles, broken, past, collection, project)) = job.await else {
                 return;
             };
             this.update_in(cx, |this, window, cx| {
                 this.project = Some(project);
                 this.profiles = profiles;
+                this.broken = broken;
                 this.past = past;
                 if let Some(c) = collection {
                     this.env_names = c.environments.iter().map(|e| e.name.clone()).collect();
@@ -464,7 +482,10 @@ impl LoadView {
             name: text(&f.name, cx),
             executor: self.executor,
             environment: self.env.clone(),
-            ..LoadProfile::default()
+            stages: Vec::new(),
+            thresholds: Vec::new(),
+            seed: None,
+            ..self.base.clone()
         };
         if p.name.is_empty() {
             p.name = "Load test".into();
@@ -528,6 +549,7 @@ impl LoadView {
 
     /// Fill the form from a profile.
     pub fn apply_profile(&mut self, p: &LoadProfile, window: &mut Window, cx: &mut Context<Self>) {
+        self.base = p.clone();
         let f = &self.fields;
         set(&f.name, &p.name, window, cx);
         set(&f.vus, &p.vus.to_string(), window, cx);
@@ -620,13 +642,21 @@ impl LoadView {
         }
         let job = runtime().spawn_blocking(move || {
             rigel_model::load::save_profile(&ctx.root, &profile)
-                .map(|p| (p, rigel_model::load::list_profiles(&ctx.root)))
+                .map(|p| (p, rigel_model::load::list_profiles_with_errors(&ctx.root)))
         });
         cx.spawn(async move |this, cx| {
             let res = job.await;
             this.update(cx, |this, cx| match res {
                 Ok(Ok((path, list))) => {
-                    this.profiles = list;
+                    let (mut profiles, mut broken) = (Vec::new(), Vec::new());
+                    for (p, r) in list {
+                        match r {
+                            Ok(prof) => profiles.push((p, prof)),
+                            Err(e) => broken.push(e.to_string()),
+                        }
+                    }
+                    this.profiles = profiles;
+                    this.broken = broken;
                     this.note(format!("Saved {}", path.display()), cx);
                 }
                 Ok(Err(e)) => this.note(format!("Cannot save the profile: {e}"), cx),

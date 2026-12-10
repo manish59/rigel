@@ -92,6 +92,21 @@ pub struct Settings {
     pub window_maximized: bool,
     /// Each tool window's last size in px (before UI scale), by window title.
     pub tool_sizes: std::collections::BTreeMap<String, (f32, f32)>,
+    /// When edited requests are written to their files (Settings > Requests).
+    pub autosave: AutosaveMode,
+}
+
+/// When an edited request is written to its file without pressing Save.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutosaveMode {
+    /// A couple of seconds after the last edit.
+    #[default]
+    Pause,
+    /// When the tab loses focus, the window deactivates or the app quits.
+    Switch,
+    /// Only on Save / Save all (edits stay as drafts meanwhile).
+    Off,
 }
 
 /// What picking a file outside the collection does (Rigel settings, BUG-011).
@@ -139,6 +154,7 @@ impl Default for Settings {
             window_display: None,
             window_maximized: false,
             tool_sizes: Default::default(),
+            autosave: AutosaveMode::Pause,
         }
     }
 }
