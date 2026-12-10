@@ -24,6 +24,7 @@ pub mod binary;
 pub mod cookies;
 pub mod curl;
 pub mod error;
+pub mod happened;
 pub mod headers;
 #[cfg(test)]
 mod large_tests;

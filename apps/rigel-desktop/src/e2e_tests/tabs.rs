@@ -110,7 +110,13 @@ async fn every_saved_kind_opens_a_tab_with_its_own_badge_and_sub_tabs(cx: &mut T
             RequestKind::Message,
             Some(Source::Redis),
             "REDIS",
-            vec!["Message", "Wait / Subscribe", "Connection", "Console"],
+            vec![
+                "Message",
+                "Wait / Subscribe",
+                "Connection",
+                "Keys",
+                "Console",
+            ],
             "Publish",
         ),
         (

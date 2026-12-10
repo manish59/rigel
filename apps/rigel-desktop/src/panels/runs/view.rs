@@ -1724,7 +1724,12 @@ impl RunsView {
                             Some(si) => {
                                 let st = r.steps.get(si)?;
                                 (
-                                    format!("{} {}  {}", st.kind, st.name, st.target),
+                                    format!(
+                                        "{}  {} {}",
+                                        crate::panels::response::happened::kind_of_step(st).label(),
+                                        st.name,
+                                        st.target
+                                    ),
                                     st.at_ms as f32 / max,
                                     st.duration_ms as f32 / max,
                                     if st.ok { p.violet } else { p.err },
@@ -1735,6 +1740,9 @@ impl RunsView {
                         let ms = si
                             .and_then(|i| r.steps.get(i).map(|s| s.duration_ms))
                             .unwrap_or(r.time_ms);
+                        let at = si
+                            .and_then(|i| r.steps.get(i).map(|s| s.at_ms))
+                            .unwrap_or(0);
                         Some(
                             crate::qa::idiv(("tl", ix))
                                 .flex()
@@ -1755,6 +1763,13 @@ impl RunsView {
                                             p.text
                                         }))
                                         .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .w(s(72.))
+                                        .flex_none()
+                                        .text_color(p.c(p.faint))
+                                        .child(crate::panels::response::happened::offset(at)),
                                 )
                                 .child(
                                     div()

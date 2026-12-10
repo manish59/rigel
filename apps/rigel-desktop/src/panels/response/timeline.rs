@@ -6,6 +6,7 @@ use gpui::prelude::*;
 use gpui::{Div, div, relative};
 use rigel_engine::Step;
 
+use super::happened;
 use crate::theme::{Palette, font, radius, s};
 use crate::ui::label;
 
@@ -41,6 +42,12 @@ pub struct Timeline {
     pub final_url: String,
     /// Script steps (db, messages, probes) in order.
     pub steps: Vec<Step>,
+    /// Method of the call.
+    pub method: String,
+    /// Status code (`None` when unknown).
+    pub status: Option<u16>,
+    /// When the call started, Unix milliseconds (0: not known).
+    pub started_ms: u64,
 }
 
 /// One bar: label, start and width as fractions of the axis, and its text.
@@ -200,6 +207,13 @@ pub fn view(t: &Timeline, p: Palette) -> Div {
         && !t.request_url.contains("{{")
         && t.final_url != t.request_url
         && !t.final_url.is_empty();
+    let call = happened::HttpCall {
+        method: t.method.clone(),
+        url: t.request_url.clone(),
+        status: t.status,
+        ms: ph.total.round() as u64,
+    };
+    let events = happened::from_send(Some(&call), &t.steps);
     let mut col = div()
         .flex()
         .flex_col()
@@ -207,6 +221,14 @@ pub fn view(t: &Timeline, p: Palette) -> Div {
         .overflow_hidden()
         .p(s(16.))
         .gap(s(4.))
+        .child(label("What happened", p))
+        .child(happened::view(
+            &events,
+            t.started_ms,
+            crate::panels::host::tz_offset_min(),
+            p,
+        ))
+        .child(div().h(s(10.)))
         .child(label("Request phases", p))
         .child(div().h(s(4.)))
         .children(rows)

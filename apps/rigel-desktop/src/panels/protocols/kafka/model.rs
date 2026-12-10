@@ -394,9 +394,84 @@ impl ConsumeForm {
     }
 }
 
+/// How the produce value is written on the wire.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProduceFormat {
+    /// The text as typed.
+    #[default]
+    Text,
+    /// JSON, checked before it is sent.
+    Json,
+    /// Avro, encoded with the subject's latest schema in the Schema Registry.
+    Avro,
+    /// Protobuf, encoded with the subject's latest schema in the Schema Registry.
+    Protobuf,
+    /// JSON checked against the subject's JSON Schema and sent in the registry wire format.
+    JsonSchema,
+}
+
+impl ProduceFormat {
+    /// Every choice, in the order of the selector.
+    pub const ALL: [ProduceFormat; 5] = [
+        ProduceFormat::Text,
+        ProduceFormat::Json,
+        ProduceFormat::Avro,
+        ProduceFormat::Protobuf,
+        ProduceFormat::JsonSchema,
+    ];
+
+    /// Selector caption.
+    pub fn name(self) -> &'static str {
+        match self {
+            ProduceFormat::Text => "Text",
+            ProduceFormat::Json => "JSON",
+            ProduceFormat::Avro => "Avro",
+            ProduceFormat::Protobuf => "Protobuf",
+            ProduceFormat::JsonSchema => "JSON Schema",
+        }
+    }
+
+    /// The registry schema format this choice needs (`avro`, `protobuf`, `json-schema`).
+    pub fn registry_format(self) -> Option<&'static str> {
+        match self {
+            ProduceFormat::Avro => Some("avro"),
+            ProduceFormat::Protobuf => Some("protobuf"),
+            ProduceFormat::JsonSchema => Some("json-schema"),
+            _ => None,
+        }
+    }
+}
+
+/// Name of a registry schema format as the app words it, with its article.
+fn schema_phrase(format: &str) -> (&'static str, &'static str) {
+    match format {
+        "avro" => ("an", "Avro"),
+        "protobuf" => ("a", "Protobuf"),
+        _ => ("a", "JSON Schema"),
+    }
+}
+
+/// The message when a subject holds another schema format than the one chosen.
+pub fn schema_mismatch(subject: &str, have: &str, want: &str) -> String {
+    let (a1, n1) = schema_phrase(have);
+    let (a2, n2) = schema_phrase(want);
+    format!(
+        "Subject {subject} holds {a1} {n1} schema. Choose {n1}, or pick a subject with {a2} {n2} schema."
+    )
+}
+
+/// Where a "Watch from now" consume starts: a little before the click, so a message that
+/// lands while the listener is still attaching is not missed.
+pub fn watch_start(now_ms: u64) -> (Start, String) {
+    const SKEW_MS: u64 = 2_000;
+    (Start::Time, now_ms.saturating_sub(SKEW_MS).to_string())
+}
+
 /// The produce form.
 #[derive(Clone, Debug, Default)]
 pub struct ProduceForm {
+    /// How the value is written.
+    pub format: ProduceFormat,
     /// Topic.
     pub topic: String,
     /// Key.
@@ -409,7 +484,7 @@ pub struct ProduceForm {
     pub partition: String,
     /// Copies to send.
     pub count: String,
-    /// Schema Registry subject to encode the JSON value with.
+    /// Schema Registry subject to encode the JSON value with (Avro and Protobuf).
     pub subject: String,
 }
 
@@ -421,6 +496,8 @@ pub struct ProducePlan {
     pub subject: Option<String>,
     /// The JSON to encode.
     pub json: Option<Value>,
+    /// The schema format the subject must hold (`avro`, `protobuf`).
+    pub expect: Option<&'static str>,
 }
 
 /// Most copies one press of Produce may send.
@@ -444,14 +521,26 @@ impl ProduceForm {
             "" => None,
             p => Some(parse_num::<i32>(p, "Partition")?),
         };
-        let subject = Some(self.subject.trim().to_owned()).filter(|s| !s.is_empty());
-        let json = match &subject {
-            Some(_) => Some(
-                serde_json::from_str::<Value>(&self.value)
-                    .map_err(|e| format!("value is not JSON: {e}"))?,
-            ),
+        let expect = self.format.registry_format();
+        let subject = match expect {
+            Some(_) => Some(self.subject.trim().to_owned()).filter(|s| !s.is_empty()),
             None => None,
         };
+        if expect.is_some() && subject.is_none() {
+            return Err(format!(
+                "Enter the Schema Registry subject to produce {}",
+                self.format.name()
+            ));
+        }
+        let json = match self.format {
+            ProduceFormat::Text => None,
+            _ => Some(
+                serde_json::from_str::<Value>(&self.value)
+                    .map_err(|e| format!("The value is not valid JSON: {e}"))?,
+            ),
+        };
+        // Plain JSON goes out as typed; only a schema format re-encodes it.
+        let json = json.filter(|_| subject.is_some());
         Ok(ProducePlan {
             spec: ProduceSpec {
                 destination: topic.to_owned(),
@@ -466,6 +555,7 @@ impl ProduceForm {
             },
             subject,
             json,
+            expect,
         })
     }
 }
@@ -591,6 +681,7 @@ mod tests {
     #[test]
     fn produce_form_maps_to_spec() {
         let f = ProduceForm {
+            format: ProduceFormat::Avro,
             topic: "t".into(),
             key: "k".into(),
             value: "{\"a\":1}".into(),
@@ -608,13 +699,83 @@ mod tests {
         assert!(p.json.is_some());
         let mut bad = f.clone();
         bad.value = "not json".into();
-        assert!(bad.plan().is_err(), "a subject needs a JSON value");
+        assert!(bad.plan().is_err(), "a schema format needs a JSON value");
+        bad = f.clone();
+        bad.subject = " ".into();
+        assert!(bad.plan().is_err(), "Avro needs a subject");
+        assert_eq!(p.expect, Some("avro"));
         bad = f.clone();
         bad.count = "0".into();
         assert!(bad.plan().is_err());
         bad = f;
         bad.count = "100001".into();
         assert!(bad.plan().is_err());
+    }
+
+    #[test]
+    fn text_and_json_never_touch_the_registry() {
+        let mut f = ProduceForm {
+            topic: "t".into(),
+            value: "plain words".into(),
+            subject: "t-value".into(),
+            ..ProduceForm::default()
+        };
+        let p = f.plan().unwrap();
+        assert!(p.subject.is_none() && p.json.is_none() && p.expect.is_none());
+        assert_eq!(p.spec.value.as_deref(), Some(b"plain words".as_slice()));
+        f.format = ProduceFormat::Json;
+        assert!(f.plan().is_err(), "JSON must parse");
+        f.value = "{\"a\":1}".into();
+        let p = f.plan().unwrap();
+        assert!(p.subject.is_none() && p.json.is_none());
+        assert_eq!(p.spec.value.as_deref(), Some(b"{\"a\":1}".as_slice()));
+    }
+
+    #[test]
+    fn json_schema_is_a_registry_format() {
+        let f = ProduceForm {
+            format: ProduceFormat::JsonSchema,
+            topic: "t".into(),
+            value: "{\"id\":1}".into(),
+            subject: "t-value".into(),
+            ..ProduceForm::default()
+        };
+        let p = f.plan().unwrap();
+        assert_eq!(p.expect, Some("json-schema"));
+        assert!(p.json.is_some());
+        let mut bad = f;
+        bad.subject.clear();
+        assert!(bad.plan().is_err());
+    }
+
+    #[test]
+    fn a_wrong_subject_is_explained_in_plain_words() {
+        assert_eq!(
+            schema_mismatch("orders-value", "avro", "protobuf"),
+            "Subject orders-value holds an Avro schema. Choose Avro, or pick a subject with a Protobuf schema."
+        );
+        assert!(schema_mismatch("s", "json-schema", "avro").contains("a JSON Schema schema"));
+    }
+
+    #[test]
+    fn watch_starts_a_little_before_the_click() {
+        let (from, value) = watch_start(1_700_000_010_000);
+        assert_eq!(from, Start::Time);
+        assert_eq!(parse_time(&value).unwrap(), 1_700_000_008_000);
+        assert_eq!(watch_start(500).1, "0", "never before zero");
+    }
+
+    #[test]
+    fn protobuf_expects_a_protobuf_schema() {
+        let f = ProduceForm {
+            format: ProduceFormat::Protobuf,
+            topic: "t".into(),
+            value: "{\"id\":1}".into(),
+            subject: "t-value".into(),
+            ..ProduceForm::default()
+        };
+        assert_eq!(f.plan().unwrap().expect, Some("protobuf"));
+        assert_eq!(ProduceFormat::ALL.len(), 5);
     }
 
     #[test]
