@@ -73,6 +73,12 @@ impl EventEmitter<ImportEvent> for ImportView {}
 
 impl ImportView {
     /// Create the dialog. `target` is the folder new collections are written into.
+    /// Where new collections are written (tests).
+    #[cfg(test)]
+    pub fn target(&self) -> &std::path::Path {
+        &self.target
+    }
+
     pub fn new(target: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)

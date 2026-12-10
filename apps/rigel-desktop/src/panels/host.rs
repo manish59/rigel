@@ -715,7 +715,14 @@ impl AppView {
             .ws
             .as_ref()
             .filter(|_| !self.ephemeral)
-            .and_then(|w| w.root.parent().map(|p| p.to_owned()))
+            .and_then(|w| {
+                // In a project, imports always go to its `collections/` folder (ADR 0030), even
+                // when the project root is itself the open collection (its parent would be
+                // outside the project).
+                rigel_model::project::find_project(&w.root)
+                    .map(|p| p.join(rigel_model::project::COLLECTIONS_DIR))
+                    .or_else(|| w.root.parent().map(|p| p.to_owned()))
+            })
             // No collection open: the one place new and imported collections go.
             .unwrap_or_else(crate::paths::collections_dir);
         // A pasted cURL command joins the open collection (scratch included).

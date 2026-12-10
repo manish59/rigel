@@ -67,3 +67,22 @@ async fn two_pasted_curls_both_stay_open_in_the_collection(cx: &mut TestAppConte
         .count();
     assert_eq!(files, 3);
 }
+
+/// In a project whose root is also the open collection, imported collections go into the
+/// project's `collections/` folder, not next to the project (owner report).
+#[gpui::test]
+async fn imports_land_in_the_projects_collections_folder(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    let (view, vcx) = open_app(cx, &c.dir);
+    // Tests run ephemeral (imports go to a scratch folder); this checks a real session.
+    view.update(vcx, |v, _| v.ephemeral = false);
+    view.update_in(vcx, |v, window, cx| v.toggle_tool(Tool::Import, window, cx));
+    let imp = view.read_with(vcx, |v, _| v.import_view().expect("import dialog open"));
+    let target = imp.read_with(vcx, |i, _| i.target().to_path_buf());
+    let project = std::path::absolute(&c.dir).unwrap();
+    assert_eq!(
+        std::fs::canonicalize(target.parent().unwrap()).unwrap(),
+        std::fs::canonicalize(&project).unwrap()
+    );
+    assert_eq!(target.file_name().unwrap(), "collections");
+}

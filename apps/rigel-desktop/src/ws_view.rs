@@ -1461,14 +1461,21 @@ impl AppView {
                                 )),
                             )
                             .child(
-                                icon_btn("sb-import", "@import", "Import a collection (⇧⌘I)", p)
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                icon_btn(
+                                    "sb-import",
+                                    "@import",
+                                    "Import collections into this project (⇧⌘I)",
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, window, cx| {
                                         this.toggle_tool(
                                             crate::panels::host::Tool::Import,
                                             window,
                                             cx,
                                         )
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
                                 icon_btn(
