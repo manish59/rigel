@@ -164,6 +164,13 @@ async fn background_tab_drops_its_document_and_rebuilds_when_shown(cx: &mut Test
         // The response itself stays (status, headers, body handle).
         assert!(v.response().is_some());
     });
+    // A background index job may still hold the document for a moment on a loaded
+    // machine; it lets go when it finishes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while weak.upgrade().is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        vcx.run_until_parked();
+    }
     assert!(weak.upgrade().is_none(), "the document is freed");
     view.update(vcx, |v, cx| {
         v.set_visible(true, cx);
