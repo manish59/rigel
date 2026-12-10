@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Get ShopKit ready to explore by hand in the Rigel desktop app:
 #   1. start the app stack (Docker) and wait until every container is healthy,
-#   2. put the demo secrets into the OS keychain for the project's `local` environment
-#      (macOS; elsewhere it prints them for Rigel's environment editor),
+#   2. put the demo secrets into the project's secrets vault for its `local` environment
+#      with `rigel secrets set` (the same store the desktop app reads),
 #   3. print what to open and click.
 # The secret values are the throwaway demo values from runner/rigel-secrets.env.
 set -euo pipefail
 DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT="$DIR/project"
 ENV_NAME="${ENV_NAME:-local}"
-SERVICE="dev.rigel.Rigel"
+RIGEL="${RIGEL_BIN:-rigel}"   # the rigel CLI (cargo build -p rigel-cli -> target/debug/rigel)
 
 echo "==> Starting the ShopKit stack (first start builds the app image)"
 docker compose -f "$DIR/app/docker-compose.yml" up -d --build --wait
@@ -35,18 +35,10 @@ missing=0
 for key in $secret_keys; do
   val="$(value_for "$key")"
   if [ -z "$val" ]; then echo "   ! no value for $key in runner/rigel-secrets.env"; missing=1; continue; fi
-  if [ "$(uname)" = "Darwin" ]; then
-    # -U updates an existing item; -A lets the Rigel app read it without a prompt
-    # (acceptable here: these are public demo values, never real credentials).
-    security add-generic-password -U -A -s "$SERVICE" -a "$project_id|e:$ENV_NAME|$key" -w "$val"
-    echo "   stored $key"
-  else
-    echo "   $key = $val"
-  fi
+  # Same vault the desktop app writes (value on stdin, never on the command line).
+  printf '%s' "$val" | "$RIGEL" secrets set "$key" --env "$ENV_NAME" --project "$PROJECT" >/dev/null
+  echo "   stored $key"
 done
-if [ "$(uname)" != "Darwin" ]; then
-  echo "   Enter these in Rigel: Environments > $ENV_NAME > each secret's value (stored in your OS keychain)."
-fi
 
 cat <<EOF
 

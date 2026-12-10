@@ -323,22 +323,19 @@ fn typed_password_becomes_a_reference() {
     let b = build_config(&f).unwrap();
     assert_eq!(b.name, "app");
     assert_eq!(b.config.password_var.as_deref(), Some("DB_APP_PASSWORD"));
-    // The user name is a credential too: keychain, not the file.
-    assert_eq!(b.config.user_var.as_deref(), Some("DB_APP_USER"));
-    assert!(b.config.user.is_none());
+    // BUG-021: a plain user name stays in the file; only the password is a secret.
+    assert_eq!(b.config.user.as_deref(), Some("tester"));
+    assert!(b.config.user_var.is_none());
     assert_eq!(
         b.secrets,
-        vec![
-            ("DB_APP_USER".to_owned(), "tester".to_owned()),
-            (
-                "DB_APP_PASSWORD".to_owned(),
-                "hunter2 with space".to_owned()
-            )
-        ]
+        vec![(
+            "DB_APP_PASSWORD".to_owned(),
+            "hunter2 with space".to_owned()
+        )]
     );
     let toml = b.config.to_toml().unwrap();
     assert!(
-        !toml.contains("tester") && !toml.contains("\nuser ="),
+        toml.contains("user = \"tester\"") && !toml.contains("user_var"),
         "{toml}"
     );
     assert!(
@@ -602,6 +599,37 @@ fn vals(v: &[(Field, &str)]) -> HashMap<Field, String> {
     v.iter().map(|(f, x)| (*f, (*x).to_owned())).collect()
 }
 
+/// An environment tab's user is a plain `user` in that environment's section: it never
+/// adds a top-level `user_var`, so other environments keep the Default user (BUG-021).
+#[test]
+fn an_environment_user_overlays_only_that_environment() {
+    let f = Form {
+        kind: "postgres".into(),
+        name: "orders".into(),
+        host: "db.local".into(),
+        user: "app".into(),
+        ..Form::default()
+    };
+    let sections = vec![
+        ("dev".to_owned(), HashMap::new()),
+        (
+            "prod".to_owned(),
+            vals(&[(Field::Host, "db.prod"), (Field::User, "p")]),
+        ),
+    ];
+    let b = build_with_sections(&f, &sections).unwrap();
+    assert!(b.config.user_var.is_none(), "no top-level user_var");
+    assert_eq!(b.config.user.as_deref(), Some("app"));
+    assert_eq!(b.config.env["prod"]["user"].as_str(), Some("p"));
+    assert!(!b.config.env["dev"].contains_key("user"));
+    assert!(b.secrets.is_empty());
+    let user_in = |env: &str| b.config.for_env(Some(env)).unwrap().user;
+    assert_eq!(user_in("dev").as_deref(), Some("app"));
+    assert_eq!(user_in("prod").as_deref(), Some("p"));
+    // And the tab shows it again.
+    assert_eq!(section_values(&b.config, "prod")[&Field::User], "p");
+}
+
 /// ADR 0027: Default values plus only what each environment overrides; credentials typed
 /// on an environment tab go to that environment's keychain entry.
 #[test]
@@ -647,7 +675,6 @@ fn sections_hold_only_what_differs() {
     assert_eq!(
         b.secrets,
         vec![
-            (None, "DB_ORDERS_USER".into(), "app".into()),
             (None, "DB_ORDERS_PASSWORD".into(), "default-pw".into()),
             (
                 Some("prod".into()),

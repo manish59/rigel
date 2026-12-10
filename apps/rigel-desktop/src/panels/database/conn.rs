@@ -78,7 +78,7 @@ pub fn store_secrets(
     for (i, (env, name, value)) in secrets.iter().enumerate() {
         if let Err(e) = store.set(&SecretKey::new(&scope, env.as_deref(), name), value) {
             forget_secrets(root, &secrets[..i]);
-            return Err(format!("Cannot save the secret in the keychain: {e}"));
+            return Err(format!("Cannot save the secret: {e}"));
         }
     }
     Ok(())

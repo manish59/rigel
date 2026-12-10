@@ -80,7 +80,7 @@ value = "me"
 ```
 
 Secrets do not belong in either file: mark the variable `secret = true` with an empty value and
-keep the value in the OS keychain (desktop) or `RIGEL_SECRET_<NAME>` (CI).
+keep the value in the project's encrypted secrets vault (desktop, or `rigel secrets set`) or `RIGEL_SECRET_<NAME>` (CI).
 
 ## Commands
 
@@ -105,6 +105,15 @@ and skips names a script or extract rule sets during the run.
 Postman, Insomnia, OpenAPI, RAML and GraphQL collection variables and Postman globals go into
 every imported environment (an environment's own value wins).
 
-## Keychain scope
+## Secrets scope
 
-Secrets are stored per project id (`id` in `rigel-project.toml`), per environment.
+Secrets are stored per project id (`id` in `rigel-project.toml`), per environment, in one
+encrypted vault file per project (ADR 0037): macOS `~/Library/Application Support/Rigel/secrets`,
+Windows `%LOCALAPPDATA%\Rigel\secrets`, Linux `$XDG_DATA_HOME/rigel/secrets`. One OS keychain item
+(service `Rigel Safe Storage`, account `Rigel`; DPAPI on Windows) holds the master key, so macOS asks at most once per
+session. Scripts write secrets with `rigel secrets set NAME --env local --project DIR < value`.
+Secrets saved by older builds are not migrated: enter them once again. The old per-secret
+keychain items (service `dev.rigel.Rigel`) can be deleted in Keychain Access; keep the item
+named `Rigel Safe Storage`, which is the master key. If Rigel says it can't decrypt a project's
+saved secrets it changes nothing; `rigel secrets reset` sets the file aside so you can re-enter
+them.

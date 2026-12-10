@@ -340,9 +340,7 @@ async fn each_created_connection_gets_its_file_and_says_so(cx: &mut TestAppConte
     });
     let (m, err) = status(&view, vcx);
     assert!(
-        !err && m.starts_with(
-            "Saved connections/databases/pricing.toml; user and password in the keychain"
-        ),
+        !err && m.starts_with("Saved connections/databases/pricing.toml; password stored securely"),
         "{m}"
     );
     let note = view.read_with(vcx, |v, _| v.saved_note.clone()).unwrap();
@@ -366,7 +364,10 @@ async fn each_created_connection_gets_its_file_and_says_so(cx: &mut TestAppConte
     });
     view.read_with(vcx, |v, _| {
         let f = v.form.as_ref().unwrap();
-        assert!(super::edit::keeps_saved(f, Field::User, false));
+        assert!(
+            !super::edit::keeps_saved(f, Field::User, false),
+            "plain user"
+        );
         assert!(super::edit::keeps_saved(f, Field::Password, false));
     });
 }

@@ -920,12 +920,10 @@ pub fn field_hint(kind: &str, field: Field, existing_secret: bool) -> String {
         Field::File => "e.g. /path/to/app.sqlite".into(),
         Field::User => "e.g. app_user".into(),
         Field::Password if existing_secret => "e.g. DB_PASSWORD (name of a secret variable)".into(),
-        Field::Password => "saved in the OS keychain, never in the project".into(),
+        Field::Password => "saved securely on this computer, never in the project".into(),
         Field::Url if existing_secret => "e.g. DB_URL (name of a secret variable)".into(),
-        Field::Url if kind == "redis" => {
-            "e.g. redis://user:pass@host:6379 (saved in the keychain)".into()
-        }
-        Field::Url => "e.g. mongodb+srv://user:pass@cluster/db (saved in the keychain)".into(),
+        Field::Url if kind == "redis" => "e.g. redis://user:pass@host:6379 (saved securely)".into(),
+        Field::Url => "e.g. mongodb+srv://user:pass@cluster/db (saved securely)".into(),
         Field::Region => "e.g. us-east-1".into(),
         Field::Endpoint => "optional, e.g. http://localhost:8000 for DynamoDB Local".into(),
         Field::Profile => "optional, e.g. default (from ~/.aws)".into(),
@@ -1156,10 +1154,10 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     if has(Field::User)
         && let Some(u) = opt(&f.user)
     {
-        // The user name is a credential too: keychain, never the file.
-        let var = secret_var_name(name, "USER");
-        secrets.push((var.clone(), u));
-        c.user_var = Some(var);
+        // A plain user name stays a plain field (BUG-021): the CLI and Docker read the file,
+        // and only passwords, tokens and URLs belong in the secrets store. A secret user is
+        // written by hand as `user_var = "NAME"`, which the form keeps.
+        c.user = Some(u);
     }
     if has(Field::Password) {
         c.password_var = secret_ref(
@@ -1247,7 +1245,7 @@ impl std::fmt::Debug for SectionsBuilt {
 /// Without sections this is [`build_config`]. With sections, Default values may leave
 /// required fields empty; each environment's values are validated on their own (messages
 /// start with the environment's name), and only what differs from Default is written to
-/// its `[env.<name>]` table. Typed credentials go to the keychain for that environment
+/// its `[env.<name>]` table. Typed passwords and URLs go to the secrets store for that environment
 /// under the same variable name the Default values use.
 pub fn build_with_sections(
     f: &Form,
@@ -1319,13 +1317,19 @@ pub fn build_with_sections(
                 sec.insert("options".into(), toml::Value::Table(diff));
             }
         }
-        // Credentials typed on this tab: this environment's keychain entries.
+        // A user typed on this tab is a plain `user` in this environment's own section (not a
+        // secret): it overlays the Default user only in this environment, so other
+        // environments never look for a secret that was not stored for them.
         if fields.contains(&Field::User)
             && let Some(u) = val(Field::User)
+            && base.get("user").and_then(|v| v.as_str()) != Some(u)
         {
-            let var = secret_var_name(&name, "USER");
-            secrets.push((Some(env.clone()), var.clone(), u.to_owned()));
-            config.user_var.get_or_insert(var);
+            sec.insert("user".into(), u.into());
+            // A Default `user_var` would win over this plain user: blank it for this
+            // environment so the user typed here is the one used.
+            if config.user_var.is_some() {
+                sec.insert("user_var".into(), "".into());
+            }
         }
         for (x, what) in [(Field::Password, "PASSWORD"), (Field::Url, "URL")] {
             if !fields.contains(&x) {
@@ -1381,6 +1385,9 @@ pub fn section_values(c: &ConnectionConfig, env: &str) -> HashMap<Field, String>
     }
     if let Some(v) = t.get("port") {
         out.insert(Field::Port, text(v));
+    }
+    if let Some(v) = t.get("user") {
+        out.insert(Field::User, text(v));
     }
     if let Some(v) = t.get("database") {
         let f = if c.kind == "sqlite" {

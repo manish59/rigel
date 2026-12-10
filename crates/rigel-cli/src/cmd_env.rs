@@ -248,7 +248,7 @@ fn fill_env_secrets(ctx: &ProjectContext, env: &mut Environment, keychain: bool)
     if !keychain {
         return;
     }
-    let store: &dyn rigel_secrets::SecretStore = &rigel_secrets::KeychainStore::new();
+    let store: &dyn rigel_secrets::SecretStore = &*rigel_secrets::default_store();
     let scope = &ctx.id;
     let name = env.name.clone();
     for v in env

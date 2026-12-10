@@ -48,9 +48,44 @@ pub(super) struct State {
     pub(super) gcp_token: Entity<InputState>,
     pub(super) summary: Note,
     pub(super) note: Note,
+    /// "Reset saved secrets" is waiting for its confirmation.
+    pub(super) confirm_reset: bool,
+    /// Why the saved secrets cannot be read, from the store's typed errors.
+    pub(super) vault: Option<VaultProblem>,
+}
+
+/// What the person can do about unreadable saved secrets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum VaultProblem {
+    /// The key is only unavailable right now (locked keychain): Retry.
+    Retry,
+    /// The vault cannot be opened for good: Reset. `all` when the key itself is gone, so
+    /// every vault (all projects and the GitHub sign-in) is affected.
+    Reset { all: bool },
+}
+
+/// Classify a store failure by its type (never by its text).
+pub(super) fn problem_of(e: &rigel_secrets::SecretError) -> Option<VaultProblem> {
+    use rigel_secrets::SecretError as E;
+    match e {
+        E::KeyUnavailable(_) => Some(VaultProblem::Retry),
+        E::Undecryptable => Some(VaultProblem::Reset { all: false }),
+        E::KeyMissing(_) => Some(VaultProblem::Reset { all: true }),
+        _ => None,
+    }
 }
 
 impl State {
+    /// Retry fits a locked keychain; on Windows a key Windows cannot unlock may also be
+    /// transient (domain account offline), so Retry sits beside Reset there.
+    fn offers_retry(&self) -> bool {
+        match self.vault {
+            Some(VaultProblem::Retry) => true,
+            Some(VaultProblem::Reset { all: true }) => cfg!(windows),
+            _ => false,
+        }
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<SafetyView>) -> Self {
         let cfg = secrets::session_cfg();
         Self {
@@ -62,7 +97,7 @@ impl State {
             keep_value: false,
             name: input(window, cx, "variable_name", ""),
             reference: input(window, cx, "vault://secret/data/app#password", ""),
-            value: secret_input(window, cx, "value (stored in the keychain)"),
+            value: secret_input(window, cx, "value (stored securely)"),
             vault_addr: input(
                 window,
                 cx,
@@ -76,6 +111,8 @@ impl State {
             gcp_token: secret_input(window, cx, "access token"),
             summary: None,
             note: None,
+            confirm_reset: false,
+            vault: None,
         }
     }
 }
@@ -124,16 +161,65 @@ impl SafetyView {
         self.secrets.revealed = None;
     }
 
+    /// Ask the OS for the key again after the user unlocked the keychain.
+    fn retry_vault(&mut self, cx: &mut Context<Self>) {
+        crate::panels::env::secrets::default_store().retry_key();
+        self.secrets.note = None;
+        self.secrets.vault = None;
+        self.secrets.confirm_reset = false;
+        self.reload_secret_rows(cx);
+    }
+
+    /// Set this project's unreadable saved secrets aside (the file is kept) so new ones can
+    /// be saved.
+    fn reset_vault(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.secrets.confirm_reset = false;
+        let Some(root) = self.ctx.root.clone() else {
+            return;
+        };
+        let (store, scope) = crate::panels::env::secrets::store_for(&root);
+        let done: Result<Vec<String>, _> = if all {
+            store.reset_all(false).map(|r| r.set_aside)
+        } else {
+            store.reset(&scope, false).map(|n| n.into_iter().collect())
+        };
+        self.secrets.note = Some(match done {
+            Ok(names) if names.is_empty() => (
+                "Nothing to reset: the saved secrets open fine.".to_owned(),
+                false,
+            ),
+            Ok(names) => (
+                format!(
+                    "Saved secrets set aside ({}). Enter them again.",
+                    names.join(", ")
+                ),
+                false,
+            ),
+            Err(e) => (e.to_string(), true),
+        });
+        self.secrets.vault = None;
+        self.reload_secret_rows(cx);
+    }
+
     fn reload_secret_rows(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.ctx.root.clone() else {
             return;
         };
         let store = crate::panels::env::secrets::default_store();
         match secrets::list(&root, &*store) {
-            Ok(rows) => self.secrets.rows = rows,
+            Ok(rows) => {
+                self.secrets.rows = rows;
+                self.secrets.vault = None;
+            }
             Err(e) => {
                 self.secrets.rows.clear();
                 self.secrets.note = Some((e, true));
+                // What kind of problem it is comes from the store's typed errors.
+                let (store, scope) = crate::panels::env::secrets::store_for(&root);
+                self.secrets.vault = store
+                    .get(&rigel_secrets::SecretKey::new(scope, None, "__probe__"))
+                    .err()
+                    .and_then(|e| problem_of(&e));
             }
         }
         cx.notify();
@@ -347,6 +433,95 @@ impl SafetyView {
                     .child(sub)
                     .child(div().flex_1())
                     .children(note_line(&self.secrets.summary, p))
+                    .when(
+                        self.secrets.sub == 0
+                            && self.ctx.root.is_some()
+                            && self.secrets.offers_retry(),
+                        |d| {
+                            d.child(
+                                small_btn("sec-retry", "Retry", None, BtnKind::Secondary, p)
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry_vault(cx))),
+                            )
+                        },
+                    )
+                    .when(
+                        self.secrets.sub == 0
+                            && self.ctx.root.is_some()
+                            && matches!(self.secrets.vault, Some(VaultProblem::Reset { .. })),
+                        |d| {
+                            let all = matches!(
+                                self.secrets.vault,
+                                Some(VaultProblem::Reset { all: true })
+                            );
+                            if self.secrets.confirm_reset {
+                                d.child(div().text_size(s(12.)).text_color(p.c(p.muted)).child(
+                                    if all {
+                                        "The key that unlocks your saved secrets is gone, so none \
+                                         of them can be read. Rigel will keep the old files \
+                                         (renamed) and start fresh. You'll need to enter your \
+                                         secrets again, for every project and the GitHub sign-in."
+                                    } else {
+                                        "This project's saved secrets cannot be read. Rigel will \
+                                         keep the old file (renamed) and start fresh. You'll need \
+                                         to enter this project's secrets again."
+                                    },
+                                ))
+                                .child(
+                                    small_btn(
+                                        "sec-reset-yes",
+                                        if all {
+                                            "Set aside all saved secrets"
+                                        } else {
+                                            "Set aside and start over"
+                                        },
+                                        None,
+                                        BtnKind::Danger,
+                                        p,
+                                    )
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.reset_vault(all, cx)
+                                        }),
+                                    ),
+                                )
+                                .child(
+                                    small_btn(
+                                        "sec-reset-no",
+                                        "Cancel",
+                                        None,
+                                        BtnKind::Secondary,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.secrets.confirm_reset = false;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            } else {
+                                d.child(
+                                    small_btn(
+                                        "sec-reset",
+                                        if all {
+                                            "Reset all saved secrets…"
+                                        } else {
+                                            "Reset this project's saved secrets…"
+                                        },
+                                        None,
+                                        BtnKind::Secondary,
+                                        p,
+                                    )
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.secrets.confirm_reset = true;
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                            }
+                        },
+                    )
                     .when(self.secrets.sub == 0 && self.ctx.root.is_some(), |d| {
                         d.child(
                             small_btn(
@@ -518,7 +693,7 @@ impl SafetyView {
             empty_state_i(
                 "key",
                 "No secret variables",
-                "Add a reference to a secret in Vault, AWS, Azure, GCP, the OS keychain or an environment variable, or keep a value in the keychain. Nothing secret is written to the project.",
+                "Add a reference to a secret in Vault, AWS, Azure, GCP, the OS keychain or an environment variable, or keep a value stored securely on this computer. Nothing secret is written to the project.",
                 None,
                 p,
             )
@@ -603,7 +778,7 @@ impl SafetyView {
         let this = cx.entity();
         let mode = segmented(
             "sf-mode",
-            &["Reference", "Value in keychain"],
+            &["Reference", "Stored value"],
             usize::from(self.secrets.keep_value),
             p,
             move |i, _, cx| {

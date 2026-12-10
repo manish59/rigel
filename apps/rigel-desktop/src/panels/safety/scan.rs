@@ -88,7 +88,7 @@ pub fn apply(
         return Err(e);
     }
     Ok(match fix {
-        Fix::Keychain(_) => format!("Moved to the keychain as secret variable {{{{{var}}}}}"),
+        Fix::Keychain(_) => format!("Stored securely as secret variable {{{{{var}}}}}"),
         _ => format!("Now reads {{{{{var}}}}} from env://{var}; set {var} in your environment"),
     })
 }

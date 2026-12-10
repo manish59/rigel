@@ -229,7 +229,7 @@ pub fn db_endpoint(c: &ConnectionConfig) -> String {
             let host = c.host.clone().filter(|h| !h.trim().is_empty());
             let Some(host) = host else {
                 return if c.url_var.is_some() {
-                    "connection URL in the keychain".into()
+                    "connection URL stored securely".into()
                 } else {
                     String::new()
                 };

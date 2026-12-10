@@ -120,7 +120,8 @@ pub struct ConnectionConfig {
     /// `user_var` so the file holds no credentials).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
-    /// Name of the secret variable (or keychain entry) holding the user name; wins over `user`.
+    /// Name of the secret variable (or keychain entry) holding the user name; wins over `user`
+    /// unless empty (an environment section sets `user_var = ""` to use its own `user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_var: Option<String>,
     /// Name of the secret variable (or keychain entry) holding the password.
@@ -331,7 +332,8 @@ impl ConnectionConfig {
         [&c.user_var, &c.password_var, &c.url_var]
             .into_iter()
             .flatten()
-            .filter(|n| ctx.secret(n).is_none())
+            // An empty `user_var` in an environment section means "use `user` here".
+            .filter(|n| !n.trim().is_empty() && ctx.secret(n).is_none())
             .cloned()
             .collect()
     }
@@ -402,8 +404,8 @@ impl ConnectionConfig {
             port: port(&self.port)?,
             database: opt(&self.database),
             user: match &self.user_var {
-                Some(_) => secret(&self.user_var)?,
-                None => opt(&self.user),
+                Some(n) if !n.trim().is_empty() => secret(&self.user_var)?,
+                _ => opt(&self.user),
             },
             password: secret(&self.password_var)?,
             url: secret(&self.url_var)?,
@@ -615,7 +617,21 @@ pub fn save_connection(root: &Path, name: &str, config: &ConnectionConfig) -> Db
     let dir = root.join(DATABASES_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, &e))?;
     let tmp = dir.join(format!(".{name}.toml.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, config.to_toml()?).map_err(|e| io_err(&tmp, &e))?;
+    let mut text = config.to_toml()?;
+    if let Ok(old) = std::fs::read_to_string(&path) {
+        // BUG-021: saving what is already there must not touch the file, and a real
+        // change keeps the comment block at the top.
+        if ConnectionConfig::from_toml(&old).is_ok_and(|c| c == *config) {
+            return Ok(path);
+        }
+        let head: String = old
+            .lines()
+            .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        text = format!("{head}{text}");
+    }
+    std::fs::write(&tmp, text).map_err(|e| io_err(&tmp, &e))?;
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io_err(&path, &e)
@@ -680,6 +696,32 @@ mod tests {
         assert!(load_connection(dir.path(), "../x").is_err());
     }
 
+    /// BUG-021: saving an unchanged hand-written file leaves its bytes alone; a change keeps
+    /// the header comments and a plain `user`.
+    #[test]
+    fn saving_keeps_a_hand_written_file_and_its_header_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "# Identity DB (see the README)\nkind = \"postgres\"\n# the host\nhost = \"h\"\nuser = \"shop\"\npassword_var = \"DB_PW\"\n";
+        let path = connection_path(dir.path(), "identity-db");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let mut c = load_connection(dir.path(), "identity-db").unwrap();
+        save_connection(dir.path(), "identity-db", &c).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        c.password_var = Some("DB_PW2".into());
+        save_connection(dir.path(), "identity-db", &c).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after.starts_with("# Identity DB (see the README)\n"),
+            "{after}"
+        );
+        assert!(
+            after.contains("user = \"shop\"") && !after.contains("user_var"),
+            "{after}"
+        );
+        assert!(after.contains("password_var = \"DB_PW2\""), "{after}");
+    }
+
     #[test]
     fn environments_and_user_var_round_trip_and_old_files_parse() {
         let mut c = ConnectionConfig::new("postgres");
@@ -724,6 +766,29 @@ mod tests {
         assert!(c.resolve(&ctx(Some("staging"))).is_ok());
         c.environments.clear();
         assert!(c.resolve(&ctx(Some("prod"))).is_ok());
+    }
+
+    #[test]
+    fn an_environment_user_beats_a_default_user_var_when_user_var_is_blanked() {
+        let store = MemoryStore::new();
+        store
+            .set(&SecretKey::new("s", Some("dev"), "DB_X_USER"), "ada")
+            .unwrap();
+        let c = ConnectionConfig::from_toml(
+            "kind = \"postgres\"\nhost = \"h\"\nuser_var = \"DB_X_USER\"\n\n\
+             [env.prod]\nuser = \"p\"\nuser_var = \"\"\n",
+        )
+        .unwrap();
+        let vars = VariableScopes::default();
+        let ctx = |e| ResolveContext {
+            vars: &vars,
+            store: Some(&store),
+            scope: "s",
+            environment: Some(e),
+        };
+        assert_eq!(c.resolve(&ctx("dev")).unwrap().user.as_deref(), Some("ada"));
+        assert_eq!(c.resolve(&ctx("prod")).unwrap().user.as_deref(), Some("p"));
+        assert!(c.missing_secrets(&ctx("prod")).is_empty());
     }
 
     #[test]

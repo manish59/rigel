@@ -186,21 +186,6 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
   environment + keychain secrets + `.local`, trust), with a test that runs the same db item
   through both entry points.
 
-## BUG-016: macOS asks for the keychain password once per secret (about 10 times a run)
-
-- **Reported:** 2026-12-09 by the owner: "developers will stop using it on the first day".
-- **Repro:** example project with 9 `secret = true` variables in `local` stored in the
-  keychain; run a folder from the desktop app.
-- **Cause (known):** the app is ad-hoc signed (no Team ID; zero-budget, no Apple certificate),
-  so macOS asks for every keychain item an unsigned/changed binary reads. One item per secret
-  means one prompt per secret, again after every app update (new code hash).
-- **Fix direction (needs an ADR):** one keychain item per project (+environment) holding all
-  its secrets as one blob, read once and cached in memory for the app session; no reads for
-  names that are not secret; at most one prompt per project per session ("Always Allow" then
-  sticks until the next update). No migration code (pre-1.0, ADR rule).
-- **Done when:** running every folder of the example project prompts at most once per app
-  session; a test counts keychain reads per run (1 or 0 when cached).
-
 ## BUG-017: reconnecting to a database, Redis or Kafka is slow on every run
 
 - **Reported:** 2026-12-09 by the owner: re-running a db/redis item reconnects and takes long.
@@ -262,22 +247,6 @@ auth errors; a load test with an unset variable is stopped at preflight with a c
 (`::1:29092` refused, `127.0.0.1:29092` fine, Docker binds IPv4 only); the example now
 advertises and uses `127.0.0.1:29092`. Rigel could try every resolved address (or prefer IPv4
 for `localhost`) and say which address failed instead of a bare transport failure.
-
-## BUG-021: saving a connection moves a plain `user` into the keychain and drops comments
-
-- **Reported:** 2026-12-09, found while running `examples/cross-service-e2e` after the owner
-  used the desktop Connections window on `connections/databases/identity-db.toml`.
-- **What happened:** at 22:12 the desktop rewrote the file: `user = "shop"` became
-  `user_var = "DB_IDENTITY_DB_USER"` with the value stored in the keychain
-  (`<project id>|-|DB_IDENTITY_DB_USER`), and the file's comment line was lost. Effects: the
-  CLI and the Docker runner (which only get `RIGEL_SECRET_*`) cannot connect; a CLI run on the
-  Mac blocked on a keychain prompt for the new item (seen as a hang, BUG-016); a teammate who
-  pulls the file has no username.
-- **Area:** `apps/rigel-desktop/src/panels/database/edit.rs` (save plan, `merge_into`,
-  `user_var` carry), `model::secret_var_name`.
-- **Done when:** a username written in the file stays in the file on save (only fields the user
-  marked secret, or passwords, go to the keychain); saving keeps comments and key order
-  (`toml_edit`); a test edits only the host of a hand-written connection and diffs the file.
 
 ## BUG-024: saving a request rewrites `code = '''…'''` literal strings as `"""…"""`
 

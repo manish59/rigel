@@ -244,7 +244,7 @@ impl Render for SignInSheet {
                 body = body.child(
                     div()
                         .text_color(p.c(p.ok))
-                        .child("Signed in. Your token is stored in the system keychain."),
+                        .child("Signed in. Your token is stored securely on this computer."),
                 );
             }
             Phase::Failed(e) => {

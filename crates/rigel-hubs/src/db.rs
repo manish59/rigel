@@ -320,7 +320,7 @@ impl DbHub {
             env_name,
             production,
             allow_prod_writes,
-            Arc::new(rigel_secrets::KeychainStore::new()),
+            rigel_secrets::default_store(),
         )
     }
 

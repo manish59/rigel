@@ -816,6 +816,7 @@ impl AppView {
     fn open_workspace_now(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // Keep the collection we are leaving restorable.
         self.flush_session(cx);
+        self.forget_secrets();
         // Idle pooled database connections belong to the project we are leaving.
         crate::exec::evict_hubs();
         // Windows: `C:\…`, not `\\?\C:\…`, in titles, recents and session keys.
