@@ -547,6 +547,8 @@ pub enum Primary {
     Connect,
     /// Redis: run the console command.
     Run,
+    /// Redis: read the watched keys.
+    ReadKeys,
     /// A connection is being opened (no action).
     Connecting,
 }
@@ -571,6 +573,7 @@ impl Primary {
             Primary::LoadGroups => "Load groups",
             Primary::Connect => "Connect",
             Primary::Run => "Run",
+            Primary::ReadKeys => "Read keys",
             Primary::Connecting => "Connecting…",
         }
     }
@@ -581,7 +584,7 @@ impl Primary {
             Primary::Stop => ICON_STOP,
             Primary::Consume | Primary::Subscribe | Primary::Run => ICON_PLAY,
             Primary::Receive => "inbox",
-            Primary::Refresh | Primary::LoadGroups => ICON_REFRESH,
+            Primary::Refresh | Primary::LoadGroups | Primary::ReadKeys => ICON_REFRESH,
             Primary::Connecting => "loader-circle",
             Primary::Connect => ICON_CONNECT,
             Primary::Produce | Primary::Publish => ICON_SEND,
@@ -616,6 +619,7 @@ pub fn messaging_primary(sub: &str, subscribing: bool, on_demand: bool) -> Prima
         "subscribe" if subscribing => Primary::Stop,
         "subscribe" => Primary::Subscribe,
         "console" => Primary::Run,
+        "keys" => Primary::ReadKeys,
         _ => Primary::Publish,
     }
 }

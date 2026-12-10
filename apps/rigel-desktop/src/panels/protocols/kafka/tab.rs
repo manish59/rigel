@@ -7,6 +7,7 @@ use super::{KafkaView, Then};
 use crate::panels::protocols::form;
 use crate::panels::protocols::model::{ConnState, Dir, Primary, kafka_primary};
 use crate::panels::protocols::tab::{Bar, Status, SubTab, Tone, Watch, page, tone_of};
+use crate::panels::response::happened::{self, Kind};
 use crate::theme::s;
 
 impl KafkaView {
@@ -96,15 +97,45 @@ impl KafkaView {
     }
 
     pub(crate) fn tab_resp_tabs(&self) -> Vec<&'static str> {
-        vec!["Produced", "Consumed"]
+        vec!["Produced", "Consumed", "Timeline"]
     }
 
-    pub(crate) fn tab_response(&mut self, ix: usize, _cx: &mut Context<Self>) -> AnyElement {
-        if ix == 1 {
+    pub(crate) fn tab_response(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        if ix == 2 {
+            self.happened_view(cx)
+        } else if ix == 1 {
             self.log.clone().into_any_element()
         } else {
             self.produced.clone().into_any_element()
         }
+    }
+
+    /// Everything produced and seen on one clock.
+    fn happened_view(&self, cx: &App) -> AnyElement {
+        let mut timed = happened::from_lines(
+            Kind::Kafka,
+            "produced",
+            "seen",
+            self.produced.read(cx).log().iter(),
+        );
+        timed.extend(happened::from_lines(
+            Kind::Kafka,
+            "produced",
+            "seen",
+            self.log.read(cx).log().iter(),
+        ));
+        let (origin, events) = happened::merge(timed);
+        div()
+            .id("kafka-happened")
+            .size_full()
+            .overflow_y_scroll()
+            .child(happened::view(
+                &events,
+                origin,
+                crate::panels::host::tz_offset_min(),
+                crate::theme::pal(cx),
+            ))
+            .into_any_element()
     }
 
     pub(crate) fn script_snapshot(&self, cx: &App) -> Option<(u64, serde_json::Value, String)> {

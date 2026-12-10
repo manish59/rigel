@@ -536,6 +536,9 @@ pub async fn execute_with(
         request_url: request.url.clone(),
         final_url: resp.final_url.clone(),
         steps: out.result.steps.clone(),
+        method: request.method.clone(),
+        status: Some(resp.status),
+        started_ms: crate::panels::protocols::model::now_ms().saturating_sub(resp.time_ms),
     };
     Ok(Resp {
         timeline: Some(Box::new(timeline)),

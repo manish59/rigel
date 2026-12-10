@@ -48,6 +48,7 @@ impl MessagingView {
         }
         t.push(SubTab::new("connection", "Connection"));
         if self.source == Source::Redis {
+            t.push(SubTab::new("keys", "Keys"));
             t.push(SubTab::new("console", "Console"));
         }
         t
@@ -80,6 +81,7 @@ impl MessagingView {
                 "msg-p-connection",
                 vec![self.conn_fields(cx).into_any_element()],
             ),
+            "keys" => ("msg-p-keys", vec![self.keys_tab(cx).into_any_element()]),
             "console" => {
                 self.tab = Tab::Console;
                 (
@@ -98,14 +100,18 @@ impl MessagingView {
             t.push("Received");
         }
         if self.source == Source::Redis {
+            t.push("Key changes");
             t.push("Console");
         }
+        t.push("Timeline");
         t
     }
 
-    pub(crate) fn tab_response(&mut self, ix: usize, _cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn tab_response(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let names = self.tab_resp_tabs();
         match names.get(ix).copied() {
+            Some("Key changes") => self.changes.clone().into_any_element(),
+            Some("Timeline") => self.happened_view(cx),
             Some("Received") => self.log.clone().into_any_element(),
             Some("Console") => self.out.clone().into_any_element(),
             _ => self.sent.clone().into_any_element(),
@@ -154,6 +160,7 @@ impl MessagingView {
             Primary::Receive => self.receive(cx),
             Primary::Connecting => {}
             Primary::Run => self.run_console(cx),
+            Primary::ReadKeys => self.read_keys(cx),
             _ => self.publish(cx),
         }
     }
@@ -182,6 +189,7 @@ impl MessagingView {
                 self.target.clone(),
                 self.sub.clone(),
                 self.headers.clone(),
+                self.watch_keys.clone(),
             ],
             editors: vec![self.payload.clone()],
         }

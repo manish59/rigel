@@ -6,9 +6,11 @@
 
 mod bound;
 pub mod demo;
+pub mod keys;
 pub mod model;
 pub mod session;
 mod tab;
+mod watch;
 
 use gpui::prelude::*;
 use gpui::{Context, Entity, FontWeight, IntoElement, Subscription, Window, div};
@@ -122,6 +124,18 @@ pub struct MessagingView {
     /// The confirmation is for a console command that writes, not a publish.
     confirm_console: bool,
     confirm: Entity<InputState>,
+    /// "Watch from now": listen while sending and show what arrives.
+    watch: bool,
+    /// Redis keys and patterns to read, and to compare before and after a send.
+    watch_keys: Entity<InputState>,
+    /// Key changes around the last send (Redis).
+    changes: Entity<LogPane>,
+    /// The keys last read on the Keys tab.
+    key_rows: Vec<keys::KeyInfo>,
+    /// A read of the keys is running.
+    reading_keys: bool,
+    /// Result line of the last key read.
+    key_note: Option<String>,
 }
 
 impl MessagingView {
@@ -154,8 +168,18 @@ impl MessagingView {
             window,
             cx,
         );
+        let changes = pane(
+            "msg-changes",
+            (
+                "No key changes yet",
+                "Name keys or patterns in Watch keys, then publish. What changed shows here.",
+            ),
+            window,
+            cx,
+        );
         log.update(cx, |l, _| l.set_one_way());
         sent.update(cx, |l, _| l.set_one_way());
+        changes.update(cx, |l, _| l.set_one_way());
         let console = form::input(window, cx, "GET key", "");
         let enter = cx.subscribe(&console, |this: &mut Self, _, ev: &InputEvent, cx| {
             if matches!(ev, InputEvent::PressEnter { .. }) {
@@ -223,6 +247,12 @@ impl MessagingView {
             sub_tab: "message",
             resp_goto: None,
             outcome: None,
+            watch: false,
+            watch_keys: form::input(window, cx, "cart:1, session:*", ""),
+            changes,
+            key_rows: Vec::new(),
+            reading_keys: false,
+            key_note: None,
         };
         v.relabel(window, cx);
         v
@@ -555,7 +585,7 @@ impl MessagingView {
 
     fn arm_secrets(&mut self, f: &Form, cx: &mut Context<Self>) {
         let secrets = f.secrets();
-        for pane in [&self.log, &self.sent, &self.out] {
+        for pane in [&self.log, &self.sent, &self.out, &self.changes] {
             let s = secrets.clone();
             pane.update(cx, |l, _| l.set_secrets(s));
         }
@@ -700,14 +730,18 @@ impl MessagingView {
         if !self.production_ok(cx) {
             return;
         }
+        if !self.begin_watch(cx) {
+            return;
+        }
         self.status = None;
         self.outcome = Some(("Publishing…".into(), Tone::Warn));
-        self.resp_goto = Some("Sent");
+        self.resp_goto = Some(if self.subscribing { "Received" } else { "Sent" });
         let sent = Line::new(Dir::Sent, f.target.clone(), f.payload.clone());
         self.sent.update(cx, |l, cx| l.push(sent, cx));
-        let job = session::publish_job(f);
+        let patterns = self.watched_patterns(cx);
+        let job = self.send_job(f, patterns, self.subscribing);
         cx.spawn(async move |this, cx| {
-            let r = job.await.unwrap_or_else(|e| Err(e.to_string()));
+            let (r, diff) = job.await.unwrap_or_else(|e| (Err(e.to_string()), None));
             this.update(cx, |t, cx| {
                 let line = match r {
                     Ok(m) => {
@@ -720,6 +754,9 @@ impl MessagingView {
                     }
                 };
                 t.sent.update(cx, |l, cx| l.push(line, cx));
+                if let Some(d) = diff {
+                    t.show_changes(d, cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -978,6 +1015,7 @@ impl MessagingView {
                         p,
                     ))
                     .child(field("Headers", boxed(&self.headers, p), p))
+                    .when(hosted, |d| d.child(self.watch_controls(cx)))
                     .when(!hosted, |d| {
                         d.child(
                             div().flex().child(

@@ -57,17 +57,30 @@ pub fn lag(c: Arc<KafkaClient>, group: String) -> JoinHandle<Result<GroupLag, St
     run(async move { c.group_lag(&group, &[]).await })
 }
 
-/// Produce, encoding with the registry when the plan names a subject.
+/// Produce after `lead`, encoding with the registry when the plan names a subject.
 pub fn produce(
     c: Arc<KafkaClient>,
     plan: ProducePlan,
+    lead: std::time::Duration,
 ) -> JoinHandle<Result<ProduceSummary, String>> {
     run(async move {
+        if !lead.is_zero() {
+            // A watcher started just before: let it attach first.
+            tokio::time::sleep(lead).await;
+        }
         let mut spec = plan.spec;
         if let (Some(subject), Some(json)) = (&plan.subject, &plan.json) {
             let reg = c.registry.clone().ok_or_else(|| {
                 anyhow::anyhow!("set a Schema Registry URL to encode with a subject")
             })?;
+            let schema = reg.latest_for_subject(subject).await?;
+            if let Some(want) = plan.expect.filter(|w| *w != schema.format()) {
+                anyhow::bail!(
+                    "subject {subject} holds a {} schema, not {want}. Pick {} or another subject.",
+                    schema.format(),
+                    schema.format()
+                );
+            }
             spec.value = Some(reg.encode(subject, json, None).await?);
         }
         let mut out = c.produce_specs(vec![spec]).await?;

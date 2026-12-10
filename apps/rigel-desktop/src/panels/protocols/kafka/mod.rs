@@ -26,7 +26,7 @@ use rigel_stream::config::KafkaProfile;
 use rigel_stream::kafka::{ClusterInfo, GroupLag, GroupSummary, KafkaClient, TopicInfo};
 use tokio::sync::mpsc::unbounded_channel;
 
-use self::model::{ConsumeForm, Form, ProduceForm, Sasl, Start};
+use self::model::{ConsumeForm, Form, ProduceForm, ProduceFormat, Sasl, Start};
 use super::form::{
     self, boxed, button, cell, field, heading, payload_box, seg, seg_sized, state_pill, toggle,
     toggle_disabled, with_suffix,
@@ -116,6 +116,10 @@ pub struct KafkaView {
     p_partition: Entity<InputState>,
     p_count: Entity<InputState>,
     p_subject: Entity<InputState>,
+    /// How the produced value is written (index into `ProduceFormat::ALL`).
+    p_format: usize,
+    /// "Watch from now": consume new messages while producing.
+    watch: bool,
     log: Entity<LogPane>,
     produced: Entity<LogPane>,
     /// Shown in an editor tab: the topic lives in the request bar.
@@ -127,6 +131,9 @@ pub struct KafkaView {
     /// Response view the hosting tab should switch to (taken once).
     pub(in crate::panels::protocols) resp_goto: Option<&'static str>,
 }
+
+/// How long a "Watch from now" listener gets to attach before the message goes out.
+const WATCH_LEAD: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// An action waiting for the connection.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -233,6 +240,8 @@ impl KafkaView {
             p_partition: form::input(window, cx, "auto", ""),
             p_count: form::input(window, cx, "1", "1"),
             p_subject: form::input(window, cx, "my-topic-value", ""),
+            p_format: 0,
+            watch: false,
             log,
             produced,
             hosted: false,
@@ -758,6 +767,11 @@ impl KafkaView {
 
     /// Start a live consume.
     pub fn start_consume(&mut self, cx: &mut Context<Self>) {
+        self.begin_consume(None, cx);
+    }
+
+    /// Start a consume; `from` overrides the Consume tab's start choice.
+    fn begin_consume(&mut self, from: Option<Start>, cx: &mut Context<Self>) {
         if self.consuming {
             return;
         }
@@ -766,7 +780,11 @@ impl KafkaView {
             cx.notify();
             return;
         };
-        let plan = match self.consume_form(cx).plan() {
+        let mut form = self.consume_form(cx);
+        if let Some(f) = from {
+            form.from = f;
+        }
+        let plan = match form.plan() {
             Ok(p) => p,
             Err(e) => {
                 self.status = Some(e);
@@ -780,7 +798,7 @@ impl KafkaView {
         let note = format!(
             "consuming {} from {}",
             plan.spec.destination,
-            self.from.name().to_lowercase()
+            form.from.name().to_lowercase()
         );
         session::start_consume(client, plan, tx, self.stop.clone());
         self.consuming = true;
@@ -848,6 +866,7 @@ impl KafkaView {
         }
         self.confirmed = false;
         let f = ProduceForm {
+            format: ProduceFormat::ALL[self.p_format.min(ProduceFormat::ALL.len() - 1)],
             topic: self.resolved_topic(cx),
             key: form::text(&self.p_key, cx),
             value: self.p_value.read(cx).text(),
@@ -864,15 +883,35 @@ impl KafkaView {
                 return;
             }
         };
+        if plan.expect.is_some() && !self.has_registry(cx) {
+            self.status = Some(format!(
+                "Set a Schema Registry URL on the Connection tab to produce {}",
+                f.format.name()
+            ));
+            cx.notify();
+            return;
+        }
         self.status = None;
+        // Watch from now: listen for new messages first, then send after a short lead.
+        let mut lead = std::time::Duration::ZERO;
+        if self.watch && !self.consuming {
+            self.begin_consume(Some(Start::Latest), cx);
+            if self.consuming {
+                lead = WATCH_LEAD;
+            }
+        }
         let sent = Line::new(
             super::model::Dir::Sent,
             format!("{} x{}", plan.spec.destination, plan.spec.count),
             f.value.clone(),
         );
         self.produced.update(cx, |l, cx| l.push(sent, cx));
-        self.resp_goto = Some("Produced");
-        let job = session::produce(client, plan);
+        self.resp_goto = Some(if lead.is_zero() {
+            "Produced"
+        } else {
+            "Consumed"
+        });
+        let job = session::produce(client, plan, lead);
         self.fetch(job, cx, |t, r, cx| {
             let line = match r {
                 Ok(s) => {
@@ -1461,21 +1500,70 @@ impl KafkaView {
                     cx,
                     |v: &mut Self, h| v.payload_h = h,
                 ))
+                .child(self.format_row(p, cx))
+                .child(cell("Headers", None, boxed(&self.p_headers, p), p))
                 .child(
                     div()
                         .flex()
-                        .items_end()
+                        .items_center()
                         .gap(s(12.))
-                        .child(cell("Headers", None, boxed(&self.p_headers, p), p))
-                        .child(cell("Schema subject", None, boxed(&self.p_subject, p), p))
+                        .child(toggle(
+                            "kafka-watch",
+                            "Watch from now",
+                            self.watch,
+                            p,
+                            cx,
+                            |t: &mut Self, cx| {
+                                t.watch = !t.watch;
+                                cx.notify();
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.faint))
+                                .child("Shows new messages on this topic while you produce."),
+                        )
                         .when(!hosted, |d| {
-                            d.child(
+                            d.child(div().flex_1()).child(
                                 button("kafka-produce", "Produce", true, p)
                                     .on_click(cx.listener(|this, _, _, cx| this.produce(cx))),
                             )
                         }),
                 ),
         )
+    }
+
+    /// Value format (Text, JSON, Avro, Protobuf) and, for the schema formats, the subject.
+    fn format_row(&mut self, p: crate::theme::Palette, cx: &mut Context<Self>) -> gpui::Div {
+        let names = ProduceFormat::ALL.map(|f| f.name());
+        let schema = ProduceFormat::ALL[self.p_format.min(ProduceFormat::ALL.len() - 1)]
+            .registry_format()
+            .is_some();
+        div()
+            .flex()
+            .items_end()
+            .gap(s(12.))
+            .child(cell(
+                "Value format",
+                Some(340.),
+                seg_sized(
+                    "kafka-format",
+                    &names,
+                    self.p_format,
+                    form::CTRL_H - 2.0,
+                    p,
+                    cx,
+                    |t: &mut Self, ix, cx| {
+                        t.p_format = ix;
+                        cx.notify();
+                    },
+                ),
+                p,
+            ))
+            .when(schema, |d| {
+                d.child(cell("Schema subject", None, boxed(&self.p_subject, p), p))
+            })
     }
 
     fn groups_tab(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
