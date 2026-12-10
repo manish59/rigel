@@ -248,3 +248,38 @@ fn imports_with_no_project_ask_which_project(cx: &mut TestAppContext) {
     );
     assert_ne!(first, second);
 }
+
+/// An empty name in the New project dialog says "project", not "folder" (QA A1.4); New
+/// folder keeps "folder".
+#[gpui::test]
+fn an_empty_project_name_is_refused_in_project_words(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    let (view, vcx) = open_app(cx, &c.dir);
+    for (project, want) in [
+        (true, "Give the project a name."),
+        (false, "Give the folder a name."),
+    ] {
+        vcx.update(|w, a| {
+            view.update(a, |v, cx| {
+                if project {
+                    v.open_new_project(w, cx);
+                } else {
+                    v.open_new_collection(w, cx);
+                }
+                let name = v.welcome.new_collection.as_ref().unwrap().name.clone();
+                name.update(cx, |s, cx| s.set_value("", w, cx));
+            })
+        });
+        // The edit's Change event clears the error: let it run first.
+        vcx.run_until_parked();
+        vcx.update(|w, a| view.update(a, |v, cx| v.create_new_collection(w, cx)));
+        let err = view.read_with(vcx, |v, _| {
+            v.welcome
+                .new_collection
+                .as_ref()
+                .and_then(|d| d.error.clone())
+        });
+        assert_eq!(err.as_deref(), Some(want));
+        vcx.update(|_, a| view.update(a, |v, cx| v.close_new_collection(cx)));
+    }
+}

@@ -970,7 +970,10 @@ impl AppView {
 /// A fixed-width method badge.
 pub fn method_badge(method: &str, p: Palette, w: f32) -> impl IntoElement {
     div()
-        .w(s(w))
+        // Width 0 means "as wide as the text" (a pinned tab): a zero width would wrap the
+        // method one letter per line.
+        .when(w > 0.0, |d| d.w(s(w)))
+        .whitespace_nowrap()
         .flex_none()
         .text_size(s(10.))
         .font_family(font::MONO)
