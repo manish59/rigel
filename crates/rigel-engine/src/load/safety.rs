@@ -163,6 +163,27 @@ mod tests {
     }
 
     #[test]
+    fn allow_hosts_forms() {
+        let hosts = vec!["gateway:80".to_owned(), "other:80".to_owned()];
+        let mut p = LoadProfile::named("x");
+        for (allow, left) in [
+            (vec!["gateway"], vec!["other:80"]),
+            (vec!["gateway:80"], vec!["other:80"]),
+            (vec!["gateway:8080"], vec!["gateway:80", "other:80"]),
+            (vec!["gateway", "other:80"], vec![]),
+        ] {
+            p.allow_hosts = allow.into_iter().map(String::from).collect();
+            assert_eq!(needs_confirmation(&p, &hosts), left, "{:?}", p.allow_hosts);
+        }
+        let g = vec![
+            "a.staging.example.com:443".to_owned(),
+            "example.com:443".to_owned(),
+        ];
+        p.allow_hosts = vec!["*.staging.example.com".into()];
+        assert_eq!(needs_confirmation(&p, &g), vec!["example.com:443"]);
+    }
+
+    #[test]
     fn gate_refuses_until_confirmed() {
         let p = LoadProfile::named("x");
         let gate = HostGate::new(&p, false, None);

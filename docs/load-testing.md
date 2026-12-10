@@ -53,7 +53,9 @@ assertion (a failed `pm.test`) and other.
 
 - Loopback, private and link-local hosts are allowed. Anything else needs `--yes` (the desktop
   app asks, naming the host and the peak), or `allow_hosts = ["*.staging.example.com"]` in the
-  profile. A URL built by a script at run time is checked too.
+  profile (put it above the first `[table]` header; a profile-level key after a table is
+  rejected with a message). Entries match `host`, `host:port` or `*.suffix`. A URL built by a
+  script at run time is checked too.
 - The workspace policy (`--policy`, `.rigel/policy.toml`) applies to every send.
 - Hard caps refuse typos: `cap_vus` (default 1000), `cap_rate` (default 5000/s); raise them in
   the profile on purpose.

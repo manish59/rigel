@@ -328,9 +328,57 @@ fn io_err(path: &Path, source: std::io::Error) -> FsError {
     }
 }
 
+/// Profile-level keys that are not valid inside any sub-table of a profile.
+const PROFILE_KEYS: &[&str] = &[
+    "allow_hosts",
+    "cap_vus",
+    "cap_rate",
+    "timeout_ms",
+    "grace",
+    "workers",
+    "think",
+    "executor",
+    "vus",
+    "rate",
+    "max_vus",
+    "data_file",
+    "seed",
+    "setup",
+    "environment",
+    "iterations",
+];
+
+/// A profile-level key written after a `[table]` header belongs to that table and
+/// would be ignored silently; name it so the user can move it above the first table.
+fn misplaced_key(text: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    for (name, v) in &table {
+        let subs: Vec<&toml::Table> = match v {
+            toml::Value::Table(t) => vec![t],
+            toml::Value::Array(a) => a.iter().filter_map(toml::Value::as_table).collect(),
+            _ => continue,
+        };
+        for t in subs {
+            if let Some(k) = PROFILE_KEYS.iter().find(|k| t.contains_key(**k)) {
+                return Some(format!(
+                    "`{k}` is inside the `{name}` table, so it does not apply to the profile; \
+                     move it above the first [table] header"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// Load one load profile file.
 pub fn load_profile(path: &Path) -> Result<LoadProfile, FsError> {
     let text = crate::fs::read_text(path)?;
+    if let Some(msg) = misplaced_key(&text) {
+        return Err(io_err(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, msg),
+        ));
+    }
     let mut p: LoadProfile = toml::from_str(&text).map_err(|source| FsError::Parse {
         path: path.to_owned(),
         source,
@@ -422,6 +470,25 @@ mod tests {
         let m = load_profile(&dir.path().join("load/min.load.toml")).unwrap();
         assert_eq!(m, LoadProfile::named("m"));
         delete_profile(&path).unwrap();
+    }
+
+    #[test]
+    fn misplaced_profile_key_is_an_error_and_top_level_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.load.toml");
+        std::fs::write(
+            &f,
+            "name = \"a\"\nallow_hosts = [\"gateway\"]\n[[thresholds]]\nexpr = \"p95<1s\"\n",
+        )
+        .unwrap();
+        assert_eq!(load_profile(&f).unwrap().allow_hosts, vec!["gateway"]);
+        std::fs::write(
+            &f,
+            "name = \"a\"\n[[thresholds]]\nexpr = \"p95<1s\"\n\nallow_hosts = [\"gateway\"]\n",
+        )
+        .unwrap();
+        let e = load_profile(&f).unwrap_err().to_string();
+        assert!(e.contains("allow_hosts") && e.contains("thresholds"), "{e}");
     }
 
     #[test]
