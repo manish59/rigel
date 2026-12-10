@@ -1,0 +1,13 @@
+/* Small tweaks only: readable images and a calmer table style. */
+.content main img {
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--table-border-color);
+  border-radius: 6px;
+}
+.content main table {
+  width: 100%;
+}
+.content main blockquote {
+  border-inline-start: 4px solid var(--links);
+}

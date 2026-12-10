@@ -1,0 +1,20 @@
+[book]
+title = "Rigel user guide"
+authors = ["The Rigel contributors"]
+description = "Rigel is a fast, native, open-source tool for end-to-end testing of full-stack apps."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+site-url = "/rigel/"
+git-repository-url = "https://github.com/manish59/rigel"
+edit-url-template = "https://github.com/manish59/rigel/edit/main/site/src/{path}"
+default-theme = "light"
+preferred-dark-theme = "navy"
+additional-css = ["theme/rigel.css"]
+
+[output.html.search]
+enable = true
