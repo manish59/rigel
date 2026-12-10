@@ -635,6 +635,61 @@ fn a_tab_moved_to_another_folder_keeps_its_baseline(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_real_move_across_keeps_the_tab_and_its_baseline(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    // The tab belongs to another top-level folder (the file moved there, same bytes).
+    let other_dir = tempfile::tempdir().unwrap();
+    let other = other_dir.path().to_path_buf();
+    let root = view.read_with(cx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    std::fs::rename(root.join(&a), other.join(&a)).unwrap();
+    view.update(cx, |v, _| {
+        v.disk.move_seen(&root.join(&a), other.join(&a));
+        v.tabs[0].folder = Some(other.clone());
+    });
+    type_url(&view, cx, "http://x/moved");
+    // Move it back into the current folder with the app's own code.
+    view.update(cx, |v, cx| v.move_across(&other, &a, "", cx));
+    let (src, folder, seen_new, seen_old) = view.read_with(cx, |v, _| {
+        (
+            v.tabs[0].src.clone(),
+            v.tabs[0].folder.clone(),
+            v.disk.seen_hash(&root.join(&a)).is_some(),
+            v.disk.seen_hash(&other.join(&a)).is_some(),
+        )
+    });
+    assert_eq!(src.as_deref(), Some(a.as_str()));
+    assert_eq!(folder.as_deref(), Some(root.as_path()));
+    assert!(seen_new && !seen_old, "the baseline moved with the file");
+    elapse(cx, 3000);
+    assert!(read(&c, &a).contains("x/moved"), "{}", read(&c, &a));
+    assert!(no_conflict(&view, cx));
+}
+
+#[gpui::test]
+fn save_as_stops_tracking_the_old_file(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    let root = view.read_with(cx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    assert!(view.read_with(cx, |v, _| v.disk.seen_hash(&root.join(&a)).is_some()));
+    view.update(cx, |v, cx| v.save_as("copy", cx));
+    let (old, new_src) = view.read_with(cx, |v, _| {
+        (
+            v.disk.seen_hash(&root.join(&a)).is_some(),
+            v.tabs[0].src.clone(),
+        )
+    });
+    let new_src = new_src.expect("the tab is on the new file");
+    assert_ne!(new_src, a);
+    assert!(!old, "the old path is no longer tracked");
+    assert!(view.read_with(cx, |v, _| v.disk.seen_hash(&root.join(&new_src)).is_some()));
+}
+
+#[gpui::test]
 fn every_proto_kind_opens_without_being_rewritten(cx: &mut TestAppContext) {
     let c = Collection::new();
     let kinds = [

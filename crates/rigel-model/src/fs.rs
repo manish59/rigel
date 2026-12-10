@@ -12,6 +12,7 @@
 //! local to the request that changed. Environments live in the project
 //! (`<project>/environments/`, see [`crate::project`]).
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -105,7 +106,132 @@ fn to_toml<T: Serialize>(path: &Path, value: &T) -> Result<String, FsError> {
 
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), FsError> {
     let text = to_toml(path, value)?;
+    let text = match literal_scripts(&text, std::fs::read_to_string(path).ok().as_deref()) {
+        Cow::Borrowed(_) => text,
+        Cow::Owned(t) => t,
+    };
     write_text(path, &text)
+}
+
+/// Multi-line script `code` values, as `'''` literal blocks wherever a literal string can hold
+/// them (backslashes and quotes stay readable, and a hand-written literal block is not
+/// churned by a save into `"""`). A value the previous file already held as a basic string
+/// keeps that style. The result is checked: if it does not parse to exactly what the
+/// serializer wrote, the serializer's text is returned unchanged.
+fn literal_scripts<'a>(text: &'a str, previous: Option<&str>) -> Cow<'a, str> {
+    let found = basic_code_blocks(text);
+    if found.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    let keep: Vec<String> = previous
+        .map(|p| basic_code_blocks(p).into_iter().map(|b| b.2).collect())
+        .unwrap_or_default();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    let mut changed = false;
+    for (start, end, value) in found {
+        let literal_ok = !value.contains("'''")
+            && !value.ends_with('\'')
+            && !value
+                .chars()
+                .any(|c| (c.is_control() && c != '\n' && c != '\t') || c == '\u{7f}')
+            && !keep.contains(&value);
+        if literal_ok {
+            out.push_str(&text[at..start]);
+            out.push_str("code = '''\n");
+            out.push_str(&value);
+            out.push_str("'''");
+            at = end;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Cow::Borrowed(text);
+    }
+    out.push_str(&text[at..]);
+    match (
+        toml::from_str::<toml::Table>(text),
+        toml::from_str::<toml::Table>(&out),
+    ) {
+        (Ok(a), Ok(b)) if a == b => Cow::Owned(out),
+        _ => Cow::Borrowed(text),
+    }
+}
+
+/// `(start, end, decoded value)` of every `code = """…"""` basic string that starts a line
+/// outside any other string or comment in `text`.
+fn basic_code_blocks(text: &str) -> Vec<(usize, usize, String)> {
+    let b = text.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    let mut line_start = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\n' => {
+                i += 1;
+                line_start = i;
+            }
+            b'#' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'"' if b[i..].starts_with(b"\"\"\"") => {
+                let is_code = text.get(line_start..i) == Some("code = ");
+                let mut j = i + 3;
+                let mut end = None;
+                while j < b.len() {
+                    match b[j] {
+                        b'\\' => j += 2,
+                        b'"' => {
+                            let n = b[j..].iter().take_while(|c| **c == b'"').count();
+                            if n >= 3 {
+                                end = Some(j + n.min(5));
+                                break;
+                            }
+                            j += n;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                let Some(end) = end else { break };
+                if is_code
+                    && (end == b.len() || b[end] == b'\n')
+                    && let Some(src) = text.get(line_start..end)
+                    && let Ok(t) = toml::from_str::<toml::Table>(src)
+                    && let Some(toml::Value::String(v)) = t.get("code")
+                {
+                    found.push((line_start, end, v.clone()));
+                }
+                i = end;
+            }
+            b'\'' if b[i..].starts_with(b"'''") => {
+                let mut j = i + 3;
+                while j < b.len() && !b[j..].starts_with(b"'''") {
+                    j += 1;
+                }
+                if j >= b.len() {
+                    break;
+                }
+                while j < b.len() && b[j] == b'\'' {
+                    j += 1;
+                }
+                i = j;
+            }
+            q @ (b'"' | b'\'') => {
+                i += 1;
+                while i < b.len() && b[i] != b'\n' && b[i] != q {
+                    if q == b'"' && b[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    found
 }
 
 fn write_text(path: &Path, text: &str) -> Result<(), FsError> {
@@ -825,6 +951,119 @@ pm.test("ok", () => {});
         assert!(!written.contains('\r'));
         save_request(&p, &first_request(&load_collection(root).unwrap())).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), written);
+    }
+
+    fn script_request(pre: &str, tests: &str) -> Request {
+        let mut req = Request::new("S", "GET", "u");
+        req.scripts.pre_request = Some(Script {
+            lang: ScriptLang::default(),
+            code: pre.to_owned(),
+        });
+        req.scripts.tests = Some(Script {
+            lang: ScriptLang::default(),
+            code: tests.to_owned(),
+        });
+        req
+    }
+
+    #[test]
+    fn a_literal_script_without_backslashes_stays_literal() {
+        let dir = project_dir();
+        let p = dir.path().join("lit.req.toml");
+        let src = "name = \"L\"\nseq = 0\nmethod = \"GET\"\nurl = \"u\"\n\n[scripts.tests]\nlang = \"js\"\ncode = '''\npm.test(\"ok\", () => {});\nlet y = 1;\n'''\n";
+        std::fs::write(&p, src).unwrap();
+        let req: Request = toml::from_str(src).unwrap();
+        save_request(&p, &req).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), src);
+        // Saved fresh (no previous file), the script is a literal block too.
+        let q = dir.path().join("fresh.req.toml");
+        save_request(&q, &req).unwrap();
+        assert_eq!(std::fs::read_to_string(&q).unwrap(), src);
+    }
+
+    #[test]
+    fn script_code_always_round_trips_and_saves_stably() {
+        let pieces = [
+            "a",
+            "\n",
+            "\"",
+            "\"\"",
+            "'",
+            "'''",
+            "\\",
+            "\t",
+            "\r",
+            "\u{7f}",
+            "code = \"\"\"",
+            "\"\"\"",
+            "",
+        ];
+        // Every string of up to 3 pieces, plus a deterministic sample of 4 to 6 pieces.
+        let mut cases: Vec<String> = vec![String::new()];
+        let mut layer: Vec<String> = vec![String::new()];
+        for _ in 0..3 {
+            let mut next = Vec::new();
+            for base in &layer {
+                for p in pieces {
+                    next.push(format!("{base}{p}"));
+                }
+            }
+            cases.extend(next.iter().cloned());
+            layer = next;
+        }
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for n in [4usize, 5, 6] {
+            for _ in 0..1500 {
+                let mut t = String::new();
+                for _ in 0..n {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                    t.push_str(pieces[(x % pieces.len() as u64) as usize]);
+                }
+                cases.push(t);
+            }
+        }
+        let dir = project_dir();
+        let p = dir.path().join("prop.req.toml");
+        // What `write` produces, without the fsync of a real file for every case.
+        let render = |req: &Request, previous: Option<&str>| -> String {
+            let text = to_toml(&p, req).unwrap();
+            literal_scripts(&text, previous).into_owned()
+        };
+        for (n, c) in cases.iter().enumerate() {
+            let other = &cases[(n * 7 + 3) % cases.len()];
+            let req = script_request(c, other);
+            let before = render(&script_request(other, c), None);
+            for previous in [None, Some(before.as_str())] {
+                let first = render(&req, previous);
+                let back: Request = toml::from_str(&first)
+                    .unwrap_or_else(|e| panic!("{c:?} / {other:?}: {e}\n{first}"));
+                assert_eq!(back, req, "{c:?} / {other:?}");
+                assert_eq!(render(&back, Some(&first)), first, "{c:?} / {other:?}");
+            }
+            // The real save path, on a sample.
+            if n % 97 == 0 {
+                let _ = std::fs::remove_file(&p);
+                save_request(&p, &script_request(other, c)).unwrap();
+                save_request(&p, &req).unwrap();
+                let first = std::fs::read_to_string(&p).unwrap();
+                assert_eq!(toml::from_str::<Request>(&first).unwrap(), req, "{c:?}");
+                save_request(&p, &req).unwrap();
+                assert_eq!(std::fs::read_to_string(&p).unwrap(), first, "{c:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_code_key_inside_another_string_is_not_rewritten() {
+        let dir = project_dir();
+        let p = dir.path().join("nest.req.toml");
+        let inner = "x = \"\"\"\ncode = \"\"\"\nselect 1\n\"\"\"\n";
+        save_request(&p, &script_request(inner, "y = \"z\"")).unwrap();
+        let back: Request = toml::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(back.scripts.pre_request.unwrap().code, inner);
+        assert_eq!(back.scripts.tests.unwrap().code, "y = \"z\"");
     }
 
     #[test]

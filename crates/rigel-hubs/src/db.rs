@@ -58,36 +58,89 @@ fn poolable(kind: &str) -> bool {
     kind == "postgres"
 }
 
-/// `sql` without `-- line` and `/* block */` comments (string literals are not parsed:
-/// a stray marker inside one only makes the check stricter).
+/// `sql` without `-- line` and `/* block */` comments. Comment markers inside `'…'` and
+/// `"…"` literals and Postgres `$tag$…$tag$` bodies are text, not comments, and are kept.
 fn strip_comments(sql: &str) -> String {
+    let cs: Vec<char> = sql.chars().collect();
     let mut out = String::with_capacity(sql.len());
-    let mut it = sql.chars().peekable();
-    while let Some(c) = it.next() {
-        match (c, it.peek()) {
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        let next = cs.get(i + 1).copied();
+        match (c, next) {
             ('-', Some('-')) => {
-                for n in it.by_ref() {
-                    if n == '\n' {
-                        out.push('\n');
-                        break;
-                    }
+                while i < cs.len() && cs[i] != '\n' {
+                    i += 1;
                 }
+                // The newline itself is copied by the next turn.
             }
             ('/', Some('*')) => {
-                it.next();
-                let mut prev = ' ';
-                for n in it.by_ref() {
-                    if prev == '*' && n == '/' {
-                        break;
-                    }
-                    prev = n;
+                i += 2;
+                while i < cs.len() && !(cs[i] == '*' && cs.get(i + 1) == Some(&'/')) {
+                    i += 1;
                 }
+                i = (i + 2).min(cs.len());
                 out.push(' ');
             }
-            _ => out.push(c),
+            ('\'' | '"', _) => {
+                // A doubled quote inside is two adjacent literals: the same result.
+                // `E'…'` (Postgres escape string): a backslash skips the next character.
+                let escapes = c == '\''
+                    && i > 0
+                    && matches!(cs[i - 1], 'E' | 'e')
+                    && (i == 1 || !(cs[i - 2].is_alphanumeric() || cs[i - 2] == '_'));
+                out.push(c);
+                i += 1;
+                while i < cs.len() {
+                    let ch = cs[i];
+                    out.push(ch);
+                    i += 1;
+                    if escapes && ch == '\\' && i < cs.len() {
+                        out.push(cs[i]);
+                        i += 1;
+                    } else if ch == c {
+                        break;
+                    }
+                }
+            }
+            ('$', _) if i == 0 || !(cs[i - 1].is_alphanumeric() || cs[i - 1] == '_') => {
+                match dollar_tag(&cs[i..]) {
+                    Some(tag) => {
+                        let end = find_tag(&cs, i + tag.len(), &tag).unwrap_or(cs.len());
+                        out.extend(&cs[i..end]);
+                        i = end;
+                    }
+                    None => {
+                        out.push(c);
+                        i += 1;
+                    }
+                }
+            }
+            _ => {
+                out.push(c);
+                i += 1;
+            }
         }
     }
     out
+}
+
+/// The `$tag$` (or `$$`) a dollar-quoted string opens with, at the start of `cs`.
+fn dollar_tag(cs: &[char]) -> Option<Vec<char>> {
+    let rest = cs.get(1..)?;
+    let n = rest
+        .iter()
+        .take_while(|c| c.is_alphanumeric() || **c == '_')
+        .count();
+    let valid = n == 0 || !rest[0].is_ascii_digit();
+    (valid && rest.get(n) == Some(&'$')).then(|| cs[..n + 2].to_vec())
+}
+
+/// Index just past the next `tag` in `cs` at or after `from`.
+fn find_tag(cs: &[char], from: usize, tag: &[char]) -> Option<usize> {
+    (from..cs.len().saturating_sub(tag.len() - 1))
+        .find(|&k| cs[k..k + tag.len()] == *tag)
+        .map(|k| k + tag.len())
 }
 
 /// Whether `word` appears in `text` as a whole word.
@@ -220,9 +273,15 @@ impl DbPool {
             .lock()
             .map(|mut m| m.drain().flat_map(|(_, v)| v).map(|(o, _)| o).collect())
             .unwrap_or_default();
+        // Together and under one deadline: a hung server cannot block shutdown.
+        let mut set = tokio::task::JoinSet::new();
         for o in all {
-            let _ = o.db.close().await;
+            set.spawn(async move { o.db.close().await });
         }
+        let _ = tokio::time::timeout(CLOSE_TIMEOUT, async {
+            while set.join_next().await.is_some() {}
+        })
+        .await;
     }
 
     /// How many idle connections are held.
@@ -239,39 +298,20 @@ impl std::fmt::Debug for DbPool {
     }
 }
 
-/// What identifies a connection: its effective settings for the run's environment and the
-/// values of what it names (`{{placeholders}}` from the variables; `user_var`,
-/// `password_var`, `url_var` through `secret`, the same lookup resolving uses), so a
-/// changed host or password means a different connection. Only a hash is kept: the
-/// values themselves are never stored or logged.
-fn fingerprint_of(
-    config: &ConnectionConfig,
-    vars: &VariableScopes,
-    secret: &dyn Fn(&str) -> Option<String>,
-    extra: &str,
-) -> u64 {
+/// What identifies a connection: a hash of its resolved settings, so a changed host or
+/// password means a different connection. It takes the already resolved `spec` (variables
+/// and secrets read once, by `resolve`). Only a hash is kept: the values themselves are
+/// never stored or logged.
+fn fingerprint_of(spec: &rigel_db::ConnectionSpec, extra: &str) -> u64 {
     use std::hash::{Hash, Hasher};
-    let text = format!("{config:?}");
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
+    // `Debug` redacts the secrets and leaves out the limits: hash those by hand.
+    format!("{spec:?}").hash(&mut h);
+    spec.password.hash(&mut h);
+    spec.url.hash(&mut h);
+    spec.timeout_ms.hash(&mut h);
+    spec.max_rows.hash(&mut h);
     extra.hash(&mut h);
-    let mut rest = text.as_str();
-    while let Some(i) = rest.find("{{") {
-        rest = &rest[i + 2..];
-        if let Some(j) = rest.find("}}") {
-            let n = rest[..j].trim();
-            n.hash(&mut h);
-            vars.resolve(n).hash(&mut h);
-            rest = &rest[j + 2..];
-        }
-    }
-    for n in [&config.user_var, &config.password_var, &config.url_var]
-        .into_iter()
-        .flatten()
-    {
-        n.hash(&mut h);
-        secret(n).hash(&mut h);
-    }
     h.finish()
 }
 
@@ -440,10 +480,7 @@ impl DbHub {
             self.production,
             self.allow_prod_writes
         );
-        let key: PoolKey = (
-            plain.clone(),
-            fingerprint_of(&config, &self.vars, &|n| ctx.secret(n), &plain),
-        );
+        let key: PoolKey = (plain.clone(), fingerprint_of(&spec, &plain));
         if let Some(pool) = self.pool.get() {
             loop {
                 let (got, stale) = pool.take(&key);
@@ -877,9 +914,11 @@ mod tests {
         connects: Arc<AtomicUsize>,
         alive: Arc<AtomicBool>,
         log: Arc<std::sync::Mutex<Vec<String>>>,
+        hang_close: Arc<AtomicBool>,
     }
 
     struct FakeConn {
+        hang_close: Arc<AtomicBool>,
         alive: Arc<AtomicBool>,
         log: Arc<std::sync::Mutex<Vec<String>>>,
     }
@@ -894,7 +933,14 @@ mod tests {
         ) -> BoxFuture<'a, DbResult<Box<dyn DbConnection>>> {
             self.connects.fetch_add(1, Ordering::SeqCst);
             let (alive, log) = (self.alive.clone(), self.log.clone());
-            Box::pin(async move { Ok(Box::new(FakeConn { alive, log }) as Box<dyn DbConnection>) })
+            let hang_close = self.hang_close.clone();
+            Box::pin(async move {
+                Ok(Box::new(FakeConn {
+                    alive,
+                    log,
+                    hang_close,
+                }) as Box<dyn DbConnection>)
+            })
         }
     }
 
@@ -930,7 +976,13 @@ mod tests {
             })
         }
         fn close<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
-            Box::pin(async { Ok(()) })
+            let hang = self.hang_close.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
         }
     }
 
@@ -939,6 +991,7 @@ mod tests {
         pool: Arc<DbPool>,
         connects: Arc<AtomicUsize>,
         alive: Arc<AtomicBool>,
+        hang_close: Arc<AtomicBool>,
         log: Arc<std::sync::Mutex<Vec<String>>>,
         registry: Registry,
     }
@@ -951,17 +1004,20 @@ mod tests {
             let connects = Arc::new(AtomicUsize::new(0));
             let alive = Arc::new(AtomicBool::new(true));
             let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let hang_close = Arc::new(AtomicBool::new(false));
             let mut registry = Registry::new();
             registry.register(Arc::new(Fake {
                 connects: connects.clone(),
                 alive: alive.clone(),
                 log: log.clone(),
+                hang_close: hang_close.clone(),
             }));
             Rig {
                 dir,
                 pool: DbPool::new(),
                 connects,
                 alive,
+                hang_close,
                 log,
                 registry,
             }
@@ -1029,6 +1085,36 @@ mod tests {
             "{log:?}"
         );
         assert_eq!(rig.pool.idle_count(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_second_run_reuses_the_same_connection() {
+        let rig = Rig::new(FILE);
+        let a = rig.hub(None, Default::default());
+        let first = a.open("d").await.unwrap();
+        assert_eq!(rig.pool.idle_count(), 0, "leased, not idle");
+        a.close_all().await;
+        assert_eq!(rig.pool.idle_count(), 1);
+        let b = rig.hub(None, Default::default());
+        let second = b.open("d").await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second), "the same connection");
+        assert_eq!(rig.connects(), 1);
+        assert_eq!(rig.pool.idle_count(), 0, "leased again");
+        b.close_all().await;
+        assert_eq!(rig.pool.idle_count(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn close_idle_gives_up_on_a_hung_server() {
+        let rig = Rig::new(FILE);
+        let a = rig.hub(None, Default::default());
+        a.open("d").await.unwrap();
+        a.close_all().await;
+        rig.hang_close.store(true, Ordering::SeqCst);
+        let t = Instant::now();
+        rig.pool.close_idle().await;
+        assert!(t.elapsed() < CLOSE_TIMEOUT + Duration::from_secs(3));
+        assert_eq!(rig.pool.idle_count(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1128,37 +1214,70 @@ mod tests {
 mod vars_tests {
     use super::*;
 
+    fn spec(host: &str, password: Option<&str>) -> rigel_db::ConnectionSpec {
+        let mut s = rigel_db::ConnectionSpec::new("postgres");
+        s.host = Some(host.to_owned());
+        s.password = password.map(str::to_owned);
+        s
+    }
+
     #[test]
-    fn fingerprint_follows_the_values_a_connection_names() {
-        let c: ConnectionConfig = toml::from_str(
-            "kind = \"postgres\"\nhost = \"{{db_host}}\"\npassword_var = \"DB_PW\"\n",
-        )
-        .unwrap();
-        let mut v = VariableScopes::default();
-        v.environment.insert("db_host".into(), "a".into());
-        v.environment.insert("other".into(), "x".into());
-        let none = |_: &str| None;
-        let base = fingerprint_of(&c, &v, &none, "");
-        v.environment.insert("other".into(), "y".into());
+    fn fingerprint_follows_the_resolved_values() {
+        let base = fingerprint_of(&spec("a", None), "");
+        assert_eq!(fingerprint_of(&spec("a", None), ""), base);
+        assert_ne!(fingerprint_of(&spec("b", None), ""), base, "host changed");
+        assert_ne!(
+            fingerprint_of(&spec("a", Some("s3")), ""),
+            base,
+            "secret set"
+        );
+        assert_ne!(
+            fingerprint_of(&spec("a", Some("s4")), ""),
+            fingerprint_of(&spec("a", Some("s3")), ""),
+            "secret changed (Debug redacts it, the hash must not)"
+        );
+        assert_ne!(fingerprint_of(&spec("a", None), "x"), base, "extra");
+        let mut slow = spec("a", None);
+        slow.timeout_ms += 1;
+        assert_ne!(fingerprint_of(&slow, ""), base, "limits");
+    }
+
+    #[test]
+    fn comments_inside_literals_are_text() {
+        assert_eq!(strip_comments("select 1 -- x\nfrom t"), "select 1 \nfrom t");
+        assert_eq!(strip_comments("a /* b */ c"), "a   c");
+        assert_eq!(strip_comments("select '-- not'"), "select '-- not'");
         assert_eq!(
-            fingerprint_of(&c, &v, &none, ""),
-            base,
-            "unrelated variables"
+            strip_comments("select 'it''s /* x */'"),
+            "select 'it''s /* x */'"
         );
-        v.environment.insert("db_host".into(), "b".into());
-        assert_ne!(fingerprint_of(&c, &v, &none, ""), base, "host changed");
-        v.environment.insert("db_host".into(), "a".into());
-        let pw = |n: &str| (n == "DB_PW").then(|| "s3".to_owned());
-        assert_ne!(
-            fingerprint_of(&c, &v, &pw, ""),
-            base,
-            "secret changed or set"
+        assert_eq!(strip_comments("select \"a--b\" -- c"), "select \"a--b\" ");
+        assert_eq!(
+            strip_comments("do $$ begin /* keep */ end $$ -- gone"),
+            "do $$ begin /* keep */ end $$ "
         );
-        let pw2 = |n: &str| (n == "DB_PW").then(|| "s4".to_owned());
-        assert_ne!(
-            fingerprint_of(&c, &v, &pw2, ""),
-            fingerprint_of(&c, &v, &pw, "")
+        assert_eq!(
+            strip_comments("select $fn$ -- keep $$ $fn$ /* gone */"),
+            "select $fn$ -- keep $$ $fn$  "
         );
+        // `$1` is a parameter, not a quote.
+        assert_eq!(strip_comments("select $1 -- c"), "select $1 ");
+        // An unterminated literal keeps the rest as text.
+        assert_eq!(strip_comments("select 'a -- b"), "select 'a -- b");
+    }
+
+    #[test]
+    fn a_comment_marker_in_a_string_does_not_hide_a_session_statement() {
+        assert!(changes_session("select '--'; set x = 1"));
+        assert!(changes_session("select '/*'; begin; select '*/'"));
+        // A backslash escapes the quote in an E'' string, so the comment marker is inside it.
+        assert!(changes_session("select E'\\' -- ', 1; set role x"));
+        assert_eq!(
+            strip_comments("select E'\\' -- ' -- c"),
+            "select E'\\' -- ' "
+        );
+        // Without the E prefix a backslash is an ordinary character.
+        assert_eq!(strip_comments("select '\\' -- c"), "select '\\' ");
     }
 }
 

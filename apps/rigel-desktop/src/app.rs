@@ -2266,8 +2266,16 @@ impl AppView {
                 let id = self.tabs[ix].id;
                 self.autosave_failed.remove(&id);
                 self.autosave_edited.remove(&id);
+                // The file the tab was on before (Save As of a saved request): once the
+                // tab points at the new file, autosave must stop tracking the old one.
+                let old = self.tabs[ix].folder.clone().zip(self.tabs[ix].src.clone());
                 self.tabs[ix].folder = Some(root);
                 self.mark_saved(ix, path, &name, cx);
+                if let Some((old_root, old_src)) = old {
+                    self.disk_forget_file(&old_root, &old_src);
+                    // A conflict banner belongs to the old file, not the new one.
+                    self.disk_forget(id);
+                }
                 self.proto_saved(ix, &req, cx);
                 self.toast("Saved", cx);
                 self.expanded.extend(opened);
