@@ -18,7 +18,7 @@ use crate::error::WorkspaceError;
 use crate::response_cache::ResponseRef;
 use crate::util::write_atomic;
 
-const SESSION_VERSION: u32 = 1;
+const SESSION_VERSION: u32 = 2;
 
 /// One open tab.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
