@@ -450,6 +450,7 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                 body_contains: m.body_contains.clone(),
                 json_path: m.json_path.clone(),
                 json_value,
+                ..Default::default()
             };
             let empty = filter == MessageMatch::default();
             r.kind = RequestKind::Message;
@@ -465,6 +466,7 @@ fn step_item(n: usize, step: &Step, listen: &[String]) -> Result<Request, String
                     },
                     filter: (!empty).then_some(filter),
                     timeout_ms: step.timeout_ms.unwrap_or(10_000),
+                    ..Default::default()
                 }),
                 ..Default::default()
             });

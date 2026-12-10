@@ -85,6 +85,7 @@ impl MatchArgs {
             body_contains: self.match_body.clone(),
             json_path,
             header,
+            ..Default::default()
         })
     }
 }
@@ -215,6 +216,25 @@ pub enum RedisCommand {
         #[command(flatten)]
         recv: RecvArgs,
     },
+    /// XREADGROUP: read new entries as a consumer of a group (created with MKSTREAM when
+    /// missing) and acknowledge them, unless `--no-ack`.
+    Xreadgroup {
+        stream: String,
+        /// Consumer group.
+        #[arg(long)]
+        group: String,
+        /// Consumer name within the group.
+        #[arg(long)]
+        consumer: String,
+        /// Id a newly created group starts after (`$`: only new entries, `0`: the whole stream).
+        #[arg(long, default_value = "$")]
+        start: String,
+        /// Leave the entries pending (do not XACK); acknowledge later with `redis xack`.
+        #[arg(long)]
+        no_ack: bool,
+        #[command(flatten)]
+        recv: RecvArgs,
+    },
     /// XACK entries.
     Xack {
         stream: String,
@@ -302,6 +322,25 @@ pub async fn redis(args: RedisArgs, json: bool) -> Result<bool> {
                 _ => None,
             };
             let reader = c.stream_reader(&stream, from.as_deref(), grp).await?;
+            let mut src = BatchSource::new(reader, Duration::from_millis(500));
+            let r = collect(&mut src, &recv).await?;
+            out("redis", json, !r.timed_out, &r)
+        }
+        RedisCommand::Xreadgroup {
+            stream,
+            group,
+            consumer,
+            start,
+            no_ack,
+            recv,
+        } => {
+            c.xgroup_create(&stream, &group, &start, true).await?;
+            let mut reader = c
+                .stream_reader(&stream, None, Some((group.as_str(), consumer.as_str())))
+                .await?;
+            if no_ack {
+                reader = reader.without_ack();
+            }
             let mut src = BatchSource::new(reader, Duration::from_millis(500));
             let r = collect(&mut src, &recv).await?;
             out("redis", json, !r.timed_out, &r)

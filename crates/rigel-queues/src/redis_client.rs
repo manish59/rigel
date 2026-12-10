@@ -49,6 +49,10 @@ pub struct RedisConfig {
     pub connect_timeout: Duration,
     /// Timeout for ordinary commands (blocking reads add their block time).
     pub command_timeout: Duration,
+    /// The environment's host aliases: a server (or a Sentinel-announced master) at an aliased
+    /// name is reached at the mapped address. Not applied to `rediss://`, where the host name
+    /// is also the TLS server name.
+    pub aliases: rigel_model::hosts::HostAliases,
 }
 
 impl Default for RedisConfig {
@@ -64,6 +68,7 @@ impl Default for RedisConfig {
             sentinel: None,
             connect_timeout: Duration::from_secs(5),
             command_timeout: Duration::from_secs(30),
+            aliases: Default::default(),
         }
     }
 }
@@ -120,6 +125,12 @@ impl RedisConfig {
         }
         if let Some(db) = self.db {
             u.set_path(&format!("/{db}"));
+        }
+        if u.scheme() == "redis"
+            && let Some(ip) = u.host_str().and_then(|h| self.aliases.lookup(h))
+        {
+            u.set_ip_host(ip)
+                .map_err(|()| anyhow!("cannot apply the host alias"))?;
         }
         if self.insecure && u.scheme() == "rediss" {
             u.set_fragment(Some("insecure"));
@@ -187,7 +198,11 @@ impl RedisClient {
     /// Connect (resolving the master through Sentinel when configured).
     pub async fn connect(cfg: &RedisConfig) -> Result<Self> {
         let hp = match &cfg.sentinel {
-            Some(s) => Some(resolve_master(cfg, s).await?),
+            Some(s) => {
+                let (host, port) = resolve_master(cfg, s).await?;
+                ensure_resolvable(cfg, &host, port).await?;
+                Some((host, port))
+            }
             None => None,
         };
         let u = cfg.effective_url(hp.as_ref().map(|(h, p)| (h.as_str(), *p)))?;
@@ -429,6 +444,7 @@ impl RedisClient {
             stream: stream.to_owned(),
             last,
             group: group.map(|(g, c)| (g.to_owned(), c.to_owned())),
+            ack: true,
         })
     }
 }
@@ -479,6 +495,16 @@ pub struct StreamReader {
     stream: String,
     last: String,
     group: Option<(String, String)>,
+    ack: bool,
+}
+
+impl StreamReader {
+    /// Leave entries read through a group unacknowledged (they stay in the group's pending
+    /// list for another consumer or a later `XACK`). No effect without a group.
+    pub fn without_ack(mut self) -> Self {
+        self.ack = false;
+        self
+    }
 }
 
 impl BatchReceive for StreamReader {
@@ -493,7 +519,9 @@ impl BatchReceive for StreamReader {
                         .xreadgroup(g, c, &streams, Some(100), block)
                         .await?;
                     let ids: Vec<String> = m.iter().filter_map(|m| m.id.clone()).collect();
-                    self.client.xack(&self.stream, g, &ids).await?;
+                    if self.ack {
+                        self.client.xack(&self.stream, g, &ids).await?;
+                    }
                     m
                 }
                 None => {
@@ -506,6 +534,28 @@ impl BatchReceive for StreamReader {
             };
             Ok(msgs)
         })
+    }
+}
+
+/// Fails with [`rigel_model::hosts::UnresolvableHost`] when a Sentinel announced a master
+/// name that neither the aliases nor this computer's resolver knows.
+async fn ensure_resolvable(cfg: &RedisConfig, host: &str, port: u16) -> Result<()> {
+    if host.parse::<std::net::IpAddr>().is_ok() || cfg.aliases.lookup(host).is_some() {
+        return Ok(());
+    }
+    let found = match tokio::net::lookup_host((host, port)).await {
+        Ok(mut a) => a.next().is_some(),
+        Err(_) => false,
+    };
+    match found {
+        true => Ok(()),
+        false => Err(anyhow::Error::new(
+            rigel_model::hosts::UnresolvableHost::new(
+                host,
+                Some(&port.to_string()),
+                "cluster node",
+            ),
+        )),
     }
 }
 

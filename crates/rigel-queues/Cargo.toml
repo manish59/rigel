@@ -28,6 +28,7 @@ hmac = "0.13"
 sha2 = "0.11"
 hex = "0.4"
 redis.workspace = true
+regex.workspace = true
 
 [dev-dependencies]
 wiremock.workspace = true

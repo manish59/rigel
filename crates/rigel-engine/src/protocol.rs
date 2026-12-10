@@ -182,6 +182,23 @@ fn match_json(m: &Option<rigel_model::MessageMatch>) -> Value {
             .unwrap_or(Value::Null);
         o.insert("json".into(), json!({ "path": p, "value": value }));
     }
+    if let Some(name) = &m.header {
+        let mut h = Map::new();
+        h.insert("name".into(), json!(name));
+        if let Some(v) = &m.header_equals {
+            h.insert("value".into(), json!(v));
+        }
+        if let Some(v) = &m.header_contains {
+            h.insert("contains".into(), json!(v));
+        }
+        o.insert("header".into(), Value::Object(h));
+    }
+    if let Some(r) = &m.key_regex {
+        o.insert("keyRegex".into(), json!(r));
+    }
+    if let Some(r) = &m.body_regex {
+        o.insert("bodyRegex".into(), json!(r));
+    }
     Value::Object(o)
 }
 
@@ -418,6 +435,53 @@ async fn wait_n(
     Ok(out)
 }
 
+/// Passes when no message matching `filter` arrives within `window` (`expect = "none"`).
+async fn expect_none(
+    sv: &Services,
+    source: String,
+    profile: String,
+    from: String,
+    filter: Value,
+    window: Duration,
+    inline: Value,
+) -> Result<Vec<Value>, String> {
+    let svc = msg_service(sv)?;
+    let mut arg = json!({
+        "op": "expect_none",
+        "source": source,
+        "profile": profile,
+        "inline": inline,
+        "timeout_ms": window.as_millis() as u64,
+    });
+    if !from.is_empty() {
+        arg["from"] = json!(from);
+    }
+    if !filter.is_null() {
+        arg["match"] = filter;
+    }
+    blocking_step(
+        sv,
+        "messages",
+        "expect_none",
+        source,
+        move || svc.call(arg, window),
+        |_| "no matching message".into(),
+    )
+    .await?;
+    Ok(Vec::new())
+}
+
+/// Whether an item's `expect` asks for the absence of a match.
+fn expects_none(expect: &str) -> Result<bool, String> {
+    match expect.trim() {
+        "" | "match" => Ok(false),
+        "none" => Ok(true),
+        other => Err(format!(
+            "unknown expect `{other}` (use \"match\" or \"none\")"
+        )),
+    }
+}
+
 fn finish_messages(kind: &str, items: Vec<Value>, target: String) -> Finished {
     let n = items.len();
     let mut body = Map::new();
@@ -429,6 +493,15 @@ fn finish_messages(kind: &str, items: Vec<Value>, target: String) -> Finished {
         summary: format!("{n} message(s)"),
         target,
     }
+}
+
+fn finish_absent(kind: &str, items: Vec<Value>, target: String) -> Finished {
+    let mut f = finish_messages(kind, items, target);
+    if let Value::Object(o) = &mut f.body {
+        o.insert("absent".into(), json!(true));
+    }
+    f.summary = "no matching message arrived".into();
+    f
 }
 
 /// The connection settings saved on a Kafka item, as the call's `inline` object
@@ -460,6 +533,8 @@ pub fn message_inline(m: &rigel_model::MessageSpec) -> Value {
         ("user", &m.user),
         ("secret", &m.secret),
         ("extra", &m.extra),
+        ("group", &m.group),
+        ("consumer", &m.consumer),
     ] {
         if !v.is_empty() {
             o.insert(key.into(), json!(v));
@@ -485,6 +560,19 @@ async fn run_kafka(req: &Request, sv: &Services, target: String) -> Result<Finis
     let source = format!("kafka:{}", k.topic);
     let inline = kafka_inline(&k);
     if let Some(c) = &k.consume {
+        if expects_none(&c.expect)? {
+            let items = expect_none(
+                sv,
+                source,
+                k.connection_name().to_owned(),
+                c.from.clone(),
+                match_json(&c.filter),
+                ms(c.timeout_ms, DEFAULT_WAIT),
+                inline,
+            )
+            .await?;
+            return Ok(finish_absent("kafka", items, target));
+        }
         let items = wait_n(
             sv,
             source,
@@ -518,6 +606,19 @@ async fn run_message(req: &Request, sv: &Services, target: String) -> Result<Fin
         return Ok(finish_messages("message", vec![sent], target));
     }
     let w = m.wait.unwrap_or_default();
+    if expects_none(&w.expect)? {
+        let items = expect_none(
+            sv,
+            m.source,
+            conn,
+            w.from,
+            match_json(&w.filter),
+            ms(w.timeout_ms, DEFAULT_WAIT),
+            inline,
+        )
+        .await?;
+        return Ok(finish_absent("message", items, target));
+    }
     let items = wait_n(
         sv,
         m.source,

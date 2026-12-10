@@ -178,6 +178,7 @@ async fn every_kind_runs_with_tests_and_steps() {
             }),
             limit: 2,
             timeout_ms: 500,
+            ..Default::default()
         }),
         ..Default::default()
     });

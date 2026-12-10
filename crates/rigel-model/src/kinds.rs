@@ -209,6 +209,21 @@ pub struct MessageMatch {
     /// Expected value at `json_path` (JSON text).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub json_value: Option<String>,
+    /// Name of a header the message must have (case-insensitive). Alone: it only has to exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    /// With `header`: its value must equal this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_equals: Option<String>,
+    /// With `header`: its value must contain this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header_contains: Option<String>,
+    /// Regular expression the key must match (unanchored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_regex: Option<String>,
+    /// Regular expression the body must match (unanchored).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_regex: Option<String>,
 }
 
 /// Where a Kafka consume starts and what it keeps.
@@ -226,6 +241,10 @@ pub struct ConsumeSpec {
     /// Give up after this many milliseconds (0: default).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub timeout_ms: u64,
+    /// `""` / `"match"`: a matching message must arrive. `"none"`: the item passes only
+    /// when no matching message arrives within `timeout_ms` (the window).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expect: String,
 }
 
 /// `[kafka]`: produce (`topic`, `key`, `value`, `headers`) or consume (`consume`).
@@ -307,6 +326,10 @@ pub struct WaitSpec {
     /// Give up after this many milliseconds (0: default).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub timeout_ms: u64,
+    /// `""` / `"match"`: a matching message must arrive. `"none"`: the item passes only
+    /// when no matching message arrives within `timeout_ms` (the window).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expect: String,
 }
 
 /// `[message]`: publish to or wait on a queue/topic (`kind:target`).
@@ -341,6 +364,13 @@ pub struct MessageSpec {
     /// Skip certificate verification.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub insecure: bool,
+    /// Redis stream consumer group (`redis:stream:<name>`): read through the group with
+    /// XREADGROUP and acknowledge. Needs `consumer`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+    /// Consumer name inside `group`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub consumer: String,
     /// Publish a message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publish: Option<PublishSpec>,
@@ -407,6 +437,8 @@ impl std::fmt::Debug for MessageSpec {
             .field("extra", &self.extra)
             .field("tls", &self.tls)
             .field("insecure", &self.insecure)
+            .field("group", &self.group)
+            .field("consumer", &self.consumer)
             .field("publish", &self.publish.as_ref().map(|p| p.value.len()))
             .field("wait", &self.wait)
             .finish()

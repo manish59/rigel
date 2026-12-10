@@ -209,6 +209,12 @@ pub struct MessageFilter {
     pub json_path: Option<(String, Value)>,
     /// A header with this name exists and, if a value is given, equals it.
     pub header: Option<(String, Option<String>)>,
+    /// A header with this name exists and its value contains this text.
+    pub header_contains: Option<(String, String)>,
+    /// Message key matches this regular expression (unanchored; no key never matches).
+    pub key_regex: Option<regex::Regex>,
+    /// Body (as text) matches this regular expression (unanchored).
+    pub body_regex: Option<regex::Regex>,
 }
 
 impl MessageFilter {
@@ -244,8 +250,32 @@ impl MessageFilter {
                 _ => {}
             }
         }
+        if let Some((name, part)) = &self.header_contains
+            && !m.header(name).is_some_and(|v| v.contains(part.as_str()))
+        {
+            return false;
+        }
+        if let Some(re) = &self.key_regex
+            && !m.key.as_deref().is_some_and(|k| re.is_match(k))
+        {
+            return false;
+        }
+        if let Some(re) = &self.body_regex
+            && !re.is_match(&m.text())
+        {
+            return false;
+        }
         true
     }
+}
+
+/// Compile a user-supplied regular expression for a message filter. The size limit keeps a
+/// hostile or careless pattern from using much memory; the `regex` crate never backtracks.
+pub fn compile_match_regex(what: &str, pattern: &str) -> Result<regex::Regex> {
+    regex::RegexBuilder::new(pattern)
+        .size_limit(1 << 20)
+        .build()
+        .map_err(|e| anyhow::anyhow!("{what} is not a valid regular expression: {e}"))
 }
 
 /// Evaluate a simple path (`$.a.b[0]`, `a["b c"]`) against `doc`.
@@ -392,6 +422,7 @@ mod tests {
             body_contains: Some("order".into()),
             json_path: Some(("$.order.id".into(), json!(7))),
             header: Some(("type".into(), Some("created".into()))),
+            ..Default::default()
         };
         assert!(f.matches(&m));
         let mut g = f.clone();
@@ -415,6 +446,33 @@ mod tests {
             .matches(&msg("not json"))
         );
         assert!(MessageFilter::any().matches(&msg("anything")));
+    }
+
+    #[test]
+    fn header_contains_and_regex_filters() {
+        let mut m = msg("order 17 created");
+        m.key = Some("order-17".into());
+        m.headers.push(("Type".into(), "order.created.v2".into()));
+        let ok = MessageFilter {
+            header_contains: Some(("type".into(), "created".into())),
+            key_regex: Some(compile_match_regex("k", r"^order-\d+$").unwrap()),
+            body_regex: Some(compile_match_regex("b", r"order \d+ (created|updated)").unwrap()),
+            ..Default::default()
+        };
+        assert!(ok.matches(&m));
+        let no_header = MessageFilter {
+            header_contains: Some(("type".into(), "deleted".into())),
+            ..Default::default()
+        };
+        assert!(!no_header.matches(&m));
+        let bad_key = MessageFilter {
+            key_regex: Some(compile_match_regex("k", r"^cart-").unwrap()),
+            ..Default::default()
+        };
+        assert!(!bad_key.matches(&m));
+        // A message without a key never matches a key regex.
+        assert!(!bad_key.matches(&msg("x")));
+        assert!(compile_match_regex("body regex", "(").is_err());
     }
 
     #[tokio::test]
