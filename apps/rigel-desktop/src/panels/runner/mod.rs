@@ -464,6 +464,8 @@ impl RunnerView {
             };
             // Every part is prepared (and checked for missing values) before any runs.
             let mut prepared = Vec::with_capacity(jobs.len());
+            // `pm.db` / `pm.messages` and db/message items: closed when the run ends.
+            let mut hubs = Vec::with_capacity(jobs.len());
             let mut expected = 0;
             for ((part, only), per_iter) in jobs.into_iter().zip(per_iter) {
                 let mut cfg = config.clone();
@@ -486,6 +488,7 @@ impl RunnerView {
                         return;
                     }
                 }
+                hubs.push(crate::exec::Hubs::attach_run(&part.root, &mut base));
                 prepared.push((part, cfg, base, filled, combos));
             }
             let _ = tx.send(Msg::Started(expected));
@@ -657,6 +660,11 @@ impl RunnerView {
                             w.discard();
                         }
                     }
+                }
+            });
+            tokio::runtime::Handle::current().block_on(async {
+                for h in &hubs {
+                    h.close().await;
                 }
             });
         });

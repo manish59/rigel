@@ -222,6 +222,40 @@ fn bind_adapters_round_trip() {
     assert_eq!(lines_from_headers(&h), "A: 1\nB: 2");
 }
 
+/// A message item picks its source from the scheme of `source`; an unknown scheme is an
+/// error naming the item and the scheme (never the default Redis).
+#[test]
+fn message_item_source_follows_its_scheme() {
+    use super::bind::source_for_item;
+    use super::messaging::model::Source;
+    assert_eq!(
+        source_for_item("k", "kafka:user-events"),
+        Ok(Some(Source::Kafka))
+    );
+    assert_eq!(source_for_item("r", "redis:chan"), Ok(Some(Source::Redis)));
+    assert_eq!(source_for_item("new", ""), Ok(None));
+    let e = source_for_item("signup mail", "carrierpigeon:coop").unwrap_err();
+    assert!(
+        e.contains("signup mail") && e.contains("carrierpigeon"),
+        "{e}"
+    );
+}
+
+/// A Kafka source needs brokers or a saved connection; a saved one keeps its settings.
+#[test]
+fn kafka_source_builds_a_profile() {
+    use super::messaging::model::{Form, Source};
+    let mut f = Form::new(Source::Kafka);
+    assert!(f.kafka_profile().is_err());
+    f.addr = "127.0.0.1:29092".into();
+    assert_eq!(f.kafka_profile().unwrap().brokers, "127.0.0.1:29092");
+    let t: toml::Table = toml::from_str("kind = \"kafka\"\nbrokers = \"b:9092\"\n").unwrap();
+    let mut g = Form::new(Source::Kafka);
+    g.apply_connection(&t).unwrap();
+    assert_eq!(g.addr, "b:9092");
+    assert_eq!(g.kafka_profile().unwrap().brokers, "b:9092");
+}
+
 /// A saved item from an untrusted workspace cannot turn certificate checks off on Connect;
 /// the user's own choice (flipping the toggle) still can.
 #[gpui::test]

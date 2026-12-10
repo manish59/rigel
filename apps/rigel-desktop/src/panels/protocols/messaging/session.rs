@@ -219,6 +219,23 @@ pub async fn publish(form: Form) -> Result<String, String> {
                 .map_err(err)?;
             Ok(format!("published {n} bytes, id {}", ids.join(", ")))
         }
+        Source::Kafka => {
+            let client =
+                crate::panels::protocols::kafka::session::client(&form.kafka_profile()?, false)?;
+            let spec = rigel_stream::ProduceSpec {
+                destination: target.clone(),
+                key: None,
+                value: Some(bytes),
+                headers: pairs
+                    .into_iter()
+                    .map(|(k, v)| (k, v.into_bytes()))
+                    .collect(),
+                partition: None,
+                count: 1,
+            };
+            client.produce_specs(vec![spec]).await.map_err(err)?;
+            Ok(format!("published {n} bytes to {target}"))
+        }
         Source::ServiceBus => {
             let c = servicebus(&form)?;
             c.send(
@@ -267,6 +284,12 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
                 .map_err(err)?;
             c.close().await;
             ok("NATS")
+        }
+        Source::Kafka => {
+            let client =
+                crate::panels::protocols::kafka::session::client(&form.kafka_profile()?, false)?;
+            client.cluster().await.map_err(err)?;
+            ok("Kafka")
         }
         other => Err(format!(
             "Test connection is not available for {}",
@@ -450,6 +473,49 @@ async fn subscribe_inner(
             .await;
             drop(s);
             c.close().await;
+        }
+        Source::Kafka => {
+            let client =
+                crate::panels::protocols::kafka::session::client(&form.kafka_profile()?, false)?;
+            let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let tx = ev.clone();
+            let pipeline = rigel_stream::pipeline::Pipeline {
+                registry: None,
+                filter: Default::default(),
+                limit: None,
+                sink: Box::new(move |v| {
+                    if tx
+                        .send(Ev::Line(
+                            crate::panels::protocols::kafka::model::line_from_record(&v),
+                        ))
+                        .is_err()
+                    {
+                        rigel_stream::Flow::Stop
+                    } else {
+                        rigel_stream::Flow::Continue
+                    }
+                }),
+            };
+            let spec = rigel_stream::ConsumeSpec {
+                destination: sub,
+                start: rigel_stream::StartPosition::Latest,
+                partitions: None,
+                group: None,
+                commit: false,
+                stop_at_end: false,
+                max_duration: Some(Duration::from_secs(86_400)),
+            };
+            let _ = ev.send(Ev::State(ConnState::Connected));
+            let flag = cancel.clone();
+            let watcher = async {
+                stop.notified().await;
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+            };
+            let work = client.consume_until(spec, pipeline.into_handler(), cancel);
+            tokio::select! {
+                r = work => { r.map_err(err)?; }
+                () = watcher => {}
+            }
         }
         // Every read of a cloud queue hides the message and raises its receive count, so a
         // watch loop would push messages to the dead-letter queue: use `receive_n`.

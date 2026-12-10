@@ -109,6 +109,8 @@ impl AppView {
             self.dismiss_opening(window, cx);
         }
         self.close_workspace(cx);
+        // The session's open database connections belong to the project: close them.
+        crate::exec::evict_hubs(None);
         self.wsh.view = None;
         self.wsh.items.clear();
         self.restore_window_title(window);

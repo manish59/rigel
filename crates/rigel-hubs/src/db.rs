@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rigel_db::{
     ConfirmHook, ConnectionConfig, Database, DbValue, QueryOptions, QueryResult, Registry,
@@ -22,6 +22,45 @@ use tokio::sync::Mutex;
 struct Open {
     db: Database,
     kind: String,
+    /// Hash of the connection file as read; a changed file means a different connection.
+    fingerprint: u64,
+    /// When the connection last served a call (a long-idle one is pinged before reuse).
+    last_used: std::sync::Mutex<Instant>,
+}
+
+/// A connection idle this long is pinged before a call reuses it.
+const RECHECK_AFTER: Duration = Duration::from_secs(5);
+/// Longest a liveness check may take before the connection counts as dead.
+const PING_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What identifies a connection: its file and the values of the variables it names
+/// (`{{placeholders}}` and the `*_var` secrets), so a changed host or password in the
+/// environment means a different connection. Only a hash is kept.
+fn fingerprint_of(config: &ConnectionConfig, vars: &VariableScopes) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let text = format!("{config:?}");
+    let mut names: Vec<&str> = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find("{{") {
+        rest = &rest[i + 2..];
+        if let Some(j) = rest.find("}}") {
+            names.push(rest[..j].trim());
+            rest = &rest[j + 2..];
+        }
+    }
+    for n in [&config.user_var, &config.password_var, &config.url_var]
+        .into_iter()
+        .flatten()
+    {
+        names.push(n.as_str());
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    for n in names {
+        n.hash(&mut h);
+        vars.resolve(n).hash(&mut h);
+    }
+    h.finish()
 }
 
 /// Open connections and the policy they run under.
@@ -30,13 +69,14 @@ pub struct DbHub {
     root: PathBuf,
     /// Keychain scope for named secrets (the project id, or the collection's path scope).
     scope: String,
-    vars: VariableScopes,
+    vars: std::sync::RwLock<VariableScopes>,
     env_name: Option<String>,
     registry: Registry,
     production: bool,
     allow_prod_writes: bool,
     handle: Handle,
     store: Arc<dyn rigel_secrets::SecretStore>,
+    recheck_after: Duration,
     conns: Mutex<HashMap<String, Arc<Open>>>,
 }
 
@@ -81,30 +121,65 @@ impl DbHub {
     ) -> Arc<Self> {
         let mut registry = Registry::with_builtin();
         rigel_db_nosql::register(&mut registry);
+        Self::build(
+            root,
+            vars,
+            env_name,
+            production,
+            allow_prod_writes,
+            store,
+            registry,
+            RECHECK_AFTER,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        root: PathBuf,
+        vars: VariableScopes,
+        env_name: Option<String>,
+        production: bool,
+        allow_prod_writes: bool,
+        store: Arc<dyn rigel_secrets::SecretStore>,
+        registry: Registry,
+        recheck_after: Duration,
+    ) -> Arc<Self> {
         let (connections, scope) = crate::project_of(&root);
         Arc::new(Self {
             root: connections,
             scope,
-            vars,
+            vars: std::sync::RwLock::new(vars),
             env_name,
             registry,
             production,
             allow_prod_writes,
             handle: Handle::current(),
             store,
+            recheck_after,
             conns: Mutex::default(),
         })
     }
 
     async fn open(&self, name: &str) -> Result<Arc<Open>, String> {
         let mut conns = self.conns.lock().await;
-        if let Some(c) = conns.get(name) {
-            return Ok(c.clone());
-        }
         let config: ConnectionConfig = load_connection(&self.root, name)
             .map_err(|e| format!("no database connection `{name}` in databases/ ({e})"))?;
+        let fingerprint = {
+            let vars = self.vars.read().map(|v| v.clone()).unwrap_or_default();
+            fingerprint_of(&config, &vars)
+        };
+        // A hub that lives longer than one run (the desktop keeps one per project and
+        // environment) reuses a connection while its file is unchanged and it answers.
+        if let Some(c) = conns.get(name).cloned() {
+            if c.fingerprint == fingerprint && self.alive(&c).await {
+                return Ok(c);
+            }
+            conns.remove(name);
+            let _ = c.db.close().await;
+        }
+        let vars = self.vars.read().map(|v| v.clone()).unwrap_or_default();
         let ctx = ResolveContext {
-            vars: &self.vars,
+            vars: &vars,
             store: Some(self.store.as_ref()),
             scope: &self.scope,
             environment: self.env_name.as_deref(),
@@ -136,9 +211,32 @@ impl DbHub {
         let open = Arc::new(Open {
             db,
             kind: canonical_kind(&spec.kind),
+            fingerprint,
+            last_used: std::sync::Mutex::new(Instant::now()),
         });
         conns.insert(name.to_owned(), open.clone());
         Ok(open)
+    }
+
+    /// Replace the variable values connection files resolve against (a hub kept across
+    /// runs gets the current ones); a connection whose values changed reopens on its next use.
+    pub fn set_vars(&self, vars: VariableScopes) {
+        if let Ok(mut v) = self.vars.write() {
+            *v = vars;
+        }
+    }
+
+    /// Whether `c` can serve a call: used recently, or it answers a ping.
+    async fn alive(&self, c: &Open) -> bool {
+        let idle = c.last_used.lock().map_or(Duration::MAX, |t| t.elapsed());
+        let ok = idle < self.recheck_after
+            || tokio::time::timeout(PING_TIMEOUT, c.db.ping())
+                .await
+                .is_ok_and(|r| r.is_ok());
+        if ok && let Ok(mut t) = c.last_used.lock() {
+            *t = Instant::now();
+        }
+        ok
     }
 
     /// Close every connection the run opened.
@@ -156,7 +254,15 @@ impl DbHub {
         if conn.is_empty() {
             return Err("pm.db: connection name is required".into());
         }
-        let open = self.open(&conn).await?;
+        // Connecting counts against the item's time too.
+        let open = tokio::time::timeout(remaining, self.open(&conn))
+            .await
+            .map_err(|_| {
+                format!(
+                    "connecting to `{conn}` timed out after {} ms",
+                    remaining.as_millis()
+                )
+            })??;
         let defaults = open.db.defaults();
         let timeout = arg
             .get("timeout_ms")
@@ -304,4 +410,157 @@ fn rows_json(r: &QueryResult) -> Vec<Value> {
             Value::Object(m)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rigel_db::ConnectionSpec;
+    use rigel_db::core::{
+        BoxFuture, DbConnection, DbDriver, DbError, DbResult, RowStream, SchemaInfo,
+    };
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// A driver that counts connects; its connections answer pings while `alive` is set.
+    struct Fake {
+        connects: Arc<AtomicUsize>,
+        alive: Arc<AtomicBool>,
+    }
+
+    struct FakeConn {
+        alive: Arc<AtomicBool>,
+    }
+
+    impl DbDriver for Fake {
+        fn kind(&self) -> &'static str {
+            "fake"
+        }
+        fn connect<'a>(
+            &'a self,
+            _: &'a ConnectionSpec,
+        ) -> BoxFuture<'a, DbResult<Box<dyn DbConnection>>> {
+            self.connects.fetch_add(1, Ordering::SeqCst);
+            let alive = self.alive.clone();
+            Box::pin(async move { Ok(Box::new(FakeConn { alive }) as Box<dyn DbConnection>) })
+        }
+    }
+
+    impl DbConnection for FakeConn {
+        fn query<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a [DbValue],
+            _: &'a QueryOptions,
+        ) -> BoxFuture<'a, DbResult<Box<dyn RowStream>>> {
+            Box::pin(async { Err(DbError::Query("not used".into())) })
+        }
+        fn execute<'a>(&'a self, _: &'a str, _: &'a [DbValue]) -> BoxFuture<'a, DbResult<u64>> {
+            Box::pin(async { Ok(0) })
+        }
+        fn schema<'a>(&'a self) -> BoxFuture<'a, DbResult<SchemaInfo>> {
+            Box::pin(async { Err(DbError::Query("not used".into())) })
+        }
+        fn cancel<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn ping<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            let ok = self.alive.load(Ordering::SeqCst);
+            Box::pin(async move {
+                if ok {
+                    Ok(())
+                } else {
+                    Err(DbError::Connect("gone".into()))
+                }
+            })
+        }
+        fn close<'a>(&'a self) -> BoxFuture<'a, DbResult<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn hub(dir: &std::path::Path) -> (Arc<DbHub>, Arc<AtomicUsize>, Arc<AtomicBool>) {
+        std::fs::create_dir_all(dir.join("connections/databases")).unwrap();
+        std::fs::write(
+            dir.join("connections/databases/d.toml"),
+            "kind = \"fake\"\nhost = \"h\"\n",
+        )
+        .unwrap();
+        let connects = Arc::new(AtomicUsize::new(0));
+        let alive = Arc::new(AtomicBool::new(true));
+        let mut registry = Registry::new();
+        registry.register(Arc::new(Fake {
+            connects: connects.clone(),
+            alive: alive.clone(),
+        }));
+        let hub = DbHub::build(
+            dir.to_path_buf(),
+            VariableScopes::default(),
+            None,
+            false,
+            false,
+            Arc::new(rigel_secrets::KeychainStore::new()),
+            registry,
+            // Every reuse is checked with a ping.
+            Duration::ZERO,
+        );
+        (hub, connects, alive)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_second_call_reuses_the_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, connects, _) = hub(dir.path());
+        hub.open("d").await.unwrap();
+        hub.open("d").await.unwrap();
+        assert_eq!(connects.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_ping_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, connects, alive) = hub(dir.path());
+        hub.open("d").await.unwrap();
+        alive.store(false, Ordering::SeqCst);
+        // The old connection is dead: the call reconnects (to a dead one here, but opened).
+        hub.open("d").await.unwrap();
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_connection_file_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let (hub, connects, _) = hub(dir.path());
+        hub.open("d").await.unwrap();
+        std::fs::write(
+            dir.path().join("connections/databases/d.toml"),
+            "kind = \"fake\"\nhost = \"other\"\n",
+        )
+        .unwrap();
+        hub.open("d").await.unwrap();
+        assert_eq!(connects.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod vars_tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_follows_the_values_a_connection_names() {
+        let c: ConnectionConfig = toml::from_str(
+            "kind = \"postgres\"\nhost = \"{{db_host}}\"\npassword_var = \"DB_PW\"\n",
+        )
+        .unwrap();
+        let mut v = VariableScopes::default();
+        v.environment.insert("db_host".into(), "a".into());
+        v.environment.insert("other".into(), "x".into());
+        let base = fingerprint_of(&c, &v);
+        v.environment.insert("other".into(), "y".into());
+        assert_eq!(fingerprint_of(&c, &v), base, "unrelated variables");
+        v.environment.insert("db_host".into(), "b".into());
+        assert_ne!(fingerprint_of(&c, &v), base, "host changed");
+        v.environment.insert("db_host".into(), "a".into());
+        v.environment.insert("DB_PW".into(), "s3".into());
+        assert_ne!(fingerprint_of(&c, &v), base, "secret changed");
+    }
 }

@@ -154,12 +154,33 @@ pub fn scheme(s: Source) -> &'static str {
         Source::Sns => "sns",
         Source::PubSub => "pubsub",
         Source::ServiceBus => "servicebus",
+        Source::Kafka => "kafka",
     }
 }
 
 /// The source for a saved item's `kind:` prefix.
 pub fn source_of(scheme_name: &str) -> Option<Source> {
     Source::ALL.into_iter().find(|s| scheme(*s) == scheme_name)
+}
+
+/// The source a saved message item's `source = "scheme:target"` names. An empty source
+/// (a new item) keeps the screen's current one (`Ok(None)`); a scheme the screen cannot
+/// handle is an error naming the item and the scheme, never a silent default.
+pub fn source_for_item(item: &str, source: &str) -> Result<Option<Source>, String> {
+    let scheme_name = source.split_once(':').map_or(source, |(s, _)| s).trim();
+    if scheme_name.is_empty() {
+        return Ok(None);
+    }
+    match source_of(scheme_name) {
+        Some(s) => Ok(Some(s)),
+        None => {
+            let known: Vec<_> = Source::ALL.iter().map(|s| scheme(*s)).collect();
+            Err(format!(
+                "`{item}` has the source `{source}`: the scheme `{scheme_name}` is not supported here (use {})",
+                known.join(", ")
+            ))
+        }
+    }
 }
 
 /// `name: value` lines as header key/values.

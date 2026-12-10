@@ -10,9 +10,11 @@ impl MessagingView {
     /// Fill the screen from a saved item.
     pub fn load_request(&mut self, req: &Request, window: &mut Window, cx: &mut Context<Self>) {
         let m = req.message.clone().unwrap_or_default();
-        let (scheme, target) = m.source.split_once(':').unwrap_or((m.source.as_str(), ""));
-        if let Some(src) = bind::source_of(scheme) {
-            self.set_source(src, window, cx);
+        let target = m.source.split_once(':').map_or("", |(_, t)| t);
+        match bind::source_for_item(&req.name, &m.source) {
+            Ok(Some(src)) => self.set_source(src, window, cx),
+            Ok(None) => {}
+            Err(e) => self.status = Some(e),
         }
         let named = Some(m.connection_name().to_owned()).filter(|n| !n.is_empty());
         self.conn.update(cx, |c, cx| c.select(named, cx));
