@@ -18,7 +18,7 @@ check that it is visible, then click it or type into it. Live cases skip themsel
 > **Connections (ADR 0038, 2026-12-10):** a connection is project scope with one set of values; what
 > differs per environment is a `{{variable}}` from the active environment (no `[env.<name>]` sections,
 > no environment tabs). The list is the Connections section of the sidebar; the title-bar environment
-> picks the values and tests every connection again. I1.7, I1.8, I1.10 and I11.11 are also `--qa` cases
+> picks the values and tests every connection again. I1.7, I1.8, I1.10 and I11.11-I11.15 are also `--qa` cases
 > in `apps/rigel-desktop/src/qa/i.rs` (`scripts/qa/run.sh I1.7 I1.8 I1.10 I11.11`); the gpui tests are in
 > `e2e_tests/qa_conn_window.rs`, `e2e_tests/integrations_layout.rs` and
 > `panels/protocols/tests_conn_values.rs`.
@@ -65,3 +65,7 @@ Screenshots of the `--qa` cases go to `docs/qa/screens/<id>/` (`scripts/qa/run.s
 | I11.9 | A collection with no connections | Open Connections | "No connections yet" with + to add one | `I11.9-empty` |
 | I11.10 | Full testenv (live), environment `qa` | Click Test all | Every database and broker connects; the wrong-password and down rows fail with the driver message | `I11.10-live` |
 | I11.11 | QA collection + `prod` (red), `orders` | `--qa`: open Connections; Test orders; Test all; fold Databases; select `prod` | A green dot on orders; every testable row has a result; the group folds; the switch tests every connection again | `list`, `tested`, `folded`, `env-switched` |
+| I11.12 | Empty QA project; SQLite file, Rigel's own SMTP capture server, ShopKit Postgres and Redis if up | `--qa`: for each database kind in the + picker (PostgreSQL, MySQL, SQL Server, SQLite, MongoDB, Redis, DynamoDB): click +, pick the product, fill the form, Save; then Test all and hover a green and a red dot | Each row appears under Databases with the count one higher; every testable row has a result; the reachable ShopKit PostgreSQL and Redis are green, the rest red with the driver message | `db-<kind>-picker`, `db-<kind>-form`, `db-<kind>-saved`, `sidebar-all`, `test-all`, `tooltip-green`, `tooltip-red` |
+| I11.13 | Same | Same for messaging (AMQP, Kafka, MQTT, NATS, Redis, Email (SMTP)) | Rows under Messaging; Kafka (ShopKit) and mailer (the case's own SMTP server) are green when reachable | `msg-<kind>-picker`, `msg-<kind>-form`, `msg-<kind>-saved`, `test-all`, tooltips |
+| I11.14 | Same | Same for storage (S3, MinIO, R2, GCS) and logs & traces (Loki, Jaeger) | Rows under Storage and Logs & traces; no server runs, every testable row has a result (red) | `storage-<kind>-picker`, `logs-<kind>-form`, `test-all`, tooltips |
+| I11.15 | Same | Every kind above written the way Save writes it (fast), window 1280x1000: Connections section, Test all, hover a green and a red dot | One sidebar with all four groups open and 19 rows; Test all gives every testable row a result | `sidebar-all`, `test-all`, `tooltip-green`, `tooltip-red` |
