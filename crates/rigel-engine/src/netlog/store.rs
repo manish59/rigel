@@ -4,9 +4,11 @@
 //! Every eviction rule lives in [`Store::enforce`]: at most
 //! [`Limits::max_entries`] exchanges and [`Limits::max_bytes`] of stored
 //! data, at most [`Limits::per_key`] attempts per request, oldest first.
-//! Full bodies larger than [`Limits::body_cap`] are kept in memory only
-//! while their total stays under [`Limits::memory_bytes`] ("Save full body"
-//! works until then); disk records always hold the first `body_cap` bytes.
+//! In memory, body bytes past [`Limits::inline_cap`] are kept only while their
+//! total stays under [`Limits::memory_bytes`] (newest first; "Save full body"
+//! works until then); older bodies are cut to `inline_cap` in memory and read
+//! back from their disk record (which holds the first `body_cap` bytes) when
+//! an entry is opened (see [`Entry::cut_in_memory`] and [`Disk::read`]).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -26,9 +28,15 @@ pub struct Limits {
     pub per_key: usize,
     /// Bodies are stored (and exported) cut to this many bytes.
     pub body_cap: usize,
-    /// Memory for full bodies above `body_cap`; older ones are cut beyond it.
+    /// Body bytes every entry keeps in memory, whatever the budget.
+    pub inline_cap: usize,
+    /// Memory for body bytes past `inline_cap` (newest entries first); older
+    /// bodies are cut to `inline_cap` in memory and read back from disk.
     pub memory_bytes: u64,
 }
+
+/// Default of [`Limits::memory_bytes`] (also the Settings default).
+pub const DEFAULT_MEMORY_BYTES: u64 = 24 * 1024 * 1024;
 
 impl Default for Limits {
     fn default() -> Self {
@@ -37,7 +45,8 @@ impl Default for Limits {
             max_bytes: 200 * 1024 * 1024,
             per_key: 100,
             body_cap: 1024 * 1024,
-            memory_bytes: 256 * 1024 * 1024,
+            inline_cap: 256 * 1024,
+            memory_bytes: DEFAULT_MEMORY_BYTES,
         }
     }
 }
@@ -61,6 +70,21 @@ impl Entry {
             .response
             .as_ref()
             .is_some_and(|r| !r.body.truncated() && r.body.bytes.len() > limits.body_cap)
+    }
+
+    /// A body was cut in memory below what its disk record holds: read the
+    /// record ([`Disk::read`]) to show it.
+    pub fn cut_in_memory(&self, limits: &Limits) -> bool {
+        let short = |b: &super::BodyData| {
+            b.note.is_none() && (b.bytes.len() as u64) < b.size.min(limits.body_cap as u64)
+        };
+        short(&self.ex.request_body) || self.ex.response.as_ref().is_some_and(|r| short(&r.body))
+    }
+
+    /// Body bytes this entry holds in memory.
+    pub fn memory_bytes(&self) -> u64 {
+        (self.ex.request_body.bytes.len()
+            + self.ex.response.as_ref().map_or(0, |r| r.body.bytes.len())) as u64
     }
 }
 
@@ -124,6 +148,20 @@ impl Store {
     /// The caps in force.
     pub fn limits(&self) -> &Limits {
         &self.limits
+    }
+
+    /// Change the caps (the memory budget from Settings) and apply them now;
+    /// returns evicted ids.
+    pub fn set_limits(&mut self, limits: Limits) -> Vec<u64> {
+        self.limits = limits;
+        self.generation += 1;
+        self.enforce(None)
+    }
+
+    /// Body bytes held in memory by every entry (what the memory budget bounds,
+    /// plus `inline_cap` per entry).
+    pub fn memory_bytes(&self) -> u64 {
+        self.entries.iter().map(|e| e.memory_bytes()).sum()
     }
 
     /// Changes on every push, eviction or clear.
@@ -233,8 +271,9 @@ impl Store {
             self.bytes -= e.stored_bytes;
             evicted.push(e.ex.id);
         }
-        // Memory: full bodies above the cap, newest kept first.
-        let cap = self.limits.body_cap;
+        // Memory: body bytes past `inline_cap`, newest kept first; older
+        // entries are cut to `inline_cap` (their disk record keeps more).
+        let cap = self.limits.inline_cap;
         let mut budget = self.limits.memory_bytes;
         for e in self.entries.iter_mut().rev() {
             let big =
@@ -303,7 +342,19 @@ impl Disk {
 
     /// The record as stored: masked with its known secrets, bodies cut to `cap`.
     pub fn record(ex: &Exchange, cap: usize) -> Exchange {
-        let mut m = Masker::new(&ex.secrets, STARS).exchange(ex);
+        // Cut first (with room for a secret that straddles the cut), so a
+        // 30 MB body is not copied and scanned to keep 1 MB of it.
+        let room = cap + ex.secrets.iter().map(String::len).max().unwrap_or(0);
+        let mut cut = Exchange {
+            request_body: ex.request_body.truncated_to(room),
+            response: None,
+            ..ex.clone_without_bodies()
+        };
+        cut.response = ex.response.as_ref().map(|r| super::ResponseData {
+            body: r.body.truncated_to(room),
+            ..r.clone_without_body()
+        });
+        let mut m = Masker::new(&ex.secrets, STARS).exchange(&cut);
         m.request_body = m.request_body.truncated_to(cap);
         if let Some(r) = m.response.as_mut() {
             r.body = r.body.truncated_to(cap);
@@ -319,6 +370,14 @@ impl Disk {
         let tmp = path.with_extension("tmp");
         std::fs::write(&tmp, serde_json::to_vec(&rec)?)?;
         std::fs::rename(&tmp, &path)
+    }
+
+    /// The record with `id`, as stored (masked, bodies cut to `body_cap`).
+    pub fn read(&self, id: u64) -> Option<Exchange> {
+        let mut ex: Exchange = serde_json::from_slice(&std::fs::read(self.file(id)).ok()?).ok()?;
+        ex.id = id;
+        ex.masked = true;
+        Some(ex)
     }
 
     /// Delete the records of `ids` (missing files are fine).
@@ -500,6 +559,7 @@ mod tests {
     fn big_bodies_are_cut_in_memory_beyond_the_budget() {
         let mut s = Store::new(Limits {
             body_cap: 100,
+            inline_cap: 100,
             memory_bytes: 1_000,
             ..Limits::default()
         });
@@ -549,5 +609,45 @@ mod tests {
             s.push(r);
         }
         assert_eq!(s.push(ex(None, "http://h/3", 1)).entry.unwrap().ex.id, 10);
+    }
+
+    #[test]
+    fn memory_stays_under_the_budget_and_cut_bodies_read_back_from_disk() {
+        // Repeated 30 MB responses (BUG-012), scaled down 1000x.
+        let lim = Limits {
+            body_cap: 1_000,
+            inline_cap: 256,
+            memory_bytes: 24_000,
+            ..Limits::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Disk::new(dir.path().join(DIR_NAME));
+        let mut s = Store::new(lim);
+        for i in 0..50 {
+            let p = s.push(ex(Some("k"), &format!("http://h/{i}"), 30_000));
+            let e = p.entry.unwrap();
+            disk.write(&e.ex, lim.body_cap).unwrap();
+        }
+        // Every entry keeps `inline_cap`; the bytes past it fit the budget.
+        let held = s.memory_bytes();
+        let bound = lim.memory_bytes + (s.len() * (lim.inline_cap + 8)) as u64;
+        assert!(held <= bound, "{held} > {bound}");
+        let old = s.entries().front().unwrap().clone();
+        assert!(old.cut_in_memory(&lim));
+        assert_eq!(old.ex.response.as_ref().unwrap().body.bytes.len(), 256);
+        let rec = disk.read(old.ex.id).unwrap();
+        let body = &rec.response.as_ref().unwrap().body;
+        assert_eq!(body.bytes.len(), 1_000);
+        assert_eq!(body.size, 30_000);
+        assert!(disk.read(9_999).is_none());
+        // A smaller budget applies at once; a body under `inline_cap` is never cut.
+        let small = Limits {
+            memory_bytes: 0,
+            ..lim
+        };
+        s.set_limits(small);
+        assert!(s.entries().iter().all(|e| e.memory_bytes() <= 2 * 256));
+        let tiny = s.push(ex(None, "http://h/tiny", 100)).entry.unwrap();
+        assert!(!tiny.cut_in_memory(&small));
     }
 }

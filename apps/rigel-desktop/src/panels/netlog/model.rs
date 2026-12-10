@@ -209,13 +209,13 @@ pub fn resp_of(ex: &Exchange) -> Option<Arc<Resp>> {
         status_text: r.status_text.clone(),
         size: r.body.size,
         time_ms: ex.timings.total.round() as u64,
-        doc,
+        ready_doc: std::sync::Mutex::new(Some(doc)),
         headers: r
             .headers
             .iter()
             .map(|h| (h.key.clone(), h.value.clone()))
             .collect(),
-        body: r.body.bytes.clone(),
+        body: r.body.bytes.clone().into(),
         tests: vec![],
         console: vec![],
         visualizer: None,

@@ -27,6 +27,7 @@ pub mod script_lib;
 pub mod secret_refs;
 pub mod single;
 pub mod soap;
+pub mod spool;
 pub mod steps;
 pub mod template;
 pub mod trends;

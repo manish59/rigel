@@ -13,7 +13,7 @@ use rigel_engine::{HttpClient, SendOptions, send_one};
 use rigel_model::{Auth, Collection, Folder, Request};
 use rigel_script::{ConsoleLine, Engines, TestResult, VariableScopes, Visualizer};
 
-use crate::json::Doc;
+use crate::json::{ByteSource, Doc};
 
 /// Shared tokio runtime for the engine and the demo server.
 pub fn runtime() -> &'static tokio::runtime::Runtime {
@@ -30,6 +30,141 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     })
 }
 
+/// A response body: bytes in memory, or a read-only map of a file (a body the
+/// engine spooled to disk, or one from the response cache). Derefs to the
+/// bytes; mapped pages are file-backed and do not count as app memory.
+#[derive(Clone)]
+pub struct Body {
+    src: Arc<dyn ByteSource>,
+    path: Option<std::path::PathBuf>,
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self::from(Bytes::new())
+    }
+}
+
+impl From<Bytes> for Body {
+    fn from(b: Bytes) -> Self {
+        Self {
+            src: Arc::new(b),
+            path: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Body {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        self.src.bytes()
+    }
+}
+
+/// A spooled body mapped read-only; the file goes when the last map drops.
+struct SpoolMap {
+    map: memmap2::Mmap,
+    _file: Arc<rigel_engine::spool::SpooledBody>,
+}
+
+impl ByteSource for SpoolMap {
+    fn bytes(&self) -> &[u8] {
+        &self.map
+    }
+}
+
+impl Body {
+    /// A body shared from any byte source (the response cache's mapped files).
+    pub fn shared(src: Arc<dyn ByteSource>) -> Self {
+        Self { src, path: None }
+    }
+
+    /// Map a spooled body (the file stays until every map of it is dropped).
+    pub fn spooled(s: Arc<rigel_engine::spool::SpooledBody>) -> std::io::Result<Self> {
+        let file = std::fs::File::open(s.path())?;
+        let map = crate::json::map_file(&file)?;
+        Ok(Self {
+            path: Some(s.path().to_owned()),
+            src: Arc::new(SpoolMap { map, _file: s }),
+        })
+    }
+
+    /// The bytes as a shareable source (documents index it without a copy).
+    pub fn source(&self) -> Arc<dyn ByteSource> {
+        self.src.clone()
+    }
+
+    /// The file behind a spooled body.
+    pub fn path(&self) -> Option<&std::path::Path> {
+        self.path.as_deref()
+    }
+
+    /// The body is a mapped file, not bytes in memory.
+    pub fn is_mapped(&self) -> bool {
+        self.path.is_some()
+    }
+}
+
+/// Bodies above this are spooled to the cache directory as they arrive.
+pub const SPOOL_THRESHOLD: u64 = rigel_engine::spool::DEFAULT_THRESHOLD;
+
+fn spool_slot() -> &'static std::sync::RwLock<Option<Arc<rigel_engine::spool::SpoolConfig>>> {
+    static S: OnceLock<std::sync::RwLock<Option<Arc<rigel_engine::spool::SpoolConfig>>>> =
+        OnceLock::new();
+    S.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// Where large response bodies and their pretty copies go (the app cache).
+pub fn spool_dir() -> std::path::PathBuf {
+    spool_config().dir.clone()
+}
+
+/// Spool settings of every send (default: `<cache>/spool`, 5 MB).
+pub fn spool_config() -> Arc<rigel_engine::spool::SpoolConfig> {
+    if let Some(c) = spool_slot()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return c;
+    }
+    let c = Arc::new(rigel_engine::spool::SpoolConfig {
+        dir: crate::paths::cache_dir().join("spool"),
+        threshold: SPOOL_THRESHOLD,
+    });
+    *spool_slot().write().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
+    c
+}
+
+/// Spool into `dir` from `threshold` bytes (tests, throwaway runs).
+#[allow(dead_code)]
+pub fn set_spool(dir: std::path::PathBuf, threshold: u64) {
+    *spool_slot().write().unwrap_or_else(|e| e.into_inner()) =
+        Some(Arc::new(rigel_engine::spool::SpoolConfig {
+            dir,
+            threshold,
+        }));
+}
+
+/// Remove spool files and pretty copies an earlier run left behind (startup).
+pub fn clean_spool() {
+    let dir = spool_dir();
+    rigel_engine::spool::clean_stale(&dir);
+    let me = format!("{}-", std::process::id());
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let ours = p
+                .file_name()
+                .and_then(|f| f.to_str())
+                .is_some_and(|f| f.starts_with(&me));
+            if p.extension().is_some_and(|x| x == "pretty") && !ours {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
 /// A finished response, ready to display.
 pub struct Resp {
     /// HTTP status code.
@@ -40,12 +175,13 @@ pub struct Resp {
     pub size: u64,
     /// Total time in ms.
     pub time_ms: u64,
-    /// Pretty (when JSON) indexed body.
-    pub doc: Arc<Doc>,
+    /// A document built with the response (small bodies), taken by the view
+    /// that shows it; the view rebuilds it from `body` when needed again.
+    pub ready_doc: std::sync::Mutex<Option<Arc<Doc>>>,
     /// Response headers in order.
     pub headers: Vec<(String, String)>,
-    /// The raw body, shared with the HTTP layer.
-    pub body: Bytes,
+    /// The raw body: in memory, or a mapped file for large (spooled) bodies.
+    pub body: Body,
     /// Test results from the request's scripts.
     #[allow(dead_code)] // read by the Tests/Console/Visualizer views once wired
     pub tests: Vec<TestResult>,
@@ -218,7 +354,19 @@ fn engines() -> &'static Arc<Engines> {
 
 /// Send one request through the engine, then pretty-print and index the body
 /// on a blocking thread.
+#[cfg_attr(not(test), allow(dead_code))] // tests send through it
 pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp, Failed> {
+    execute_with(env, request, build_doc, None).await
+}
+
+/// [`execute`] publishing live progress (bytes, first page) to `progress`.
+/// Bodies above [`SPOOL_THRESHOLD`] are spooled to [`spool_dir`].
+pub async fn execute_with(
+    env: Env,
+    request: Request,
+    build_doc: bool,
+    progress: Option<Arc<rigel_engine::spool::Progress>>,
+) -> Result<Resp, Failed> {
     let draft = request.clone();
     let (collection, request, mut opts) = prepare_send(&env, request);
     let hubs = Hubs::of(&env);
@@ -228,15 +376,22 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
         Some(k) => scope.with_request(k.as_str(), Some(draft)),
         None => scope,
     };
+    let transfer = rigel_engine::spool::Transfer {
+        spool: Some(spool_config()),
+        progress,
+    };
     let out = rigel_engine::netlog::scope(
         scope,
-        send_one(
-            &env.client,
-            engines(),
-            &collection,
-            &env.path,
-            &request,
-            &opts,
+        rigel_engine::spool::scope(
+            transfer,
+            send_one(
+                &env.client,
+                engines(),
+                &collection,
+                &env.path,
+                &request,
+                &opts,
+            ),
         ),
     )
     .await;
@@ -257,10 +412,12 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
             .unwrap_or_else(|| "request failed".to_owned());
         return Err(Failed { message, console });
     };
+    let sent_body_size = out.runtime.sent_body_size;
     let sent = out.runtime.sent.map(|request| {
         Box::new(crate::panels::response::sent::Sent {
             request,
             secrets: out.runtime.secrets,
+            body_size: sent_body_size,
         })
     });
     let looks_json = resp
@@ -273,14 +430,30 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
         .map(|h| (h.key.clone(), h.value.clone()))
         .collect();
     let size = resp.size;
-    let body = resp.body.clone();
-    let doc = if build_doc {
+    let body = match &resp.spool {
+        Some(s) => Body::spooled(s.clone())
+            .map_err(|e| format!("cannot open the spooled response body: {e}"))?,
+        None => Body::from(resp.body.clone()),
+    };
+    // Small text bodies get their document here, off the UI thread, so the
+    // response shows at once; large or binary ones are indexed by the view.
+    let ct = resp
+        .headers
+        .iter()
+        .find(|h| h.key.eq_ignore_ascii_case("content-type"))
+        .map(|h| h.value.clone());
+    let doc = if build_doc
+        && !body.is_mapped()
+        && !crate::panels::response::binary::is_binary(ct.as_deref(), &body)
+    {
         let b = resp.body.clone();
-        tokio::task::spawn_blocking(move || Doc::build_slice(&b, looks_json))
-            .await
-            .map_err(|e| e.to_string())?
+        Some(
+            tokio::task::spawn_blocking(move || Doc::build_slice(&b, looks_json))
+                .await
+                .map_err(|e| e.to_string())?,
+        )
     } else {
-        Doc::build(Vec::new(), false)
+        None
     };
     let t = &resp.timings;
     let timeline = crate::panels::response::timeline::Timeline {
@@ -304,9 +477,9 @@ pub async fn execute(env: Env, request: Request, build_doc: bool) -> Result<Resp
         status_text: resp.status_text,
         size,
         time_ms: resp.time_ms,
-        doc,
+        ready_doc: std::sync::Mutex::new(doc),
         headers,
-        body: if build_doc { body } else { Bytes::new() },
+        body: if build_doc { body } else { Body::default() },
         tests: out.result.tests,
         console,
         visualizer: out.visualizer,
@@ -519,13 +692,22 @@ pub fn read_context(root: &Path, request_path: Option<&str>) -> Context {
     }
 }
 
-/// Handle to cancel an in-flight request.
-pub struct Cancel(tokio::sync::oneshot::Sender<()>);
+/// Handle to cancel an in-flight request (and watch its progress).
+pub struct Cancel(
+    tokio::sync::oneshot::Sender<()>,
+    Arc<rigel_engine::spool::Progress>,
+);
 
 impl Cancel {
-    /// Abort the request.
+    /// Abort the request: the send's future is dropped, which closes the
+    /// connection and deletes a partly spooled body.
     pub fn cancel(self) {
         let _ = self.0.send(());
+    }
+
+    /// Live progress of the send (bytes sent and received, first page).
+    pub fn progress(&self) -> Arc<rigel_engine::spool::Progress> {
+        self.1.clone()
     }
 }
 
@@ -538,16 +720,18 @@ pub fn spawn(
     build_doc: bool,
 ) -> (tokio::task::JoinHandle<Result<Resp, Failed>>, Cancel) {
     let (tx, mut rx) = tokio::sync::oneshot::channel::<()>();
+    let progress = rigel_engine::spool::Progress::new();
+    let p = progress.clone();
     let handle = runtime().spawn_blocking(move || {
         let env = setup();
         tokio::runtime::Handle::current().block_on(async move {
             tokio::select! {
-                r = execute(env, request, build_doc) => r,
+                r = execute_with(env, request, build_doc, Some(p)) => r,
                 _ = &mut rx => Err(Failed::from("Cancelled".to_owned())),
             }
         })
     });
-    (handle, Cancel(tx))
+    (handle, Cancel(tx, progress))
 }
 
 /// "Get new token" for an OAuth 2.0 request: resolve its effective auth with

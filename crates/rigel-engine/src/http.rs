@@ -110,11 +110,30 @@ pub struct HttpResponse {
     pub http_version: String,
     pub final_url: String,
     pub headers: Vec<Header>,
+    /// The body; for a spooled body only its first page (see `spool`).
     pub body: Bytes,
     pub timing: Timing,
+    /// The whole body in a file, when it was spooled (see [`crate::spool`]).
+    pub spool: Option<Arc<crate::spool::SpooledBody>>,
 }
 
 impl HttpResponse {
+    /// Size of the whole body in bytes (spooled or not).
+    pub fn size(&self) -> u64 {
+        self.spool
+            .as_ref()
+            .map_or(self.body.len() as u64, |s| s.size())
+    }
+
+    /// The whole body in memory: the bytes, or the spool file read back
+    /// (refused above `limit`).
+    pub async fn full_body(&self, limit: u64) -> Result<Bytes, String> {
+        match &self.spool {
+            Some(s) => s.read(limit).await,
+            None => Ok(self.body.clone()),
+        }
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
@@ -826,7 +845,7 @@ impl HttpClient {
                         if !resp.status().is_success() {
                             return Err(fail(format!("PAC download returned {}", resp.status())));
                         }
-                        let bytes = read_capped(resp, 1 << 20).await?;
+                        let (bytes, _) = read_capped(resp, 1 << 20, &Default::default()).await?;
                         Ok(String::from_utf8_lossy(&bytes).into_owned())
                     })
                     .await?
@@ -952,6 +971,15 @@ impl HttpClient {
         let max_bytes = BODY_CAP
             .try_with(|c| *c)
             .map_or(max_bytes, |c| c.min(max_bytes));
+        let transfer = crate::spool::current();
+        if let Some(p) = &transfer.progress {
+            p.set_upload(match &req.body {
+                PreparedBody::None => 0,
+                PreparedBody::Bytes(b) => b.len() as u64,
+                PreparedBody::File { len, .. } => *len,
+                PreparedBody::Multipart(parts) => parts.iter().map(PreparedPart::size).sum(),
+            });
+        }
         let fut = crate::net::timing::CURRENT.scope(rec, async {
             let mut method = method;
             let mut url = url;
@@ -1009,7 +1037,12 @@ impl HttpClient {
                     if !drop_body {
                         builder = match &req.body {
                             PreparedBody::None => builder,
-                            PreparedBody::Bytes(b) => builder.body(b.clone()),
+                            PreparedBody::Bytes(b) => {
+                                if let Some(p) = &transfer.progress {
+                                    p.add_sent(b.len() as u64);
+                                }
+                                builder.body(b.clone())
+                            }
                             PreparedBody::File { path, len } => builder
                                 .header(reqwest::header::CONTENT_LENGTH, *len)
                                 .body(crate::multipart::file_body(path.clone())),
@@ -1107,7 +1140,7 @@ impl HttpClient {
             let status = resp.status();
             let http_version = format!("{:?}", resp.version());
             let final_url = resp.url().to_string();
-            let resp_headers = resp
+            let resp_headers: Vec<Header> = resp
                 .headers()
                 .iter()
                 .map(|(k, v)| Header {
@@ -1115,7 +1148,10 @@ impl HttpClient {
                     value: String::from_utf8_lossy(v.as_bytes()).into_owned(),
                 })
                 .collect();
-            let body = read_capped(resp, max_bytes).await?;
+            if let Some(p) = &transfer.progress {
+                p.set_head(status.as_u16(), &resp_headers, resp.content_length());
+            }
+            let (body, spool) = read_capped(resp, max_bytes, &transfer).await?;
             let total = start.elapsed();
             let ph = recorder.phases();
             let ms = |d: Duration| d.as_secs_f64() * 1000.0;
@@ -1127,6 +1163,7 @@ impl HttpClient {
                 final_url,
                 headers: resp_headers,
                 body,
+                spool,
                 timing: Timing {
                     headers_ms,
                     total_ms: total.as_millis() as u64,
@@ -1171,25 +1208,73 @@ fn transport(e: reqwest::Error) -> HttpError {
     HttpError::Transport(error_chain(&e.without_url()))
 }
 
-/// Stream the body, failing as soon as it exceeds `max` bytes.
-async fn read_capped(mut resp: reqwest::Response, max: u64) -> Result<Bytes, HttpError> {
+/// Stream the body, failing as soon as it exceeds `max` bytes. With a spool
+/// in `t`, a body past its threshold goes to a file as it arrives and only its
+/// first page stays in memory; with progress, received bytes and the first
+/// page are published.
+async fn read_capped(
+    mut resp: reqwest::Response,
+    max: u64,
+    t: &crate::spool::Transfer,
+) -> Result<(Bytes, Option<Arc<crate::spool::SpooledBody>>), HttpError> {
+    use crate::spool::PREVIEW_BYTES;
     let too_big = || HttpError::Transport(format!("response body exceeds the {max} byte limit"));
-    if resp.content_length().is_some_and(|n| n > max) {
+    let spool_err =
+        |e: std::io::Error| HttpError::Transport(format!("cannot write the response body: {e}"));
+    let len = resp.content_length();
+    if len.is_some_and(|n| n > max) {
         return Err(too_big());
     }
+    let threshold = t.spool.as_ref().map(|s| s.threshold);
     // A known length is reserved up front: growing by doubling would briefly
     // hold 1.5x the body and leave up to 2x capacity behind (a 200 MB body
     // peaked at ~384 MB). Untouched capacity is never committed, so a server
     // that announces more than it sends costs address space, not memory.
-    let mut buf =
-        bytes::BytesMut::with_capacity(resp.content_length().unwrap_or(0).min(max) as usize);
+    // A body that will be spooled only reserves its first page.
+    let reserve = match (len, threshold) {
+        (Some(n), Some(th)) if n > th => PREVIEW_BYTES as u64,
+        (n, _) => n.unwrap_or(0).min(max),
+    };
+    let mut buf = bytes::BytesMut::with_capacity(reserve as usize);
+    let mut file: Option<crate::spool::Writer> = None;
+    let mut total = 0u64;
     while let Some(chunk) = resp.chunk().await.map_err(transport)? {
-        if buf.len() as u64 + chunk.len() as u64 > max {
+        total += chunk.len() as u64;
+        if total > max {
             return Err(too_big());
         }
-        buf.extend_from_slice(&chunk);
+        if let Some(w) = file.as_mut() {
+            w.write(&chunk).await.map_err(spool_err)?;
+            if buf.len() < PREVIEW_BYTES {
+                let take = (PREVIEW_BYTES - buf.len()).min(chunk.len());
+                buf.extend_from_slice(&chunk[..take]);
+            }
+        } else {
+            buf.extend_from_slice(&chunk);
+            if let (Some(th), Some(sp)) = (threshold, t.spool.as_ref())
+                && total > th
+            {
+                let w = crate::spool::Writer::start(&sp.dir, &buf)
+                    .await
+                    .map_err(spool_err)?;
+                file = Some(w);
+                // A fresh buffer: truncating would keep the large allocation.
+                buf = bytes::BytesMut::from(&buf[..PREVIEW_BYTES.min(buf.len())]);
+            }
+        }
+        if let Some(p) = &t.progress {
+            let first_growing = total as usize - chunk.len() < PREVIEW_BYTES;
+            p.add_received(chunk.len() as u64, first_growing.then_some(&buf[..]));
+        }
     }
-    Ok(buf.freeze())
+    match file {
+        Some(w) => {
+            debug_assert_eq!(w.size(), total);
+            let spooled = w.finish().await.map_err(spool_err)?;
+            Ok((buf.freeze(), Some(spooled)))
+        }
+        None => Ok((buf.freeze(), None)),
+    }
 }
 
 fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {

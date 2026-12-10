@@ -190,6 +190,17 @@ pub struct ResponseData {
 }
 
 impl ResponseData {
+    /// A copy with an empty body (cheap; for re-attaching a cut body).
+    pub fn clone_without_body(&self) -> Self {
+        Self {
+            status: self.status,
+            status_text: self.status_text.clone(),
+            http_version: self.http_version.clone(),
+            headers: self.headers.clone(),
+            body: BodyData::default(),
+        }
+    }
+
     /// First header named `name` (case-insensitive).
     pub fn header(&self, name: &str) -> Option<&str> {
         header_of(&self.headers, name)
@@ -251,6 +262,29 @@ pub struct Exchange {
 }
 
 impl Exchange {
+    /// A copy without request and response bodies (cheap).
+    pub fn clone_without_bodies(&self) -> Self {
+        Self {
+            id: self.id,
+            started_ms: self.started_ms,
+            source: self.source,
+            key: self.key.clone(),
+            method: self.method.clone(),
+            url: self.url.clone(),
+            request_headers: self.request_headers.clone(),
+            request_body: BodyData::default(),
+            response: self.response.as_ref().map(ResponseData::clone_without_body),
+            final_url: self.final_url.clone(),
+            redirects: self.redirects.clone(),
+            timings: self.timings.clone(),
+            error: self.error.clone(),
+            fingerprint: self.fingerprint,
+            source_request: self.source_request.clone(),
+            masked: self.masked,
+            secrets: self.secrets.clone(),
+        }
+    }
+
     /// Response status, if any.
     pub fn status(&self) -> Option<u16> {
         self.response.as_ref().map(|r| r.status)
@@ -683,7 +717,12 @@ impl Recording {
                     status_text: r.status_text.clone(),
                     http_version: http_version(&r.http_version),
                     headers: r.headers.clone(),
-                    body: BodyData::full(r.body.clone()),
+                    // A spooled body: only its first page (never read back from the file).
+                    body: BodyData {
+                        bytes: r.body.clone(),
+                        size: r.size(),
+                        note: None,
+                    },
                 });
             }
             Err(e) => ex.error = Some(e.to_string()),

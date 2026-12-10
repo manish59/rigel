@@ -211,7 +211,21 @@ pub fn stream(
 
 /// A reqwest body streaming `segs`.
 pub fn body(segs: Vec<Segment>) -> reqwest::Body {
-    reqwest::Body::wrap_stream(stream(segs))
+    counted(segs, crate::spool::current().progress)
+}
+
+/// A reqwest body streaming `segs`, counting bytes into `progress`.
+fn counted(
+    segs: Vec<Segment>,
+    progress: Option<std::sync::Arc<crate::spool::Progress>>,
+) -> reqwest::Body {
+    use futures_util::TryStreamExt;
+    match progress {
+        Some(p) => {
+            reqwest::Body::wrap_stream(stream(segs).inspect_ok(move |b| p.add_sent(b.len() as u64)))
+        }
+        None => reqwest::Body::wrap_stream(stream(segs)),
+    }
 }
 
 /// A reqwest body streaming one file.

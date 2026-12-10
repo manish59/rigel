@@ -122,10 +122,11 @@ impl AppView {
             let resp = if hosted {
                 self.render_proto_response(cx)
             } else {
-                match self
-                    .active_live()
-                    .map(|l| l.resp.clone().into_any_element())
-                {
+                match self.active_live().map(|l| l.resp.clone()).map(|r| {
+                    // Only the shown tab keeps documents built from its body.
+                    crate::panels::response::mark_visible(window, &r, cx);
+                    r.into_any_element()
+                }) {
                     Some(r) => self.with_attempts(r, cx),
                     None => div().into_any_element(),
                 }

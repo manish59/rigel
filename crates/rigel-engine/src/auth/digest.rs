@@ -318,6 +318,7 @@ mod tests {
                 })
                 .collect(),
             body: Bytes::new(),
+            spool: None,
             timing: Timing {
                 headers_ms: 0,
                 total_ms: 0,

@@ -321,6 +321,12 @@ impl Section {
 const OUTSIDE_MODES: [OutsideFiles; 3] =
     [OutsideFiles::Ask, OutsideFiles::Copy, OutsideFiles::InPlace];
 
+/// Network log memory budgets offered (MiB) and their labels.
+const NETLOG_MEM_MB: [u32; 7] = [8, 16, 24, 32, 64, 128, 256];
+const NETLOG_MEM_LABELS: [&str; 7] = [
+    "8 MB", "16 MB", "24 MB", "32 MB", "64 MB", "128 MB", "256 MB",
+];
+
 /// Options of the select menus, by menu key.
 fn menu_options(key: &str) -> &'static [&'static str] {
     match key {
@@ -329,6 +335,7 @@ fn menu_options(key: &str) -> &'static [&'static str] {
         "channel" => &["Stable", "Beta"],
         "outside" => &["Ask", "Copy into collection", "Use in place"],
         "script_lang" => &["Python", "JavaScript"],
+        "netlog_mem" => &NETLOG_MEM_LABELS,
         _ => &["Default (1.2)", "1.2", "1.3"],
     }
 }
@@ -351,6 +358,10 @@ impl AppSettingsView {
                 let m = OUTSIDE_MODES[ix];
                 self.outside_files = m;
                 cx.emit(AppSettingsEvent::OutsideFiles(m));
+                cx.notify();
+            }
+            "netlog_mem" => {
+                crate::panels::netlog::service::netlog().set_memory_mb(NETLOG_MEM_MB[ix]);
                 cx.notify();
             }
             "script_lang" => {
@@ -861,6 +872,18 @@ impl AppSettingsView {
             .position(|m| *m == self.outside_files)
             .unwrap_or(0);
         let outside_ctl = self.select("outside", outside_ix, p, cx);
+        let log = crate::panels::netlog::service::netlog();
+        let mem_mb = log.memory_mb();
+        let mem_ix = NETLOG_MEM_MB
+            .iter()
+            .position(|m| *m >= mem_mb)
+            .unwrap_or(NETLOG_MEM_MB.len() - 1);
+        let mem_ctl = self.select("netlog_mem", mem_ix, p, cx);
+        let mem_help = format!(
+            "Response and request bodies the Network log keeps in memory, newest first. \
+             Older bodies stay on disk and load when you open them. In use: {}.",
+            crate::model::human_size(log.memory_used())
+        );
         let timeout_help = self.timeout_err.clone().unwrap_or_else(|| {
             "Applies to requests that do not set their own. Empty means no limit.".to_owned()
         });
@@ -888,6 +911,13 @@ impl AppSettingsView {
                     ),
                     false,
                     outside_ctl,
+                    p,
+                ))
+                .child(settings_row(
+                    "Network log memory",
+                    Some(&mem_help),
+                    false,
+                    mem_ctl,
                     p,
                 )),
         )

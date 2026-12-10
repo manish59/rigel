@@ -78,8 +78,8 @@ async fn http_json_body_passes(cx: &mut TestAppContext) {
     assert_green(&s);
     assert_eq!(app.last().text(), "{\"a\": [1, 2]}");
     assert!(
-        s.response().doc.text.contains("\"method\""),
-        "the viewer has the pretty body"
+        String::from_utf8_lossy(&s.response().body).contains("\"method\""),
+        "the response has the body"
     );
 }
 

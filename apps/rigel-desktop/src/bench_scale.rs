@@ -392,7 +392,7 @@ pub async fn run(view: WeakEntity<AppView>, cx: &mut Cx) -> Option<()> {
                 let resp = r.response()?;
                 Some((
                     r.pretty_scroll(cx),
-                    resp.doc.clone(),
+                    r.doc()?,
                     std::sync::Arc::downgrade(&resp),
                 ))
             })

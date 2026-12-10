@@ -80,6 +80,9 @@ pub struct NetLogView {
     revealed: BTreeSet<(bool, usize)>,
     req_body: Option<Entity<BodyPane>>,
     resp_body: Option<Entity<BodyPane>>,
+    /// Disk record of the selected entry when its bodies were cut in memory
+    /// (`None` inside: being read, or not on disk).
+    disk_record: Option<(u64, Option<Arc<Exchange>>)>,
     /// Picking the other attempt for Compare.
     comparing: Option<u64>,
     scroll: UniformListScrollHandle,
@@ -132,6 +135,7 @@ impl NetLogView {
             revealed: BTreeSet::new(),
             req_body: None,
             resp_body: None,
+            disk_record: None,
             comparing: None,
             scroll: UniformListScrollHandle::new(),
             tz: crate::panels::host::tz_offset_min(),
@@ -219,16 +223,55 @@ impl NetLogView {
             self.resp_body = None;
             return;
         };
+        // Bodies cut in memory (over the budget) come back from the disk record,
+        // read off the UI thread.
+        let lim = netlog().with(|s| *s.limits());
+        let id = e.ex.id;
+        let mut disk: Option<Arc<Exchange>> = None;
+        if e.cut_in_memory(&lim) {
+            match &self.disk_record {
+                Some((rid, rec)) if *rid == id => disk = rec.clone(),
+                _ => {
+                    self.disk_record = Some((id, None));
+                    let job = runtime().spawn_blocking(move || netlog().read_record(id));
+                    cx.spawn(async move |this, cx| {
+                        let rec = job.await.ok().flatten().map(Arc::new);
+                        let Some(rec) = rec else { return };
+                        this.update(cx, |this, cx| {
+                            if this.selected == Some(id) {
+                                this.disk_record = Some((id, Some(rec)));
+                                this.rebuild_bodies(cx);
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    })
+                    .detach();
+                }
+            }
+        }
         let m = Self::masker(&e.ex, DOTS);
         let shown = |b: &rigel_engine::netlog::BodyData| {
             if self.reveal { b.clone() } else { m.body(b) }
         };
-        let rb = shown(&e.ex.request_body);
+        // The disk record is masked already.
+        let req_src = disk
+            .as_ref()
+            .map_or(&e.ex.request_body, |d| &d.request_body);
+        let rb = if disk.is_some() {
+            req_src.clone()
+        } else {
+            shown(req_src)
+        };
         let rct = e.ex.request_header("content-type").map(str::to_owned);
         self.req_body =
             Some(cx.new(|cx| BodyPane::new(rb.bytes, rct.as_deref(), rb.size, rb.note, cx)));
+        let disk_resp = disk.as_ref().and_then(|d| d.response.as_ref());
         self.resp_body = e.ex.response.as_ref().map(|r| {
-            let b = shown(&r.body);
+            let b = match disk_resp {
+                Some(d) => d.body.clone(),
+                None => shown(&r.body),
+            };
             let ct = r.header("content-type").map(str::to_owned);
             cx.new(|cx| BodyPane::new(b.bytes, ct.as_deref(), b.size, b.note, cx))
         });

@@ -23,7 +23,6 @@ use rigel_workspace::{
 };
 
 use crate::exec::{self, Resp, RespState, runtime};
-use crate::json::Doc;
 use crate::model::{
     Draft, DraftEvent, Inflight, Settings, base_dir_for, confirmed_removed, move_item,
     pin_boundary, remap_path,
@@ -1521,15 +1520,11 @@ impl AppView {
         let job = runtime().spawn_blocking(move || {
             let c = cache.get(&r)?;
             let meta = c.meta().clone();
-            let looks_json = meta
-                .headers
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.contains("json"));
-            let doc = Doc::build(c.body().to_vec(), looks_json);
-            Some((meta, doc))
+            // The cached body stays mapped; the view indexes it when shown.
+            Some((meta, exec::Body::shared(Arc::new(CachedBody(c)))))
         });
         cx.spawn(async move |_, cx| {
-            if let Ok(Some((meta, doc))) = job.await {
+            if let Ok(Some((meta, body))) = job.await {
                 view.update(cx, |v, cx| {
                     if matches!(v.state(), RespState::Idle) {
                         v.set_state(
@@ -1538,9 +1533,9 @@ impl AppView {
                                 status_text: status_text(meta.status),
                                 size: meta.size,
                                 time_ms: meta.elapsed_us / 1000,
-                                doc,
+                                ready_doc: Default::default(),
                                 headers: meta.headers,
-                                body: bytes::Bytes::new(),
+                                body,
                                 tests: vec![],
                                 console: vec![],
                                 visualizer: None,
@@ -1731,6 +1726,8 @@ impl AppView {
         let console = self.tools.console.clone();
         console.update(cx, |c, cx| c.log_request(&req.method, &req.url, cx));
         let (handle, cancel) = exec::spawn(env.make, req, true);
+        let progress = cancel.progress();
+        view.update(cx, |v, cx| v.set_progress(progress, cx));
         crate::panels::preview::env::seeds::rotate(id);
         let gen_ = live.inflight.begin(cancel);
         cx.spawn(async move |this, cx| {
@@ -1867,12 +1864,7 @@ impl AppView {
                 elapsed_us: r.time_ms * 1000,
                 size: r.size,
             };
-            let body: &[u8] = if r.body.is_empty() {
-                r.doc.text.as_bytes()
-            } else {
-                &r.body
-            };
-            cache.put(&meta, body).ok()
+            cache.put(&meta, &r.body).ok()
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Some(rr)) = job.await {
@@ -2471,4 +2463,13 @@ fn status_text(code: u16) -> String {
         _ => "",
     }
     .to_owned()
+}
+
+/// A response-cache entry as a document source (its body stays mapped).
+struct CachedBody(rigel_workspace::CachedResponse);
+
+impl crate::json::ByteSource for CachedBody {
+    fn bytes(&self) -> &[u8] {
+        self.0.body()
+    }
 }
