@@ -342,7 +342,19 @@ impl Disk {
 
     /// The record as stored: masked with its known secrets, bodies cut to `cap`.
     pub fn record(ex: &Exchange, cap: usize) -> Exchange {
-        let mut m = Masker::new(&ex.secrets, STARS).exchange(ex);
+        // Cut first (with room for a secret that straddles the cut), so a
+        // 30 MB body is not copied and scanned to keep 1 MB of it.
+        let room = cap + ex.secrets.iter().map(String::len).max().unwrap_or(0);
+        let mut cut = Exchange {
+            request_body: ex.request_body.truncated_to(room),
+            response: None,
+            ..ex.clone_without_bodies()
+        };
+        cut.response = ex.response.as_ref().map(|r| super::ResponseData {
+            body: r.body.truncated_to(room),
+            ..r.clone_without_body()
+        });
+        let mut m = Masker::new(&ex.secrets, STARS).exchange(&cut);
         m.request_body = m.request_body.truncated_to(cap);
         if let Some(r) = m.response.as_mut() {
             r.body = r.body.truncated_to(cap);
