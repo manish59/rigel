@@ -671,22 +671,39 @@ impl SettingsPanel {
             settings_group("TLS", "Certificate trust and client certificates.", p).child(tls_card);
 
         let ver = net.http_version;
-        let ver_opts = ["Auto", "HTTP/1.1", "HTTP/2 (prior knowledge)"];
+        let ver_opts = [
+            "Auto (HTTP/3 if offered and no proxy is set)",
+            "HTTP/1.1",
+            "HTTP/2 (prior knowledge)",
+            "HTTP/3 (QUIC only)",
+        ];
         let ver_cur = match ver {
             HttpVersion::Auto => 0,
             HttpVersion::Http1 => 1,
             HttpVersion::Http2PriorKnowledge => 2,
+            HttpVersion::Http3 => 3,
         };
         let ver_sel = self.select("http-version", &ver_opts, ver_cur, p, cx, |this, i, cx| {
             let v = [
                 HttpVersion::Auto,
                 HttpVersion::Http1,
                 HttpVersion::Http2PriorKnowledge,
+                HttpVersion::Http3,
             ][i];
             this.edit(|s| form::set_http_version(s, v), cx)
         });
-        let http = settings_group("Protocol", "HTTP version used on the wire.", p)
-            .child(settings_card(p).child(settings_row("HTTP version", None, true, ver_sel, p)));
+        let http = settings_group(
+            "Protocol",
+            "HTTP version used on the wire. HTTP/3 never falls back to TCP.",
+            p,
+        )
+        .child(settings_card(p).child(settings_row(
+            "HTTP version",
+            None,
+            true,
+            ver_sel,
+            p,
+        )));
 
         let pending = self.pending.as_ref().map(|(_, path)| {
             let name = path.to_string_lossy().into_owned();

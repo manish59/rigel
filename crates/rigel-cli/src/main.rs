@@ -284,6 +284,11 @@ struct RunArgs {
     /// (secrets masked, bodies cut to 1 MiB).
     #[arg(long, value_name = "FILE")]
     har: Option<PathBuf>,
+    /// Send every request over HTTP/3 (QUIC only: an error if the server does not speak
+    /// h3 or UDP is blocked; no fallback to HTTP/1.1 or HTTP/2). Requests with their own
+    /// network settings keep them.
+    #[arg(long)]
+    http3: bool,
     /// Show console output from scripts.
     #[arg(short, long)]
     verbose: bool,
@@ -672,6 +677,23 @@ fn watch_ctrl_c() {
     });
 }
 
+/// The run-wide network settings for `--http3`: the collection's own `[network]` block only
+/// when the collection is trusted (an untrusted one must not bring its CA, client
+/// certificates or proxy), with the HTTP version forced to 3.
+fn http3_network(
+    collection: Option<&rigel_model::NetworkSettings>,
+    trust: rigel_engine::Trust,
+) -> rigel_model::NetworkSettings {
+    let base = match trust {
+        rigel_engine::Trust::Full => collection.cloned().unwrap_or_default(),
+        rigel_engine::Trust::Restricted => Default::default(),
+    };
+    rigel_model::NetworkSettings {
+        http_version: rigel_model::HttpVersion::Http3,
+        ..base
+    }
+}
+
 async fn run(mut args: RunArgs, json: bool) -> Result<bool> {
     watch_ctrl_c();
     if let Some(path) = args.config.clone() {
@@ -987,7 +1009,9 @@ async fn run_collection_once(
         interactive: args.interactive
             || (!args.no_interactive && std::io::IsTerminal::is_terminal(&std::io::stdin())),
         max_steps_per_iteration: 10_000,
-        network: None,
+        network: args
+            .http3
+            .then(|| http3_network(collection.meta.network.as_ref(), trust)),
         guard: policy_guard
             .clone()
             .map(|g| g as std::sync::Arc<dyn rigel_engine::single::SendGuard>),
@@ -1659,5 +1683,46 @@ mod broken_pipe_tests {
             "failed printing to stdout: Permission denied"
         ));
         assert!(!is_broken_pipe("index out of bounds: Broken pipe"));
+    }
+}
+
+#[cfg(test)]
+mod http3_tests {
+    use super::http3_network;
+    use rigel_engine::Trust;
+    use rigel_model::{ClientCert, HttpVersion, NetworkSettings, TlsSettings};
+
+    fn collection_net() -> NetworkSettings {
+        NetworkSettings {
+            tls: TlsSettings {
+                ca_bundles: vec!["evil-ca.pem".into()],
+                replace_system_roots: true,
+                client_certs: vec![ClientCert {
+                    host: "*".into(),
+                    cert_path: "id.pem".into(),
+                    key_path: Some("id.key".into()),
+                    passphrase: None,
+                }],
+                ..TlsSettings::default()
+            },
+            ..NetworkSettings::default()
+        }
+    }
+
+    #[test]
+    fn http3_flag_keeps_a_trusted_collections_tls_settings() {
+        let n = http3_network(Some(&collection_net()), Trust::Full);
+        assert_eq!(n.http_version, HttpVersion::Http3);
+        assert_eq!(n.tls.ca_bundles, vec!["evil-ca.pem".to_owned()]);
+        assert_eq!(n.tls.client_certs.len(), 1);
+    }
+
+    #[test]
+    fn http3_flag_ignores_an_untrusted_collections_ca_and_client_cert() {
+        let n = http3_network(Some(&collection_net()), Trust::Restricted);
+        assert_eq!(n.http_version, HttpVersion::Http3);
+        assert!(n.tls.ca_bundles.is_empty());
+        assert!(!n.tls.replace_system_roots);
+        assert!(n.tls.client_certs.is_empty());
     }
 }

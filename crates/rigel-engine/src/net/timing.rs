@@ -76,6 +76,21 @@ impl Recorder {
         f(&mut self.marks.lock().unwrap_or_else(|e| e.into_inner()));
     }
 
+    /// A QUIC connection was made: DNS took `dns_start..dns_end`, the handshake (transport and
+    /// TLS together) ended at `end`. QUIC has no separate TCP phase, so the time reports as
+    /// "connect" with no TLS share.
+    pub(crate) fn record_quic(&self, dns_start: Instant, dns_end: Instant, end: Instant) {
+        self.with(|m| {
+            *m = Marks {
+                dns_start: Some(dns_start),
+                dns_end: Some(dns_end),
+                connect_start: Some(dns_start),
+                connect_end: Some(end),
+                tls_start: None,
+            };
+        });
+    }
+
     /// Turn the marks into durations.
     pub(crate) fn phases(&self) -> Phases {
         let m = self.marks.lock().unwrap_or_else(|e| e.into_inner());

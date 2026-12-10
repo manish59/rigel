@@ -11,6 +11,7 @@ use reqwest::{NoProxy, Proxy};
 use rigel_model::{ClientCert, HttpVersion, NetworkSettings, ProxyMode, ProxySettings};
 
 pub mod address;
+pub(crate) mod h3;
 pub(crate) mod pac;
 pub(crate) mod timing;
 mod tls;
@@ -170,15 +171,23 @@ pub(crate) fn with_candidate(net: &NetworkSettings, c: &pac::Candidate) -> Netwo
 const CACHE_CAPACITY: usize = 32;
 
 /// Small LRU of built clients.
-#[derive(Default)]
-pub(crate) struct ClientCache {
-    map: HashMap<CacheKey, (reqwest::Client, u64)>,
+pub(crate) struct ClientCache<C: Clone = reqwest::Client> {
+    map: HashMap<CacheKey, (C, u64)>,
     tick: u64,
 }
 
-impl ClientCache {
+impl<C: Clone> Default for ClientCache<C> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            tick: 0,
+        }
+    }
+}
+
+impl<C: Clone> ClientCache<C> {
     /// Look up a client, marking it most recently used.
-    pub(crate) fn get(&mut self, key: &CacheKey) -> Option<reqwest::Client> {
+    pub(crate) fn get(&mut self, key: &CacheKey) -> Option<C> {
         self.tick += 1;
         let t = self.tick;
         self.map.get_mut(key).map(|(c, used)| {
@@ -188,7 +197,7 @@ impl ClientCache {
     }
 
     /// Insert a client, evicting the least recently used one when full.
-    pub(crate) fn insert(&mut self, key: CacheKey, client: reqwest::Client) {
+    pub(crate) fn insert(&mut self, key: CacheKey, client: C) {
         self.tick += 1;
         if self.map.len() >= CACHE_CAPACITY && !self.map.contains_key(&key) {
             // Ticks are unique, so exactly one entry has the minimum.
@@ -339,6 +348,69 @@ impl reqwest::cookie::CookieStore for DynJar {
     }
 }
 
+/// Build the HTTP/3 client for these settings (same roots, CAs, identity and
+/// `verify_tls` as [`build_client`]). Reads CA/identity files.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn build_h3_client(
+    jar: Arc<dyn reqwest::cookie::CookieStore>,
+    user_agent: &str,
+    verify: bool,
+    net: &NetworkSettings,
+    cert: Option<&ClientCert>,
+    base_dir: &Path,
+    connect_timeout: Duration,
+    host_override: Option<HostOverride>,
+) -> Result<h3::H3Client, String> {
+    let net = h3::h3_net(net);
+    let inputs = tls::load(&net, cert, base_dir).await?;
+    let tls_cfg = tls::config(&net, verify, inputs)?;
+    h3::H3Client::new(
+        tls_cfg,
+        host_override,
+        connect_timeout,
+        user_agent.to_owned(),
+        jar,
+    )
+}
+
+/// Does `host` match a `NO_PROXY`-style list (`*`, exact names, `.suffix`, `suffix`, IPs)?
+fn bypasses_proxy(list: &str, host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    list.split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .any(|e| {
+            let e = e.to_ascii_lowercase();
+            e == "*"
+                || e == host
+                || e.strip_prefix('.')
+                    .is_some_and(|s| host == s || host.ends_with(&e))
+                || host.ends_with(&format!(".{e}"))
+        })
+}
+
+/// Would `net` send a request to `url` through a proxy? (Settings only: a proxy the operating
+/// system supplies on its own is not visible here.) HTTP/3 cannot use one.
+pub(crate) fn proxy_applies(net: &NetworkSettings, url: &url::Url) -> bool {
+    let host = url.host_str().unwrap_or("");
+    match net.proxy.mode {
+        ProxyMode::None => false,
+        ProxyMode::Custom => {
+            !net.proxy.url.trim().is_empty() && !bypasses_proxy(&net.proxy.no_proxy, host)
+        }
+        ProxyMode::System => {
+            let configured =
+                env(&["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy"]).is_some();
+            let no_proxy = format!(
+                "{},{}",
+                net.proxy.no_proxy,
+                env(&["NO_PROXY", "no_proxy"]).unwrap_or_default()
+            );
+            configured && !bypasses_proxy(&no_proxy, host)
+        }
+    }
+}
+
 /// Build a client for these settings. Reads CA/identity files.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_client(
@@ -369,6 +441,8 @@ pub(crate) async fn build_client(
         HttpVersion::Auto => b,
         HttpVersion::Http1 => b.http1_only(),
         HttpVersion::Http2PriorKnowledge => b.http2_prior_knowledge(),
+        // Forced HTTP/3 never builds this client (see `h3`); Auto-style TCP otherwise.
+        HttpVersion::Http3 => b,
     };
     b = match proxy_plan(&net.proxy)? {
         ProxyPlan::Default => b,
@@ -493,5 +567,44 @@ mod tests {
         assert!(ka != kb);
         assert!(ka == cache_key(true, &a, None, base).await);
         assert!(ka != cache_key(false, &a, None, base).await);
+    }
+
+    #[tokio::test]
+    async fn http_version_is_part_of_the_client_cache_key() {
+        let base = Path::new(".");
+        let auto = NetworkSettings::default();
+        let h3 = NetworkSettings {
+            http_version: HttpVersion::Http3,
+            ..NetworkSettings::default()
+        };
+        assert!(cache_key(true, &auto, None, base).await != cache_key(true, &h3, None, base).await);
+    }
+
+    #[test]
+    fn proxy_applies_follows_mode_and_bypass_list() {
+        let url = url::Url::parse("https://api.example.com/").unwrap();
+        let net = |mode, u: &str, no: &str| NetworkSettings {
+            proxy: ProxySettings {
+                mode,
+                url: u.into(),
+                no_proxy: no.into(),
+                ..ProxySettings::default()
+            },
+            ..NetworkSettings::default()
+        };
+        assert!(!proxy_applies(&net(ProxyMode::None, "", ""), &url));
+        assert!(proxy_applies(
+            &net(ProxyMode::Custom, "http://p:1", ""),
+            &url
+        ));
+        assert!(!proxy_applies(&net(ProxyMode::Custom, "", ""), &url));
+        assert!(!proxy_applies(
+            &net(ProxyMode::Custom, "http://p:1", "other.test, .example.com"),
+            &url
+        ));
+        assert!(!proxy_applies(
+            &net(ProxyMode::Custom, "http://p:1", "*"),
+            &url
+        ));
     }
 }
