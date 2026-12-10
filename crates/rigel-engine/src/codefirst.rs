@@ -445,7 +445,6 @@ impl Runner {
                 run_id,
                 seed: Some(seed),
                 stream: 0,
-                choices: Default::default(),
             },
         });
         let call: RigelCall = {

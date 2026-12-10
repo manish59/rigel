@@ -567,29 +567,6 @@ impl Runner {
             (n, _) => n,
         };
 
-        let choices = Arc::new(crate::protocol::choices_of(opts.environment.as_ref()));
-        for (name, list) in choices.iter() {
-            let Some(value) = vars.resolve(name) else {
-                continue;
-            };
-            let multi = crate::matrix::find_variable(opts.environment.as_ref(), name)
-                .is_some_and(|v| v.multi);
-            let picked: Vec<&str> = if multi {
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .collect()
-            } else {
-                vec![value]
-            };
-            for v in picked.into_iter().filter(|v| !list.iter().any(|c| c == v)) {
-                log.warn(&format!(
-                    "variable `{name}`: `{v}` is not one of its choices ({})",
-                    list.join(", ")
-                ));
-            }
-        }
         let fixtures = opts
             .fixtures
             .clone()
@@ -625,7 +602,6 @@ impl Runner {
             messages: opts.messages.clone(),
             integrations: opts.integrations.clone(),
             protocols: opts.protocols.clone(),
-            choices: choices.clone(),
             secret_resolver: opts.secret_resolver.clone(),
             steps: Arc::default(),
             log: log.clone(),

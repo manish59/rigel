@@ -1375,35 +1375,6 @@ mod wave7_tests {
     }
 
     #[test]
-    fn choice_variables_round_trip() {
-        let v = Variable {
-            key: "base".into(),
-            value: "dev,staging".into(),
-            choices: vec!["dev".into(), "staging".into(), "prod".into()],
-            multi: true,
-            ..Default::default()
-        };
-        let text = toml::to_string_pretty(&v).unwrap();
-        assert!(
-            text.contains("choices") && text.contains("multi = true"),
-            "{text}"
-        );
-        let back: Variable = toml::from_str(&text).unwrap();
-        assert_eq!(back, v);
-        assert_eq!(back.selected(), vec!["dev", "staging"]);
-        assert!(!back.outside_choices());
-        let plain: Variable = toml::from_str("key = \"k\"\nvalue = \"a,b\"\n").unwrap();
-        assert_eq!(plain.selected(), vec!["a,b"]);
-        assert!(!toml::to_string_pretty(&plain).unwrap().contains("choices"));
-        let off = Variable {
-            value: "x".into(),
-            choices: vec!["a".into()],
-            ..Default::default()
-        };
-        assert!(off.outside_choices());
-    }
-
-    #[test]
     fn atomic_write_replaces_and_leaves_no_temp() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("sub/f.txt");

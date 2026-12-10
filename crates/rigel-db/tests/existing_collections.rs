@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use rigel_db::{ConnectionConfig, list_connections};
+use rigel_db::list_connections;
 use rigel_model::connection::{self, Availability, Family};
 
 fn repo() -> PathBuf {
@@ -64,7 +64,7 @@ fn env_names(root: &Path) -> Vec<String> {
     v
 }
 
-/// The rule before ADR 0027: only the `environments` tag decided.
+/// The rule: only the `environments` tag decided.
 fn old_available(tags: &[String], env: Option<&str>) -> bool {
     tags.is_empty() || env.is_none_or(|e| tags.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
@@ -86,15 +86,7 @@ fn every_shipped_collection_resolves_as_before() {
         let dbs = list_connections(root)
             .unwrap_or_else(|e| panic!("{}: databases/ no longer loads: {e}", root.display()));
         for (name, cfg) in &dbs {
-            assert!(cfg.env.is_empty(), "{name}: shipped files have no sections");
             for env in &candidates {
-                let eff: ConnectionConfig = cfg.for_env(*env).unwrap();
-                assert_eq!(&eff, cfg, "{}: {name} in {env:?}", root.display());
-                assert_eq!(
-                    &cfg.effective(*env, true).unwrap(),
-                    cfg,
-                    "{name}: prod rule"
-                );
                 assert_eq!(
                     cfg.available_in(*env),
                     old_available(&cfg.environments, *env),
@@ -114,9 +106,8 @@ fn every_shipped_collection_resolves_as_before() {
                     info.name,
                     info.error
                 );
-                let (_, t) = connection::load(root, family, &info.name).unwrap();
+                connection::load(root, family, &info.name).unwrap();
                 for env in &candidates {
-                    assert_eq!(connection::overlay(&t, *env), t, "{}", info.name);
                     let want = if old_available(&info.environments, *env) {
                         Availability::Ready
                     } else {

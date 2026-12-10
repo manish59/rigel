@@ -4,7 +4,7 @@
 //! Pipeline: pre-request scripts (collection, folders, request), prepare,
 //! auth, send with 401 challenge retry, test scripts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -533,8 +533,6 @@ pub(crate) struct ExecParams<'a> {
     pub integrations: Option<Arc<dyn rigel_script::IntegrationService>>,
     /// Backend for non-HTTP items.
     pub protocols: Option<Arc<dyn crate::protocol::ProtocolService>>,
-    /// Declared choices of choice variables (`pm.variables.choices`).
-    pub choices: Arc<BTreeMap<String, Vec<String>>>,
     /// Resolver behind `pm.vault.get`.
     pub secret_resolver: Option<Arc<dyn crate::secret_refs::SecretResolver>>,
     /// Steps (db, message, mail, probe calls) the scripts of this request performed.
@@ -758,7 +756,6 @@ pub(crate) async fn single_setup<'a>(
         messages: opts.messages.clone(),
         integrations: opts.integrations.clone(),
         protocols: opts.protocols.clone(),
-        choices: Arc::new(crate::protocol::choices_of(opts.environment.as_ref())),
         secret_resolver: opts.secret_resolver.clone(),
         steps: Arc::default(),
         log,
@@ -811,7 +808,6 @@ async fn execute_request_inner(
         run_id: p.run.run_id.clone(),
         seed: p.run.seed,
         stream: 0,
-        choices: (*p.choices).clone(),
     };
     let mut result = RequestResult {
         iteration: p.iteration,

@@ -157,10 +157,6 @@ pub struct ConnectionConfig {
         skip_serializing_if = "is_default_max_rows"
     )]
     pub max_rows: usize,
-    /// Per-environment overrides, `[env.<name>]`: only what differs from the Default
-    /// (top-level) values, usually the host (ADR 0027).
-    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
-    pub env: IndexMap<String, toml::Table>,
 }
 
 impl ConnectionConfig {
@@ -182,121 +178,38 @@ impl ConnectionConfig {
             allow_writes: false,
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_rows: DEFAULT_MAX_ROWS,
-            env: IndexMap::new(),
         }
     }
 
     /// Parse TOML text, with a pointed error if someone wrote a secret into the file.
     pub fn from_toml(text: &str) -> DbResult<Self> {
         if let Ok(t) = toml::from_str::<toml::Table>(text) {
-            let sections = t
-                .get(connection::ENV_TABLE)
-                .and_then(toml::Value::as_table)
-                .into_iter()
-                .flat_map(|e| e.iter())
-                .filter_map(|(n, v)| Some((format!("env.{n}."), v.as_table()?)));
-            for (at, table) in std::iter::once((String::new(), &t)).chain(sections) {
-                for k in ["password", "pass", "url", "uri", "connection_string", "dsn"] {
-                    if table.contains_key(k) {
-                        return Err(DbError::Config(format!(
-                            "`{at}{k}` is not allowed in a connection file: secrets are never stored in the collection. \
-                             Use `password_var` / `url_var` naming a secret variable or keychain entry"
-                        )));
-                    }
+            if t.contains_key("env") {
+                return Err(DbError::Config(connection::ENV_SECTIONS_GONE.to_owned()));
+            }
+            for k in ["password", "pass", "url", "uri", "connection_string", "dsn"] {
+                if t.contains_key(k) {
+                    return Err(DbError::Config(format!(
+                        "`{k}` is not allowed in a connection file: secrets are never stored in the collection. \
+                         Use `password_var` / `url_var` naming a secret variable or keychain entry"
+                    )));
                 }
             }
         }
-        let c: Self = toml::from_str(text).map_err(|e| DbError::Config(e.to_string()))?;
-        // Every section must make a valid connection (same unknown-field rules).
-        for name in c.env.keys() {
-            c.for_env(Some(name))
-                .map_err(|e| DbError::Config(format!("[env.{name}]: {e}")))?;
-        }
-        Ok(c)
+        toml::from_str(text).map_err(|e| DbError::Config(e.to_string()))
     }
 
-    /// The `[env.<env>]` section, if any (names compared trimmed, case-insensitively).
-    pub fn section(&self, env: &str) -> Option<(&str, &toml::Table)> {
-        self.env
-            .iter()
-            .find(|(k, _)| connection::same_env(k, env))
-            .map(|(k, v)| (k.as_str(), v))
-    }
-
-    /// The connection as it is in `env`: the Default values with that environment's
-    /// section laid over them, and no sections left. Without sections: a plain copy.
-    pub fn for_env(&self, env: Option<&str>) -> DbResult<ConnectionConfig> {
-        let mut base = self.clone();
-        let sections = std::mem::take(&mut base.env);
-        let sec = env.and_then(|e| {
-            sections
-                .iter()
-                .find(|(k, _)| connection::same_env(k, e))
-                .map(|(_, v)| v)
-        });
-        let Some(sec) = sec.filter(|s| !s.is_empty()) else {
-            return Ok(base);
-        };
-        let mut t = toml::Table::try_from(&base).map_err(|e| DbError::Config(e.to_string()))?;
-        let mut envs = toml::Table::new();
-        envs.insert("this".into(), toml::Value::Table(sec.clone()));
-        t.insert(connection::ENV_TABLE.into(), toml::Value::Table(envs));
-        ConnectionConfig::deserialize(connection::overlay(&t, Some("this")))
-            .map_err(|e| DbError::Config(e.to_string()))
-    }
-
-    /// [`ConnectionConfig::for_env`] with the production rule of ADR 0027: in a production
-    /// environment a connection with per-environment sections is read-only unless that
-    /// environment's own section sets `allow_writes` (a Default `allow_writes = true` does
-    /// not carry into production). Files without sections behave as before.
-    pub fn effective(&self, env: Option<&str>, production: bool) -> DbResult<ConnectionConfig> {
-        let mut c = self.for_env(env)?;
-        if production && !self.env.is_empty() {
-            let own = env
-                .and_then(|e| self.section(e))
-                .and_then(|(_, s)| s.get("allow_writes"))
-                .and_then(toml::Value::as_bool);
-            c.allow_writes = own.unwrap_or(false);
-        }
-        Ok(c)
-    }
-
-    /// `[env.*]` section names, in file order.
-    pub fn env_sections(&self) -> Vec<String> {
-        self.env.keys().cloned().collect()
-    }
-
-    /// Required fields the values for `env` leave empty (see
+    /// Required fields the connection leaves empty (see
     /// [`rigel_model::connection::required_fields`]).
-    pub fn missing_required(&self, env: Option<&str>) -> Vec<String> {
-        self.for_env(env)
-            .ok()
-            .and_then(|c| toml::Table::try_from(&c).ok())
-            .map_or_else(Vec::new, |t| connection::missing_required(&self.kind, &t))
+    pub fn missing_required(&self) -> Vec<String> {
+        toml::Table::try_from(self)
+            .map_or_else(|_| Vec::new(), |t| connection::missing_required(&self.kind, &t))
     }
 
-    /// Whether the connection is offered in `env`: the legacy tag, then, for a file with
-    /// sections, whether the values for `env` are complete. Same rule as
+    /// Whether the connection is offered in `env`: the `environments` tag. Same rule as
     /// [`rigel_model::connection::ConnectionInfo::availability`].
     pub fn availability(&self, env: Option<&str>) -> Availability {
-        let sections = self.env_sections();
-        let (default_missing, incomplete) = if sections.is_empty() {
-            (Vec::new(), Vec::new())
-        } else {
-            let incomplete = sections
-                .iter()
-                .filter(|s| !self.missing_required(Some(s)).is_empty())
-                .cloned()
-                .collect();
-            (self.missing_required(None), incomplete)
-        };
-        connection::availability_of(
-            &self.environments,
-            &sections,
-            &default_missing,
-            &incomplete,
-            env,
-        )
+        connection::availability_of(&self.environments, env)
     }
 
     /// Serialise to TOML. The type has no secret fields, so nothing sensitive can be written.
@@ -319,20 +232,15 @@ impl ConnectionConfig {
                 env,
                 &self.environments,
             )),
-            Availability::NotSetUp => Some(connection::not_set_up_message(name, env)),
         }
     }
 
     /// Secret names (`user_var`, `password_var`, `url_var`) with no value in `ctx`: what a
     /// person must fill in (sign in) before connecting.
     pub fn missing_secrets(&self, ctx: &ResolveContext<'_>) -> Vec<String> {
-        let Ok(c) = self.for_env(ctx.environment) else {
-            return Vec::new();
-        };
-        [&c.user_var, &c.password_var, &c.url_var]
+        [&self.user_var, &self.password_var, &self.url_var]
             .into_iter()
             .flatten()
-            // An empty `user_var` in an environment section means "use `user` here".
             .filter(|n| !n.trim().is_empty() && ctx.secret(n).is_none())
             .cloned()
             .collect()
@@ -350,20 +258,6 @@ impl ConnectionConfig {
                     self.environments.join(", ")
                 )));
             }
-            Availability::NotSetUp => {
-                return Err(DbError::Config(match ctx.environment {
-                    Some(e) => format!(
-                        "isn't set up for {e}: add {e} values to the connection, or pick \
-                         another connection"
-                    ),
-                    None => "isn't set up without an environment (its Default values are \
-                             incomplete)"
-                        .into(),
-                }));
-            }
-        }
-        if !self.env.is_empty() {
-            return self.for_env(ctx.environment)?.resolve(ctx);
         }
         let interp = |s: &str| rigel_engine::vars::interpolate(s, ctx.vars);
         let opt = |s: &Option<String>| s.as_deref().map(interp);
@@ -769,29 +663,6 @@ mod tests {
     }
 
     #[test]
-    fn an_environment_user_beats_a_default_user_var_when_user_var_is_blanked() {
-        let store = MemoryStore::new();
-        store
-            .set(&SecretKey::new("s", Some("dev"), "DB_X_USER"), "ada")
-            .unwrap();
-        let c = ConnectionConfig::from_toml(
-            "kind = \"postgres\"\nhost = \"h\"\nuser_var = \"DB_X_USER\"\n\n\
-             [env.prod]\nuser = \"p\"\nuser_var = \"\"\n",
-        )
-        .unwrap();
-        let vars = VariableScopes::default();
-        let ctx = |e| ResolveContext {
-            vars: &vars,
-            store: Some(&store),
-            scope: "s",
-            environment: Some(e),
-        };
-        assert_eq!(c.resolve(&ctx("dev")).unwrap().user.as_deref(), Some("ada"));
-        assert_eq!(c.resolve(&ctx("prod")).unwrap().user.as_deref(), Some("p"));
-        assert!(c.missing_secrets(&ctx("prod")).is_empty());
-    }
-
-    #[test]
     fn user_var_resolves_from_the_keychain_per_environment() {
         let store = MemoryStore::new();
         store
@@ -899,25 +770,6 @@ mod tests {
         );
     }
 
-    const ORDERS: &str = r#"
-kind = "postgres"
-port = 5432
-database = "orders"
-user_var = "DB_ORDERS_USER"
-password_var = "DB_ORDERS_PASSWORD"
-allow_writes = true
-
-[tls]
-verify = "full"
-
-[env.dev]
-host = "localhost"
-
-[env.prod]
-host = "prod-db.internal"
-port = 6432
-"#;
-
     fn ctx_in<'a>(
         vars: &'a VariableScopes,
         store: Option<&'a dyn SecretStore>,
@@ -932,93 +784,9 @@ port = 6432
     }
 
     #[test]
-    fn default_values_with_per_environment_overrides() {
-        let c = ConnectionConfig::from_toml(ORDERS).unwrap();
-        assert_eq!(c.env_sections(), ["dev", "prod"]);
-        let store = MemoryStore::new();
-        for env in ["dev", "prod"] {
-            store
-                .set(&SecretKey::new("s", Some(env), "DB_ORDERS_USER"), "app")
-                .unwrap();
-            store
-                .set(
-                    &SecretKey::new("s", Some(env), "DB_ORDERS_PASSWORD"),
-                    &format!("{env}-pw"),
-                )
-                .unwrap();
-        }
-        let vars = VariableScopes::default();
-        let dev = c
-            .resolve(&ctx_in(&vars, Some(&store), Some("dev")))
-            .unwrap();
-        assert_eq!(dev.host.as_deref(), Some("localhost"));
-        assert_eq!(dev.port, Some(5432));
-        assert_eq!(dev.database.as_deref(), Some("orders"));
-        assert_eq!(dev.password.as_deref(), Some("dev-pw"));
-        let prod = c
-            .resolve(&ctx_in(&vars, Some(&store), Some("prod")))
-            .unwrap();
-        assert_eq!(prod.host.as_deref(), Some("prod-db.internal"));
-        assert_eq!(prod.port, Some(6432));
-        assert_eq!(prod.password.as_deref(), Some("prod-pw"));
-        assert_eq!(prod.tls.unwrap().verify, TlsVerify::Full);
-        // Round trip keeps the sections.
-        let text = c.to_toml().unwrap();
-        assert!(text.contains("[env.prod]"), "{text}");
-        assert_eq!(ConnectionConfig::from_toml(&text).unwrap(), c);
-    }
-
-    #[test]
-    fn an_environment_without_values_is_not_set_up() {
-        let c = ConnectionConfig::from_toml(ORDERS).unwrap();
-        assert!(c.available_in(Some("dev")) && c.available_in(Some("prod")));
-        assert_eq!(c.availability(Some("staging")), Availability::NotSetUp);
-        assert_eq!(c.availability(None), Availability::NotSetUp);
-        assert_eq!(c.missing_required(Some("staging")), ["host"]);
-        let why = c.environment_problem("orders", Some("staging")).unwrap();
-        assert!(
-            why.starts_with("connection `orders` isn't set up for staging"),
-            "{why}"
-        );
-        let vars = VariableScopes::default();
-        let err = c
-            .resolve(&ctx_in(&vars, None, Some("staging")))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("isn't set up for staging"), "{err}");
-        // Never a silent fallback to another environment's host.
-        assert!(!err.contains("localhost"), "{err}");
-    }
-
-    #[test]
-    fn production_is_read_only_unless_its_own_section_allows_writes() {
-        let c = ConnectionConfig::from_toml(ORDERS).unwrap();
-        assert!(c.effective(Some("dev"), false).unwrap().allow_writes);
-        assert!(!c.effective(Some("prod"), true).unwrap().allow_writes);
-        let mut c2 = c.clone();
-        c2.env
-            .get_mut("prod")
-            .unwrap()
-            .insert("allow_writes".into(), true.into());
-        assert!(c2.effective(Some("prod"), true).unwrap().allow_writes);
-        // Files without sections keep their setting (writes still need the prod confirm).
-        let old = ConnectionConfig::from_toml("kind = \"sqlite\"\nallow_writes = true\n").unwrap();
-        assert!(old.effective(Some("prod"), true).unwrap().allow_writes);
-    }
-
-    #[test]
-    fn legacy_tag_and_variables_keep_working_with_sections() {
-        let mut c = ConnectionConfig::from_toml(ORDERS).unwrap();
-        c.environments = vec!["dev".into()];
-        assert_eq!(c.availability(Some("prod")), Availability::NotListed);
-        assert!(
-            c.environment_problem("orders", Some("prod"))
-                .unwrap()
-                .contains("it exists in dev")
-        );
-        // A `{{var}}` default resolves per environment as before.
+    fn one_set_of_values_with_variables_from_the_active_environment() {
         let c = ConnectionConfig::from_toml(
-            "kind = \"postgres\"\nhost = \"{{orders_db_host}}\"\n[env.prod]\nport = 1\n",
+            "kind = \"postgres\"\nhost = \"{{orders_db_host}}\"\nport = 5432\n",
         )
         .unwrap();
         let mut vars = VariableScopes::default();
@@ -1026,14 +794,35 @@ port = 6432
             .insert("orders_db_host".into(), "from-env-file".into());
         let spec = c.resolve(&ctx_in(&vars, None, Some("qa"))).unwrap();
         assert_eq!(spec.host.as_deref(), Some("from-env-file"));
-        assert_eq!(spec.port, None);
-        let spec = c.resolve(&ctx_in(&vars, None, Some("prod"))).unwrap();
-        assert_eq!(spec.port, Some(1));
+        assert_eq!(spec.port, Some(5432));
     }
 
     #[test]
-    fn per_environment_keychain_scope_and_section_secrets() {
-        let c = ConnectionConfig::from_toml(ORDERS).unwrap();
+    fn environment_sections_are_refused() {
+        let e = ConnectionConfig::from_toml("kind = \"postgres\"\n[env.prod]\nhost = \"x\"\n")
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("no longer supported"), "{e}");
+    }
+
+    #[test]
+    fn the_environments_tag_limits_where_it_exists() {
+        let mut c = ConnectionConfig::new("postgres");
+        c.environments = vec!["dev".into()];
+        assert_eq!(c.availability(Some("prod")), Availability::NotListed);
+        assert!(
+            c.environment_problem("orders", Some("prod"))
+                .unwrap()
+                .contains("it exists in dev")
+        );
+    }
+
+    #[test]
+    fn secrets_are_per_environment_in_the_keychain() {
+        let mut c = ConnectionConfig::new("postgres");
+        c.host = Some("h".into());
+        c.user_var = Some("DB_ORDERS_USER".into());
+        c.password_var = Some("DB_ORDERS_PASSWORD".into());
         let store = MemoryStore::new();
         store
             .set(&SecretKey::new("s", None, "DB_ORDERS_USER"), "shared")
@@ -1052,27 +841,8 @@ port = 6432
         let prod = c
             .resolve(&ctx_in(&vars, Some(&store), Some("prod")))
             .unwrap();
-        // Collection-wide user, prod-only password.
         assert_eq!(prod.user.as_deref(), Some("shared"));
         assert_eq!(prod.password.as_deref(), Some("p"));
-        // A section may name its own secret.
-        let c = ConnectionConfig::from_toml(
-            "kind = \"postgres\"\nhost = \"h\"\npassword_var = \"A\"\n[env.prod]\npassword_var = \"B\"\n",
-        )
-        .unwrap();
-        assert_eq!(c.missing_secrets(&ctx_in(&vars, None, Some("prod"))), ["B"]);
-        // Literal secrets and unknown keys in a section are refused like at the top.
-        let e = ConnectionConfig::from_toml("kind = \"postgres\"\n[env.prod]\npassword = \"x\"\n")
-            .unwrap_err()
-            .to_string();
-        assert!(
-            e.contains("env.prod.password") && e.contains("never stored"),
-            "{e}"
-        );
-        let e = ConnectionConfig::from_toml("kind = \"postgres\"\n[env.prod]\nhots = \"x\"\n")
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains("[env.prod]"), "{e}");
     }
 
     #[test]

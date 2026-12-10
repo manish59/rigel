@@ -1,6 +1,4 @@
-//! Matrix runs: run a collection once per value (or combination of values) of choice variables.
-
-use rigel_model::{Environment, Variable};
+//! Matrix runs: run a collection once per value (or combination of values) of named variables.
 
 /// One variable and the values to run it with.
 pub type Axis = (String, Vec<String>);
@@ -30,73 +28,24 @@ pub fn expand(axes: &[Axis]) -> Vec<Combo> {
     out
 }
 
-/// The matrix an environment declares: every enabled `multi` choice variable with two or
-/// more selected values.
-pub fn axes_of(env: Option<&Environment>) -> Vec<Axis> {
-    let mut seen: Vec<&str> = Vec::new();
-    let mut out = Vec::new();
-    let vars = env.iter().flat_map(|e| e.variables.iter());
-    for v in vars.filter(|v| v.enabled) {
-        if seen.contains(&v.key.as_str()) {
-            continue;
-        }
-        seen.push(&v.key);
-        let picked = v.selected();
-        if v.multi && !v.choices.is_empty() && picked.len() > 1 {
-            out.push((v.key.clone(), picked));
-        }
-    }
-    out
-}
-
-/// The declaration of `name` in the environment.
-pub fn find_variable<'a>(env: Option<&'a Environment>, name: &str) -> Option<&'a Variable> {
-    env.iter()
-        .flat_map(|e| e.variables.iter())
-        .find(|v| v.enabled && v.key == name)
-}
-
-/// Parse `NAME=a,b` (values) or `NAME` (the variable's selected values) into an axis.
-pub fn parse_axis(spec: &str, env: Option<&Environment>) -> Result<Axis, String> {
-    let (name, values) = match spec.split_once('=') {
-        Some((n, v)) => (
-            n.trim(),
-            v.split(',')
-                .map(|x| x.trim().to_owned())
-                .filter(|x| !x.is_empty())
-                .collect::<Vec<_>>(),
-        ),
-        None => {
-            let n = spec.trim();
-            let var =
-                find_variable(env, n).ok_or_else(|| format!("--var {n}: no such variable"))?;
-            (n, var.selected())
-        }
-    };
+/// Parse `NAME=a,b` into an axis.
+pub fn parse_axis(spec: &str) -> Result<Axis, String> {
+    let (name, values) = spec
+        .split_once('=')
+        .map(|(n, v)| {
+            (
+                n.trim(),
+                v.split(',')
+                    .map(|x| x.trim().to_owned())
+                    .filter(|x| !x.is_empty())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or((spec.trim(), Vec::new()));
     if name.is_empty() || values.is_empty() {
         return Err(format!("--var expects NAME=a,b (got `{spec}`)"));
     }
     Ok((name.to_owned(), values))
-}
-
-/// Warnings for axis values that are not among the variable's declared choices.
-pub fn validate(axes: &[Axis], env: Option<&Environment>) -> Vec<String> {
-    let mut out = Vec::new();
-    for (name, values) in axes {
-        let Some(var) = find_variable(env, name) else {
-            continue;
-        };
-        if var.choices.is_empty() {
-            continue;
-        }
-        for v in values.iter().filter(|v| !var.choices.contains(v)) {
-            out.push(format!(
-                "variable `{name}`: `{v}` is not one of its choices ({})",
-                var.choices.join(", ")
-            ));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -121,5 +70,15 @@ mod tests {
         assert_eq!(flat, ["a=1,b=x", "a=1,b=y", "a=2,b=x", "a=2,b=y"]);
         assert!(expand(&[]).is_empty());
         assert_eq!(expand(&[("a".into(), vec![])]).len(), 0);
+    }
+
+    #[test]
+    fn parses_name_and_values() {
+        assert_eq!(
+            parse_axis("a=1, 2").unwrap(),
+            ("a".to_owned(), vec!["1".to_owned(), "2".to_owned()])
+        );
+        assert!(parse_axis("a").is_err());
+        assert!(parse_axis("=1").is_err());
     }
 }

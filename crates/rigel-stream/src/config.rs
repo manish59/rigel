@@ -314,27 +314,31 @@ impl KafkaProfile {
     }
 
     /// Loads `path`: a messaging connection file, or an older `*.kafka.toml` profile.
-    /// A connection with `[env.*]` sections gives its Default values; see [`Self::load_in`].
+    /// `{{variables}}` stay as written; see [`Self::load_in`].
     pub fn load(path: &Path) -> Result<Self> {
-        Self::load_in(path, None)
+        Self::load_in(path, None, &|s| s.to_owned())
     }
 
-    /// Loads `path` for environment `env`: a messaging connection's `[env.<env>]` section
-    /// over its Default values (ADR 0027). Refused when the connection is not offered in
-    /// `env` (legacy tag, or its values there are incomplete).
-    pub fn load_in(path: &Path, env: Option<&str>) -> Result<Self> {
+    /// Loads `path` for environment `env`, with `{{variables}}` filled in by `interp` (the
+    /// active environment's variables). Refused when the connection is not offered in `env`
+    /// (its `environments` tag).
+    pub fn load_in(path: &Path, env: Option<&str>, interp: &dyn Fn(&str) -> String) -> Result<Self> {
         let text =
             std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        let mut t: toml::Table = text
+            .parse()
+            .with_context(|| format!("{}: invalid TOML", path.display()))?;
+        rigel_model::connection::interpolate_table(&mut t, interp);
         let legacy = path
             .file_name()
             .is_some_and(|n| n.to_string_lossy().ends_with(".kafka.toml"));
         if legacy {
-            return Self::from_toml(&text).with_context(|| path.display().to_string());
+            return toml::Value::Table(t)
+                .try_into()
+                .context("invalid Kafka profile")
+                .with_context(|| path.display().to_string());
         }
-        let t: toml::Table = text
-            .parse()
-            .with_context(|| format!("{}: invalid TOML", path.display()))?;
-        if t.contains_key(rigel_model::connection::ENV_TABLE) {
+        if env.is_some() {
             use rigel_model::connection::{ConnectionInfo, Family};
             let name = path
                 .file_stem()
@@ -342,12 +346,9 @@ impl KafkaProfile {
                 .unwrap_or_default();
             let info = ConnectionInfo::from_table(&name, Family::Messaging, path.into(), &t)
                 .map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))?;
-            if env.is_some() {
-                info.check_environment(env)
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
+            info.check_environment(env)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
         }
-        let t = rigel_model::connection::overlay(&t, env);
         Self::from_table(&t).with_context(|| path.display().to_string())
     }
 
@@ -387,23 +388,25 @@ impl KafkaProfile {
     /// Finds a profile by path, or by name (see [`Self::locate`]); also returns the
     /// deprecation warning when it came from the old folder.
     pub fn resolve_noting(name_or_path: &str, dir: &Path) -> Result<(Self, Option<String>)> {
-        Self::resolve_noting_in(name_or_path, dir, None)
+        Self::resolve_noting_in(name_or_path, dir, None, &|s| s.to_owned())
     }
 
-    /// [`Self::resolve_noting`] for environment `env` (see [`Self::load_in`]).
+    /// [`Self::resolve_noting`] for environment `env`, with `{{variables}}` filled in by
+    /// `interp` (see [`Self::load_in`]).
     pub fn resolve_noting_in(
         name_or_path: &str,
         dir: &Path,
         env: Option<&str>,
+        interp: &dyn Fn(&str) -> String,
     ) -> Result<(Self, Option<String>)> {
         let direct = Path::new(name_or_path);
         if direct.is_file() {
-            return Ok((Self::load_in(direct, env)?, None));
+            return Ok((Self::load_in(direct, env, interp)?, None));
         }
         match Self::locate(name_or_path, dir) {
             Some(l) => {
                 let warning = l.legacy.then(|| Self::legacy_warning(&l.path));
-                Ok((Self::load_in(&l.path, env)?, warning))
+                Ok((Self::load_in(&l.path, env, interp)?, warning))
             }
 
             None => bail!(

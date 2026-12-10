@@ -228,6 +228,8 @@ impl MessageHub {
         }
         let (conn, table) = self.settings(kind, profile, arg)?;
         self.check_production(&conn)?;
+        let ctx = self.context();
+        let interp = |s: &str| rigel_engine::vars::interpolate(s, &ctx.vars);
         crate::publish::publish(
             kind,
             target,
@@ -235,6 +237,8 @@ impl MessageHub {
             &self.root,
             &p,
             self.guard.get().map(|g| g.as_ref()),
+            &interp,
+            ctx.env_name.as_deref(),
         )
         .await
         .map_err(|e| anyhow!("{source}: {e:#}"))
@@ -294,7 +298,18 @@ impl MessageHub {
                 );
             }
         }
-        open_source(kind, target, &table, &self.root, from).await
+        let ctx = self.context();
+        let interp = |s: &str| rigel_engine::vars::interpolate(s, &ctx.vars);
+        open_source(
+            kind,
+            target,
+            &table,
+            &self.root,
+            from,
+            &interp,
+            ctx.env_name.as_deref(),
+        )
+        .await
     }
 
     /// Run one `pm.messages` call (`listen`, `waitFor`, `publish`, ...) within `remaining`.
@@ -483,22 +498,15 @@ pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Co
     let table: toml::Table = text
         .parse()
         .with_context(|| format!("{}: invalid TOML", path.display()))?;
-    let sections = table
-        .get(rigel_model::connection::ENV_TABLE)
-        .and_then(toml::Value::as_table)
-        .into_iter()
-        .flat_map(|e| e.iter())
-        .filter_map(|(n, v)| Some((format!("env.{n}."), v.as_table()?)));
-    for (at, t) in std::iter::once((String::new(), &table)).chain(sections) {
-        for k in SECRET_KEYS {
-            if t.get(*k)
-                .is_some_and(|v| v.as_str().is_none_or(|s| !is_reference(s)))
-            {
-                bail!(
-                    "{}: `{at}{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the secrets store or RIGEL_SECRET_<NAME>)",
-                    path.display()
-                );
-            }
+    for k in SECRET_KEYS {
+        if table
+            .get(*k)
+            .is_some_and(|v| v.as_str().is_none_or(|s| !is_reference(s)))
+        {
+            bail!(
+                "{}: `{k}` is not allowed: secrets are never stored in the collection. Use `{k}_var` naming a secret (a secret variable, the secrets store or RIGEL_SECRET_<NAME>)",
+                path.display()
+            );
         }
     }
     let file_kind = match table.get("kind") {
@@ -529,18 +537,7 @@ pub(crate) fn load_connection(root: &Path, kind: &str, name: &str) -> Result<(Co
     Ok((Conn { info, table }, warnings))
 }
 
-/// Replace `{{variables}}` in every string value of `t` (nested tables and arrays too).
-pub(crate) fn interpolate_table(t: &mut toml::Table, f: &dyn Fn(&str) -> String) {
-    fn walk(v: &mut toml::Value, f: &dyn Fn(&str) -> String) {
-        match v {
-            toml::Value::String(s) if s.contains("{{") => *s = f(s),
-            toml::Value::Array(a) => a.iter_mut().for_each(|x| walk(x, f)),
-            toml::Value::Table(t) => t.iter_mut().for_each(|(_, x)| walk(x, f)),
-            _ => {}
-        }
-    }
-    t.iter_mut().for_each(|(_, v)| walk(v, f));
-}
+pub(crate) use rigel_model::connection::interpolate_table;
 
 /// Fill the secrets `*_var` keys name: a top-level `password_var` becomes the in-memory
 /// `password__inline` (what [`secret`] reads); a nested `[sasl] password_var` becomes
@@ -638,9 +635,6 @@ pub(crate) fn connection_for(
     conn.info
         .check_environment(env)
         .map_err(|e| anyhow!("{e}"))?;
-    // The values for this environment: its `[env.<env>]` section over the Default ones.
-    conn.table = rigel_model::connection::overlay(&conn.table, env);
-
     if let Some(m) = inline {
         apply_inline(kind, m, &mut conn.table);
     }
@@ -818,9 +812,11 @@ async fn open_source(
     t: &toml::Table,
     root: &Path,
     from: &str,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
 ) -> Result<Box<dyn MessageSource>> {
     match kind {
-        "kafka" => kafka(target, t, root, from),
+        "kafka" => kafka(target, t, root, from, interp, env),
         "sqs" => sqs(target, t),
         "redis" => redis(target, t).await,
         "mqtt" => mqtt(target, t).await,
@@ -1085,14 +1081,27 @@ impl Drop for KafkaSource {
     }
 }
 
+/// A Kafka profile with its `{{variables}}` left as written (tests).
+#[cfg(test)]
 pub(crate) fn kafka_profile(
     t: &toml::Table,
     root: &Path,
 ) -> Result<rigel_stream::config::KafkaProfile> {
+    kafka_profile_with(t, root, &|s| s.to_owned(), None)
+}
+
+/// The Kafka profile of a settings table. A named `profile` file is read with `interp`
+/// filling its `{{variables}}`, like every other connection (ADR 0038).
+pub(crate) fn kafka_profile_with(
+    t: &toml::Table,
+    root: &Path,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+) -> Result<rigel_stream::config::KafkaProfile> {
     use rigel_stream::config::KafkaProfile;
     let mut p = match s(t, "profile") {
         Some(name) => {
-            let (p, warning) = KafkaProfile::resolve_noting(&name, root)?;
+            let (p, warning) = KafkaProfile::resolve_noting_in(&name, root, env, interp)?;
             warn_once(warning);
             p
         }
@@ -1144,10 +1153,17 @@ fn warn_once(w: Option<String>) {
     }
 }
 
-fn kafka(topic: &str, t: &toml::Table, root: &Path, from: &str) -> Result<Box<dyn MessageSource>> {
+fn kafka(
+    topic: &str,
+    t: &toml::Table,
+    root: &Path,
+    from: &str,
+    interp: &dyn Fn(&str) -> String,
+    env: Option<&str>,
+) -> Result<Box<dyn MessageSource>> {
     use rigel_stream::kafka::KafkaClient;
     use rigel_stream::{ConsumeSpec, Flow, StartPosition, StreamClient};
-    let profile = kafka_profile(t, root)?;
+    let profile = kafka_profile_with(t, root, interp, env)?;
     let client = KafkaClient::with_trust(
         &profile,
         // The engine runs these steps only for trusted workspaces, where weakened TLS is

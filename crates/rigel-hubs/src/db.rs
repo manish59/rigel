@@ -424,10 +424,7 @@ impl DbHub {
         if let Some(why) = config.environment_problem(name, self.env_name.as_deref()) {
             return Err(why);
         }
-        // Production: read-only unless the environment's own values allow writes (ADR 0027).
-        let config = config
-            .effective(self.env_name.as_deref(), self.production)
-            .map_err(|e| format!("database connection `{name}`: {e}"))?;
+        // Production keeps the connection's own setting; a write there still asks first.
         // Resolve first: a missing or deleted secret fails here, so a pooled connection
         // can never outlive the credentials it was opened with.
         let mut spec = config

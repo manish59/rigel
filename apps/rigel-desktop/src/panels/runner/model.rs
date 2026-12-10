@@ -21,8 +21,6 @@ pub struct RunConfig {
     pub delay_ms: u64,
     /// Stop at the first failed request or test.
     pub bail: bool,
-    /// Run once per selected value of every multi-choice variable.
-    pub matrix: bool,
 }
 
 impl Default for RunConfig {
@@ -33,24 +31,11 @@ impl Default for RunConfig {
             iterations: 1,
             delay_ms: 0,
             bail: false,
-            matrix: false,
         }
     }
 }
 
 impl RunConfig {
-    /// The choice-variable combinations a matrix run covers (empty: one plain run).
-    pub fn matrix_combos(&self, collection: &Collection) -> Vec<rigel_engine::matrix::Combo> {
-        if !self.matrix {
-            return vec![];
-        }
-        let env = self
-            .environment
-            .as_ref()
-            .and_then(|n| collection.environments.iter().find(|e| &e.name == n));
-        rigel_engine::matrix::expand(&rigel_engine::matrix::axes_of(env))
-    }
-
     /// Step iterations by `delta`, clamped to `1..=10_000`.
     pub fn step_iterations(&mut self, delta: i32) {
         let v = (self.iterations as i64 + delta as i64).clamp(1, 10_000);

@@ -84,7 +84,7 @@ value = ""              # never the value: the user stores it in the keychain
 secret = true
 ```
 
-Optional per variable: `description = "..."`, `enabled = false`, `choices = ["a", "b"]`.
+Optional per variable: `description = "..."`, `enabled = false`.
 Keep the same keys in every environment file.
 
 ## Connections: `connections/<family>/<name>.toml`

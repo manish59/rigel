@@ -85,48 +85,8 @@ struct KeyRow {
     /// `enabled` as loaded: only a change is written to every environment.
     loaded_enabled: bool,
     secret: bool,
-    multi: bool,
-    choices: Entity<InputState>,
-    edit_choices: bool,
     cells: Vec<Cell>,
     _subs: Vec<Subscription>,
-}
-
-/// Parse the comma separated choices box.
-fn parse_choices(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for c in text.split(',').map(str::trim).filter(|c| !c.is_empty()) {
-        if !out.iter().any(|o| o == c) {
-            out.push(c.to_owned());
-        }
-    }
-    out
-}
-
-/// The value after clicking `choice`: it replaces the value, or for a multi
-/// variable toggles it in the comma separated selection (kept in choice order).
-pub fn toggle_choice(value: &str, choice: &str, multi: bool, all: &[String]) -> String {
-    if !multi {
-        return choice.to_owned();
-    }
-    let mut picked: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-        .collect();
-    match picked.iter().position(|v| *v == choice) {
-        Some(i) => {
-            picked.remove(i);
-        }
-        None => picked.push(choice),
-    }
-    let mut ordered: Vec<&str> = all
-        .iter()
-        .map(String::as_str)
-        .filter(|c| picked.contains(c))
-        .collect();
-    ordered.extend(picked.iter().filter(|p| !all.iter().any(|c| c == **p)));
-    ordered.join(",")
 }
 
 enum UsageState {
@@ -279,7 +239,6 @@ impl EnvEditor {
         match self.mode {
             Mode::Grid => {
                 for (ri, row) in self.rows.iter().enumerate() {
-                    let choices = parse_choices(&row.choices.read(cx).value());
                     for (ei, cell) in row.cells.iter().enumerate() {
                         let Some(entry) = self.entries.get_mut(ei) else {
                             continue;
@@ -290,8 +249,6 @@ impl EnvEditor {
                             Some(v) => {
                                 v.value = value;
                                 v.secret = row.secret;
-                                v.multi = row.multi;
-                                v.choices = choices.clone();
                                 if row.enabled != row.loaded_enabled {
                                     v.enabled = row.enabled;
                                 }
@@ -309,8 +266,6 @@ impl EnvEditor {
                                         value,
                                         secret: row.secret,
                                         enabled: row.enabled,
-                                        choices: choices.clone(),
-                                        multi: row.multi,
                                         ..Default::default()
                                     },
                                 );
@@ -388,19 +343,11 @@ impl EnvEditor {
                 Cell { input }
             })
             .collect();
-        let choices = cx.new(|cx| InputState::new(window, cx).placeholder("dev, staging, prod"));
-        choices.update(cx, |s, cx| {
-            s.set_value(props.choices.join(", "), window, cx)
-        });
-        subs.push(mk(&choices, cx));
         KeyRow {
             key: key.to_owned(),
             enabled: props.enabled,
             loaded_enabled: props.enabled,
             secret: props.secret,
-            multi: props.multi,
-            choices,
-            edit_choices: false,
             cells,
             _subs: subs,
         }
@@ -500,42 +447,6 @@ impl EnvEditor {
             self.dirty = true;
             cx.notify();
         }
-    }
-
-    fn toggle_choices_editor(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(r) = self.rows.get_mut(ix) {
-            r.edit_choices = !r.edit_choices;
-            cx.notify();
-        }
-    }
-
-    fn toggle_multi(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(r) = self.rows.get_mut(ix) {
-            r.multi = !r.multi;
-            self.dirty = true;
-            cx.notify();
-        }
-    }
-
-    /// Click on a choice chip: set (or toggle) the selected environment's value.
-    fn pick_choice(
-        &mut self,
-        ix: usize,
-        choice: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(r) = self.rows.get(ix) else {
-            return;
-        };
-        let Some(cell) = r.cells.get(self.sel) else {
-            return;
-        };
-        let all = parse_choices(&r.choices.read(cx).value());
-        let now = toggle_choice(&cell.input.read(cx).value(), choice, r.multi, &all);
-        cell.input.update(cx, |s, cx| s.set_value(now, window, cx));
-        self.dirty = true;
-        cx.notify();
     }
 
     fn start_key_rename(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -659,8 +570,6 @@ impl EnvEditor {
             env.variables.push(Variable {
                 key: k,
                 secret: props.secret,
-                choices: props.choices,
-                multi: props.multi,
                 enabled: true,
                 ..Default::default()
             });
@@ -1271,9 +1180,6 @@ impl EnvEditor {
         let rows: Vec<gpui::Div> = self.rows.iter().enumerate().map(|(i, r)| {
             let on = r.enabled;
             let secret = r.secret;
-            let choices = parse_choices(&r.choices.read(cx).value());
-            let has_choices = !choices.is_empty();
-            let editing = r.edit_choices;
             let renaming = self.key_rename.as_ref().filter(|k| k.old == r.key);
             let key_cell: AnyElement = match renaming {
                 Some(k) => input_box(&k.input, p)
@@ -1365,13 +1271,6 @@ impl EnvEditor {
                         .on_click(cx.listener(move |this, _, w, cx| this.start_key_rename(i, w, cx))),
                 )
                 .child(
-                    crate::ui::icon_btn(("var-choices", i), "@list-tree", "Allowed values", p)
-                        .when(has_choices, |d| d.text_color(p.c(p.accent)))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.toggle_choices_editor(i, cx)),
-                        ),
-                )
-                .child(
                     crate::ui::icon_btn(("var-used", i), "@search", "Where it is used", p)
                         .on_click(cx.listener(move |this, _, _, cx| this.find_usages(i, cx))),
                 )
@@ -1379,82 +1278,7 @@ impl EnvEditor {
                     crate::ui::icon_btn(("var-del", i), "✕", "Delete from every environment", p)
                         .on_click(cx.listener(move |this, _, w, cx| this.delete_key(i, w, cx))),
                 );
-            let picked: Vec<String> = r
-                .cells
-                .get(self.sel)
-                .map(|c| {
-                    c.input
-                        .read(cx)
-                        .value()
-                        .split(',')
-                        .map(|v| v.trim().to_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let chips: Vec<AnyElement> = choices
-                .iter()
-                .enumerate()
-                .map(|(ci, c)| {
-                    let sel = picked.iter().any(|v| v == c);
-                    let value = c.clone();
-                    crate::qa::idiv(("var-choice", i * 1000 + ci))
-                        .h(s(22.))
-                        .px(s(8.))
-                        .flex()
-                        .items_center()
-                        .rounded(s(11.))
-                        .border_1()
-                        .border_color(if sel { p.c(p.accent) } else { p.c(p.border) })
-                        .when(sel, |d| d.bg(p.c(p.accent)).text_color(p.c(p.on_accent)))
-                        .font_family(font::MONO)
-                        .text_size(s(font::XS))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.pick_choice(i, &value, w, cx)
-                        }))
-                        .child(c.clone())
-                        .into_any_element()
-                })
-                .collect();
-            let multi = r.multi;
-            div()
-                .flex()
-                .flex_col()
-                .child(main)
-                .when(editing, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(s(8.))
-                            .h(s(34.))
-                            .pl(s(24.))
-                            .child(input_box(&r.choices, p).w(s(KEY_W + COL_W)))
-                            .child(
-                                btn(("var-multi", i), "Multi", false, p)
-                                    .when(multi, |d| {
-                                        d.border_color(p.c(p.accent)).text_color(p.c(p.accent))
-                                    })
-                                    .tooltip(crate::ui::tip(
-                                        "Select several values; running with a matrix runs once per value",
-                                    ))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_multi(i, cx)
-                                    })),
-                            ),
-                    )
-                })
-                .when(has_choices, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(s(6.))
-                            .pl(s(24.))
-                            .pb(s(4.))
-                            .children(chips),
-                    )
-                })
+            main
         }).collect();
         let empty = self.rows.is_empty();
         div()

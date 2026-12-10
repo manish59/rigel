@@ -300,7 +300,6 @@ pub async fn preview_one(
                     run_id: String::new(),
                     seed: params.run.seed,
                     stream: 0,
-                    choices: (*params.choices).clone(),
                 };
                 let mut result = RequestResult {
                     iteration: 0,

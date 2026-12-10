@@ -207,10 +207,7 @@ fn load_checked<T: serde::de::DeserializeOwned>(
         info.check_environment(env)?;
     }
     let warnings = connection::load_warnings(&info, &raw);
-    // The values for the environment: its `[env.<env>]` section over the Default values
-    // (ADR 0027); unchecked loads get the Default values.
-    let table = connection::overlay(&raw, env.flatten());
-    let cfg = T::deserialize(table).map_err(|e| format!("{}: {e}", info.path.display()))?;
+    let cfg = T::deserialize(raw).map_err(|e| format!("{}: {e}", info.path.display()))?;
     Ok((cfg, warnings))
 }
 

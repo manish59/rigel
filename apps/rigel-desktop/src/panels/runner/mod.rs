@@ -470,9 +470,7 @@ impl RunnerView {
             for ((part, only), per_iter) in jobs.into_iter().zip(per_iter) {
                 let mut cfg = config.clone();
                 cfg.only = only;
-                let combos = cfg.matrix_combos(&part.collection);
-                expected +=
-                    model::expected_results(per_iter, iterations, data.len()) * combos.len().max(1);
+                expected += model::expected_results(per_iter, iterations, data.len());
                 let mut base = cfg.to_options(&part.collection, data.clone(), &part.root, trust);
                 if let Err(e) = options.apply(&mut base) {
                     let _ = tx.send(Msg::Error(e));
@@ -489,19 +487,19 @@ impl RunnerView {
                     }
                 }
                 hubs.push(crate::exec::Hubs::attach_run(&part.root, &mut base));
-                prepared.push((part, cfg, base, filled, combos));
+                prepared.push((part, cfg, base, filled));
             }
             let _ = tx.send(Msg::Started(expected));
             // Held until the run ends; dropping it stops the capture servers. One set of
             // servers serves every part of a whole-project run.
             let _capture = if options.capture {
-                let Some((_, _, first, _, _)) = prepared.first_mut() else {
+                let Some((_, _, first, _)) = prepared.first_mut() else {
                     return;
                 };
                 match tokio::runtime::Handle::current().block_on(options::start_capture(first)) {
                     Ok(c) => {
                         let (service, run_id) = (first.capture.clone(), first.run_id.clone());
-                        for (_, _, b, _, _) in prepared.iter_mut().skip(1) {
+                        for (_, _, b, _) in prepared.iter_mut().skip(1) {
                             b.capture = service.clone();
                             b.run_id = run_id.clone();
                         }
@@ -526,7 +524,7 @@ impl RunnerView {
                     let mut last = None;
                     let mut total_ms = 0;
                     let many = prepared.len() > 1;
-                    for (part, cfg, mut base, filled, combos) in prepared {
+                    for (part, cfg, mut base, filled) in prepared {
                         let base_dir = part.root.clone();
                         let collection = part.collection.clone();
                         // Every run lands in the run history of its top-level folder.
@@ -540,53 +538,26 @@ impl RunnerView {
                         }
                         // In a whole-project run, results say which top-level folder.
                         let part_label = many.then(|| collection.meta.name.clone());
-                        // A matrix runs the folder once per combination, one group each.
-                        let runs: Vec<Option<rigel_engine::matrix::Combo>> = if combos.is_empty() {
-                            vec![None]
-                        } else {
-                            combos.into_iter().map(Some).collect()
-                        };
                         let environment = base.environment.clone();
-                        let mut part_all: Vec<RequestResult> = Vec::new();
-                        let mut part_last = None;
-                        let mut part_ms = 0;
-                        let mut secrets = Vec::new();
-                        for combo in runs {
-                            let mut opts = base.clone();
-                            let label = combo.as_ref().map(|c| {
-                                opts.environment_overrides.extend(c.iter().cloned());
-                                c.iter()
-                                    .map(|(k, v)| format!("{k}={v}"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            });
-                            let tx3 = tx.clone();
-                            let (label2, part2) = (label.clone(), part_label.clone());
-                            let (summary, runtime) = runner
-                                .run_full(&collection, &opts, |r| {
-                                    let mut r = r.clone();
-                                    if let Some(l) = &label2 {
-                                        r.folders.insert(0, l.clone());
-                                    }
-                                    if let Some(w) = writer.borrow_mut().as_mut() {
-                                        w.push(&r);
-                                    }
-                                    if let Some(pl) = &part2 {
-                                        r.folders.insert(0, pl.clone());
-                                    }
-                                    let _ = tx3.send(Msg::Result(Box::new(r)));
-                                })
-                                .await;
-                            secrets.extend(runtime.secrets);
-                            part_ms += summary.duration_ms;
-                            for mut r in summary.results.iter().cloned() {
-                                if let Some(l) = &label {
-                                    r.folders.insert(0, l.clone());
+                        let opts = base.clone();
+                        let tx3 = tx.clone();
+                        let part2 = part_label.clone();
+                        let (summary, runtime) = runner
+                            .run_full(&collection, &opts, |r| {
+                                let mut r = r.clone();
+                                if let Some(w) = writer.borrow_mut().as_mut() {
+                                    w.push(&r);
                                 }
-                                part_all.push(r);
-                            }
-                            part_last = Some(summary);
-                        }
+                                if let Some(pl) = &part2 {
+                                    r.folders.insert(0, pl.clone());
+                                }
+                                let _ = tx3.send(Msg::Result(Box::new(r)));
+                            })
+                            .await;
+                        let secrets = runtime.secrets;
+                        let part_ms = summary.duration_ms;
+                        let part_all: Vec<RequestResult> = summary.results.to_vec();
+                        let part_last = Some(summary);
                         let Some(mut s) = part_last else { continue };
                         s.stats = model::stats_of(&part_all);
                         s.results = part_all;
@@ -1099,18 +1070,6 @@ impl RunnerView {
                                 this.config.bail = !this.config.bail;
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        Self::chip(
-                            "run-matrix",
-                            "Matrix: once per selected choice value",
-                            self.config.matrix,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.config.matrix = !this.config.matrix;
-                            cx.notify();
-                        })),
                     )
                     .child({
                         // Contract: check every exchange against the spec chosen in API design.

@@ -666,10 +666,6 @@ const finish = (function () {
   const variables = scope("local");
   variables.get = (k) => resolveVar(k);
   variables.has = (k) => resolveVar(k) !== undefined;
-  variables.choices = (k) => {
-    const c = input.info.choices && input.info.choices[String(k)];
-    return c ? c.slice() : [];
-  };
   variables.toObject = () => Object.assign({}, state.vars.environment, state.vars.data, state.vars.local);
 
   // ---------------------------------------------------------------- require
