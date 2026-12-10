@@ -371,6 +371,19 @@ jobs:
             dist/*
             notes.md
           retention-days: 7
+      - name: Decide whether this is a pre-release
+        # Apps check releases/latest/download/latest-<channel>.json, and GitHub's "latest" skips
+        # pre-releases. Until the first stable release exists, a beta is published as a normal
+        # release so it is "latest" and every installed beta finds it.
+        if: env.PUBLISH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          stable=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts \
+            --limit 20 --json tagName -q '[.[] | select(.tagName | contains("-") | not)][0].tagName' 2>/dev/null || true)
+          if [[ "$VERSION" == *-* && -n "$stable" ]]; then pre=true; else pre=false; fi
+          echo "PRERELEASE=$pre" >> "$GITHUB_ENV"
+          echo "stable release: ${stable:-none}; pre-release: $pre"
       - name: Publish GitHub Release
         if: env.PUBLISH == 'true'
         uses: softprops/action-gh-release@v2
@@ -379,12 +392,13 @@ jobs:
           name: Rigel ${{ env.VERSION }}
           body_path: notes.md
           files: dist/*
-          prerelease: ${{ contains(env.VERSION, '-') }}
+          prerelease: ${{ env.PRERELEASE == 'true' }}
+          make_latest: ${{ env.PRERELEASE == 'true' && 'false' || 'true' }}
           fail_on_unmatched_files: true
       - name: Point the beta channel at this pre-release
         # Apps read releases/latest/download/latest-beta.json, and "latest" is the newest
         # stable release, so a pre-release's beta manifest is copied there.
-        if: env.PUBLISH == 'true' && contains(env.VERSION, '-') && env.HAS_UPDATE_KEY == 'true'
+        if: env.PUBLISH == 'true' && env.PRERELEASE == 'true' && env.HAS_UPDATE_KEY == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
