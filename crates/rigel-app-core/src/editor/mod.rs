@@ -48,6 +48,70 @@ pub enum Language {
     Yaml,
 }
 
+impl Language {
+    /// Guess the language of a response body from its first bytes: JSON, XML, HTML or
+    /// YAML; anything else is text.
+    pub fn sniff(head: &str) -> Language {
+        let t = head.trim_start_matches('\u{feff}').trim_start();
+        if t.starts_with('{') || t.starts_with('[') {
+            return Language::Json;
+        }
+        if t.starts_with('<') {
+            let l: String = t.chars().take(512).collect::<String>().to_ascii_lowercase();
+            return if l.starts_with("<!doctype html") || l.contains("<html") {
+                Language::Html
+            } else {
+                Language::Xml
+            };
+        }
+        let mut yaml_lines = 0;
+        for line in t.lines().take(20) {
+            let l = line.trim_end();
+            if l.is_empty() || l.trim_start().starts_with('#') {
+                continue;
+            }
+            let body = l.trim_start().trim_start_matches("- ");
+            let key = body.split_once(':').is_some_and(|(k, rest)| {
+                !k.is_empty()
+                    && !k.contains(' ')
+                    && !k.contains('/')
+                    && (rest.is_empty() || rest.starts_with(' '))
+            });
+            if l == "---" || key || l.trim_start().starts_with("- ") {
+                yaml_lines += 1;
+            } else {
+                return Language::Text;
+            }
+        }
+        if yaml_lines >= 2 {
+            Language::Yaml
+        } else {
+            Language::Text
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Language;
+
+    #[test]
+    fn sniffs_response_languages() {
+        assert_eq!(Language::sniff("  {\"a\":1}"), Language::Json);
+        assert_eq!(
+            Language::sniff("<?xml version=\"1.0\"?><a/>"),
+            Language::Xml
+        );
+        assert_eq!(Language::sniff("<!DOCTYPE html><html>"), Language::Html);
+        assert_eq!(
+            Language::sniff("openapi: 3.0.0\ninfo:\n  title: x\n"),
+            Language::Yaml
+        );
+        assert_eq!(Language::sniff("hello world\nsecond"), Language::Text);
+        assert_eq!(Language::sniff("time: 12:30 today"), Language::Text);
+    }
+}
+
 /// Indentation used when beautifying.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Indent {

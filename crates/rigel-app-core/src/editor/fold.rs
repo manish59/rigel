@@ -621,6 +621,15 @@ impl FoldState {
     pub fn apply_change(&mut self, c: &Change) {
         shift_ranges(&mut self.collapsed, c);
     }
+
+    /// Drop collapsed folds that a rebuilt `index` no longer has.
+    pub fn retain_valid(&mut self, index: &FoldIndex) {
+        self.collapsed.retain(|c| {
+            index
+                .fold_ranges(c.start_line..c.start_line + 1)
+                .contains(c)
+        });
+    }
 }
 
 #[cfg(test)]
