@@ -38,23 +38,23 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             this.update(cx, |this, cx| {
-                if this.autosave_gen.get(&id) == Some(&current)
-                    && this.autosave_mode() == AutosaveMode::Pause
-                    && this.confirm.is_none()
+                if this.autosave_gen.get(&id) != Some(&current)
+                    || this.autosave_mode() != AutosaveMode::Pause
                 {
+                    return;
+                }
+                if this.confirm.is_some() {
+                    // A prompt is open: wait another pause (it may be answered Don't save).
+                    if this.tabs.iter().any(|t| t.id == id) {
+                        this.autosave_after_edit(id, cx);
+                    }
+                } else {
                     this.autosave_tab(id, cx);
                 }
             })
             .ok();
         })
         .detach();
-    }
-
-    /// A "discard changes?" prompt opened: waiting timers must not save underneath it.
-    pub(crate) fn autosave_hold(&mut self) {
-        for n in self.autosave_gen.values_mut() {
-            *n += 1;
-        }
     }
 
     /// The prompt was cancelled: edited tabs wait for their pause again.
@@ -119,8 +119,9 @@ impl AppView {
             return false;
         };
         let (title, method) = (t.title.clone(), t.method.clone());
+        // A member folder's index is refreshed by a re-scan.
         let Some(ws) = self.ws.as_mut().filter(|w| w.root == root) else {
-            return false;
+            return true;
         };
         let shown_same =
             ws.index.requests().iter().any(|r| {

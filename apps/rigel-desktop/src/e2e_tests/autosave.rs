@@ -518,3 +518,93 @@ fn the_failure_message_shows_once_and_a_manual_save_resets_it(cx: &mut TestAppCo
     assert!(r.is_ok(), "{r:?}");
     assert!(view.read_with(cx, |v, _| !v.autosave_failed.contains(&id)));
 }
+
+fn no_conflict(view: &Entity<AppView>, cx: &mut VisualTestContext) -> bool {
+    view.read_with(cx, |v, _| !v.disk.conflict(v.tabs[v.active].id))
+}
+
+#[gpui::test]
+fn save_as_then_edit_autosaves_without_a_false_conflict(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    let (view, cx) = open_app(cx, &c.dir);
+    cx.update(|w, a| view.update(a, |v, cx| v.new_scratch(w, cx)));
+    cx.run_until_parked();
+    type_url(&view, cx, "http://x/first");
+    view.update(cx, |v, cx| v.save_as("Fresh", cx));
+    cx.run_until_parked();
+    let src = view
+        .read_with(cx, |v, _| v.tabs[v.active].src.clone())
+        .expect("saved to a file");
+    type_url(&view, cx, "http://x/second");
+    elapse(cx, 3000);
+    assert!(read(&c, &src).contains("x/second"), "{}", read(&c, &src));
+    assert!(no_conflict(&view, cx));
+    type_url(&view, cx, "http://x/third");
+    let r = view.update(cx, |v, cx| {
+        let ix = v.active;
+        v.save_tab(ix, cx)
+    });
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[gpui::test]
+fn reopening_a_file_changed_while_closed_is_not_a_conflict(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    cx.update(|w, ap| view.update(ap, |v, cx| v.close_tab(0, true, w, cx)));
+    c.file(
+        &a,
+        "name = \"a\"\nmethod = \"GET\"\nurl = \"http://later/x\"\n",
+    );
+    open_tab(&view, cx, &a);
+    type_url(&view, cx, "http://x/mine");
+    elapse(cx, 3000);
+    assert!(read(&c, &a).contains("x/mine"), "{}", read(&c, &a));
+    assert!(no_conflict(&view, cx));
+}
+
+#[gpui::test]
+fn a_reorder_of_a_sibling_does_not_conflict_the_edited_tab(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let b = c.request("b", "GET", "/b", "", "");
+    let d = c.request("d", "GET", "/d", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    type_url(&view, cx, "http://x/mine");
+    // Dropping d before a rewrites the `seq` of the siblings, a's file included.
+    view.update(cx, |v, cx| v.drop_for_test(&d, &a, cx));
+    cx.run_until_parked();
+    let _ = &b;
+    elapse(cx, 3000);
+    assert!(read(&c, &a).contains("x/mine"), "{}", read(&c, &a));
+    assert!(no_conflict(&view, cx));
+}
+
+#[gpui::test]
+fn dont_save_on_one_tab_lets_another_autosave(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let b = c.request("b", "GET", "/b", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    type_url(&view, cx, "http://x/a-edit");
+    open_tab(&view, cx, &b);
+    type_url(&view, cx, "http://x/b-edit");
+    open_tab(&view, cx, &a);
+    let a_before = read(&c, &a);
+    cx.update(|w, ap| {
+        view.update(ap, |v, cx| {
+            let ix = v.active;
+            v.close_tab(ix, false, w, cx)
+        })
+    });
+    assert!(view.read_with(cx, |v, _| v.confirm.is_some()));
+    elapse(cx, 500);
+    cx.update(|w, ap| view.update(ap, |v, cx| v.confirm_accept(w, cx)));
+    elapse(cx, 5000);
+    assert_eq!(read(&c, &a), a_before, "Don't save leaves it as it was");
+    assert!(read(&c, &b).contains("x/b-edit"), "{}", read(&c, &b));
+}

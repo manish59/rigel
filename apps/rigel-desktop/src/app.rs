@@ -791,7 +791,6 @@ impl AppView {
                 then: AfterUnsaved::Open(root),
                 count,
             });
-            self.autosave_hold();
             cx.notify();
             return;
         }
@@ -1490,6 +1489,7 @@ impl AppView {
             .clone()
             .or_else(|| self.ws.as_ref().map(|w| w.root.clone()));
         let t = &mut self.tabs[ix];
+        let from_draft = t.pending.is_some();
         let req = match t.pending.take() {
             Some(r) => r,
             None => match (&t.src, &root) {
@@ -1501,7 +1501,9 @@ impl AppView {
         let id = t.id;
         let dirty = t.dirty;
         if let (Some(src), Some(root)) = (t.src.clone(), root)
-            && !self.disk.seen_has(&root.join(&src))
+            // Read from disk now: that is the baseline. A restored draft keeps an
+            // earlier one when there is one.
+            && (!from_draft || !self.disk.seen_has(&root.join(&src)))
         {
             self.note_disk(&root, &src);
         }
@@ -1701,7 +1703,6 @@ impl AppView {
                 id: t.id,
                 label: t.title.clone(),
             });
-            self.autosave_hold();
             cx.notify();
             return;
         }
@@ -1712,6 +1713,9 @@ impl AppView {
         }
         self.close_proto(ix, cx);
         let gone = self.tabs.remove(ix);
+        if let (Some(root), Some(src)) = (&gone.folder, &gone.src) {
+            self.disk_forget_file(root, src);
+        }
         self.autosave_forget(gone.id);
         self.disk_forget(gone.id);
         if self.tabs.is_empty() {
@@ -2246,6 +2250,10 @@ impl AppView {
         })();
         match res {
             Ok(path) => {
+                self.note_disk(&root, &path);
+                let id = self.tabs[ix].id;
+                self.autosave_failed.remove(&id);
+                self.autosave_edited.remove(&id);
                 self.tabs[ix].folder = Some(root);
                 self.mark_saved(ix, path, &name, cx);
                 self.toast("Saved", cx);
@@ -2279,7 +2287,6 @@ impl AppView {
                 then: AfterUnsaved::Quit,
                 count,
             });
-            self.autosave_hold();
             cx.notify();
             return false;
         }
@@ -2352,6 +2359,7 @@ impl AppView {
         if let Some(ws) = &mut self.ws {
             Arc::make_mut(&mut ws.index).invalidate(&[to]);
         }
+        self.note_disk_open_tabs(&[to.to_owned()]);
         if from == to {
             return Ok(());
         }

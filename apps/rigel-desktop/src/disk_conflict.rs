@@ -124,6 +124,35 @@ impl AppView {
         })
     }
 
+    /// Rigel rewrote these files of the current folder itself (reorder, rename): the open
+    /// tabs on them take the new bytes as their baseline, so it is not an outside change.
+    pub(crate) fn note_disk_open_tabs(&mut self, paths: &[String]) {
+        let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
+            return;
+        };
+        let open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|t| t.folder.as_deref() == Some(root.as_path()))
+            .filter_map(|t| t.src.clone())
+            .filter(|s| paths.contains(s))
+            .collect();
+        for s in open {
+            self.note_disk(&root, &s);
+        }
+    }
+
+    /// Forget what was seen of a file no tab has open any more.
+    pub(crate) fn disk_forget_file(&mut self, root: &Path, rel: &str) {
+        let still_open = self
+            .tabs
+            .iter()
+            .any(|t| t.src.as_deref() == Some(rel) && t.folder.as_deref() == Some(root));
+        if !still_open {
+            self.disk.seen.remove(&root.join(rel));
+        }
+    }
+
     /// Forget the conflict state of a closed tab.
     pub(crate) fn disk_forget(&mut self, id: u64) {
         self.disk.conflicts.remove(&id);

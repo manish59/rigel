@@ -97,7 +97,6 @@ impl AppView {
                 then: AfterUnsaved::Close,
                 count,
             });
-            self.autosave_hold();
             cx.notify();
             return;
         }
