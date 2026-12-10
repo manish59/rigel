@@ -64,13 +64,13 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 impl Database {
     /// Connect using the registry and wrap the connection in the policy from `spec`.
-    /// Gives up after [`CONNECT_TIMEOUT`] (or the spec's own timeout when shorter).
+    /// Gives up after [`CONNECT_TIMEOUT`] (the spec's timeout is per query, not per connect).
     pub async fn open(
         registry: &Registry,
         spec: &ConnectionSpec,
         policy: WritePolicy,
     ) -> DbResult<Self> {
-        let limit = CONNECT_TIMEOUT.min(Duration::from_millis(spec.timeout_ms.max(1)));
+        let limit = CONNECT_TIMEOUT;
         let conn = tokio::time::timeout(limit, registry.connect(spec))
             .await
             .map_err(|_| {

@@ -179,7 +179,14 @@ pub fn execute(
     if let Some(h) = &integrations {
         tokio::runtime::Handle::current().block_on(h.close_all());
     }
-    tokio::runtime::Handle::current().block_on(hubs.close());
+    // A cancelled run drops its database connections; a finished one hands them back.
+    tokio::runtime::Handle::current().block_on(async {
+        if outcome.is_some() {
+            hubs.close().await;
+        } else {
+            hubs.discard().await;
+        }
+    });
     let Some((summary, runtime)) = outcome else {
         if let Some(w) = writer.borrow_mut().take() {
             w.discard();

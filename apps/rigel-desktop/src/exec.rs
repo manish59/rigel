@@ -281,98 +281,19 @@ pub struct Hubs {
     pub db: Option<Arc<rigel_hubs::DbHub>>,
     /// `pm.messages`.
     pub messages: Option<Arc<rigel_hubs::MessageHub>>,
-    /// `db` belongs to the session cache and outlives this run ([`Hubs::close`] keeps it).
-    cached: bool,
 }
 
-/// One cached database hub: its open connections serve the next run too.
-struct CachedDb {
-    /// Environment, trust and project: what the hub was built for.
-    key: String,
-    hub: Arc<rigel_hubs::DbHub>,
-    used: std::time::Instant,
+/// The database connections of this session: runs lease them from here, one run at a
+/// time per connection, and give them back reset (a cancelled run drops its own).
+fn db_pool() -> &'static Arc<rigel_hubs::DbPool> {
+    static P: OnceLock<Arc<rigel_hubs::DbPool>> = OnceLock::new();
+    P.get_or_init(rigel_hubs::DbPool::new)
 }
 
-/// A hub unused this long is dropped (and its connections closed) on the next access.
-const HUB_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
-
-fn hub_cache() -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedDb>>
-{
-    static C: OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, CachedDb>>> =
-        OnceLock::new();
-    C.get_or_init(Default::default)
-}
-
-/// Close hubs on the shared runtime (their connections shut down off the caller's thread).
-fn close_hubs(hubs: Vec<Arc<rigel_hubs::DbHub>>) {
-    if hubs.is_empty() {
-        return;
-    }
-    runtime().spawn(async move {
-        for h in hubs {
-            h.close_all().await;
-        }
-    });
-}
-
-/// The session's database hub for `root` under `key`: the cached one (given the current
-/// variable values) or `fresh`, which then replaces what was cached for the project (a
-/// switched environment or trust level closes the old connections). Returns whether it
-/// came from the cache.
-fn cached_db(
-    root: &std::path::Path,
-    key: String,
-    vars: &VariableScopes,
-    fresh: Arc<rigel_hubs::DbHub>,
-) -> (Arc<rigel_hubs::DbHub>, bool) {
-    let mut stale = Vec::new();
-    let out = {
-        let Ok(mut map) = hub_cache().lock() else {
-            return (fresh, false);
-        };
-        let now = std::time::Instant::now();
-        let idle: Vec<_> = map
-            .iter()
-            .filter(|(_, c)| now.duration_since(c.used) > HUB_IDLE)
-            .map(|(k, _)| k.clone())
-            .collect();
-        stale.extend(idle.iter().filter_map(|k| map.remove(k)).map(|c| c.hub));
-        match map.get_mut(root) {
-            Some(c) if c.key == key => {
-                c.used = now;
-                c.hub.set_vars(vars.clone());
-                (c.hub.clone(), true)
-            }
-            _ => {
-                let old = map.insert(
-                    root.to_path_buf(),
-                    CachedDb {
-                        key,
-                        hub: fresh.clone(),
-                        used: now,
-                    },
-                );
-                stale.extend(old.map(|c| c.hub));
-                (fresh, true)
-            }
-        }
-    };
-    close_hubs(stale);
-    out
-}
-
-/// Close the session's cached connections of `root` (the project closed, a connection or
-/// environment file saved), or of every project when `None`.
-pub fn evict_hubs(root: Option<&std::path::Path>) {
-    let Ok(mut map) = hub_cache().lock() else {
-        return;
-    };
-    let gone: Vec<_> = match root {
-        Some(r) => map.remove(r).into_iter().map(|c| c.hub).collect(),
-        None => map.drain().map(|(_, c)| c.hub).collect(),
-    };
-    drop(map);
-    close_hubs(gone);
+/// Close the session's idle database connections (the project closed). Connections a run
+/// is using are not touched; they go back to the pool, or close, when that run ends.
+pub fn evict_hubs() {
+    runtime().spawn(async { db_pool().close_idle().await });
 }
 
 impl Hubs {
@@ -390,13 +311,6 @@ impl Hubs {
             return Self::default();
         }
         let none = rigel_script::VarMap::default();
-        let key = format!(
-            "{:?}|{:?}|{:?}",
-            environment.map(|e| &e.name),
-            environment.and_then(|e| e.color.as_ref()),
-            trust
-        );
-        let session_vars = vars.clone();
         let (db, messages) = rigel_hubs::build_hubs_with_vars(
             &rigel_hubs::HubInputs {
                 dir: root,
@@ -411,22 +325,12 @@ impl Hubs {
             },
             vars,
         );
-        // The database connections stay open for the next run of this project and
-        // environment (re-running a db item must not reconnect every time).
-        let canon =
-            rigel_model::portable::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        let (db, cached) = match db {
-            Some(fresh) => {
-                let (h, c) = cached_db(&canon, key, &session_vars, fresh);
-                (Some(h), c)
-            }
-            None => (None, false),
-        };
-        Self {
-            db,
-            messages,
-            cached,
+        // Re-running a db item must not reconnect: connections come from the session's
+        // pool (keyed by project, effective settings and variable values).
+        if let Some(h) = &db {
+            h.use_pool(db_pool().clone());
         }
+        Self { db, messages }
     }
 
     /// Build the backends of a run from its options and attach them (`db`, `messages`).
@@ -474,11 +378,19 @@ impl Hubs {
             .map(|h| h as Arc<dyn rigel_script::MessageService>);
     }
 
-    /// Close every connection a script opened.
+    /// The run was cancelled: drop its database connections instead of returning them.
+    pub async fn discard(&self) {
+        if let Some(h) = &self.db {
+            h.discard_all().await;
+        }
+        if let Some(h) = &self.messages {
+            h.close_all().await;
+        }
+    }
+
+    /// Close every connection a script opened (database ones go back to the pool).
     pub async fn close(&self) {
-        if let Some(h) = &self.db
-            && !self.cached
-        {
+        if let Some(h) = &self.db {
             h.close_all().await;
         }
         if let Some(h) = &self.messages {
@@ -1092,34 +1004,6 @@ mod tests {
             };
             Hubs::attach_run(root, &mut opts);
             assert!(opts.db.is_none() && opts.messages.is_none());
-        });
-    }
-
-    #[test]
-    fn session_cache_reuses_per_project_and_environment() {
-        runtime().block_on(async {
-            let dir = tempfile::tempdir().unwrap();
-            let root = dir.path().join("p");
-            let make = || {
-                rigel_hubs::DbHub::new(root.clone(), VariableScopes::default(), None, false, false)
-            };
-            let vars = VariableScopes::default();
-            let a = make();
-            let (got, _) = cached_db(&root, "local".into(), &vars, a.clone());
-            assert!(Arc::ptr_eq(&got, &a));
-            // Same project and environment: the cached hub, not the new one.
-            let (again, hit) = cached_db(&root, "local".into(), &vars, make());
-            assert!(hit && Arc::ptr_eq(&again, &a));
-            // Another environment replaces it.
-            let b = make();
-            let (other, _) = cached_db(&root, "staging".into(), &vars, b.clone());
-            assert!(Arc::ptr_eq(&other, &b) && !Arc::ptr_eq(&other, &a));
-            // Evicting the project drops it: the next call takes the new hub.
-            evict_hubs(Some(&root));
-            let c = make();
-            let (third, _) = cached_db(&root, "staging".into(), &vars, c.clone());
-            assert!(Arc::ptr_eq(&third, &c));
-            evict_hubs(None);
         });
     }
 

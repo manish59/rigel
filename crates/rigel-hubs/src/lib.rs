@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use rigel_script::VariableScopes;
 
-pub use db::DbHub;
+pub use db::{DbHub, DbPool};
 pub use messages::{HubContext, MessageHub};
 
 /// The connections folder (`<project>/connections`) and keychain scope (the project id) of

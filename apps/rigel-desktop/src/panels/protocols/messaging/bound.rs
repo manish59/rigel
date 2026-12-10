@@ -9,12 +9,16 @@ use crate::panels::protocols::{bind, form};
 impl MessagingView {
     /// Fill the screen from a saved item.
     pub fn load_request(&mut self, req: &Request, window: &mut Window, cx: &mut Context<Self>) {
+        self.blocked = None;
         let m = req.message.clone().unwrap_or_default();
         let target = m.source.split_once(':').map_or("", |(_, t)| t);
         match bind::source_for_item(&req.name, &m.source) {
             Ok(Some(src)) => self.set_source(src, window, cx),
             Ok(None) => {}
-            Err(e) => self.status = Some(e),
+            Err(e) => {
+                self.blocked = Some(e.clone());
+                self.status = Some(e);
+            }
         }
         let named = Some(m.connection_name().to_owned()).filter(|n| !n.is_empty());
         self.conn.update(cx, |c, cx| c.select(named, cx));

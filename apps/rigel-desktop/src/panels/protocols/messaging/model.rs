@@ -245,6 +245,8 @@ pub struct Form {
     /// Kafka: the whole resolved connection file (SASL mechanism, TLS, registry), kept so
     /// a saved connection's settings reach the client, not only the fields above.
     pub kafka: Option<toml::Table>,
+    /// The project is trusted (a Kafka token command may run).
+    pub trusted: bool,
 }
 
 impl Form {
@@ -266,6 +268,7 @@ impl Form {
             headers: String::new(),
             declare: false,
             kafka: None,
+            trusted: false,
         }
     }
 

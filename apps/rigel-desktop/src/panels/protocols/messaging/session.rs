@@ -220,8 +220,10 @@ pub async fn publish(form: Form) -> Result<String, String> {
             Ok(format!("published {n} bytes, id {}", ids.join(", ")))
         }
         Source::Kafka => {
-            let client =
-                crate::panels::protocols::kafka::session::client(&form.kafka_profile()?, false)?;
+            let client = crate::panels::protocols::kafka::session::client(
+                &form.kafka_profile()?,
+                form.trusted,
+            )?;
             let spec = rigel_stream::ProduceSpec {
                 destination: target.clone(),
                 key: None,
@@ -286,8 +288,10 @@ pub async fn test_connect(form: Form) -> Result<String, String> {
             ok("NATS")
         }
         Source::Kafka => {
-            let client =
-                crate::panels::protocols::kafka::session::client(&form.kafka_profile()?, false)?;
+            let client = crate::panels::protocols::kafka::session::client(
+                &form.kafka_profile()?,
+                form.trusted,
+            )?;
             client.cluster().await.map_err(err)?;
             ok("Kafka")
         }
@@ -475,8 +479,10 @@ async fn subscribe_inner(
             c.close().await;
         }
         Source::Kafka => {
-            let client =
-                crate::panels::protocols::kafka::session::client(&form.kafka_profile()?, false)?;
+            let client = crate::panels::protocols::kafka::session::client(
+                &form.kafka_profile()?,
+                form.trusted,
+            )?;
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let tx = ev.clone();
             let pipeline = rigel_stream::pipeline::Pipeline {
@@ -498,7 +504,13 @@ async fn subscribe_inner(
             };
             let spec = rigel_stream::ConsumeSpec {
                 destination: sub,
-                start: rigel_stream::StartPosition::Latest,
+                // From now: a record produced right after Wait is found even if the partitions
+                // are assigned a moment later.
+                start: rigel_stream::StartPosition::Timestamp(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX)),
+                ),
                 partitions: None,
                 group: None,
                 commit: false,
