@@ -207,6 +207,7 @@ mod tests {
                 header("Set-Cookie", "sid=abc123; Path=/"),
             ],
             body: bytes::Bytes::copy_from_slice(body),
+            spool: None,
             timing: Timing::default(),
         }
     }

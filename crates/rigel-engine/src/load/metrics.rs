@@ -891,6 +891,7 @@ mod tests {
                 value: "application/json".into(),
             }],
             body: bytes::Bytes::from_static(b"{\"error\":\"db down\"}"),
+            spool: None,
             timing: Default::default(),
         };
         for i in 0..40u32 {

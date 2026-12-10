@@ -1204,6 +1204,7 @@ mod tests {
                 value: "LATE-SECRET".into(),
             }],
             body: bytes::Bytes::from_static(br#"{"a":"EARLY-SECRET","b":"LATE-SECRET"}"#),
+            spool: None,
             timing: Default::default(),
         };
         let r = result("a", true, 1);

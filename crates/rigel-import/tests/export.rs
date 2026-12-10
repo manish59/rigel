@@ -202,6 +202,7 @@ fn response(status: u16, body: &'static [u8]) -> HttpResponse {
             h("Location", "https://api.example.com/y"),
         ],
         body: Bytes::from_static(body),
+        spool: None,
         timing: Timing {
             headers_ms: 30,
             total_ms: 50,

@@ -683,7 +683,12 @@ impl Recording {
                     status_text: r.status_text.clone(),
                     http_version: http_version(&r.http_version),
                     headers: r.headers.clone(),
-                    body: BodyData::full(r.body.clone()),
+                    // A spooled body: only its first page (never read back from the file).
+                    body: BodyData {
+                        bytes: r.body.clone(),
+                        size: r.size(),
+                        note: None,
+                    },
                 });
             }
             Err(e) => ex.error = Some(e.to_string()),

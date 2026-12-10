@@ -135,8 +135,10 @@ pub struct FullResponse {
     pub final_url: String,
     /// Response headers in wire order.
     pub headers: Vec<Header>,
-    /// Response body.
+    /// Response body; only its first page when `spool` is set.
     pub body: Bytes,
+    /// The whole body in a file, when the send spooled it (see [`crate::spool`]).
+    pub spool: Option<Arc<crate::spool::SpooledBody>>,
     /// Total time in milliseconds.
     pub time_ms: u64,
     /// Body size in bytes.
@@ -147,6 +149,7 @@ pub struct FullResponse {
 
 impl From<HttpResponse> for FullResponse {
     fn from(r: HttpResponse) -> Self {
+        let size = r.size();
         Self {
             status: r.status,
             status_text: r.status_text,
@@ -154,8 +157,9 @@ impl From<HttpResponse> for FullResponse {
             final_url: r.final_url,
             headers: r.headers,
             time_ms: r.timing.total_ms,
-            size: r.body.len() as u64,
+            size,
             body: r.body,
+            spool: r.spool,
             timings: r.timing,
         }
     }
@@ -208,9 +212,17 @@ pub struct RunRuntime {
     pub warnings: Vec<String>,
     /// A one-off send's request exactly as it went out last: the final
     /// redirect hop's method, URL and headers, with the body when that hop
-    /// carried it. `None` in collection runs.
+    /// carried it. `None` in collection runs. An in-memory body above
+    /// [`SENT_BODY_CAP`] is kept cut to that size (see `sent_body_size`).
     pub sent: Option<PreparedRequest>,
+    /// Size of the sent in-memory body when `sent` keeps only its first
+    /// [`SENT_BODY_CAP`] bytes.
+    pub sent_body_size: Option<u64>,
 }
+
+/// In-memory request body bytes the Request tab keeps of a one-off send (file
+/// bodies and multipart files are kept as paths, never read).
+pub const SENT_BODY_CAP: usize = 1024 * 1024;
 
 /// Most wire requests kept per run (headers are always kept, deduplicated).
 pub const WIRE_CAP: usize = 10_000;
@@ -227,7 +239,7 @@ pub(crate) struct RuntimeLog {
     diagnosed: Mutex<std::collections::HashSet<usize>>,
     /// Keep the request as sent (one-off sends; runs skip the copy).
     keep_sent: bool,
-    sent: Mutex<Option<PreparedRequest>>,
+    sent: Mutex<Option<(PreparedRequest, Option<u64>)>>,
 }
 
 impl RuntimeLog {
@@ -315,24 +327,41 @@ impl RuntimeLog {
         if !self.keep_sent {
             return;
         }
+        // Cheap: bodies are reference-counted `Bytes` or file paths.
         let mut sent = prepared.clone();
+        let mut cut = None;
+        if let PreparedBody::Bytes(b) = &sent.body
+            && b.len() > SENT_BODY_CAP
+        {
+            // A copy of the first page, so the large buffer is released after the send.
+            cut = Some(b.len() as u64);
+            sent.body = PreparedBody::Bytes(Bytes::copy_from_slice(&b[..SENT_BODY_CAP]));
+        }
         {
             let wire = self.wire.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(last) = wire.get(mark..).and_then(<[PreparedRequest]>::last) {
                 if last.method != prepared.method {
                     sent.body = PreparedBody::None;
+                    cut = None;
                 }
                 sent.method = last.method.clone();
                 sent.url = last.url.clone();
                 sent.headers = last.headers.clone();
             }
         }
-        *self.sent.lock().unwrap_or_else(|e| e.into_inner()) = Some(sent);
+        *self.sent.lock().unwrap_or_else(|e| e.into_inner()) = Some((sent, cut));
     }
 
     pub(crate) fn finish(&self) -> RunRuntime {
+        let (sent, sent_body_size) = self
+            .sent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .map_or((None, None), |(s, n)| (Some(s), n));
         RunRuntime {
-            sent: self.sent.lock().unwrap_or_else(|e| e.into_inner()).take(),
+            sent,
+            sent_body_size,
             secrets: self
                 .secrets
                 .lock()
@@ -401,25 +430,26 @@ pub(crate) async fn guarded_send(
     let filter = guard.and_then(|g| g.address_filter(&req.method));
     let recording = crate::netlog::Recording::start(http, req, role);
     let hops: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let res = http
-        .send_filtered(
-            req,
-            settings,
-            &|method, url, headers| {
-                if let Some(g) = guard {
-                    g.check(method, url)?;
-                }
-                log.record_wire(method, url, headers);
-                if recording.is_some() {
-                    hops.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(url.to_owned());
-                }
-                Ok(())
-            },
-            filter,
-        )
-        .await;
+    let hook = |method: &str, url: &str, headers: &[Header]| {
+        if let Some(g) = guard {
+            g.check(method, url)?;
+        }
+        log.record_wire(method, url, headers);
+        if recording.is_some() {
+            hops.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(url.to_owned());
+        }
+        Ok(())
+    };
+    let send = http.send_filtered(req, settings, &hook, filter);
+    // A script's `pm.sendRequest` gets its body in memory and is not the
+    // send's progress.
+    let res = if role == crate::netlog::Role::Script {
+        crate::spool::plain(send).await
+    } else {
+        send.await
+    };
     if let Some(r) = recording {
         let hops = hops.into_inner().unwrap_or_else(|e| e.into_inner());
         r.finish(&res, hops, log.secret_values());
@@ -938,6 +968,7 @@ async fn execute_request_inner(
                     value: "application/json".into(),
                 }],
                 body: Bytes::from(body),
+                spool: None,
                 timing,
             };
             let prep = PreparedRequest {
@@ -1035,7 +1066,34 @@ async fn execute_request_inner(
     result.status_text = response.status_text.clone();
     result.time_ms = response.timing.total_ms;
     result.time_us = response.timing.total_us;
-    result.size = response.body.len() as u64;
+    result.size = response.size();
+
+    // ---- test scripts to run: collection -> folders -> request
+    let tests = if p.run_scripts {
+        script_chain(ancestors, req, |s| s.tests.as_ref())
+    } else {
+        vec![]
+    };
+    // The whole body for extraction, the contract check and test scripts: a
+    // spooled body is read back from its file only when one of them runs,
+    // and dropped when they are done.
+    let body: Bytes = match &response.spool {
+        Some(_) if req.extract.is_empty() && p.contract.is_none() && tests.is_empty() => {
+            response.body.clone()
+        }
+        Some(_) => match response.full_body(crate::spool::SCRIPT_BODY_LIMIT).await {
+            Ok(b) => b,
+            Err(why) => {
+                result.console.push(rigel_script::ConsoleLine {
+                    level: "error".into(),
+                    message: why,
+                    source: None,
+                });
+                Bytes::new()
+            }
+        },
+        None => response.body.clone(),
+    };
 
     // ---- declarative extraction (`[[extract]]`): runs before the tests so
     // their assertions and later requests already see the variables.
@@ -1044,7 +1102,7 @@ async fn execute_request_inner(
             &req.extract,
             response.status,
             &response.headers,
-            &response.body,
+            &body,
             vars,
         ) {
             match e.outcome {
@@ -1072,27 +1130,22 @@ async fn execute_request_inner(
             request_body: req_body,
             status: response.status,
             response_headers: &response.headers,
-            response_body: &response.body,
+            response_body: &body,
         };
         if let Some(report) = checker.check(&ex) {
             result.tests.push(report.to_test());
         }
     }
 
-    // ---- test scripts: collection -> folders -> request
-    let tests = if p.run_scripts {
-        script_chain(ancestors, req, |s| s.tests.as_ref())
-    } else {
-        vec![]
-    };
+    // ---- test scripts
     if !tests.is_empty() {
         let response_view = ScriptResponse {
             code: response.status,
             status: response.status_text.clone(),
             headers: response.headers.clone(),
-            body: String::from_utf8_lossy(&response.body).into_owned(),
+            body: String::from_utf8_lossy(&body).into_owned(),
             response_time_ms: response.timing.total_ms,
-            size: response.body.len() as u64,
+            size: response.size(),
             timings: response.timing.to_json(),
         };
         // Built once; only `variables` changes between scripts.
