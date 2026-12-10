@@ -241,7 +241,9 @@ pub fn split_script(sql: &str, dialect: Dialect) -> Vec<ScriptStatement> {
             let at = sql[pos..].find(&s).map_or(pos, |o| pos + o);
             line += sql[pos..at].matches('\n').count();
             let end = (at + s.len()).min(sql.len());
-            let here = line;
+            // Point at the code, not at comments in front of it.
+            let lead = s.len() - crate::script::strip_leading_comments(&s).len();
+            let here = line + s[..lead].matches('\n').count();
             line += sql[at..end].matches('\n').count();
             pos = end;
             ScriptStatement { sql: s, line: here }
@@ -301,7 +303,7 @@ mod tests {
             "-- seed\nCREATE TABLE t(x);\n\nINSERT INTO t VALUES (1),\n  (2);\nSELECT * FROM t;";
         let v = split_script(sql, Dialect::Sqlite);
         let lines: Vec<usize> = v.iter().map(|s| s.line).collect();
-        assert_eq!(lines, vec![1, 4, 6]);
+        assert_eq!(lines, vec![2, 4, 6]);
         assert!(v[0].sql.ends_with("CREATE TABLE t(x)"));
     }
 

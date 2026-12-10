@@ -168,7 +168,10 @@ pub(crate) mod arc_opt {
     use super::*;
 
     /// Serialize the sample, if any.
-    pub fn serialize<S: Serializer>(v: &Option<Arc<FailureSample>>, s: S) -> Result<S::Ok, S::Error> {
+    pub fn serialize<S: Serializer>(
+        v: &Option<Arc<FailureSample>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
         v.as_deref().serialize(s)
     }
 
@@ -246,7 +249,9 @@ mod tests {
         }
         assert_eq!(taken, 2);
         let mut ok = result(200);
-        g.sample(&mut ok, Some(&resp), || panic!("a pass never asks for secrets"));
+        g.sample(&mut ok, Some(&resp), || {
+            panic!("a pass never asks for secrets")
+        });
         assert!(ok.failure.is_none());
     }
 
@@ -263,7 +268,11 @@ mod tests {
         assert!(s.truncated);
         assert_eq!(s.body_size, resp.body.len() as u64);
         assert!(s.body.len() <= 12 && s.body.starts_with("{\"msg\":\"h"));
-        assert!(s.headers.iter().any(|(k, v)| k == "Set-Cookie" && !v.contains("abc123")));
+        assert!(
+            s.headers
+                .iter()
+                .any(|(k, v)| k == "Set-Cookie" && !v.contains("abc123"))
+        );
         assert!(s.console[0].contains("KeyError"));
         let full = FailureSample::of(&r, Some(&resp), BODY_CAP, &["s3cr3t-value".into()]);
         assert!(!full.truncated);

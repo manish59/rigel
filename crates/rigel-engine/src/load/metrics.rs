@@ -8,8 +8,8 @@
 //! clock moves on.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use indexmap::IndexMap;
@@ -240,7 +240,8 @@ fn keep_example(list: &mut Vec<ErrorExample>, ex: ErrorExample) {
 
 /// True when the list would take another example.
 fn wants_example(list: &[ErrorExample], r: &RequestResult) -> bool {
-    list.len() < EXAMPLES_PER_ERROR || (r.failure.is_some() && list.iter().any(|e| e.sample.is_none()))
+    list.len() < EXAMPLES_PER_ERROR
+        || (r.failure.is_some() && list.iter().any(|e| e.sample.is_none()))
 }
 
 /// Error kinds with counts and examples, bounded to [`MAX_ERROR_KINDS`] entries.
