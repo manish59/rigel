@@ -9,8 +9,10 @@ are named (`*_var`, keychain) and never written to the collection.
 
 ## Create one
 
-Desktop: **New collection…** (or **Start from a template…** on the welcome screen), pick a
-card, **Create collection**. The first request opens.
+Desktop: **New project…** on the welcome screen (or **New collection…** in an open project),
+pick a card, **Create project**. The first request opens. The project's `local` environment
+takes the template's own `base_url` (its mock), shown in the form so you can point it at your
+app instead (ADR 0033).
 
 ![Template picker](screenshots/templates/01-picker.png)
 
@@ -23,7 +25,8 @@ rigel --json new --list-templates          # {"templates":[{id,name,description,
 ```
 
 `rigel new <dir>` with no `--template` still creates the quick example; `--template empty`
-creates an empty collection. A template never overwrites existing files.
+creates an empty collection (its project's `local` environment holds `base_url`, default
+`http://localhost:3000`, or `--base-url`). A template never overwrites existing files.
 
 ## The templates
 

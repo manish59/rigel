@@ -35,6 +35,13 @@ pub const COLLECTIONS_DIR: &str = "collections";
 pub const LOCAL_ENV_DIR: &str = ".local";
 /// Environment a new project starts with.
 pub const DEFAULT_ENVIRONMENT: &str = "local";
+/// Colour of the [`DEFAULT_ENVIRONMENT`] a new project starts with (never production).
+pub const DEFAULT_ENVIRONMENT_COLOR: &str = "green";
+/// Variable holding the app's address in the [`DEFAULT_ENVIRONMENT`].
+pub const BASE_URL_KEY: &str = "base_url";
+/// `base_url` of a new project's [`DEFAULT_ENVIRONMENT`] unless the user or an import says
+/// otherwise.
+pub const DEFAULT_BASE_URL: &str = "http://localhost:3000";
 /// Folders a collection may search upwards for [`PROJECT_FILE`] (its own folder included).
 pub const MAX_LEVELS: usize = 8;
 /// Connection folder names (each a family of connection files).
@@ -169,12 +176,109 @@ pub fn save_collection_in_project(
     crate::fs::save_collection(root, collection)
 }
 
+/// Write an imported (or generated) `collection` into the project at `project_root`, in a
+/// fresh `collections/<slug>` folder (`shop`, else `shop-2`, …). When `project_root` is no
+/// project yet it becomes one named `project_name` first (ADR 0033): the import's
+/// environments become the project's, and only without any the green `local` environment is
+/// added. Existing environments are kept (they only gain missing keys). Returns the
+/// collection root.
+pub fn import_into_project(
+    project_root: &Path,
+    project_name: &str,
+    mut collection: crate::Collection,
+) -> Result<PathBuf, FsError> {
+    let env_dir = project_root.join(ENV_DIR);
+    if !project_root.join(PROJECT_FILE).is_file() {
+        std::fs::create_dir_all(project_root).map_err(io(project_root))?;
+        let have = crate::fs::load_environments_in(&env_dir)?;
+        for e in &collection.environments {
+            if !have.iter().any(|h| h.name == e.name) {
+                crate::fs::save_environment_in(&env_dir, e)?;
+            }
+        }
+        create_project(project_root, project_name)?;
+    }
+    // The importer's own `local` (made for collection variables when the import had no
+    // environment) is not added next to a project's environments: its keys go into each.
+    let have = crate::fs::environment_files(&env_dir)?;
+    let lone_local = collection.environments.len() == 1
+        && collection.environments[0].name == DEFAULT_ENVIRONMENT
+        && !have.is_empty()
+        && !have.iter().any(|(e, _)| e.name == DEFAULT_ENVIRONMENT);
+    if lone_local {
+        let vars = collection.environments.remove(0).variables;
+        for (env, path) in have {
+            let mut list = vec![env.clone()];
+            if !fold_variables_into(&mut list, &vars).is_empty() {
+                crate::fs::save_environment_file(&path, &list[0])?;
+            }
+        }
+    }
+    let base = project_root.join(COLLECTIONS_DIR);
+    let slug = match crate::fs::slugify(&collection.meta.name) {
+        s if s.is_empty() => "collection".to_owned(),
+        s => s,
+    };
+    let mut dest = base.join(&slug);
+    let mut n = 2;
+    while dest.exists() {
+        dest = base.join(format!("{slug}-{n}"));
+        n += 1;
+    }
+    std::fs::create_dir_all(&dest).map_err(io(&dest))?;
+    crate::fs::save_collection(&dest, &collection)?;
+    Ok(dest)
+}
+
 /// Make `root` a project: writes `rigel-project.toml` (random id), `environments/local.toml`
 /// when the project has no environment yet, the `.gitignore` lines and, when absent,
 /// [`AGENTS_FILE`] (notes for AI agents). Moves nothing. The
 /// selected environment is `local`, else the first that is not production, else the first. Fails
 /// when `root` already is a project.
 pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
+    create_project_with(root, name, None)
+}
+
+/// The environment a new project starts with: [`DEFAULT_ENVIRONMENT`], green (never
+/// production), with [`BASE_URL_KEY`] set to `base_url` (default [`DEFAULT_BASE_URL`]).
+pub fn default_environment(base_url: Option<&str>) -> Environment {
+    let url = base_url
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .unwrap_or(DEFAULT_BASE_URL);
+    Environment {
+        name: DEFAULT_ENVIRONMENT.to_owned(),
+        color: Some(DEFAULT_ENVIRONMENT_COLOR.to_owned()),
+        variables: vec![Variable {
+            key: BASE_URL_KEY.to_owned(),
+            value: url.to_owned(),
+            ..Default::default()
+        }],
+    }
+}
+
+/// Whether `key` names the app's base address (`base_url`, `baseUrl`, `base-url`,
+/// `baseURL`, `base_uri`, `api_url`, `apiUrl`, `host_url`, `url`, `host`), the variable an
+/// import's `local` environment takes its address from.
+pub fn is_base_url_key(key: &str) -> bool {
+    let k: String = key
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    matches!(
+        k.as_str(),
+        "baseurl" | "baseuri" | "apiurl" | "apibaseurl" | "hosturl" | "url" | "host" | "serverurl"
+    )
+}
+
+/// [`create_project`] with the `base_url` of the [`DEFAULT_ENVIRONMENT`] it writes when the
+/// project has no environment yet (`None`: [`DEFAULT_BASE_URL`]). Never writes a secret.
+pub fn create_project_with(
+    root: &Path,
+    name: &str,
+    base_url: Option<&str>,
+) -> Result<ProjectMeta, FsError> {
     let path = root.join(PROJECT_FILE);
     if path.exists() {
         return Err(FsError::Io {
@@ -189,10 +293,7 @@ pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
     let env_dir = root.join(ENV_DIR);
     let mut envs = crate::fs::load_environments_in(&env_dir)?;
     if envs.is_empty() {
-        let local = Environment {
-            name: DEFAULT_ENVIRONMENT.to_owned(),
-            ..Default::default()
-        };
+        let local = default_environment(base_url);
         crate::fs::save_environment_in(&env_dir, &local)?;
         envs.push(local);
     }
@@ -214,6 +315,34 @@ pub fn create_project(root: &Path, name: &str) -> Result<ProjectMeta, FsError> {
     write_gitignore(root)?;
     write_agents_notes(root)?;
     Ok(meta)
+}
+
+/// Set [`BASE_URL_KEY`] of the project's [`DEFAULT_ENVIRONMENT`] to `url` (added when
+/// missing). Does nothing when the project has no such environment.
+pub fn set_local_base_url(root: &Path, url: &str) -> Result<(), FsError> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(());
+    }
+    let dir = root.join(ENV_DIR);
+    let Some((mut env, path)) = crate::fs::environment_files(&dir)?
+        .into_iter()
+        .find(|(e, _)| e.name == DEFAULT_ENVIRONMENT)
+    else {
+        return Ok(());
+    };
+    match env.variables.iter_mut().find(|v| v.key == BASE_URL_KEY) {
+        Some(v) => v.value = url.to_owned(),
+        None => env.variables.insert(
+            0,
+            Variable {
+                key: BASE_URL_KEY.to_owned(),
+                value: url.to_owned(),
+                ..Default::default()
+            },
+        ),
+    }
+    crate::fs::save_environment_file(&path, &env)
 }
 
 /// Write [`AGENTS_FILE`] at `root` unless one exists (a user's own file is never replaced).
@@ -454,7 +583,9 @@ pub fn find_collections(root: &Path) -> Vec<PathBuf> {
 }
 
 /// Add `vars` to every environment that lacks the key (the environment's value wins);
-/// with no environment, a [`DEFAULT_ENVIRONMENT`] one is created. Secret values are not
+/// with no environment, a [`DEFAULT_ENVIRONMENT`] one is created ([`default_environment`]:
+/// green; its `base_url` is the first base-URL-like variable of `vars`, see
+/// [`is_base_url_key`], else [`DEFAULT_BASE_URL`]). Secret values are not
 /// carried (they live in the keychain). Importers use it for collection variables and
 /// globals. Returns `(environment, key)` for every key added.
 pub fn fold_variables_into(
@@ -465,10 +596,16 @@ pub fn fold_variables_into(
         return Vec::new();
     }
     if environments.is_empty() {
-        environments.push(Environment {
-            name: DEFAULT_ENVIRONMENT.to_owned(),
-            ..Default::default()
-        });
+        let base = vars
+            .iter()
+            .find(|v| v.enabled && !v.secret && is_base_url_key(&v.key) && !v.value.is_empty())
+            .map(|v| v.value.as_str());
+        let mut local = default_environment(base);
+        // The import's own `base_url` comes in below with its value.
+        local
+            .variables
+            .retain(|x| !vars.iter().any(|v| v.key == x.key));
+        environments.push(local);
     }
     let mut added = Vec::new();
     for env in environments.iter_mut() {

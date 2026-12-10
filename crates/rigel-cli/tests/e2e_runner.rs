@@ -466,6 +466,30 @@ fn all_reporters_write_complete_reports() {
         stdout.contains("passes") && stdout.contains("fails"),
         "cli reporter: {stdout}"
     );
+
+    // Every report says which project and environment ran (ADR 0030) and, for JSON and
+    // HTML, what the tests check in plain English.
+    let scope = "e2e / no environment";
+    assert_eq!(json["scope"], scope);
+    assert_eq!(json["project"], "e2e");
+    let plain: Vec<&str> = json["plain_summary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap())
+        .collect();
+    assert!(
+        plain.iter().any(|l| l.contains("1. passes")) && plain.iter().any(|l| l.contains("status")),
+        "{plain:?}"
+    );
+    assert!(xml.contains(&format!("rigel: e2e ({scope})")), "{xml}");
+    assert!(md.contains(&format!("`{scope}`")), "{md}");
+    assert!(
+        html.contains(&format!("<code>{scope}</code>")),
+        "html scope"
+    );
+    assert!(html.contains("What this tests") && html.contains("1. passes"));
+    assert!(stdout.contains(scope), "cli header: {stdout}");
 }
 
 #[test]

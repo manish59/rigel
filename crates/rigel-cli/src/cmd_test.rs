@@ -272,6 +272,7 @@ pub async fn run(args: FilesArgs, json: bool) -> Result<bool> {
     if show_cli {
         printer.header(
             &format!("{} tests", collection.meta.name),
+            &trust_dir,
             environment.as_ref().map(|e| e.name.as_str()),
         );
     }

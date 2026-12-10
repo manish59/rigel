@@ -69,6 +69,8 @@ pub struct Settings {
     pub split_ratio: f32,
     /// Recently opened collection folders, newest first.
     pub recent: Vec<PathBuf>,
+    /// Recently opened project roots, newest first (welcome screen, ADR 0033).
+    pub recent_projects: Vec<PathBuf>,
     /// Appearance.
     pub theme: ThemeMode,
     /// What picking a file outside the collection does (ask, copy, use in place).
@@ -148,6 +150,7 @@ impl Default for Settings {
             sidebar_w: 272.0,
             split_ratio: 0.55,
             recent: Vec::new(),
+            recent_projects: Vec::new(),
             theme: ThemeMode::System,
             outside_files: OutsideFiles::Ask,
             active_collection: 0,
@@ -169,6 +172,7 @@ impl Settings {
         self.sidebar_w = fin(self.sidebar_w, 272.0).clamp(180.0, 560.0);
         self.split_ratio = fin(self.split_ratio, 0.45).clamp(0.2, 0.8);
         self.recent.truncate(10);
+        self.recent_projects.truncate(10);
         self.open_collections.truncate(64);
         self.projects.truncate(32);
     }
@@ -203,6 +207,13 @@ impl Settings {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_owned());
         self.recent.truncate(10);
+    }
+
+    /// Remember the project at `root` as the most recent one.
+    pub fn push_recent_project(&mut self, root: &Path) {
+        self.recent_projects.retain(|p| p != root);
+        self.recent_projects.insert(0, root.to_owned());
+        self.recent_projects.truncate(10);
     }
 
     /// Load from `path`; any problem yields defaults.

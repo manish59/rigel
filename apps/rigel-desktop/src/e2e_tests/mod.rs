@@ -93,7 +93,7 @@ pub fn wait_until_opened(
             Some(OpenState::NoCollection { root, .. }) => {
                 format!("no collection in {}", root.display())
             }
-            Some(OpenState::NoProject { root }) => {
+            Some(OpenState::NoProject { root, .. }) => {
                 format!("no project around {}", root.display())
             }
             Some(OpenState::Failed { root, message }) => {

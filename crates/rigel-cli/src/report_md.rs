@@ -28,9 +28,7 @@ pub fn markdown_capped(s: &RunSummary, cap: usize) -> String {
         if ok { "✅" } else { "❌" },
         cell(&s.collection)
     );
-    if let Some(e) = &s.environment {
-        let _ = writeln!(out, "Environment: `{}`\n", e.replace('`', "'"));
-    }
+    let _ = writeln!(out, "`{}`\n", s.scope_label().replace('`', "'"));
     out.push_str("| | Executed | Failed |\n|---|---:|---:|\n");
     let _ = writeln!(out, "| Iterations | {} | 0 |", st.iterations);
     let _ = writeln!(
@@ -222,6 +220,8 @@ mod tests {
                 .count()
         };
         RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "Demo | API".into(),
             environment: Some("dev".into()),
             stats: RunStats {
@@ -251,7 +251,7 @@ mod tests {
         )]);
         let expected = "<!-- rigel-report -->\n\
 ## ✅ Rigel: Demo \\| API\n\n\
-Environment: `dev`\n\n\
+`Demo | API / dev`\n\n\
 | | Executed | Failed |\n|---|---:|---:|\n\
 | Iterations | 1 | 0 |\n| Requests | 1 | 0 |\n| Tests | 1 | 0 |\n\n\
 Total run duration: 123 ms\n\n\

@@ -568,15 +568,21 @@ impl AppView {
     /// Render the status bar.
     pub fn render_statusbar(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal(cx);
-        let (env, branch, count) = match &self.ws {
+        let (env, branch, count, project) = match &self.ws {
             Some(w) => (
                 w.active_env
                     .and_then(|i| w.envs.get(i))
                     .map(|e| e.name.clone()),
                 w.branch.clone(),
                 w.tree.request_count(),
+                Some(w.project.name()),
             ),
-            None => (None, None, 0),
+            None => (None, None, 0, None),
+        };
+        // `<project> / <env>` (ADR 0030): which app and which values a send uses.
+        let scope = match &project {
+            Some(pr) => rigel_engine::scope::label(pr, env.as_deref()),
+            None => "No environment".into(),
         };
         let zoom = |id: &'static str, glyph: &'static str, tip: &'static str| {
             icon_btn(id, glyph, tip, p).h(s(24.)).min_w(s(24.))
@@ -594,7 +600,7 @@ impl AppView {
             .text_size(s(font::XS + 0.5))
             .text_color(p.c(p.muted))
             .child(
-                div()
+                crate::qa::idiv("status-scope")
                     .flex()
                     .items_center()
                     .gap(s(6.))
@@ -603,7 +609,7 @@ impl AppView {
                     } else {
                         p.c(p.faint)
                     }))
-                    .child(env.unwrap_or_else(|| "No environment".into())),
+                    .child(scope),
             )
             .children(branch.map(|b| status_item(Some("git-branch"), b, p)))
             .child(status_item(

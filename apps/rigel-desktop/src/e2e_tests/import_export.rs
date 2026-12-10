@@ -169,11 +169,12 @@ fn postman_environment_joins_the_open_collection(cx: &mut TestAppContext) {
     }
 }
 
-/// With no collection open every import lands in one place, the collections folder (where
-/// New collection puts them too; `~/Documents/Rigel`, a throwaway folder in tests): the
-/// Import dialog's "Save to" (Change… stays), cURL from the clipboard, a dropped file.
+/// With no project open every import asks which project it goes into (ADR 0033): the
+/// Import dialog says so (no "Change…"), cURL from the clipboard opens the question, and the
+/// answer is a new project with the collection in its `collections/` folder. With that
+/// project open, a dropped file goes straight into it.
 #[gpui::test]
-fn imports_with_no_collection_go_to_the_collections_folder(cx: &mut TestAppContext) {
+fn imports_with_no_project_ask_which_project(cx: &mut TestAppContext) {
     let base = crate::paths::collections_dir();
     assert_eq!(base, crate::new_collection::default_parent());
     let (view, vcx) = super::open_view(cx, |window, cx| {
@@ -184,28 +185,50 @@ fn imports_with_no_collection_go_to_the_collections_folder(cx: &mut TestAppConte
     wait_until(vcx, "the import dialog", |c| {
         view.read_with(c, |v, _| v.tools.qa_import().is_some())
     });
-    let imp = view.read_with(vcx, |v, _| v.tools.qa_import().unwrap());
-    assert_eq!(imp.read_with(vcx, |i, _| i.qa_target()), base);
-    // Change… is still there (`visible` fails the test when it is not drawn).
-    let _ = super::qa_ui::visible(vcx, "imp-target");
+    assert!(
+        vcx.debug_bounds("imp-target").is_none(),
+        "no folder to change"
+    );
     vcx.simulate_keystrokes("escape");
     wait_until(vcx, "the dialog to close", |c| {
         view.read_with(c, |v, _| v.tools.qa_import().is_none())
     });
-    // cURL from the clipboard (the palette command).
+    // cURL from the clipboard (the palette command): asked where it goes.
     vcx.write_to_clipboard(gpui::ClipboardItem::new_string(
         "curl https://x.test/from-clipboard".to_owned(),
     ));
     super::qa_ui::palette(&view, vcx, "Import cURL from clipboard");
+    wait_until(vcx, "the project question", |c| {
+        view.read_with(c, |v, _| {
+            v.welcome
+                .new_collection
+                .as_ref()
+                .is_some_and(|d| matches!(d.kind, crate::new_collection::Kind::Import(_)))
+        })
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().to_owned();
+    vcx.update(|w, a| {
+        view.update(a, |v, cx| {
+            let d = v.welcome.new_collection.as_mut().unwrap();
+            d.parent = parent;
+            let name = d.name.clone();
+            name.update(cx, |s, cx| s.set_value("Clip", w, cx));
+            v.create_new_collection(w, cx);
+        })
+    });
     wait_until(vcx, "the cURL collection to open", |c| {
         view.read_with(c, |v, _| v.ws.is_some() && v.opening.is_none())
     });
-    // The opened root is canonical (`/private/var/…` on macOS).
-    let canon = std::fs::canonicalize(&base).unwrap();
+    let project = std::fs::canonicalize(dir.path().join("clip")).unwrap();
     let first = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
-    assert!(first.starts_with(&canon), "{}", first.display());
-    // A file dropped on the window.
-    let dir = tempfile::tempdir().unwrap();
+    assert!(
+        first.starts_with(project.join("collections")),
+        "{}",
+        first.display()
+    );
+    assert!(project.join("rigel-project.toml").is_file());
+    // A file dropped on the window: into the open project.
     let file = dir.path().join("round.postman_collection.json");
     std::fs::write(&file, POSTMAN).unwrap();
     vcx.update(|w, a| view.update(a, |v, cx| v.import_dropped(&[file], w, cx)));
@@ -218,6 +241,10 @@ fn imports_with_no_collection_go_to_the_collections_folder(cx: &mut TestAppConte
         })
     });
     let second = view.read_with(vcx, |v, _| v.ws.as_ref().unwrap().root.clone());
-    assert!(second.starts_with(&canon), "{}", second.display());
+    assert!(
+        second.starts_with(project.join("collections")),
+        "{}",
+        second.display()
+    );
     assert_ne!(first, second);
 }

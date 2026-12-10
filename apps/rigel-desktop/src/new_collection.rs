@@ -1,4 +1,5 @@
-//! "New collection": start empty, or from a template for one kind of testing.
+//! "New collection" and "New project": start empty, or from a template for one kind of
+//! testing. The same dialog asks where an import goes when no project is open (ADR 0033).
 //!
 //! A small dialog asks for a name (default "My API"), what to start from (a
 //! picker: Empty first, then the quick example and the starter templates of
@@ -9,6 +10,7 @@
 //! focused on the URL field, a template with its first request.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -28,8 +30,29 @@ use crate::ui::{BtnKind, BtnSize, button, icon, kbd, label};
 /// Name the dialog suggests.
 pub const DEFAULT_NAME: &str = "My API";
 
-/// Open "New collection" dialog.
+/// What the dialog makes (ADR 0033).
+#[derive(Clone)]
+pub enum Kind {
+    /// A collection: in the open project, or a new project around it.
+    Collection,
+    /// A new project (green `local` environment with the form's `base_url`) with a first
+    /// collection.
+    Project,
+    /// Where an import goes when no project is open: a new project, or an existing one; the
+    /// collection lands in its `collections/` folder.
+    Import(Arc<rigel_model::Collection>),
+}
+
+/// Open "New collection" / "New project" / "Import into a project" dialog.
 pub struct Dialog {
+    /// What the dialog makes.
+    pub kind: Kind,
+    /// `base_url` of a new project's `local` environment (New project only).
+    pub base_url: Entity<InputState>,
+    /// Recent projects offered as targets (import, scratch save).
+    pub projects: Vec<PathBuf>,
+    /// `parent` and the project it is in, looked up once per `parent` (not every frame).
+    into: std::cell::RefCell<Option<(PathBuf, Option<PathBuf>)>>,
     /// Collection name.
     pub name: Entity<InputState>,
     /// Folder the collection folder is created in.
@@ -45,6 +68,21 @@ pub struct Dialog {
     /// What the collection starts with (always empty when saving scratch requests).
     pub template: Template,
     _sub: Subscription,
+}
+
+impl Dialog {
+    /// The project `parent` is in (cached until `parent` changes).
+    fn parent_project(&self) -> Option<PathBuf> {
+        let mut c = self.into.borrow_mut();
+        match &*c {
+            Some((p, proj)) if *p == self.parent => proj.clone(),
+            _ => {
+                let proj = rigel_model::project::find_project(&self.parent);
+                *c = Some((self.parent.clone(), proj.clone()));
+                proj
+            }
+        }
+    }
 }
 
 /// What [`create`] made.
@@ -79,6 +117,100 @@ pub fn parent_for(project: Option<&rigel_model::project::ProjectContext>) -> Pat
         Some(p) => p.project_root.join("collections"),
         None => default_parent(),
     }
+}
+
+/// `base_url` the New project form suggests for `t`: the template's own `local` value (an
+/// offline template points at its mock), else [`rigel_model::project::DEFAULT_BASE_URL`].
+pub fn template_base_url(t: Template) -> String {
+    let id = match t {
+        Template::Starter(id) => id,
+        Template::Example => return "https://httpbin.org".into(),
+        _ => return rigel_model::project::DEFAULT_BASE_URL.into(),
+    };
+    scaffold::templates::files(id)
+        .and_then(|files| {
+            files
+                .iter()
+                .find(|(path, _)| *path == "environments/local.toml")
+        })
+        .and_then(|(_, text)| toml::from_str::<rigel_model::Environment>(text).ok())
+        .and_then(|e| {
+            e.variables
+                .into_iter()
+                .find(|v| v.key == rigel_model::project::BASE_URL_KEY)
+        })
+        .map(|v| v.value)
+        .unwrap_or_else(|| rigel_model::project::DEFAULT_BASE_URL.into())
+}
+
+/// New project `name` in `parent` (`<parent>/<name>`): `rigel-project.toml`, the green
+/// `local` environment with `base_url`, and a first collection from `template` in its
+/// `collections/` folder (the template's environments merge in; the form's `base_url`
+/// wins). Refuses a folder that exists and is not empty.
+pub fn create_project_at(
+    parent: &Path,
+    name: &str,
+    git: bool,
+    template: Template,
+    base_url: &str,
+) -> Result<Created, String> {
+    let root = parent.join(scaffold::collection_dir_name(name));
+    let busy = root.is_dir()
+        && std::fs::read_dir(&root)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some();
+    if busy || root.is_file() {
+        return Err(format!(
+            "{} already exists and is not empty",
+            root.display()
+        ));
+    }
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    rigel_model::project::create_project_with(&root, name, Some(base_url))
+        .map_err(|e| e.to_string())?;
+    create(
+        &root.join(rigel_model::project::COLLECTIONS_DIR),
+        name,
+        git,
+        template,
+    )
+}
+
+/// The project a picked folder means: the project it is in, else the folder itself (which
+/// [`import_into`] then makes a project, keeping its files).
+pub fn project_for(folder: &Path) -> PathBuf {
+    rigel_model::project::find_project(folder).unwrap_or_else(|| folder.to_owned())
+}
+
+/// Write the imported collection `c` into the project at `project`, in a fresh
+/// `collections/<slug>` folder; trusted (the user imported it). With `new_name`, `project`
+/// is a new project of that name and must not exist or be empty; without, an existing
+/// folder that is not a project becomes one (named after it, its files kept). Returns the
+/// collection root.
+pub fn import_into(
+    project: &Path,
+    new_name: Option<&str>,
+    c: &rigel_model::Collection,
+) -> Result<PathBuf, String> {
+    if new_name.is_some() {
+        let busy = project.is_dir()
+            && std::fs::read_dir(project)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_some();
+        if busy || project.is_file() {
+            return Err(format!(
+                "{} already exists and is not empty",
+                project.display()
+            ));
+        }
+    }
+    let name = new_name.map_or_else(|| crate::open_ui::folder_name(project), str::to_owned);
+    let root = rigel_model::project::import_into_project(project, &name, c.clone())
+        .map_err(|e| e.to_string())?;
+    crate::trust::WorkspaceTrust::trust_created(&root);
+    Ok(root)
 }
 
 /// Create a collection named `name` under `parent` from `template`, optionally as
@@ -147,7 +279,16 @@ impl AppView {
             window.dispatch_action(Box::new(gpui_component::input::SelectAll), cx);
         });
         let parent = parent_for(self.ws.as_ref().map(|w| &w.project));
+        let base_url = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(rigel_model::project::DEFAULT_BASE_URL)
+                .default_value(rigel_model::project::DEFAULT_BASE_URL)
+        });
         self.welcome.new_collection = Some(Dialog {
+            kind: Kind::Collection,
+            base_url,
+            projects: self.settings.recent_projects.clone(),
+            into: Default::default(),
             name,
             parent,
             git: false,
@@ -158,6 +299,142 @@ impl AppView {
             _sub: sub,
         });
         cx.notify();
+    }
+
+    /// "New project…" (welcome screen, File menu, palette, project switcher): a new project
+    /// folder with its `local` environment and a first collection, never inside the open
+    /// project.
+    pub fn open_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_new_collection(window, cx);
+        if let Some(d) = self.welcome.new_collection.as_mut() {
+            d.kind = Kind::Project;
+            d.parent = default_parent();
+        }
+        cx.notify();
+    }
+
+    /// Where does an import go? With a project open: straight into its `collections/`
+    /// folder. Without one: the dialog asks for a new project (name and folder) or an
+    /// existing one (ADR 0033).
+    pub fn land_import(
+        &mut self,
+        c: rigel_model::Collection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self
+            .ws
+            .as_ref()
+            .filter(|w| !crate::scratch::is_scratch_root(&w.root))
+            .map(|w| w.project.project_root.clone());
+        if let Some(project) = project {
+            self.import_into_project(project, None, Arc::new(c), window, cx);
+            return;
+        }
+        let name = c.meta.name.clone();
+        self.open_new_collection(window, cx);
+        if let Some(d) = self.welcome.new_collection.as_mut() {
+            d.kind = Kind::Import(Arc::new(c));
+            d.parent = default_parent();
+            let input = d.name.clone();
+            input.update(cx, |s, cx| s.set_value(name, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Write the import into the project at `project` (see [`import_into`]: a new project
+    /// named `new_name`, or an existing folder, made a project first keeping its files),
+    /// then open it.
+    pub(crate) fn import_into_project(
+        &mut self,
+        project: PathBuf,
+        new_name: Option<String>,
+        c: Arc<rigel_model::Collection>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(d) = self.welcome.new_collection.as_mut() {
+            d.busy = true;
+            d.error = None;
+        }
+        cx.notify();
+        let job = runtime().spawn_blocking(move || import_into(&project, new_name.as_deref(), &c));
+        cx.spawn_in(window, async move |this, cx| {
+            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(root) => {
+                    this.welcome.new_collection = None;
+                    let root = rigel_model::portable::canonicalize(&root).unwrap_or(root);
+                    this.toast(
+                        format!("Imported into {}", crate::open_ui::folder_name(&root)),
+                        cx,
+                    );
+                    this.open_workspace(root, window, cx);
+                }
+                Err(e) => {
+                    let msg = format!("Import failed: {e}");
+                    match this.welcome.new_collection.as_mut() {
+                        Some(d) => {
+                            d.busy = false;
+                            d.error = Some(msg.clone());
+                            crate::widgets::errors::record(
+                                cx,
+                                crate::widgets::errors::Source::Import,
+                                &msg,
+                                "",
+                            );
+                        }
+                        // A toast that is an error lands in the error log.
+                        None => this.toast(msg, cx),
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// "Existing project…" in the import or scratch dialog: pick a folder; it is used as a
+    /// project (made one when it is not).
+    fn choose_existing_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use this project".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(p) = paths.into_iter().next()
+            {
+                this.update_in(cx, |this, window, cx| this.pick_project(p, window, cx))
+                    .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// A project picked in the import or scratch dialog: the import goes into it; scratch
+    /// requests get a new collection in its `collections/` folder.
+    pub(crate) fn pick_project(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(d) = self.welcome.new_collection.as_mut() else {
+            return;
+        };
+        let project = project_for(&folder);
+        match d.kind.clone() {
+            Kind::Import(c) => self.import_into_project(project, None, c, window, cx),
+            _ => {
+                d.parent = project.join(rigel_model::project::COLLECTIONS_DIR);
+                d.error = None;
+                cx.notify();
+            }
+        }
     }
 
     /// "Start from a template…": the dialog with the first starter template picked.
@@ -184,12 +461,19 @@ impl AppView {
             return;
         };
         let before = suggested_name(d.template);
+        let before_url = template_base_url(d.template);
         d.template = template;
         d.error = None;
-        let name = d.name.clone();
+        let (name, url) = (d.name.clone(), d.base_url.clone());
         if name.read(cx).value().trim() == before {
             name.update(cx, |s, cx| {
                 s.set_value(suggested_name(template), window, cx)
+            });
+        }
+        // A base URL the user has not changed follows the template (its mock, or the default).
+        if url.read(cx).value().trim() == before_url {
+            url.update(cx, |s, cx| {
+                s.set_value(template_base_url(template), window, cx)
             });
         }
         cx.notify();
@@ -236,11 +520,22 @@ impl AppView {
         }
         let name = d.name.read(cx).value().trim().to_owned();
         if name.is_empty() {
-            d.error = Some("Give the collection a name.".into());
+            d.error = Some(match d.kind {
+                Kind::Collection => "Give the collection a name.".into(),
+                _ => "Give the project a name.".into(),
+            });
             cx.notify();
             return;
         }
         let (parent, git) = (d.parent.clone(), d.git);
+        if let Kind::Import(c) = d.kind.clone() {
+            // A new project named as typed; the import's environments become its own.
+            let target = parent.join(scaffold::collection_dir_name(&name));
+            self.import_into_project(target, Some(name), c, window, cx);
+            return;
+        }
+        let project_url =
+            matches!(d.kind, Kind::Project).then(|| d.base_url.read(cx).value().trim().to_owned());
         // Scratch requests move into an empty collection, never into a template.
         let template = if d.scratch {
             Template::Empty
@@ -250,7 +545,10 @@ impl AppView {
         d.busy = true;
         d.error = None;
         cx.notify();
-        let job = runtime().spawn_blocking(move || create(&parent, &name, git, template));
+        let job = runtime().spawn_blocking(move || match project_url {
+            Some(url) => create_project_at(&parent, &name, git, template, &url),
+            None => create(&parent, &name, git, template),
+        });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
             this.update_in(cx, |this, window, cx| match res {
@@ -326,11 +624,32 @@ impl AppView {
             scaffold::collection_dir_name(&name_now)
         });
         let (git, busy, scratch) = (d.git, d.busy, d.scratch);
+        let (is_project, is_import) = (
+            matches!(d.kind, Kind::Project),
+            matches!(d.kind, Kind::Import(_)),
+        );
         let (title, intro, create_label) = if scratch {
             (
                 "Save scratch requests",
-                "Your scratch requests move into a new collection, or into one you already have.",
+                "Your scratch requests move into a new collection: pick the project it goes in, \
+                 or a folder for a new project. Or add them to a collection you already have.",
                 "Create and save",
+            )
+        } else if is_import {
+            (
+                "Import into a project",
+                "An import always lands in a project, in its collections/ folder. Create a \
+                 project for it, or pick one you already have (a folder that is not a project \
+                 becomes one; its files stay).",
+                "Create project and import",
+            )
+        } else if is_project {
+            (
+                "New project",
+                "A project is one app: its environments, connections and collections, in one \
+                 folder you can keep in git. It starts with a green `local` environment pointing \
+                 at your app, and a first collection.",
+                "Create project",
             )
         } else {
             (
@@ -340,7 +659,99 @@ impl AppView {
                 "Create collection",
             )
         };
-        let picker = (!scratch).then(|| self.render_template_picker(cx));
+        let picker = (!scratch && !is_import).then(|| self.render_template_picker(cx));
+        // Where it lands: a project picked (or the open one), or a new project.
+        let into = d.parent_project();
+        let creates = match (&into, is_project || is_import) {
+            (Some(proj), false) => format!(
+                "Adds {} to project {}",
+                target.display(),
+                crate::open_ui::folder_name(proj)
+            ),
+            _ if is_import => format!("Creates project {}", target.display()),
+            _ => format!("Creates {}", target.display()),
+        };
+        let projects = (scratch || is_import).then(|| {
+            let rows = d.projects.iter().enumerate().map(|(i, root)| {
+                let r2 = root.clone();
+                crate::qa::idiv(("nc-project", i))
+                    .flex()
+                    .items_center()
+                    .gap(s(8.))
+                    .h(s(28.))
+                    .px(s(8.))
+                    .rounded(s(radius::M))
+                    .cursor_pointer()
+                    .hover(move |h| h.bg(p.c(p.raised)))
+                    .focus(move |h| h.bg(p.c(p.raised)))
+                    .tab_index(0)
+                    .tooltip(crate::ui::tip(root.display().to_string()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick_project(r2.clone(), window, cx)
+                    }))
+                    .child(icon("layers", 14.0, p.c(p.accent)))
+                    .child(
+                        div()
+                            .text_size(s(font::M))
+                            .text_color(p.c(p.text))
+                            .child(crate::open_ui::folder_name(root)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(s(font::XS))
+                            .text_color(p.c(p.faint))
+                            .child(root.display().to_string()),
+                    )
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(4.))
+                .child(label("Into a project you have", p))
+                .child(
+                    crate::qa::idiv("nc-projects")
+                        .flex()
+                        .flex_col()
+                        .max_h(s(150.))
+                        .overflow_y_scroll()
+                        .children(rows),
+                )
+                .child(
+                    div().flex().child(
+                        button(
+                            "nc-existing-project",
+                            "Existing project…",
+                            Some("folder-open"),
+                            BtnKind::Secondary,
+                            BtnSize::Sm,
+                            busy,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.choose_existing_project(window, cx)
+                        })),
+                    ),
+                )
+                .child(label(
+                    if is_import {
+                        "Or a new project"
+                    } else {
+                        "New collection"
+                    },
+                    p,
+                ))
+        });
+        let base_url_row = is_project.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(s(4.))
+                .child(label("Base URL of your app (environment `local`)", p))
+                .child(crate::qa::idiv("nc-base-url").child(Input::new(&d.base_url)))
+        });
         let parent = d.parent.display().to_string();
         let checkbox = crate::qa::idiv("nc-git")
             .flex()
@@ -396,7 +807,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap(s(10.))
-                            .w(s(if scratch { 460. } else { 836. }))
+                            .w(s(if scratch || is_import { 520. } else { 836. }))
                             .max_w(gpui::relative(0.94))
                             .p(s(18.))
                             .rounded(s(radius::L))
@@ -425,7 +836,15 @@ impl AppView {
                                     .child(intro),
                             )
                             .children(picker)
-                            .child(label("Name", p))
+                            .children(projects)
+                            .child(label(
+                                if is_project || is_import {
+                                    "Project name"
+                                } else {
+                                    "Name"
+                                },
+                                p,
+                            ))
                             .child(Input::new(&d.name))
                             .child(label("Location", p))
                             .child(
@@ -471,9 +890,10 @@ impl AppView {
                                     .text_size(s(font::XS))
                                     .text_color(p.c(p.faint))
                                     .truncate()
-                                    .child(format!("Creates {}", target.display())),
+                                    .child(creates),
                             )
-                            .child(checkbox)
+                            .children(base_url_row)
+                            .when(!is_import, |d| d.child(checkbox))
                             .children(d.error.clone().map(|e| {
                                 crate::qa::idiv("nc-error")
                                     .text_size(s(font::S))
@@ -827,6 +1247,7 @@ mod tests {
             [
                 ".gitattributes",
                 ".gitignore",
+                "AGENTS.md",
                 "collections",
                 "environments",
                 "rigel-project.toml"
@@ -970,5 +1391,180 @@ mod tests {
                     .unwrap_or_else(|| PathBuf::from("/nonexistent"))
             )
         );
+    }
+
+    // ---- project first (ADR 0033) -------------------------------------------------------
+
+    #[gpui::test]
+    fn welcome_offers_the_project_first_actions(cx: &mut gpui::TestAppContext) {
+        let (_view, cx) = welcome(cx);
+        cx.run_until_parked();
+        for id in [
+            "w-new",
+            "w-open",
+            "w-git",
+            "w-import",
+            "w-scratch",
+            "w-clone",
+        ] {
+            assert!(
+                cx.debug_bounds(id).is_some(),
+                "no {id} on the welcome screen"
+            );
+        }
+        for gone in ["w-template", "w-postman", "w-curl"] {
+            assert!(
+                cx.debug_bounds(gone).is_none(),
+                "{gone} is not a welcome action"
+            );
+        }
+    }
+
+    fn env_file(path: &Path) -> rigel_model::Environment {
+        rigel_model::fs::load_environment(path).unwrap()
+    }
+
+    fn base_url(env: &rigel_model::Environment) -> Option<String> {
+        env.variables
+            .iter()
+            .find(|v| v.key == rigel_model::project::BASE_URL_KEY)
+            .map(|v| v.value.clone())
+    }
+
+    #[gpui::test]
+    fn new_project_writes_local_with_the_form_base_url(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = welcome(cx);
+        let parent = dir.path().to_owned();
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.open_new_project(window, cx);
+                let d = v.welcome.new_collection.as_mut().unwrap();
+                assert!(matches!(d.kind, Kind::Project));
+                d.parent = parent;
+                let (name, url) = (d.name.clone(), d.base_url.clone());
+                assert_eq!(url.read(cx).value(), rigel_model::project::DEFAULT_BASE_URL);
+                name.update(cx, |s, cx| s.set_value("Shop", window, cx));
+                url.update(cx, |s, cx| s.set_value("http://localhost:8080", window, cx));
+            })
+        });
+        cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
+        crate::e2e_tests::wait_until_opened(cx, &view, "the new project to open", |v| {
+            v.ws.is_some()
+        });
+        let project = dir.path().join("shop");
+        assert!(project.join(rigel_model::project::PROJECT_FILE).is_file());
+        assert!(project.join("collections/shop/rigel.toml").is_file());
+        let local = env_file(&project.join("environments/local.toml"));
+        assert_eq!(local.color.as_deref(), Some("green"));
+        assert_eq!(base_url(&local).as_deref(), Some("http://localhost:8080"));
+        view.read_with(cx, |v, _| {
+            let ws = v.ws.as_ref().unwrap();
+            assert_eq!(ws.project.selected_environment(), Some("local"));
+            assert_eq!(ws.active_env, Some(0));
+        });
+        // A starter template's mock address follows the picked template.
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.open_new_project(window, cx);
+                v.pick_new_collection_template(Template::Starter("crud-flow"), window, cx);
+                let d = v.welcome.new_collection.as_ref().unwrap();
+                assert_eq!(
+                    d.base_url.read(cx).value(),
+                    template_base_url(Template::Starter("crud-flow"))
+                );
+            })
+        });
+        assert_ne!(
+            template_base_url(Template::Starter("crud-flow")),
+            rigel_model::project::DEFAULT_BASE_URL
+        );
+    }
+
+    fn postman_shop() -> rigel_model::Collection {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../crates/rigel-import/tests/fixtures/postman/v21.json"),
+        )
+        .unwrap();
+        rigel_import::import(&text, Some("postman"))
+            .unwrap()
+            .collection
+    }
+
+    #[gpui::test]
+    fn import_without_a_project_asks_and_lands_in_collections(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (view, cx) = welcome(cx);
+        let parent = dir.path().to_owned();
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.land_import(postman_shop(), window, cx);
+                let d = v
+                    .welcome
+                    .new_collection
+                    .as_mut()
+                    .expect("asks where it goes");
+                assert!(matches!(d.kind, Kind::Import(_)));
+                // The project name defaults to the collection's.
+                assert_eq!(d.name.read(cx).value(), "Shop API");
+                d.parent = parent;
+            })
+        });
+        assert!(
+            view.read_with(cx, |v, _| v.ws.is_none()),
+            "nothing written yet"
+        );
+        cx.update(|window, app| view.update(app, |v, cx| v.create_new_collection(window, cx)));
+        crate::e2e_tests::wait_until_opened(cx, &view, "the imported collection to open", |v| {
+            v.ws.is_some()
+        });
+        let project = dir.path().join("shop-api");
+        let root =
+            rigel_model::portable::canonicalize(&project.join("collections/shop-api")).unwrap();
+        view.read_with(cx, |v, _| {
+            assert_eq!(v.ws.as_ref().unwrap().root, root);
+            assert!(v.welcome.new_collection.is_none());
+        });
+        assert!(project.join(rigel_model::project::PROJECT_FILE).is_file());
+        // `local`: green, its base_url from the Postman `baseUrl` variable.
+        let local = env_file(&project.join("environments/local.toml"));
+        assert_eq!(local.color.as_deref(), Some("green"));
+        assert_eq!(base_url(&local).as_deref(), Some("https://api.example.com"));
+    }
+
+    #[gpui::test]
+    fn import_into_an_existing_project_keeps_its_environments(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("app");
+        std::fs::create_dir_all(project.join("environments")).unwrap();
+        std::fs::write(
+            project.join("environments/staging.toml"),
+            "name = \"staging\"\n",
+        )
+        .unwrap();
+        rigel_model::project::create_project(&project, "App").unwrap();
+        let (view, cx) = welcome(cx);
+        let p2 = project.clone();
+        cx.update(|window, app| {
+            view.update(app, |v, cx| {
+                v.land_import(postman_shop(), window, cx);
+                v.pick_project(p2, window, cx);
+            })
+        });
+        crate::e2e_tests::wait_until_opened(cx, &view, "the import to open", |v| v.ws.is_some());
+        assert!(project.join("collections/shop-api/rigel.toml").is_file());
+        assert!(!project.join("environments/local.toml").exists());
+        let staging = env_file(&project.join("environments/staging.toml"));
+        assert!(staging.variables.iter().any(|v| v.key == "baseUrl"));
+
+        // With the project open, the next import goes straight into it.
+        cx.update(|window, app| {
+            view.update(app, |v, cx| v.land_import(postman_shop(), window, cx))
+        });
+        assert!(view.read_with(cx, |v, _| v.welcome.new_collection.is_none()));
+        crate::e2e_tests::wait_until(cx, "the second import", |_| {
+            project.join("collections/shop-api-2/rigel.toml").is_file()
+        });
     }
 }

@@ -517,8 +517,16 @@ pub fn empty_state(title: &str, sub: &str, p: Palette) -> Div {
     empty_state_i("inbox", title, sub, None, p)
 }
 
-/// A toast: icon + message on a raised card. `err` picks the danger style.
-pub fn toast(msg: &str, err: bool, p: Palette) -> Div {
+/// A toast: icon + message on a raised card. `err` picks the danger style and adds Copy;
+/// `entry` (its error-log entry) adds "Details". `body` replaces the plain message text
+/// (an error's selectable text).
+pub fn toast(
+    msg: &str,
+    err: bool,
+    entry: Option<u64>,
+    body: Option<gpui::AnyElement>,
+    p: Palette,
+) -> Div {
     let (ic, col) = if err {
         ("circle-x", p.err)
     } else {
@@ -539,13 +547,21 @@ pub fn toast(msg: &str, err: bool, p: Palette) -> Div {
         .text_size(s(font::S + 0.5))
         .text_color(p.c(p.text))
         .child(icon(ic, 15.0, p.c(col)))
-        .child(div().child(msg.to_owned()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(body.unwrap_or_else(|| msg.to_owned().into_any_element())),
+        )
         .when(err, |d| {
             d.child(crate::widgets::errors::copy_btn(
                 "toast-copy",
                 msg.to_owned(),
                 p,
             ))
+        })
+        .when_some(entry, |d, id| {
+            d.child(crate::widgets::errors::details_link("toast-details", id, p))
         })
 }
 

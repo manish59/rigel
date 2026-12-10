@@ -3,6 +3,21 @@
 use rigel_engine::{RequestResult, RunSummary};
 use rigel_script::TestStatus;
 
+/// The header line of a CLI run (see [`CliPrinter::header`]).
+fn header_line(
+    p: &CliPrinter,
+    collection: &str,
+    dir: &std::path::Path,
+    environment: Option<&str>,
+) -> String {
+    let scope = rigel_engine::scope::label(&rigel_engine::scope::project_name(dir), environment);
+    format!(
+        "{}{}",
+        p.bold(&format!("Rigel · {collection}")),
+        p.dim(&format!(" · {scope}"))
+    )
+}
+
 pub struct CliPrinter {
     pub color: bool,
     pub verbose: bool,
@@ -32,15 +47,9 @@ impl CliPrinter {
         self.paint("33", s)
     }
 
-    pub fn header(&self, collection: &str, environment: Option<&str>) {
-        let env = environment
-            .map(|e| format!(" · env: {e}"))
-            .unwrap_or_default();
-        println!(
-            "{}{}\n",
-            self.bold(&format!("Rigel · {collection}")),
-            self.dim(&env)
-        );
+    /// `Rigel · <collection> · <project> / <environment>` (`dir`: the collection folder).
+    pub fn header(&self, collection: &str, dir: &std::path::Path, environment: Option<&str>) {
+        println!("{}\n", header_line(self, collection, dir, environment));
     }
 
     pub fn result(&self, r: &RequestResult) {
@@ -194,7 +203,12 @@ impl CliPrinter {
         println!("\n  total run duration: {} ms", s.duration_ms);
         println!(
             "  {}",
-            self.dim(&format!("seed: {} · run id: {}", s.seed, s.run_id))
+            self.dim(&format!(
+                "{} · seed: {} · run id: {}",
+                s.scope_label(),
+                s.seed,
+                s.run_id
+            ))
         );
         match verdict(s.success(), baseline_ok) {
             (true, line) => println!("  {}", self.green(line)),

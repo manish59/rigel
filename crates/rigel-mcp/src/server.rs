@@ -2352,6 +2352,13 @@ impl RigelMcp {
             }
         }
 
+        // `<project> / <env>` in the result (ADR 0030); a small file read, off this thread.
+        let mut summary = summary;
+        let r2 = root.clone();
+        summary.project =
+            tokio::task::spawn_blocking(move || rigel_engine::scope::project_name(&r2))
+                .await
+                .ok();
         Ok(Executed {
             summary,
             denials,
@@ -2394,6 +2401,7 @@ impl RigelMcp {
         let mut out = json!({
             "collection": summary.collection,
             "environment": summary.environment,
+            "scope": summary.scope_label(),
             "ok": summary.success(),
             "requests": s.requests,
             "requests_failed": s.requests_failed,
@@ -2506,6 +2514,7 @@ fn run_view(ex: &Executed) -> Value {
     let mut out = json!({
         "ok": s.success(),
         "environment": s.environment,
+        "scope": s.scope_label(),
         "steps": steps,
         "duration_ms": s.duration_ms,
         "policy_denials": ex.denials.iter().take(10).collect::<Vec<_>>(),

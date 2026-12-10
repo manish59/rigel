@@ -262,7 +262,7 @@ impl AppView {
                 "Collection trusted: scripts and request settings are active",
                 cx,
             ),
-            Err(e) => self.toast(format!("Cannot trust this collection: {e}"), cx),
+            Err(e) => self.toast_error(format!("Cannot trust this collection: {e}"), cx),
         }
         cx.notify();
     }
@@ -302,9 +302,6 @@ impl Render for AppView {
         self.demo_hooks(window, cx);
         self.demo_report(window, cx);
         self.demo_about(cx);
-        if let Some(root) = self.pending_open.take() {
-            self.open_workspace(root, window, cx);
-        }
         if let Some(path) = self.pending_rename.clone()
             && self.rows.iter().any(|r| r.path == path)
         {
@@ -381,6 +378,7 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &NewCollection, w, cx| this.open_new_collection(w, cx)),
             )
+            .on_action(cx.listener(|this, _: &NewProject, w, cx| this.open_new_project(w, cx)))
             .on_action(cx.listener(|this, _: &NewRequest, _w, cx| {
                 let f = this.default_folder();
                 this.show_type_picker(f, cx)
@@ -510,8 +508,8 @@ impl Render for AppView {
                 this.open_report(rigel_diag::issue::Kind::Feature, false, w, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowAbout, _, cx| this.open_about(cx)))
-            .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, _, cx| {
-                this.import_curl_clipboard(cx)
+            .on_action(cx.listener(|this, _: &ImportCurlFromClipboard, w, cx| {
+                this.import_curl_clipboard(w, cx)
             }))
             .on_action(cx.listener(|this, _: &Tab1, w, cx| this.goto_tab(0, w, cx)))
             .on_action(cx.listener(|this, _: &Tab2, w, cx| this.goto_tab(1, w, cx)))
@@ -592,12 +590,18 @@ impl Render for AppView {
             .child(var_complete)
             .children(self.toast.clone().map(|msg| {
                 let p = crate::theme::pal(cx);
+                let err = self.toast_err.is_some() || crate::ui::is_error_msg(&msg);
+                // An error's text can be selected (and copied in part).
+                let body = err.then(|| {
+                    crate::widgets::errors::selectable("toast-text", &msg, window, cx)
+                        .into_any_element()
+                });
                 gpui_component::layer::deferred(
                     div()
                         .absolute()
                         .right(crate::theme::s(16.))
                         .bottom(crate::theme::s(38.))
-                        .child(crate::ui::toast(&msg, crate::ui::is_error_msg(&msg), p)),
+                        .child(crate::ui::toast(&msg, err, self.toast_err, body, p)),
                 )
                 .with_priority(90)
             }))

@@ -29,7 +29,8 @@ pub fn step_lines(steps: &[crate::Step]) -> String {
 
 /// JUnit XML: one suite per request execution, one case per test.
 pub fn junit(s: &RunSummary) -> anyhow::Result<String> {
-    let mut report = Report::new(format!("rigel: {}", s.collection));
+    // `rigel: <collection> (<project> / <environment>)`: CI shows which app and values ran.
+    let mut report = Report::new(format!("rigel: {} ({})", s.collection, s.scope_label()));
     report.set_time(Duration::from_millis(s.duration_ms));
     for r in &s.results {
         let mut crumbs = r.folders.clone();

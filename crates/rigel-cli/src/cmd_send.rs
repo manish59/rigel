@@ -610,6 +610,9 @@ struct SendOut {
     json: Option<serde_json::Value>,
     tests: Vec<rigel_script::TestResult>,
     expectations: Vec<ExpectOutcome>,
+    /// `<project> / <environment>` when the request belongs to a collection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
 }
 
 fn human(bytes: u64) -> String {
@@ -654,6 +657,13 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
     if let Some(e) = environment.as_mut() {
         fill_secrets(e, true);
     }
+    // `<project> / <env>` for a request of a collection (ADR 0030).
+    let scope = built.collection_dir.as_deref().map(|d| {
+        rigel_engine::scope::label(
+            &rigel_engine::scope::project_name(d),
+            environment.as_ref().map(|e| e.name.as_str()),
+        )
+    });
     let mut overrides = VarMap::new();
     for kv in &args.env_vars {
         let (k, v) = kv
@@ -877,6 +887,7 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
             body: body_text,
             tests,
             expectations,
+            scope,
         };
         json_out::emit("send", ok, &data, &notices);
         return Ok(ok);
@@ -884,7 +895,10 @@ pub async fn run(args: SendArgs, json: bool) -> Result<bool> {
 
     let tty = std::io::stdout().is_terminal();
     let status = format!("{} {}", res.status, res.status_text);
-    let line = format!("{status} · {} ms · {}", res.time_ms, human(res.size));
+    let mut line = format!("{status} · {} ms · {}", res.time_ms, human(res.size));
+    if let Some(sc) = &scope {
+        line.push_str(&format!(" · {sc}"));
+    }
     let line = if tty {
         let c = if res.status < 400 { "32" } else { "31" };
         format!("\x1b[{c}m{line}\x1b[0m")

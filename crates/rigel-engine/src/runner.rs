@@ -340,9 +340,23 @@ pub struct RunSummary {
     /// Variable state at the end of the run (for `--export-environment`).
     #[serde(skip)]
     pub variables: VariableScopes,
+    /// Name of the project the collection belongs to (set by the caller; ADR 0030).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// Plain-English "what this tests" lines (`rigel-assure` summary, set by the caller).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plain_summary: Vec<String>,
 }
 
 impl RunSummary {
+    /// `<project> / <environment>` for headers (the collection name when no project is set).
+    pub fn scope_label(&self) -> String {
+        crate::scope::label(
+            self.project.as_deref().unwrap_or(&self.collection),
+            self.environment.as_deref(),
+        )
+    }
+
     pub fn success(&self) -> bool {
         self.stats.requests_failed == 0
             && self.stats.tests_failed == 0
@@ -922,6 +936,8 @@ impl Runner {
         stats.hooks_failed = hooks.iter().filter(|h| !h.ok).count();
 
         let summary = RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: collection.meta.name.clone(),
             environment: opts.environment.as_ref().map(|e| e.name.clone()),
             results,

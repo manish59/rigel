@@ -1035,6 +1035,15 @@ impl LoadView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
+            .children(self.scope_label().map(|l| {
+                crate::qa::idiv("load-scope")
+                    .flex_none()
+                    .max_w(s(280.))
+                    .truncate()
+                    .text_size(s(font::S))
+                    .text_color(p.c(p.muted))
+                    .child(l)
+            }))
             .children(self.note.clone().map(|n| {
                 div()
                     .max_w(s(360.))
@@ -1409,6 +1418,21 @@ fn fmt_value(unit: &str, v: f64) -> String {
         "%" => format!("{v:.2}%"),
         "req/s" => format!("{v:.1}/s"),
         _ => format!("{v:.0}"),
+    }
+}
+
+impl LoadView {
+    /// `<project> / <environment>` shown in the results header (ADR 0030): a past run's
+    /// own, else the one the next run uses (once the collection is known).
+    pub(crate) fn scope_label(&self) -> Option<String> {
+        if self.viewing_past
+            && let Some(r) = &self.report
+        {
+            return Some(r.scope_label());
+        }
+        self.project
+            .as_deref()
+            .map(|p| rigel_engine::scope::label(p, self.env.as_deref()))
     }
 }
 

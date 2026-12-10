@@ -8,6 +8,7 @@ actions!(
     [
         Quit,
         OpenFolder,
+        NewProject,
         NewCollection,
         NewRequest,
         NewFolder,

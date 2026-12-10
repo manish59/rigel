@@ -39,4 +39,5 @@ superseded decision keeps its file and gets `Status: superseded by NNNN`.
 | [0029](0029-workspace-view-bulk-import-and-secret-free-exports.md) | Workspace view of a folder of collections, bulk Postman import, exports never carry credentials | accepted |
 | [0030](0030-projects-environments-only-and-secret-policy.md) | Project = one app = one repo; environments are the only place for variables; secrets by field, provider format, name and shape, kept out of git by a pre-commit hook; in-app git screens removed | accepted |
 | [0032](0032-left-navigation-rail.md) | A left navigation rail (Collections, Environments, Connections, History, tools, Settings) replaces the collection tabs in the title bar | accepted |
+| [0033](0033-project-first-start-local-default-environment.md) | Project-first start: every entry point lands in a project ("Make this a project?", imports ask which project); every new project starts with a green `local` environment holding `base_url` | accepted |
 | [0034](0034-test-services-and-fake-identity-provider.md) | Test services and a fake identity provider | Proposed |

@@ -4,7 +4,7 @@
 
 ```sh
 cargo run -p rigel-desktop --release -- path/to/collection   # open a collection
-cargo run -p rigel-desktop --release                          # welcome screen
+cargo run -p rigel-desktop --release                          # welcome screen (project first)
 cargo run -p rigel-desktop --release -- --demo                # offline demo API + collection
 cargo run -p rigel-desktop --release -- --bench               # prints one JSON line
 ```
@@ -118,8 +118,35 @@ Cancel, Save); Params panel (reference); response status strip, Pretty/Raw (virt
 selection, horizontal windowing, find, copy, save), Headers, Cookies; environment
 switcher with masked secrets; command palette; editor zoom and UI scale (persisted);
 System/Light/Dark theme (persisted); session restore (only the active tab is parsed,
-cached response mapped from the response cache); welcome screen (open, clone via
-`rigel-vcs`, Postman and cURL import, recents).
+cached response mapped from the response cache); welcome screen (project first, see below).
+
+## Project-first start (ADR 0033)
+
+- **Welcome**: New project…, Open project…, Clone from git…, Import… (Postman, Insomnia,
+  Bruno, OpenAPI, HAR, cURL), Recent projects (`settings.recent_projects`) and a small "Just
+  try a request" (scratch). The File menu, palette and project switcher have New project… and
+  Open project… too.
+- **New project…** (`new_collection.rs`, `Kind::Project`): name, folder, template and the
+  base URL of the app; writes the project, its green `local` environment with `base_url` and
+  a first collection in `collections/`.
+- **Imports land in a project** (`AppView::land_import`): with a project open, straight into
+  its `collections/`; without one, the dialog (`Kind::Import`) asks for a new project or an
+  existing one (recent projects, or Existing project…; a folder that is not a project becomes
+  one). The Import window (`ImportEvent::NeedsProject`), a dropped file, cURL from the
+  clipboard and a Postman file in a cloned repository all go through it.
+- **A folder that is not a project** shows "Make {name} a project?" (`OpenState::NoProject`):
+  one click writes `rigel-project.toml` and `local`, then the folder opens; Cancel opens
+  nothing. A folder whose collections each have their own project shows the chooser.
+- **Scratch Save** asks which project: a recent project, Existing project…, or a new one;
+  "Existing collection…" still adds to a collection you have.
+
+## Errors
+
+Every error toast (`AppView::toast` for messages that read as errors, `toast_error` for raw
+ones) is recorded in the error log (Console → Errors, `widgets/errors.rs`) and shows Copy
+and Details; its text is selectable (`errors::selectable`, gpui-component's text view).
+Runner, Import window and updater failures are recorded too, with Copy and Details on their
+banners. New error sites: `errors::record` + `copy_btn` + `details_link`.
 
 Scripts run on Send: the app calls `rigel_engine::send_one` (the same per-request pipeline
 as `Runner::run`), so inherited auth, collection/folder/request pre-request and test
@@ -134,7 +161,7 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 
 | Window | Palette | Key | Host |
 |---|---|---|---|
-| Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread |
+| Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread; header `<project> / <env>`; after a run, "What this tests" (the plain-English summary of what ran, one line of counts, click to expand) sits above the results |
 | Runs (`panels/runs`) | Runs: saved runs and history | Cmd-Alt-U | sheet; left: saved `runs/*.run.toml` (new, edit, duplicate, delete, Run, Run with...); middle: history of the selection with a duration sparkline and retention; right: live run, run detail (results tree, failing-request inspector with the stored response body and headers, timeline, config snapshot; Re-run, Re-run failed only, Pin as baseline, "n requests differ from the baseline" with Show differences, HTML report, export JUnit/JSON/HTML, copy CLI command), compare two runs (changed responses per request with before/after fields, then assertions and timings), config editor. The entity lives for the session so a run continues when the sheet is closed. Every Runner panel run is recorded too, and "Save as run configuration" writes a file |
 | History (`panels/history`) | History: show sent requests | Cmd-Shift-Y | right drawer; Reopen opens a tab; Clear empties it |
 | Console (`panels/console`) | Console: show | Cmd-Alt-C | right drawer; one buffer per session |
@@ -144,6 +171,9 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 | Capture inbox (`panels/inbox`) | Capture: open inbox | Cmd-Alt-M | sheet; starts or stops a loopback SMTP + HTTP catcher (`rigel-capture`) on the ports in its header and lists mail, webhooks and SMS with search. HTML mail is shown as plain text (never rendered), links are listed and copied on click, never opened. The entity lives for the whole session so the servers keep running when the sheet is closed |
 | Saved examples (`panels/examples`) | Examples: show saved examples | none | right drawer for the active request; rename and delete write to the draft. "Save response as example" is on the response toolbar and in the palette |
 | Collection and folder settings (`panels/coll_settings`) | Collection: settings | gear in the sidebar header, "Settings..." in the context menu of the root and of folders | sheet with Overview, Auth, Variables, Scripts, Setup / teardown and Network tabs. The request Auth, Scripts and Settings panels are reused on throwaway drafts and folded back into `rigel.toml` / `folder.toml`; only edited fields are rewritten |
+
+The Load tests window shows `<project> / <env>` in its results header (a past run shows its
+own), and the status bar shows `<project> / <env>` of the open collection.
 
 Workspace trust (`trust.rs`): opening a collection looks it up in the trust store. Until it is
 trusted a banner shows "Trust this collection"; sends and runner runs pass

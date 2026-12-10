@@ -43,4 +43,13 @@ impl RunnerView {
         self.run_anyway = true;
         self.start(cx);
     }
+    /// "What this tests" of the last run, if shown.
+    pub(crate) fn e2e_plain(&self) -> Option<&rigel_assure::summary::Summary> {
+        self.plain.as_ref()
+    }
+    /// Expand or collapse "What this tests".
+    pub(crate) fn e2e_toggle_plain(&mut self, cx: &mut Context<Self>) {
+        self.plain_open = !self.plain_open;
+        cx.notify();
+    }
 }

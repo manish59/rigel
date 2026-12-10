@@ -25,9 +25,6 @@ const MAX_TEXT: usize = 64 * 1024;
 
 /// Where a failure happened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-// `Run`, `Import` and `Update` are for sites outside this module's lane (runner, import
-// dialog, updater) that do not record yet.
-#[allow(dead_code)]
 pub enum Source {
     /// Sending a request.
     Send,
@@ -247,6 +244,21 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// Where an app message (a toast) comes from, by its wording: imports, updates and runs
+/// have their own source; everything else is [`Source::App`].
+pub fn source_of(message: &str) -> Source {
+    let m = message.to_lowercase();
+    if m.starts_with("import") || m.contains("cannot import") {
+        Source::Import
+    } else if m.contains("update") && !m.contains("updated") {
+        Source::Update
+    } else if m.starts_with("run ") || m.contains("run failed") || m.contains("cannot run") {
+        Source::Run
+    } else {
+        Source::App
+    }
+}
+
 /// Record a failure in the app-wide log (scrubbed); returns the entry id for a
 /// "Details" link. `message` may hold a whole cause chain (see [`chain_of`]).
 pub fn record(cx: &mut App, source: Source, message: &str, context: &str) -> u64 {
@@ -265,6 +277,35 @@ pub fn record_chain(cx: &mut App, source: Source, chain: Vec<String>, context: &
         .push(now_ms(), source, chain, context);
     cx.refresh_windows();
     id
+}
+
+/// `text` with Markdown's special characters escaped, so a Markdown view shows it as written.
+pub fn escape_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    for (i, line) in text.lines().enumerate() {
+        if i > 0 {
+            // A hard line break: every line of the error stays on its own line.
+            out.push_str("  \n");
+        }
+        for ch in line.chars() {
+            if "\\`*_{}[]()<>#+-.!|~".contains(ch) {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Error text the user can select (drag, double-click, ⌘C): gpui-component's text view with
+/// selection on, the message shown exactly as written.
+pub fn selectable(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_component::text::TextView {
+    gpui_component::text::TextView::markdown(id, escape_markdown(text), window, cx).selectable(true)
 }
 
 /// A Copy button that puts `text` (the full error, not a summary) on the clipboard.
@@ -342,6 +383,48 @@ pub fn show_entry(entry: u64, window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn escaped_markdown_keeps_the_message_as_written() {
+        assert_eq!(
+            escape_markdown("a_b *c* `d`\nline 2"),
+            "a\\_b \\*c\\* \\`d\\`  \nline 2"
+        );
+        assert_eq!(source_of("Import failed: x"), Source::Import);
+        assert_eq!(source_of("Couldn't check for updates"), Source::Update);
+        assert_eq!(source_of("Cannot rename the collection: busy"), Source::App);
+    }
+
+    /// A toast that is an error lands in the error log, with Copy and Details on it.
+    #[gpui::test]
+    fn an_error_toast_is_logged_with_copy_and_details(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::e2e_tests::open_view(cx, |window, cx| {
+            crate::app::AppView::new(window, cx, None, true)
+        });
+        cx.update(|_, app| {
+            view.update(app, |v, cx| {
+                v.toast_error("Permission denied (os error 13)", cx)
+            })
+        });
+        cx.run_until_parked();
+        let id = view.read_with(cx, |v, _| v.toast_err).expect("logged");
+        let entry = cx.update(|_, app| app.global::<ErrorLog>().get(id).cloned());
+        let entry = entry.expect("in the error log");
+        assert_eq!(entry.summary(), "Permission denied (os error 13)");
+        assert!(cx.debug_bounds("toast-copy").is_some(), "Copy on the toast");
+        assert!(
+            cx.debug_bounds("toast-details").is_some(),
+            "Details on the toast"
+        );
+        // A message that reads as an error is logged by the plain toast too.
+        cx.update(|_, app| view.update(app, |v, cx| v.toast("Import failed: bad JSON", cx)));
+        let id = view.read_with(cx, |v, _| v.toast_err).expect("logged");
+        let src = cx.update(|_, app| app.global::<ErrorLog>().get(id).map(|e| e.source));
+        assert_eq!(src, Some(Source::Import));
+        // A plain notice is not.
+        cx.update(|_, app| view.update(app, |v, cx| v.toast("Settings saved", cx)));
+        assert!(view.read_with(cx, |v, _| v.toast_err.is_none()));
+    }
 
     #[test]
     fn chain_splits_caused_by_sections_and_keeps_tracebacks() {

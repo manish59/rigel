@@ -94,8 +94,9 @@ fn menus() -> Vec<Menu> {
         Menu {
             name: "File".into(),
             items: vec![
+                MenuItem::action("New Project…", NewProject),
+                MenuItem::action("Open Project…", OpenFolder),
                 MenuItem::action("New Collection…", NewCollection),
-                MenuItem::action("Open Folder…", OpenFolder),
                 MenuItem::action("New Request", NewRequest),
                 MenuItem::action("New Folder", NewFolder),
                 MenuItem::separator(),

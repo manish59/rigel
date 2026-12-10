@@ -194,14 +194,11 @@ pub fn html(s: &RunSummary) -> String {
         if ok { "Passed" } else { "Failed" },
         esc(&s.collection)
     );
-    let env = s
-        .environment
-        .as_deref()
-        .map(|e| format!("Environment <code>{}</code> &middot; ", esc(e)))
-        .unwrap_or_default();
+    // `<project> / <environment>`: which app and which values the run used (ADR 0030).
     let _ = writeln!(
         out,
-        "<div class=\"mut\">{env}{} ms total</div>",
+        "<div class=\"mut\" id=\"scope\"><code>{}</code> &middot; {} ms total</div>",
+        esc(&s.scope_label()),
         s.duration_ms
     );
     let card = |label: &str, value: String, class: &str| {
@@ -231,6 +228,16 @@ pub fn html(s: &RunSummary) -> String {
         ));
     }
     out.push_str("</div>\n");
+
+    // "What this tests": the plain-English summary of the collection (no AI).
+    if !s.plain_summary.is_empty() {
+        out.push_str("<details id=\"what\" open><summary><b>What this tests</b></summary><pre>");
+        for line in &s.plain_summary {
+            out.push_str(&esc(line));
+            out.push('\n');
+        }
+        out.push_str("</pre></details>\n");
+    }
 
     let failed: Vec<&RequestResult> = s.results.iter().filter(|r| r.failed()).collect();
     if !failed.is_empty() {
@@ -331,6 +338,8 @@ mod tests {
     fn summary(results: Vec<RequestResult>) -> RunSummary {
         let failed = results.iter().filter(|r| r.failed()).count();
         RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "Demo <b>API</b>".into(),
             environment: Some("dev\"x".into()),
             stats: RunStats {
@@ -390,6 +399,26 @@ mod tests {
         assert!(h.contains("dev&quot;x"));
         // The only <script> is our own.
         assert_eq!(h.matches("<script").count(), 1);
+    }
+
+    #[test]
+    fn header_names_project_and_environment_and_shows_the_plain_summary() {
+        let mut s = summary(vec![result("List", 0, vec![], None)]);
+        s.project = Some("Shop".into());
+        s.environment = Some("staging".into());
+        s.plain_summary = vec!["1. List: GET {{base_url}}/users".into(), "   ✓ <ok>".into()];
+        let h = html(&s);
+        assert!(h.contains("<code>Shop / staging</code>"), "{h}");
+        assert!(h.contains("What this tests"));
+        assert!(h.contains("1. List: GET {{base_url}}/users"));
+        assert!(h.contains("✓ &lt;ok&gt;"));
+        // Without a project or environment: the collection and "no environment".
+        s.project = None;
+        s.environment = None;
+        s.plain_summary.clear();
+        let h = html(&s);
+        assert!(h.contains("Demo &lt;b&gt;API&lt;/b&gt; / no environment"));
+        assert!(!h.contains("What this tests"));
     }
 
     #[test]

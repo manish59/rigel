@@ -42,8 +42,9 @@ pub enum OpenState {
     },
     /// `root` is not a collection and none was found inside it.
     NoCollection { root: PathBuf, truncated: bool },
-    /// `root` is a collection in no project (no `rigel-project.toml` in it or above it).
-    NoProject { root: PathBuf },
+    /// `root` is in no project (no `rigel-project.toml` in it or above it): "Make this a
+    /// project?" (ADR 0033). `collection`: `root` itself is a collection.
+    NoProject { root: PathBuf, collection: bool },
     /// Opening `root` failed.
     Failed { root: PathBuf, message: String },
 }
@@ -55,7 +56,7 @@ impl OpenState {
             OpenState::Loading { root, .. }
             | OpenState::Choose { root, .. }
             | OpenState::NoCollection { root, .. }
-            | OpenState::NoProject { root }
+            | OpenState::NoProject { root, .. }
             | OpenState::Failed { root, .. } => root,
         }
     }
@@ -267,7 +268,7 @@ impl AppView {
                     .child(muted(
                         p,
                         format!(
-                            "{name} is not a Rigel project yet. Create one here so these collections share environments, or open one collection{}",
+                            "Each of these is in its own project. Open one{}",
                             if *truncated {
                                 " (only the first levels were searched)."
                             } else {
@@ -286,8 +287,7 @@ impl AppView {
                     .child(
                         buttons()
                             .child(cancel(p, cx))
-                            .child(choose_another(p, cx))
-                            .child(open_all(p, found.len(), cx)),
+                            .child(choose_another(p, cx)),
                     )
                     .child(esc_hint(p, "closes"))
                     .into_any_element()
@@ -321,20 +321,21 @@ impl AppView {
                 )
                 .child(esc_hint(p, "closes"))
                 .into_any_element(),
-            OpenState::NoProject { root } => card(p, "open-no-project")
+            OpenState::NoProject { root, collection } => card(p, "open-no-project")
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .gap(s(8.))
                         .child(icon("info", 18.0, p.c(p.info)))
-                        .child(title(p, format!("{name} is not in a Rigel project"))),
+                        .child(title(p, format!("Make {name} a project?"))),
                 )
                 .child(muted(
                     p,
-                    "A collection lives in a project: the project holds its environments and \
-                     connections. Create a project here (rigel-project.toml, an empty `local` \
-                     environment), or choose another folder."
+                    "Rigel works in projects: a project holds the app's environments, \
+                     connections and collections. This writes rigel-project.toml and a green \
+                     `local` environment here (unless the folder has environments); your files \
+                     stay as they are. Cancel opens nothing."
                         .into(),
                 ))
                 .child(path_line(p, full))
@@ -342,7 +343,7 @@ impl AppView {
                     buttons()
                         .child(cancel(p, cx))
                         .child(choose_another(p, cx))
-                        .child(create_project_here(p, root.clone(), cx)),
+                        .child(create_project_here(p, root.clone(), *collection, cx)),
                 )
                 .child(esc_hint(p, "closes"))
                 .into_any_element(),
@@ -495,36 +496,17 @@ fn choose_another(p: Palette, cx: &mut Context<AppView>) -> gpui::Stateful<gpui:
     }))
 }
 
-/// "Create project here" (ADR 0030): the folder becomes a project (`rigel-project.toml`,
-/// nothing moved) and opens in Project view with every collection found.
-fn open_all(p: Palette, n: usize, cx: &mut Context<AppView>) -> impl IntoElement {
-    let _ = n;
-    button(
-        "open-as-workspace",
-        "Create project here",
-        Some("layers"),
-        BtnKind::Primary,
-        BtnSize::Md,
-        false,
-        p,
-    )
-    .tooltip(crate::ui::tip(
-        "Writes rigel-project.toml here: the collections share one set of environments. \
-         Nothing is moved.",
-    ))
-    .on_click(cx.listener(|this, _, window, cx| {
-        if let Some(OpenState::Choose { root, .. }) = this.opening.take() {
-            this.make_project(root, window, cx);
-        }
-    }))
-}
-
-/// "Create project here" for a collection in no project: the folder becomes a project and
-/// the collection opens.
-fn create_project_here(p: Palette, root: PathBuf, cx: &mut Context<AppView>) -> impl IntoElement {
+/// "Make this a project" for a folder in no project: it becomes a project (nothing moved)
+/// and opens: a collection as itself, a folder with every collection found.
+fn create_project_here(
+    p: Palette,
+    root: PathBuf,
+    collection: bool,
+    cx: &mut Context<AppView>,
+) -> impl IntoElement {
     button(
         "open-create-project",
-        "Create project here",
+        "Make this a project",
         Some("layers"),
         BtnKind::Primary,
         BtnSize::Md,
@@ -532,11 +514,15 @@ fn create_project_here(p: Palette, root: PathBuf, cx: &mut Context<AppView>) -> 
         p,
     )
     .tooltip(crate::ui::tip(
-        "Writes rigel-project.toml in this folder. Nothing is moved.",
+        "Writes rigel-project.toml and environments/local.toml in this folder. Nothing is moved.",
     ))
     .on_click(cx.listener(move |this, _, window, cx| {
         this.opening = None;
-        this.make_collection_project(root.clone(), window, cx);
+        if collection {
+            this.make_collection_project(root.clone(), window, cx);
+        } else {
+            this.make_project(root.clone(), window, cx);
+        }
     }))
 }
 
@@ -569,7 +555,12 @@ fn create_here(p: Palette, parent: PathBuf, cx: &mut Context<AppView>) -> impl I
         this.dismiss_opening(window, cx);
         this.open_new_collection(window, cx);
         if let Some(d) = this.welcome.new_collection.as_mut() {
-            d.parent = parent.clone();
+            // A project root keeps its collections in `collections/` (ADR 0030).
+            d.parent = if parent.join(rigel_model::project::PROJECT_FILE).is_file() {
+                parent.join(rigel_model::project::COLLECTIONS_DIR)
+            } else {
+                parent.clone()
+            };
         }
         cx.notify();
     }))

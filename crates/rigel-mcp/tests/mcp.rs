@@ -530,6 +530,9 @@ async fn run_collection_reports_failures_only() {
     assert_eq!(fails.len(), 1);
     assert_eq!(fails[0]["failed_tests"][0]["name"], "wants 201");
     assert!(v.to_string().len() < 800);
+    // `<project> / <env>` (ADR 0030).
+    let scope = v["scope"].as_str().unwrap();
+    assert!(scope.ends_with(" / dev") && scope.len() > 6, "{scope}");
 
     // Policy applies to collection runs too.
     f.write_policy("[denied_methods]\n\"*\" = [\"GET\"]\n");

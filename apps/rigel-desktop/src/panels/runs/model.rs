@@ -346,6 +346,8 @@ mod tests {
         let b = result_named("b");
         a.iteration = 0;
         let s = RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: "c".into(),
             environment: None,
             results: vec![a.clone(), b, a],

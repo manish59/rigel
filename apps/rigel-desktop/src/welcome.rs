@@ -1,6 +1,6 @@
-//! Welcome screen and the ways to get a collection open: folder picker,
-//! clone from GitHub (`rigel-vcs`), Postman/cURL import (`rigel-import`),
-//! recent workspaces.
+//! Welcome screen, project first (ADR 0033): New project…, Open project…, Clone from git…,
+//! Import… (every format, into a project), Recent projects, and a small "Just try a
+//! request" (scratch). Also the clone, drop and clipboard entry points.
 
 use std::path::{Path, PathBuf};
 
@@ -49,13 +49,14 @@ pub fn clone_dir(url: &str) -> String {
 }
 
 impl AppView {
-    /// File → Open: choose a collection folder.
+    /// File → Open: choose a project folder (a folder that is not a project is offered to
+    /// become one).
     pub fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open collection".into()),
+            prompt: Some("Open project".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -91,7 +92,7 @@ impl AppView {
         self.welcome.message = Some(format!("Cloning {url}…"));
         let gen_ = self.begin_busy(&dest, window, cx);
         let d2 = dest.clone();
-        let job = runtime().spawn_blocking(move || -> Result<PathBuf, String> {
+        let job = runtime().spawn_blocking(move || -> Result<Cloned, String> {
             if !d2.join(".git").exists() {
                 std::fs::create_dir_all(d2.parent().unwrap_or(Path::new(".")))
                     .map_err(|e| e.to_string())?;
@@ -106,12 +107,18 @@ impl AppView {
                 .map_err(|e| e.to_string())?;
             }
             let found = rigel_vcs::discover(&d2).map_err(|e| e.to_string())?;
+            // A Rigel project (or collection): open the repository, which is the project.
+            if d2.join(rigel_model::project::PROJECT_FILE).is_file() {
+                return Ok(Cloned::Open(d2));
+            }
             if let Some(c) = found.iter().find(|c| c.kind == CollectionKind::Rigel) {
-                return Ok(d2.join(&c.path));
+                return Ok(Cloned::Open(d2.join(&c.path)));
             }
             if let Some(c) = found.iter().find(|c| c.kind == CollectionKind::Postman) {
                 let text = std::fs::read_to_string(d2.join(&c.path)).map_err(|e| e.to_string())?;
-                return import_into_workspace(&text, Some("postman"));
+                let imported =
+                    rigel_import::import(&text, Some("postman")).map_err(|e| e.to_string())?;
+                return Ok(Cloned::Import(Box::new(imported.collection)));
             }
             Err("No Rigel or Postman collection found in that repository".into())
         });
@@ -125,7 +132,11 @@ impl AppView {
                     return; // cancelled
                 }
                 match res {
-                    Ok(root) => this.open_workspace(root, window, cx),
+                    Ok(Cloned::Open(root)) => this.open_workspace(root, window, cx),
+                    Ok(Cloned::Import(c)) => {
+                        this.dismiss_opening(window, cx);
+                        this.land_import(*c, window, cx);
+                    }
                     Err(e) => this.open_failed(dest, e, window, cx),
                 }
             })
@@ -134,48 +145,9 @@ impl AppView {
         .detach();
     }
 
-    /// Import a Postman collection JSON file.
-    pub fn import_postman_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Import Postman collection".into()),
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else {
-                return;
-            };
-            let Some(path) = paths.into_iter().next() else {
-                return;
-            };
-            let Ok(gen_) =
-                this.update_in(cx, |this, window, cx| this.begin_busy(&path, window, cx))
-            else {
-                return;
-            };
-            let p2 = path.clone();
-            let job = runtime().spawn_blocking(move || {
-                let text = std::fs::read_to_string(&p2).map_err(|e| e.to_string())?;
-                import_into_workspace(&text, Some("postman"))
-            });
-            let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
-            this.update_in(cx, |this, window, cx| {
-                if this.open_gen() != gen_ {
-                    return; // cancelled
-                }
-                match res {
-                    Ok(root) => this.open_workspace(root, window, cx),
-                    Err(e) => this.open_failed(path, format!("Import failed: {e}"), window, cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// A file or folder dropped on the window: open a folder as a collection,
-    /// import a file (format detected) into a fresh workspace.
+    /// A file or folder dropped on the window: open a folder (a folder that is not a project
+    /// is offered to become one), import a file (format detected) into a project (the open
+    /// one, else the import dialog asks which).
     pub fn import_dropped(
         &mut self,
         paths: &[PathBuf],
@@ -212,7 +184,7 @@ impl AppView {
             // From the path: relative OpenAPI `$ref`s and WSDL imports resolve.
             let imported =
                 rigel_import::import_path(&p2, &text, None).map_err(|e| e.to_string())?;
-            write_workspace(&imported).map(Some)
+            Ok(Some(imported.collection))
         });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
@@ -221,7 +193,10 @@ impl AppView {
                     return; // cancelled
                 }
                 match res {
-                    Ok(Some(root)) => this.open_workspace(root, window, cx),
+                    Ok(Some(c)) => {
+                        this.dismiss_opening(window, cx);
+                        this.land_import(c, window, cx);
+                    }
                     Ok(None) => {
                         this.dismiss_opening(window, cx);
                         this.open_bulk_import(vec![path], window, cx);
@@ -239,8 +214,9 @@ impl AppView {
         .detach();
     }
 
-    /// Import a cURL command from the clipboard.
-    pub fn import_curl_clipboard(&mut self, cx: &mut Context<Self>) {
+    /// Import a cURL command from the clipboard into a project (the open one, else the
+    /// import dialog asks which).
+    pub fn import_curl_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx
             .read_from_clipboard()
             .and_then(|c| c.text())
@@ -250,19 +226,19 @@ impl AppView {
             self.toast("Clipboard is empty", cx);
             return;
         }
-        let job = runtime().spawn_blocking(move || import_into_workspace(&text, Some("curl")));
-        cx.spawn(async move |this, cx| {
+        let job = runtime().spawn_blocking(move || {
+            rigel_import::import(&text, Some("curl"))
+                .map(|i| i.collection)
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string()).and_then(|r| r);
-            this.update(cx, |this, cx| match res {
-                Ok(root) => {
-                    this.toast("Imported cURL as a collection", cx);
-                    // `open_workspace` needs a window; defer through the focus path.
-                    this.pending_open = Some(root);
-                    cx.notify();
-                }
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(c) => this.land_import(c, window, cx),
                 Err(e) => {
-                    this.welcome.message = Some(format!("Import failed: {e}"));
-                    cx.notify();
+                    let msg = format!("Import failed: {e}");
+                    this.welcome.message = Some(msg.clone());
+                    this.toast(msg, cx);
                 }
             })
             .ok();
@@ -273,23 +249,17 @@ impl AppView {
     /// Render the welcome screen.
     pub fn render_welcome(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal(cx);
-        let (scratch_title, scratch_sub) = if self.scratch_saved_count() > 0 {
-            (
-                "Resume scratch",
-                "Your unsaved scratch requests, as you left them",
-            )
+        let scratch_title = if self.scratch_saved_count() > 0 {
+            "Resume your scratch requests"
         } else {
-            ("Just start", "A blank request, no folder needed")
+            "Just try a request"
         };
         let action = |id: &'static str, title: &'static str, sub: &'static str| {
-            let primary = id == "w-new" || id == "w-scratch";
+            let primary = id == "w-new";
             let ic = match id {
                 "w-new" => "folder-plus",
-                "w-template" => "layers",
-                "w-scratch" => "file-plus",
                 "w-open" => "folder-open",
-                "w-postman" => "download",
-                "w-curl" => "terminal",
+                "w-git" => "git-branch",
                 _ => "import",
             };
             crate::qa::idiv(id)
@@ -327,7 +297,7 @@ impl AppView {
                 )
         };
         let version_line = crate::about::welcome_version(p, cx);
-        let recent = self.settings.recent.clone();
+        let recent = self.settings.recent_projects.clone();
         let recent_rows = recent.into_iter().enumerate().map(|(i, path)| {
             let name = path
                 .file_name()
@@ -348,7 +318,7 @@ impl AppView {
                 .tab_index(0)
                 .tooltip(crate::ui::tip(full.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_workspace(pp.clone(), window, cx)
+                    this.open_workspace_folder(pp.clone(), window, cx)
                 }))
                 .child(
                     div()
@@ -366,7 +336,7 @@ impl AppView {
                         .child(full),
                 )
         });
-        let has_recent = !self.settings.recent.is_empty();
+        let has_recent = !self.settings.recent_projects.is_empty();
         // Scrolls when the window is short; the column narrows (cards wrap to
         // one per row, the tagline wraps) when it is narrow. Nothing shrinks.
         crate::qa::idiv("welcome-scroll")
@@ -438,33 +408,18 @@ impl AppView {
                             .child(
                                 action(
                                     "w-new",
-                                    "New collection…",
-                                    "Start from scratch — an empty collection",
+                                    "New project…",
+                                    "One app: environments, connections, collections",
                                 )
                                 .on_click(cx.listener(
-                                    |this, _, window, cx| this.open_new_collection(window, cx),
-                                )),
-                            )
-                            .child(action("w-scratch", scratch_title, scratch_sub).on_click(
-                                cx.listener(|this, _, window, cx| this.just_start(window, cx)),
-                            ))
-                            .child(
-                                action(
-                                    "w-template",
-                                    "Start from a template…",
-                                    "API checks, auth, CRUD, contract, load, mock…",
-                                )
-                                .on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.open_new_collection_from_template(window, cx)
-                                    },
+                                    |this, _, window, cx| this.open_new_project(window, cx),
                                 )),
                             )
                             .child(
                                 action(
                                     "w-open",
-                                    "Open folder…",
-                                    "Open a Rigel collection directory",
+                                    "Open project…",
+                                    "A project folder (any folder can become one)",
                                 )
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.pick_folder(window, cx)),
@@ -472,29 +427,21 @@ impl AppView {
                             )
                             .child(
                                 action(
-                                    "w-postman",
-                                    "Import Postman…",
-                                    "Convert a Postman collection file",
+                                    "w-git",
+                                    "Clone from git…",
+                                    "A repository with a Rigel project or Postman file",
                                 )
                                 .on_click(cx.listener(
-                                    |this, _, window, cx| this.import_postman_file(window, cx),
+                                    |this, _, window, cx| {
+                                        this.clone_input.update(cx, |s, cx| s.focus(window, cx));
+                                    },
                                 )),
                             )
                             .child(
                                 action(
-                                    "w-curl",
-                                    "Import cURL",
-                                    "From the clipboard, as a new collection",
-                                )
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.import_curl_clipboard(cx)),
-                                ),
-                            )
-                            .child(
-                                action(
                                     "w-import",
-                                    "Import OpenAPI, HAR…",
-                                    "Paste or choose a spec, HAR or other format",
+                                    "Import…",
+                                    "Postman, Insomnia, Bruno, OpenAPI, HAR, cURL…",
                                 )
                                 .on_click(cx.listener(
                                     |this, _, window, cx| {
@@ -512,7 +459,7 @@ impl AppView {
                             .flex()
                             .flex_col()
                             .gap(s(6.))
-                            .child(label("Clone from GitHub", p))
+                            .child(label("Clone from git", p))
                             .child(
                                 div()
                                     .flex()
@@ -563,10 +510,35 @@ impl AppView {
                                 .flex()
                                 .flex_col()
                                 .gap(s(4.))
-                                .child(label("Recent", p))
+                                .child(label("Recent projects", p))
                                 .child(div().flex().flex_col().children(recent_rows)),
                         )
                     })
+                    .child(
+                        div().flex().flex_none().child(
+                            crate::qa::idiv("w-scratch")
+                                .flex()
+                                .items_center()
+                                .gap(s(6.))
+                                .px(s(4.))
+                                .rounded(s(radius::S))
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .text_size(s(font::S))
+                                .text_color(p.c(p.accent))
+                                .hover(|h| h.underline())
+                                .focus(move |h| h.bg(p.c(p.raised)))
+                                .tooltip(crate::ui::tip(
+                                    "A blank request, no project needed. Save asks which \
+                                     project it goes into.",
+                                ))
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.just_start(window, cx)),
+                                )
+                                .child(crate::ui::icon("file-plus", 13.0, p.c(p.accent)))
+                                .child(scratch_title),
+                        ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -580,7 +552,7 @@ impl AppView {
                             .child(kbd(&format!("{}K", mod_key()), p))
                             .child("for the command palette, or")
                             .child(kbd(&format!("{}O", mod_key()), p))
-                            .child("to open a folder."),
+                            .child("to open a project."),
                     ),
             )
             .child(div().flex_1().min_h(s(24.)))
@@ -588,57 +560,17 @@ impl AppView {
     }
 }
 
-/// Import `text` and write it to a fresh workspace folder. Returns its root.
-fn import_into_workspace(text: &str, format: Option<&str>) -> Result<PathBuf, String> {
-    let imported = rigel_import::import(text, format).map_err(|e| e.to_string())?;
-    write_workspace(&imported)
-}
-
-/// Write an imported collection to a fresh folder under the collections folder
-/// (`~/Documents/Rigel`, where new collections go too). Returns its root.
-fn write_workspace(imported: &rigel_import::Imported) -> Result<PathBuf, String> {
-    write_workspace_in(&crate::paths::collections_dir(), imported)
-}
-
-/// Write an imported collection to a fresh folder under `base`, never reusing one
-/// (`shop`, then `shop-2`…). Returns its root.
-fn write_workspace_in(base: &Path, imported: &rigel_import::Imported) -> Result<PathBuf, String> {
-    let name = imported.collection.meta.name.clone();
-    let slug = rigel_model::fs::slugify(&name);
-    let mut dest = base.join(&slug);
-    let mut n = 2;
-    while dest.exists() {
-        dest = base.join(format!("{slug}-{n}"));
-        n += 1;
-    }
-    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    // Outside a project the folder becomes one (ADR 0030).
-    rigel_model::project::save_collection_in_project(&dest, &imported.collection)
-        .map_err(|e| e.to_string())?;
-    Ok(dest)
+/// What a clone found: a project or collection to open, or a Postman collection to import.
+enum Cloned {
+    /// Open this folder.
+    Open(PathBuf),
+    /// Import this collection into a project.
+    Import(Box<rigel_model::Collection>),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn imports_get_a_fresh_folder_under_the_base() {
-        let base = tempfile::tempdir().unwrap();
-        let imp = rigel_import::import("curl https://x.test/a", Some("curl")).unwrap();
-        let a = write_workspace_in(base.path(), &imp).unwrap();
-        let b = write_workspace_in(base.path(), &imp).unwrap();
-        assert!(a.starts_with(base.path()) && b.starts_with(base.path()));
-        assert_ne!(a, b, "a second import never reuses the first folder");
-        assert!(a.join(rigel_model::fs::COLLECTION_FILE).is_file());
-        // Without a base: the collections folder, as for new collections.
-        let c = import_into_workspace("curl https://x.test/b", Some("curl")).unwrap();
-        assert!(
-            c.starts_with(crate::paths::collections_dir()),
-            "{}",
-            c.display()
-        );
-    }
 
     #[test]
     fn clone_dirs_do_not_collide() {

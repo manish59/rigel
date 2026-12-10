@@ -340,6 +340,8 @@ impl Runner {
             on_result(r);
         }
         RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: collection.meta.name.clone(),
             environment: opts.environment.as_ref().map(|e| e.name.clone()),
             results,
@@ -382,6 +384,8 @@ impl Runner {
             on_result(r);
         }
         RunSummary {
+            project: None,
+            plain_summary: Vec::new(),
             collection: collection.meta.name.clone(),
             environment: opts.environment.as_ref().map(|e| e.name.clone()),
             results,

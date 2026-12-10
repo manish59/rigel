@@ -87,8 +87,9 @@ enum Command {
     Runs(cmd_runs::RunsArgs),
     /// Trust a collection directory so its scripts and network settings are honored.
     Trust(cmd_trust::TrustArgs),
-    /// Import a Postman collection, cURL command, … into a new collection directory,
-    /// or a Postman data export (many collections) with `--into <dir>`.
+    /// Import a Postman collection, cURL command, … into a new collection directory (into
+    /// a project root: its `collections/`), or a Postman data export (many collections)
+    /// with `--into <dir>`.
     Import {
         /// File to import (`-` for stdin), or a Bruno collection directory; with
         /// `--into`, a Postman export folder or dump file.
@@ -1034,6 +1035,7 @@ async fn run_collection_once(
     if stream {
         printer.header(
             &collection.meta.name,
+            dir,
             environment.as_ref().map(|e| e.name.as_str()),
         );
     }
@@ -1116,9 +1118,20 @@ async fn run_collection_once(
             &cmd_secrets::redactor(secret_resolver.as_deref(), &extra),
         );
     }
+    // `<project> / <environment>` and "what this tests" for the reports (ADR 0030).
+    summary.project = Some(rigel_engine::scope::project_name(dir));
+    let wants_plain = json
+        || args.reporters.contains(&Reporter::Json)
+        || args.reporters.contains(&Reporter::Html);
+    if wants_plain {
+        summary.plain_summary = rigel_assure::summary::summarize(&collection, "")
+            .map(|p| p.lines())
+            .unwrap_or_default();
+    }
     if show_cli && multi {
         printer.header(
             &collection.meta.name,
+            dir,
             environment.as_ref().map(|e| e.name.as_str()),
         );
         for r in &summary.results {
@@ -1165,6 +1178,7 @@ async fn run_collection_once(
             .into(),
         );
         o.insert("incomplete".into(), incomplete.into());
+        o.insert("scope".into(), summary.scope_label().into());
     }
 
     let mut record: Option<String> = None;
@@ -1368,23 +1382,31 @@ fn load_import(input: &Path, format: Option<&str>) -> Result<rigel_import::Impor
 }
 
 fn import(input: &Path, out: &Path, format: Option<&str>, json: bool) -> Result<()> {
-    if out.join(rigel_model::fs::COLLECTION_FILE).exists() {
+    let into_project = out.join(rigel_model::project::PROJECT_FILE).is_file();
+    if !into_project && out.join(rigel_model::fs::COLLECTION_FILE).exists() {
         bail!("{} already contains a collection", out.display());
     }
     let imported = load_import(input, format)?;
-    // The folder becomes a project (ADR 0030) unless it is inside one already.
-    rigel_model::project::save_collection_in_project(out, &imported.collection)?;
+    // A project root: the import lands in its `collections/` folder (ADR 0033). Otherwise the
+    // folder is the collection, and becomes a project too unless it is inside one already.
     let count = imported.collection.flatten().len();
+    let root = if into_project {
+        let name = rigel_model::project::load_project(out)?.name;
+        rigel_model::project::import_into_project(out, &name, imported.collection)?
+    } else {
+        rigel_model::project::save_collection_in_project(out, &imported.collection)?;
+        out.to_owned()
+    };
     if json {
         json_out::emit(
             "import",
             true,
-            &serde_json::json!({ "out": out.display().to_string(), "requests": count }),
+            &serde_json::json!({ "out": root.display().to_string(), "requests": count }),
             &imported.warnings,
         );
         return Ok(());
     }
-    println!("Imported {count} request(s) into {}", out.display());
+    println!("Imported {count} request(s) into {}", root.display());
     for w in &imported.warnings {
         eprintln!("warning: {w}");
     }

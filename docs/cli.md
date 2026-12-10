@@ -86,6 +86,24 @@ The first Ctrl-C stops the run after the current request; teardown and `after_al
 run and the reports are written, and the run exits 1 ("the run was cancelled"). A second Ctrl-C
 exits at once with code 130.
 
+## Projects: `rigel new` and `rigel import`
+
+Every collection lives in a project (ADR 0030, 0033). A new project starts with
+`environments/local.toml`: named `local`, green, not production, selected, holding `base_url`.
+
+- `rigel new project [DIR] [--name N] [--base-url URL]`: make `DIR` a project. `base_url`
+  defaults to `http://localhost:3000`; a folder that already has environments keeps them and
+  gets no `local`.
+- `rigel new <dir> [--template ID] [--base-url URL]`: outside a project `<dir>` becomes one,
+  with the collection in `<dir>/collections/<name>/`. `--base-url` applies to `--template
+  empty`; a template's own `local` (its mock address) is kept otherwise.
+- `rigel import <file> <dir>`: `<dir>` a project root: the import lands in
+  `<dir>/collections/<name>/` (a fresh folder; the project's environments are kept, the
+  import's variables go into each). Any other `<dir>` is the collection folder; outside a
+  project it becomes the project too. Its `local` takes `base_url` from a base-URL-like
+  collection variable (`base_url`, `baseUrl`, `apiUrl`, `host`, …) when the import has one.
+  The printed (and `--json` `out`) path is the collection folder.
+
 ## Workspace trust
 
 A collection you did not create is untrusted until you say otherwise. `rigel run` on an
@@ -118,6 +136,13 @@ external assets, dark and light via `prefers-color-scheme`) to
 `--report-html <path>` (default `rigel-report.html`). It lists a summary,
 failures with test messages, the slowest requests, and every request grouped by
 iteration, with a failures-only filter.
+
+Every report names the project and environment that ran as `<project> / <env>` (ADR 0030;
+`no environment` when none): the HTML and Markdown header, the JUnit `testsuites` name
+(`rigel: <collection> (<project> / <env>)`), the JSON fields `project` and `scope`, the CLI
+header line and the line under the totals. The HTML report and the JSON report (and `--json`)
+also carry "What this tests": the plain-English summary of the collection (`plain_summary`,
+the same lines as `rigel summary`).
 
 ## Saved runs and run history
 
@@ -184,7 +209,9 @@ object (`run`, `differing`, `changes`, `requests`).
 ## Load testing: `rigel load`
 
 Virtual users, ramping stages, constant or ramping arrival rate, thresholds, JSON and HTML reports,
-exit code 1 when a threshold fails. See [load-testing.md](load-testing.md).
+exit code 1 when a threshold fails. The summary line, the HTML report and the JSON
+(`project`, `environment`) name the run's `<project> / <env>`. See
+[load-testing.md](load-testing.md).
 
 ## Export
 
@@ -230,7 +257,8 @@ Uses the engine (variables, auth, cookies, redirects, scripts). Assertions:
 `header name contains v`, `body contains v`. Exit codes: 0 ok, 1 failed
 assertion or test, 2 usage, 3 network. On a terminal the body is pretty-printed;
 piped, the status line goes to stderr and stdout is the raw body. `--json` prints
-the envelope with `data.{status,time_ms,size,headers,body,json,tests,expectations}`.
+the envelope with `data.{status,time_ms,size,headers,body,json,tests,expectations}`. A request
+of a collection also shows `<project> / <env>` on the status line and in `data.scope`.
 
 ## Code-first tests: `rigel test <path>`
 

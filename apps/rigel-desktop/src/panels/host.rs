@@ -650,7 +650,7 @@ impl AppView {
                 let settings = match res {
                     Ok(s) => s,
                     Err(e) => {
-                        this.toast(format!("Cannot read the settings: {e}"), cx);
+                        this.toast_error(format!("Cannot read the settings: {e}"), cx);
                         return;
                     }
                 };
@@ -757,8 +757,14 @@ impl AppView {
             .ws
             .as_ref()
             .map(|w| (w.root.clone(), w.index.collection_name.clone()));
+        // No project open (or only scratch): the import asks which project it goes into.
+        let no_project = self
+            .ws
+            .as_ref()
+            .is_none_or(|w| crate::scratch::is_scratch_root(&w.root));
         let view = cx.new(|cx| {
             let v = ImportView::new(target, window, cx);
+            let v = if no_project { v.asking_project() } else { v };
             match into {
                 Some((root, name)) => v.with_open_collection(root, name),
                 None => v,
@@ -789,6 +795,11 @@ impl AppView {
                             this.open_request(p, window, cx);
                         }
                         this.revalidate(cx);
+                    }
+                    ImportEvent::NeedsProject(c) => {
+                        let c = (**c).clone();
+                        this.close_tool(cx);
+                        this.land_import(c, window, cx);
                     }
                     ImportEvent::Bulk(paths) => {
                         let paths = paths.clone();
@@ -932,7 +943,7 @@ impl AppView {
                 let c: Collection = match res {
                     Ok(c) => c,
                     Err(e) => {
-                        this.toast(format!("Cannot load the collection: {e}"), cx);
+                        this.toast_error(format!("Cannot load the collection: {e}"), cx);
                         return;
                     }
                 };

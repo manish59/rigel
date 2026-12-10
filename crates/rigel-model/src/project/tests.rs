@@ -291,3 +291,102 @@ fn project_meta_round_trips() {
         "target/\n.rigel/\nenvironments/.local/\n"
     );
 }
+
+#[test]
+fn a_new_project_starts_with_a_green_local_environment_and_base_url() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("shop");
+    let meta = create_project_with(&root, "Shop", Some("http://localhost:8080")).unwrap();
+    assert_eq!(meta.environment.as_deref(), Some(DEFAULT_ENVIRONMENT));
+    let local = crate::fs::load_environment(&root.join("environments/local.toml")).unwrap();
+    assert_eq!(local.color.as_deref(), Some("green"));
+    assert!(!crate::env::is_production_env(&local));
+    assert_eq!(
+        env_vars(&root, "environments/local.toml"),
+        [(
+            "base_url".to_owned(),
+            "http://localhost:8080".to_owned(),
+            false
+        )]
+    );
+    // No base URL given: the default.
+    let other = t.path().join("other");
+    create_project(&other, "Other").unwrap();
+    assert_eq!(
+        env_vars(&other, "environments/local.toml"),
+        [("base_url".to_owned(), DEFAULT_BASE_URL.to_owned(), false)]
+    );
+}
+
+#[test]
+fn existing_environments_are_kept_and_no_local_is_added() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("shop");
+    write(
+        &root.join("environments/staging.toml"),
+        "name = \"staging\"\n[[variables]]\nkey = \"base_url\"\nvalue = \"https://staging\"\n",
+    );
+    let meta = create_project_with(&root, "Shop", Some("http://x")).unwrap();
+    assert_eq!(meta.environment.as_deref(), Some("staging"));
+    assert!(!root.join("environments/local.toml").exists());
+    assert_eq!(
+        env_vars(&root, "environments/staging.toml"),
+        [("base_url".to_owned(), "https://staging".to_owned(), false)]
+    );
+}
+
+#[test]
+fn imports_take_base_url_from_a_base_url_like_variable() {
+    let mut envs = Vec::new();
+    let mut token = var("token", "abc");
+    token.secret = true;
+    fold_variables_into(&mut envs, &[var("baseUrl", "https://api.acme.test"), token]);
+    assert_eq!(envs.len(), 1);
+    let local = &envs[0];
+    assert_eq!(local.name, DEFAULT_ENVIRONMENT);
+    assert_eq!(local.color.as_deref(), Some("green"));
+    let get = |k: &str| {
+        local
+            .variables
+            .iter()
+            .find(|v| v.key == k)
+            .map(|v| v.value.clone())
+    };
+    assert_eq!(get("base_url").as_deref(), Some("https://api.acme.test"));
+    assert_eq!(get("baseUrl").as_deref(), Some("https://api.acme.test"));
+    // Secret values never reach a file.
+    assert_eq!(get("token").as_deref(), Some(""));
+    // Without one: the default, once.
+    let mut envs = Vec::new();
+    fold_variables_into(&mut envs, &[var("tenant", "acme")]);
+    let keys: Vec<&str> = envs[0].variables.iter().map(|v| v.key.as_str()).collect();
+    assert_eq!(keys, ["base_url", "tenant"]);
+    assert!(is_base_url_key("base-URL") && is_base_url_key("apiUrl"));
+    assert!(!is_base_url_key("token_url"));
+}
+
+#[test]
+fn import_into_project_writes_under_collections_and_keeps_environments() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("shop");
+    let mut c = crate::fs::tests::empty_collection(vec![], vec![]);
+    c.meta.name = "Orders API".into();
+    // No project yet: it becomes one, with `local` (no environments in the import).
+    let a = import_into_project(&root, "Shop", c.clone()).unwrap();
+    assert_eq!(a, root.join("collections/orders-api"));
+    assert!(a.join(COLLECTION_FILE).is_file());
+    assert_eq!(load_project(&root).unwrap().name, "Shop");
+    assert!(root.join("environments/local.toml").is_file());
+    // A second import into the same project: a fresh folder, environments kept and merged.
+    c.environments = vec![crate::Environment {
+        name: "local".into(),
+        variables: vec![var("tenant", "acme"), var("base_url", "http://other")],
+        ..Default::default()
+    }];
+    let b = import_into_project(&root, "ignored", c).unwrap();
+    assert_eq!(b, root.join("collections/orders-api-2"));
+    let vars = env_vars(&root, "environments/local.toml");
+    assert!(vars.contains(&("base_url".into(), DEFAULT_BASE_URL.into(), false)));
+    assert!(vars.contains(&("tenant".into(), "acme".into(), false)));
+    assert_eq!(load_project(&root).unwrap().name, "Shop");
+}
