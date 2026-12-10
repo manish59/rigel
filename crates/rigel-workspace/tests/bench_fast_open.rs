@@ -83,6 +83,7 @@ fn fast_open_budgets() {
                 draft: (i % 3 == 0).then(|| common::realistic_request(1, i)),
                 request_path: Some(path),
                 collection: 0,
+                file_hash: None,
                 scroll: (0.0, i as f32),
                 response: (i < 3).then(|| big_ref.clone()),
             }

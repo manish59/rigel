@@ -594,7 +594,7 @@ fn dont_save_on_one_tab_lets_another_autosave(cx: &mut TestAppContext) {
     open_tab(&view, cx, &b);
     type_url(&view, cx, "http://x/b-edit");
     open_tab(&view, cx, &a);
-    let a_before = read(&c, &a);
+    let (a_before, b_before) = (read(&c, &a), read(&c, &b));
     cx.update(|w, ap| {
         view.update(ap, |v, cx| {
             let ix = v.active;
@@ -602,9 +602,132 @@ fn dont_save_on_one_tab_lets_another_autosave(cx: &mut TestAppContext) {
         })
     });
     assert!(view.read_with(cx, |v, _| v.confirm.is_some()));
-    elapse(cx, 500);
+    // Well past the pause with the prompt open: nothing is written.
+    elapse(cx, 2500);
+    assert_eq!(read(&c, &b), b_before, "not while the prompt is open");
+    assert_eq!(read(&c, &a), a_before);
     cx.update(|w, ap| view.update(ap, |v, cx| v.confirm_accept(w, cx)));
     elapse(cx, 5000);
     assert_eq!(read(&c, &a), a_before, "Don't save leaves it as it was");
     assert!(read(&c, &b).contains("x/b-edit"), "{}", read(&c, &b));
+}
+
+#[gpui::test]
+fn a_tab_moved_to_another_folder_keeps_its_baseline(cx: &mut TestAppContext) {
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    type_url(&view, cx, "http://x/mine");
+    // The tab's file moves to another top-level folder (the same bytes), as
+    // `move_across` does: the tab follows and the remembered version moves with it.
+    let other = tempfile::tempdir().unwrap().keep();
+    let root = view.read_with(cx, |v, _| v.ws.as_ref().unwrap().root.clone());
+    std::fs::rename(root.join(&a), other.join(&a)).unwrap();
+    view.update(cx, |v, _| {
+        v.disk.move_seen(&root.join(&a), other.join(&a));
+        v.tabs[0].folder = Some(other.clone());
+    });
+    elapse(cx, 3000);
+    let t = std::fs::read_to_string(other.join(&a)).unwrap();
+    assert!(t.contains("x/mine"), "{t}");
+    assert!(no_conflict(&view, cx));
+}
+
+#[gpui::test]
+fn every_proto_kind_opens_without_being_rewritten(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    let kinds = [
+        "websocket",
+        "socketio",
+        "sse",
+        "graphql-ws",
+        "grpc",
+        "kafka",
+        "message",
+        "db",
+    ];
+    let mut files = Vec::new();
+    for k in kinds {
+        let rel = format!("{k}.req.toml");
+        c.file(&rel, format!("name = \"{k}\"\nkind = \"{k}\"\n"));
+        files.push(rel);
+    }
+    let (view, cx) = open_app(cx, &c.dir);
+    for f in &files {
+        let before = read(&c, f);
+        open_tab(&view, cx, f);
+        for _ in 0..3 {
+            refresh(&view, cx);
+            elapse(cx, 1000);
+        }
+        elapse(cx, 3000);
+        assert_eq!(read(&c, f), before, "{f} was rewritten without an edit");
+    }
+    assert_eq!(unsaved(&view, cx), 0);
+}
+
+#[gpui::test]
+fn a_draft_restored_after_the_file_changed_while_closed_conflicts(cx: &mut TestAppContext) {
+    use rigel_workspace::{SessionState, TabState};
+    let mut c = Collection::new();
+    let a = c.request("a", "GET", "/a", "", "");
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &a);
+    let (root, baseline) = view.read_with(cx, |v, _| {
+        let root = v.ws.as_ref().unwrap().root.clone();
+        let h = v.disk.seen_hash(&root.join(&a));
+        (root, h)
+    });
+    let baseline = baseline.expect("a baseline for the open tab");
+    cx.update(|w, ap| view.update(ap, |v, cx| v.close_tab(0, true, w, cx)));
+    let mut draft = rigel_workspace::load_request(&root.join(&a)).unwrap();
+    draft.url = "http://x/draft".into();
+    // While the app was closed, git rewrote the file.
+    c.file(
+        &a,
+        "name = \"a\"\nmethod = \"GET\"\nurl = \"http://theirs/pulled\"\n",
+    );
+    let state = SessionState {
+        version: 1,
+        collections: vec![root.clone()],
+        tabs: vec![TabState {
+            request_path: Some(a.clone()),
+            collection: 0,
+            draft: Some(draft),
+            file_hash: Some(baseline),
+            scroll: (0.0, 0.0),
+            response: None,
+        }],
+        active: Some(0),
+    };
+    cx.update(|w, ap| view.update(ap, |v, cx| v.restore_session(state, w, cx)));
+    cx.run_until_parked();
+    type_url(&view, cx, "http://x/edited-after-restore");
+    elapse(cx, 5000);
+    let t = read(&c, &a);
+    assert!(
+        t.contains("theirs/pulled") && !t.contains("edited-after-restore"),
+        "{t}"
+    );
+    assert!(view.read_with(cx, |v, _| v.disk.conflict(v.tabs[v.active].id)));
+}
+
+#[gpui::test]
+fn save_as_of_a_proto_tab_writes_the_view_and_marks_it_saved(cx: &mut TestAppContext) {
+    let c = Collection::new();
+    let w = ws_file(&c);
+    let (view, cx) = open_app(cx, &c.dir);
+    open_tab(&view, cx, &w);
+    edit_active_ws_url(&view, cx, "ws://127.0.0.1:1/via-save-as");
+    view.update(cx, |v, cx| v.save_as("copy", cx));
+    cx.run_until_parked();
+    let src = view
+        .read_with(cx, |v, _| v.tabs[v.active].src.clone())
+        .unwrap();
+    assert!(read(&c, &src).contains("via-save-as"), "{}", read(&c, &src));
+    assert_eq!(unsaved(&view, cx), 0);
+    // Marked saved: a redraw does not make it dirty again.
+    refresh(&view, cx);
+    assert_eq!(unsaved(&view, cx), 0);
 }

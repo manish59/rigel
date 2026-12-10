@@ -977,6 +977,7 @@ impl AppView {
         });
         self.close_all_protos(cx);
         self.tabs.clear();
+        self.disk.clear_seen();
         self.autosave_forget_all();
         self.active = 0;
         self.reval_gen += 1;
@@ -1108,6 +1109,8 @@ impl AppView {
                 t.folder = None;
                 t.dirty = true;
             }
+            // Nothing remembered about a file that is gone.
+            self.disk_forget_file(root, path);
         }
     }
 
@@ -1489,7 +1492,7 @@ impl AppView {
             .clone()
             .or_else(|| self.ws.as_ref().map(|w| w.root.clone()));
         let t = &mut self.tabs[ix];
-        let from_draft = t.pending.is_some();
+        let from_draft = t.pending.is_some() && t.dirty;
         let req = match t.pending.take() {
             Some(r) => r,
             None => match (&t.src, &root) {
@@ -2222,7 +2225,10 @@ impl AppView {
         };
         let Some(tab) = self.tabs.get(ix) else { return };
         let mut req = match (&tab.live, &tab.pending) {
-            (Some(l), _) => l.draft.read(cx).request.clone(),
+            (Some(l), _) => match &l.proto {
+                Some(pr) => pr.view.to_request(&l.draft.read(cx).request, cx),
+                None => l.draft.read(cx).request.clone(),
+            },
             (None, Some(p)) => p.clone(),
             _ => return,
         };
@@ -2256,6 +2262,7 @@ impl AppView {
                 self.autosave_edited.remove(&id);
                 self.tabs[ix].folder = Some(root);
                 self.mark_saved(ix, path, &name, cx);
+                self.proto_saved(ix, &req, cx);
                 self.toast("Saved", cx);
                 self.expanded.extend(opened);
                 self.revalidate(cx);
@@ -2421,6 +2428,10 @@ impl AppView {
                 TabState {
                     request_path: t.src.clone(),
                     collection,
+                    file_hash: draft
+                        .as_ref()
+                        .and(t.folder.as_deref().zip(t.src.as_deref()))
+                        .and_then(|(f, s)| self.disk.seen_hash(&f.join(s))),
                     draft,
                     scroll: (0.0, 0.0),
                     response: t.resp_ref.clone(),
@@ -2488,7 +2499,12 @@ impl AppView {
         .detach();
     }
 
-    fn restore_session(&mut self, s: SessionState, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn restore_session(
+        &mut self,
+        s: SessionState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(ws) = &self.ws else { return };
         let project = ws.project.project_root.clone();
         // Tabs of folders that left the project (moved, deleted) are dropped.
@@ -2539,6 +2555,15 @@ impl AppView {
                 None => (title, method),
             };
             let dirty = ts.draft.is_some();
+            // The version the draft was based on: a change made while closed is a conflict.
+            if let (true, Some(h), Some(f), Some(p)) = (
+                dirty,
+                ts.file_hash,
+                folder.as_deref(),
+                ts.request_path.as_deref(),
+            ) {
+                self.disk.set_seen(f.join(p), h);
+            }
             let id = self.next_id;
             self.next_id += 1;
             self.tabs.push(Tab {
