@@ -366,3 +366,32 @@ async fn a_silent_server_times_out_with_a_clear_error() {
     let err = send(&cfg, &email()).await.unwrap_err().to_string();
     assert!(err.contains("timed out"), "{err}");
 }
+
+#[tokio::test]
+async fn check_talks_to_the_server_and_sends_no_mail() {
+    let (store, _h, cfg) = capture().await;
+    let greeting = check(&cfg).await.unwrap();
+    assert!(!greeting.is_empty());
+    assert!(store.list(&Filter::default()).is_empty(), "a check sends nothing");
+}
+
+#[tokio::test]
+async fn check_reports_a_server_that_is_not_there() {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut cfg = SmtpConfig::new("127.0.0.1", port);
+    cfg.timeout = Duration::from_secs(2);
+    let e = check(&cfg).await.unwrap_err().to_string();
+    assert!(e.contains("smtp connect"), "{e}");
+}
+
+#[tokio::test]
+async fn check_refuses_a_password_without_encryption_to_a_remote_host() {
+    let mut cfg = SmtpConfig::new("mail.example.test", 25);
+    cfg.username = Some("me".into());
+    cfg.password = Some("pw".into());
+    let e = check(&cfg).await.unwrap_err().to_string();
+    assert!(e.contains("without encryption") && !e.contains("pw"), "{e}");
+}

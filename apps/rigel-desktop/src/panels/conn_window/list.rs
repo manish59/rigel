@@ -241,7 +241,7 @@ pub fn testable(folder: Folder, kind: &str) -> bool {
     match folder {
         Folder::Databases => crate::panels::database::model::is_db_kind(kind),
         Folder::Service(Family::Messaging) => {
-            matches!(kind, "kafka" | "redis" | "mqtt" | "amqp" | "nats")
+            matches!(kind, "kafka" | "redis" | "mqtt" | "amqp" | "nats" | "smtp")
         }
         Folder::Service(Family::Storage) => true,
         Folder::Service(Family::Observability) => matches!(kind, "loki" | "jaeger"),

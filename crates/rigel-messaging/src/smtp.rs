@@ -863,6 +863,25 @@ async fn tls_wrap(
 /// Send `email` through the server in `cfg`.
 pub async fn send(cfg: &SmtpConfig, email: &Email) -> Result<SmtpReceipt> {
     let built = email.build()?;
+    let mut s = open(cfg).await?;
+    let r = run(&mut s, &built).await;
+    // Politeness only; the outcome is already known.
+    let _ = tokio::time::timeout(Duration::from_secs(2), s.command("QUIT")).await;
+    r
+}
+
+/// Check that the server answers: connect, greeting, EHLO, STARTTLS or TLS as configured,
+/// and the login when a user is set; then QUIT. Sends no mail. Returns the server's greeting.
+pub async fn check(cfg: &SmtpConfig) -> Result<String> {
+    let mut s = open(cfg).await?;
+    let r = handshake(&mut s).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), s.command("QUIT")).await;
+    r.map(|(greeting, _)| greeting)
+}
+
+/// Connect to the server (TLS from the start for `security = tls`), refusing a password
+/// over an unencrypted connection to a remote host.
+async fn open(cfg: &SmtpConfig) -> Result<Session> {
     check_helo(&cfg.helo)?;
     if cfg.username.is_some() && cfg.security == Security::None && !is_loopback(&cfg.host) {
         return Err(config_err(format!(
@@ -888,17 +907,15 @@ pub async fn send(cfg: &SmtpConfig, email: &Email) -> Result<SmtpReceipt> {
     } else {
         Box::pin(tcp)
     };
-    let mut s = Session {
+    Ok(Session {
         io: BufReader::new(stream),
         cfg: cfg.clone(),
-    };
-    let r = run(&mut s, &built).await;
-    // Politeness only; the outcome is already known.
-    let _ = tokio::time::timeout(Duration::from_secs(2), s.command("QUIT")).await;
-    r
+    })
 }
 
-async fn run(s: &mut Session, built: &Built) -> Result<SmtpReceipt> {
+/// Greeting, EHLO, STARTTLS when configured, and the login: the server's greeting text and
+/// its capabilities.
+async fn handshake(s: &mut Session) -> Result<(String, Vec<String>)> {
     let greeting = s.read_reply().await?;
     s.expect(&greeting, &[220], "greeting")?;
     let mut caps = s.ehlo().await?;
@@ -921,7 +938,11 @@ async fn run(s: &mut Session, built: &Built) -> Result<SmtpReceipt> {
         caps = s.ehlo().await?;
     }
     s.authenticate(&caps).await?;
+    Ok((greeting.text(), caps))
+}
 
+async fn run(s: &mut Session, built: &Built) -> Result<SmtpReceipt> {
+    let (_, caps) = handshake(s).await?;
     if let Some(max) = caps
         .iter()
         .find_map(|c| c.strip_prefix("SIZE "))

@@ -1049,6 +1049,36 @@ pub(crate) async fn test_table(
                 info.topics.len()
             ))
         }
+        "smtp" => {
+            let st = |k: &str| t.get(k).and_then(toml::Value::as_str).map(str::to_owned);
+            let host = st("host")
+                .filter(|h| !h.trim().is_empty())
+                .ok_or("Enter the mail server's host.")?;
+            let security_text = st("security").unwrap_or_default();
+            let security =
+                rigel_messaging::smtp::Security::parse(&security_text).ok_or_else(|| {
+                    format!("unknown security `{security_text}` (none, starttls or tls)")
+                })?;
+            let default_port = match security {
+                rigel_messaging::smtp::Security::Tls => 465,
+                rigel_messaging::smtp::Security::StartTls => 587,
+                rigel_messaging::smtp::Security::None => 25,
+            };
+            let port = t
+                .get("port")
+                .and_then(toml::Value::as_integer)
+                .and_then(|p| u16::try_from(p).ok())
+                .unwrap_or(default_port);
+            let mut cfg = rigel_messaging::smtp::SmtpConfig::new(host, port);
+            cfg.security = security;
+            cfg.username = st("username").filter(|u| !u.is_empty());
+            cfg.password = st("password");
+            cfg.timeout = std::time::Duration::from_secs(10);
+            let greeting = rigel_messaging::smtp::check(&cfg)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!("Mail server answered: {greeting}"))
+        }
         "s3" | "minio" | "r2" | "gcs" | "loki" | "jaeger" => {
             let url = ["endpoint", "url"]
                 .iter()
