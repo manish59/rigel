@@ -103,8 +103,8 @@ pub struct ConnPanel {
     store: Arc<dyn SecretStore>,
     /// The form is opened with this kind first (the tab's kind).
     pub default_kind: &'static str,
-    /// Show only the New connection form and notes (no picker): the Connections window,
-    /// where the grid lists the connections.
+    /// Show only the New connection form and notes (no picker): the New / Edit
+    /// connection dialog of the Connections sidebar, which lists the connections.
     pub form_only: bool,
 }
 

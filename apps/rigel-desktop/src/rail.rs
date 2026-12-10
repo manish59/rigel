@@ -4,9 +4,9 @@
 //! The top four items are sidebar sections: Collections (every collection of the open
 //! project in one tree, `ws_view.rs`), Environments, Connections and History. Clicking one
 //! shows it in the left sidebar; clicking the active one again collapses the sidebar (as
-//! ⌘B does). Connections has no sidebar list: it opens the Connections window, the one
-//! place connections are listed, added and tested. Runs, Load tests and Mocks open their existing tool windows
-//! (`panels/host.rs`); More lists the remaining tools; Settings at the bottom opens the
+//! ⌘B does). Connections is a sidebar section too (ADR 0038): groups by kind with status
+//! dots and icon buttons; + opens the New connection dialog. Runs, Load tests and Mocks
+//! open their existing tool windows (`panels/host.rs`); More lists the remaining tools; Settings at the bottom opens the
 //! Rigel settings. Every item has a tooltip with its shortcut and is reachable with Tab
 //! (Enter or Space activates it).
 
@@ -31,7 +31,7 @@ pub enum Section {
     Collections,
     /// The project's environments; click one to select it.
     Environments,
-    /// The project's connections: opens the Connections window (no sidebar list).
+    /// The project's connections, by kind, with their last test result (ADR 0038).
     Connections,
     /// Requests sent this session.
     History,

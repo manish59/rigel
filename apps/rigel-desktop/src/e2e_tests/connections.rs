@@ -1,5 +1,4 @@
-//! Connections window: the open collection's connections by environment, with Test per
-//! cell. Local only: SQLite in memory, a closed port on 127.0.0.1, temp collections.
+//! Connections sidebar section: the open project's connections, with Test per row. Local only: SQLite in memory, a closed port on 127.0.0.1, temp collections.
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 

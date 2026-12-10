@@ -66,7 +66,7 @@ pub struct RunConfig {
     /// Variable overrides applied on top of the environment.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, String>,
-    /// Choice-variable matrix: the run repeats for every combination.
+    /// Matrix (`--var NAME=a,b`): the run repeats for every combination.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub matrix: BTreeMap<String, Vec<String>>,
     /// Reporters to produce: `json`, `junit`, `html`, `markdown`.

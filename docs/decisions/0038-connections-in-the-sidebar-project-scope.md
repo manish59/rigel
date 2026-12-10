@@ -49,7 +49,7 @@ the variable table heavy.
 - **Environment variables are plain `key = value`** (plus secret, enabled and a description).
   Per-variable `choices` and `multi`, the choice chips and the matrix run they drove are
   removed (`pm.variables.choices`, `--var NAME` without a value). Runs that vary a value
-  stay possible with a data file (`--data`) or `--var NAME=value`.
+  stay possible with an iteration data file (`-d`/`--iteration-data`) or `--var NAME=a,b`.
 
 The `environments = [..]` tag (where a connection is offered) stays: it is a list, not a set
 of values, and an untagged connection is offered everywhere.

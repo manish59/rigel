@@ -1,7 +1,7 @@
 //! The collection's integration files: `storage/` and `observability/` connections and its
 //! `browser.toml` (`pm.storage`, `pm.logs`, `pm.traces`, `pm.browser`). Listing, raw-file
 //! save (validated the way a run loads it, never with a literal secret) and the run service.
-//! The Connections window (`panels/conn_window`) is where people see and edit them.
+//! The Connections sidebar section (`panels/conn_window`) is where people see and edit them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

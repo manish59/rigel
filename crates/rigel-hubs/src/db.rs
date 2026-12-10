@@ -647,8 +647,8 @@ impl DbHub {
                     ));
                 }
                 let q = redis_query(&text("cmd"), arg.get("args"), defaults.max_rows)?;
-                // `statement` marks writes, so the connection's read-only rule (ADR 0027:
-                // production refuses writes unless its own section allows them) applies.
+                // `statement` marks writes, so the connection's read-only rule (production
+                // refuses writes unless the connection allows them) applies.
                 let sql = rigel_db_nosql::statement(&open.kind, &q).map_err(|e| e.to_string())?;
                 let res = open
                     .db

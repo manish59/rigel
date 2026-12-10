@@ -452,7 +452,7 @@ impl DatabaseView {
         if changed {
             // Other collection or environment: drop sessions (their secrets and values
             // differ). An item tab keeps its connection name: it re-resolves for the new
-            // environment, or says it isn't set up there (ADR 0027).
+            // environment (its `{{variables}}` come from the new one).
             self.close_sessions();
             self.sessions.clear();
             self.states.clear();

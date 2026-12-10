@@ -332,6 +332,13 @@ impl KafkaProfile {
         let mut t: toml::Table = text
             .parse()
             .with_context(|| format!("{}: invalid TOML", path.display()))?;
+        if t.contains_key("env") {
+            anyhow::bail!(
+                "{}: {}",
+                path.display(),
+                rigel_model::connection::ENV_SECTIONS_GONE
+            );
+        }
         rigel_model::connection::interpolate_table(&mut t, interp);
         let legacy = path
             .file_name()
@@ -342,7 +349,9 @@ impl KafkaProfile {
                 .context("invalid Kafka profile")
                 .with_context(|| path.display().to_string());
         }
-        if env.is_some() {
+        // A profile named by a direct path may have no `kind`: only a connection file
+        // (which has one) carries an `environments` tag to check.
+        if env.is_some() && t.contains_key("kind") {
             use rigel_model::connection::{ConnectionInfo, Family};
             let name = path
                 .file_stem()
@@ -785,6 +794,30 @@ username = "k"
             KafkaProfile::load(&path).unwrap().brokers,
             "{{kafka_host}}:9092"
         );
+    }
+
+    #[test]
+    fn direct_path_profile_without_a_kind_loads_in_an_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kafka-local.toml");
+        std::fs::write(&path, "brokers = \"localhost:9092\"\n").unwrap();
+        let p = KafkaProfile::load_in(&path, Some("dev"), &|s| s.to_owned()).unwrap();
+        assert_eq!(p.brokers, "localhost:9092");
+    }
+
+    #[test]
+    fn environment_sections_are_refused_with_or_without_an_environment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("k.toml");
+        std::fs::write(
+            &path,
+            "kind = \"kafka\"\nbrokers = \"a:1\"\n[env.prod]\nbrokers = \"b:1\"\n",
+        )
+        .unwrap();
+        for env in [None, Some("prod")] {
+            let e = KafkaProfile::load_in(&path, env, &|s| s.to_owned()).unwrap_err();
+            assert!(e.to_string().contains("no longer supported"), "{e}");
+        }
     }
 
     #[test]

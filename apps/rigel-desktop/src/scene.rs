@@ -3,7 +3,7 @@
 //! new empty collection, written under the temp directory), `welcome-scratch`
 //! (Just start), `request`,
 //! `palette`, `rail-<section>` (the navigation rail), `connections-list` / `connections-signin` / `connections-form` (named messaging
-//! connections on a message item), `conn-window` (the Connections window after Test all)).
+//! connections on a message item), `conn-window` (the Connections sidebar section after Test all)).
 //! Not used in normal runs.
 
 use std::time::Duration;

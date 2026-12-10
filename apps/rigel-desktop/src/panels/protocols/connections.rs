@@ -608,8 +608,8 @@ fn has_address(t: &toml::Table) -> bool {
         .any(|k| t.contains_key(*k))
 }
 
-/// Write the draft: secrets to the keychain for each of its environments (the active one
-/// when it is untagged), then the file. Blocking. On failure nothing stays half-written.
+/// Write the draft: secrets to the keychain (the active environment's entry), then the
+/// file (one set of values, ADR 0038). Blocking. On failure nothing stays half-written.
 pub fn save(
     root: &Path,
     family: Family,
