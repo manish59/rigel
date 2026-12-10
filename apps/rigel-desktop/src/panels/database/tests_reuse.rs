@@ -418,15 +418,12 @@ async fn saved_connection_files_hold_no_credentials(cx: &mut TestAppContext) {
         c.update(|_, _| dir.path().join("connections/databases/pg.toml").exists())
     });
     let toml = std::fs::read_to_string(dir.path().join("connections/databases/pg.toml")).unwrap();
-    assert!(toml.contains("user_var = \"DB_PG_USER\""), "{toml}");
+    // BUG-021: a plain user name stays in the file; only the password is a secret.
+    assert!(toml.contains("user = \"ada-user-not-in-files\""), "{toml}");
+    assert!(!toml.contains("user_var"), "{toml}");
     assert!(!toml.contains("environments"), "{toml}");
-    assert!(!toml.contains("\nuser ="), "{toml}");
     for f in super::tests_form::walk(dir.path()) {
         let t = String::from_utf8_lossy(&std::fs::read(&f).unwrap()).into_owned();
-        assert!(
-            !t.contains("ada-user-not-in-files") && !t.contains("pw-not-in-files"),
-            "{}",
-            f.display()
-        );
+        assert!(!t.contains("pw-not-in-files"), "{}", f.display());
     }
 }

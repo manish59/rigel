@@ -1156,10 +1156,10 @@ pub fn build_config(f: &Form) -> Result<Built, FormError> {
     if has(Field::User)
         && let Some(u) = opt(&f.user)
     {
-        // The user name is a credential too: keychain, never the file.
-        let var = secret_var_name(name, "USER");
-        secrets.push((var.clone(), u));
-        c.user_var = Some(var);
+        // A plain user name stays a plain field (BUG-021): the CLI and Docker read the file,
+        // and only passwords, tokens and URLs belong in the keychain. A secret user is
+        // written by hand as `user_var = "NAME"`, which the form keeps.
+        c.user = Some(u);
     }
     if has(Field::Password) {
         c.password_var = secret_ref(

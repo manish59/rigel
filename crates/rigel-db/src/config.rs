@@ -615,7 +615,21 @@ pub fn save_connection(root: &Path, name: &str, config: &ConnectionConfig) -> Db
     let dir = root.join(DATABASES_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| io_err(&dir, &e))?;
     let tmp = dir.join(format!(".{name}.toml.tmp-{}", std::process::id()));
-    std::fs::write(&tmp, config.to_toml()?).map_err(|e| io_err(&tmp, &e))?;
+    let mut text = config.to_toml()?;
+    if let Ok(old) = std::fs::read_to_string(&path) {
+        // BUG-021: saving what is already there must not touch the file, and a real
+        // change keeps the comment block at the top.
+        if ConnectionConfig::from_toml(&old).is_ok_and(|c| c == *config) {
+            return Ok(path);
+        }
+        let head: String = old
+            .lines()
+            .take_while(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        text = format!("{head}{text}");
+    }
+    std::fs::write(&tmp, text).map_err(|e| io_err(&tmp, &e))?;
     std::fs::rename(&tmp, &path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         io_err(&path, &e)
@@ -678,6 +692,32 @@ mod tests {
             .count();
         assert_eq!(leftovers, 2);
         assert!(load_connection(dir.path(), "../x").is_err());
+    }
+
+    /// BUG-021: saving an unchanged hand-written file leaves its bytes alone; a change keeps
+    /// the header comments and a plain `user`.
+    #[test]
+    fn saving_keeps_a_hand_written_file_and_its_header_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "# Identity DB (see the README)\nkind = \"postgres\"\n# the host\nhost = \"h\"\nuser = \"shop\"\npassword_var = \"DB_PW\"\n";
+        let path = connection_path(dir.path(), "identity-db");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let mut c = load_connection(dir.path(), "identity-db").unwrap();
+        save_connection(dir.path(), "identity-db", &c).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        c.password_var = Some("DB_PW2".into());
+        save_connection(dir.path(), "identity-db", &c).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            after.starts_with("# Identity DB (see the README)\n"),
+            "{after}"
+        );
+        assert!(
+            after.contains("user = \"shop\"") && !after.contains("user_var"),
+            "{after}"
+        );
+        assert!(after.contains("password_var = \"DB_PW2\""), "{after}");
     }
 
     #[test]
