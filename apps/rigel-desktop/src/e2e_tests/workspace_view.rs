@@ -614,3 +614,57 @@ fn scale_30_collections_by_500_requests(cx: &mut TestAppContext) {
     );
     assert!(rebuild.as_millis() < 250, "rebuild took {rebuild:?}");
 }
+
+/// BUG-023: hiding a folder says so and offers Undo in the toast; Undo brings it back.
+#[gpui::test]
+fn hide_from_the_tree_can_be_undone_from_the_toast(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    let (folder, _a, _b) = two(t.path());
+    let (view, cx) = app(cx, false);
+    open_workspace(&view, cx, &folder);
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    cx.run_until_parked();
+    assert_eq!(coll_names(&view, cx), ["Alpha"]);
+    assert_eq!(
+        view.read_with(cx, |v, _| v.toast.clone()).as_deref(),
+        Some("Beta hidden from the tree")
+    );
+    click(cx, "toast-undo-hide");
+    wait_until(cx, "Beta back in the tree", |c| {
+        view.read_with(c, |v, _| {
+            v.wsh.view.as_ref().is_some_and(|w| w.members.len() == 2)
+        })
+    });
+    assert_eq!(coll_names(&view, cx), ["Alpha", "Beta"]);
+    assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 0);
+}
+
+/// BUG-023: hidden folders are listed and come back one at a time.
+#[gpui::test]
+fn hidden_folders_list_shows_one_folder_at_a_time(cx: &mut TestAppContext) {
+    let t = tempfile::tempdir().unwrap();
+    for n in ["a", "b", "c"] {
+        coll(&t.path().join(n), &n.to_uppercase(), n, 1);
+    }
+    let folder = rigel_model::portable::canonicalize(t.path()).unwrap();
+    let (view, cx) = app(cx, false);
+    open_workspace(&view, cx, &folder);
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    view.update(cx, |v, cx| v.ws_hide(1, cx));
+    cx.run_until_parked();
+    assert_eq!(coll_names(&view, cx), ["A"]);
+    assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 2);
+    click(cx, "ws-show-hidden");
+    redraw(cx);
+    assert!(
+        cx.debug_bounds("hidden-folders").is_some(),
+        "the list is open"
+    );
+    click(cx, "hidden-show-0");
+    wait_until(cx, "one folder back", |c| {
+        view.read_with(c, |v, _| {
+            v.wsh.view.as_ref().is_some_and(|w| w.members.len() == 2)
+        })
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.ws_hidden_count()), 1);
+}
