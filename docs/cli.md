@@ -119,6 +119,13 @@ external assets, dark and light via `prefers-color-scheme`) to
 failures with test messages, the slowest requests, and every request grouped by
 iteration, with a failures-only filter.
 
+Every report names the project and environment that ran as `<project> / <env>` (ADR 0030;
+`no environment` when none): the HTML and Markdown header, the JUnit `testsuites` name
+(`rigel: <collection> (<project> / <env>)`), the JSON fields `project` and `scope`, the CLI
+header line and the line under the totals. The HTML report and the JSON report (and `--json`)
+also carry "What this tests": the plain-English summary of the collection (`plain_summary`,
+the same lines as `rigel summary`).
+
 ## Saved runs and run history
 
 `runs/<name>.run.toml` stores a repeatable run (selection in order, environment, iterations, data
@@ -184,7 +191,9 @@ object (`run`, `differing`, `changes`, `requests`).
 ## Load testing: `rigel load`
 
 Virtual users, ramping stages, constant or ramping arrival rate, thresholds, JSON and HTML reports,
-exit code 1 when a threshold fails. See [load-testing.md](load-testing.md).
+exit code 1 when a threshold fails. The summary line, the HTML report and the JSON
+(`project`, `environment`) name the run's `<project> / <env>`. See
+[load-testing.md](load-testing.md).
 
 ## Export
 
@@ -230,7 +239,8 @@ Uses the engine (variables, auth, cookies, redirects, scripts). Assertions:
 `header name contains v`, `body contains v`. Exit codes: 0 ok, 1 failed
 assertion or test, 2 usage, 3 network. On a terminal the body is pretty-printed;
 piped, the status line goes to stderr and stdout is the raw body. `--json` prints
-the envelope with `data.{status,time_ms,size,headers,body,json,tests,expectations}`.
+the envelope with `data.{status,time_ms,size,headers,body,json,tests,expectations}`. A request
+of a collection also shows `<project> / <env>` on the status line and in `data.scope`.
 
 ## Code-first tests: `rigel test <path>`
 

@@ -134,7 +134,7 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 
 | Window | Palette | Key | Host |
 |---|---|---|---|
-| Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread |
+| Runner (`panels/runner`) | Runner: run collection | Cmd-Alt-R | sheet, loads the collection off-thread; header `<project> / <env>`; after a run, "What this tests" (the plain-English summary of what ran, one line of counts, click to expand) sits above the results |
 | Runs (`panels/runs`) | Runs: saved runs and history | Cmd-Alt-U | sheet; left: saved `runs/*.run.toml` (new, edit, duplicate, delete, Run, Run with...); middle: history of the selection with a duration sparkline and retention; right: live run, run detail (results tree, failing-request inspector with the stored response body and headers, timeline, config snapshot; Re-run, Re-run failed only, Pin as baseline, "n requests differ from the baseline" with Show differences, HTML report, export JUnit/JSON/HTML, copy CLI command), compare two runs (changed responses per request with before/after fields, then assertions and timings), config editor. The entity lives for the session so a run continues when the sheet is closed. Every Runner panel run is recorded too, and "Save as run configuration" writes a file |
 | History (`panels/history`) | History: show sent requests | Cmd-Shift-Y | right drawer; Reopen opens a tab; Clear empties it |
 | Console (`panels/console`) | Console: show | Cmd-Alt-C | right drawer; one buffer per session |
@@ -144,6 +144,9 @@ Tool windows (`panels/host.rs`, one open at a time, Escape closes, palette comma
 | Capture inbox (`panels/inbox`) | Capture: open inbox | Cmd-Alt-M | sheet; starts or stops a loopback SMTP + HTTP catcher (`rigel-capture`) on the ports in its header and lists mail, webhooks and SMS with search. HTML mail is shown as plain text (never rendered), links are listed and copied on click, never opened. The entity lives for the whole session so the servers keep running when the sheet is closed |
 | Saved examples (`panels/examples`) | Examples: show saved examples | none | right drawer for the active request; rename and delete write to the draft. "Save response as example" is on the response toolbar and in the palette |
 | Collection and folder settings (`panels/coll_settings`) | Collection: settings | gear in the sidebar header, "Settings..." in the context menu of the root and of folders | sheet with Overview, Auth, Variables, Scripts, Setup / teardown and Network tabs. The request Auth, Scripts and Settings panels are reused on throwaway drafts and folded back into `rigel.toml` / `folder.toml`; only edited fields are rewritten |
+
+The Load tests window shows `<project> / <env>` in its results header (a past run shows its
+own), and the status bar shows `<project> / <env>` of the open collection.
 
 Workspace trust (`trust.rs`): opening a collection looks it up in the trust store. Until it is
 trusted a banner shows "Trust this collection"; sends and runner runs pass
