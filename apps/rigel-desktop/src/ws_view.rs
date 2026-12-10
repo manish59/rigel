@@ -1809,6 +1809,48 @@ fn rename_collection(root: &Path, name: &str) -> Result<(), String> {
     rigel_model::fs::save_collection_meta(root, &meta).map_err(|e| e.to_string())
 }
 
+/// The hint over the empty tree of a project without top-level folders (ADR 0035).
+fn empty_project_hint(over: bool, cx: &mut Context<AppView>) -> AnyElement {
+    let p = pal(cx);
+    let btn = |id: &'static str, text: &'static str, ic: &'static str| {
+        crate::ui::button(
+            id,
+            text,
+            Some(ic),
+            crate::ui::BtnKind::Secondary,
+            crate::ui::BtnSize::Sm,
+            false,
+            p,
+        )
+    };
+    crate::qa::idiv("ws-empty")
+        .when(over, |d| d.absolute().top_0().left_0().right_0())
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(s(8.))
+        .p(s(16.))
+        .text_size(s(font::S))
+        .text_color(p.c(p.muted))
+        .child("Nothing here yet. Start with a request, a folder, or an import.")
+        .child(
+            btn("ws-empty-request", "New request", "file-plus")
+                .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
+        )
+        .child(
+            btn("ws-empty-folder", "New folder", "folder-plus")
+                .on_click(cx.listener(|this, _, window, cx| this.new_top_folder(window, cx))),
+        )
+        .child(
+            btn("ws-empty-import", "Import…", "import").on_click(cx.listener(
+                |this, _, window, cx| {
+                    this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
+                },
+            )),
+        )
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1853,46 +1895,4 @@ mod tests {
         );
         assert!(rename_collection(&t.path().join("missing"), "x").is_err());
     }
-}
-
-/// The hint over the empty tree of a project without top-level folders (ADR 0035).
-fn empty_project_hint(over: bool, cx: &mut Context<AppView>) -> AnyElement {
-    let p = pal(cx);
-    let btn = |id: &'static str, text: &'static str, ic: &'static str| {
-        crate::ui::button(
-            id,
-            text,
-            Some(ic),
-            crate::ui::BtnKind::Secondary,
-            crate::ui::BtnSize::Sm,
-            false,
-            p,
-        )
-    };
-    crate::qa::idiv("ws-empty")
-        .when(over, |d| d.absolute().top_0().left_0().right_0())
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(s(8.))
-        .p(s(16.))
-        .text_size(s(font::S))
-        .text_color(p.c(p.muted))
-        .child("Nothing here yet. Start with a request, a folder, or an import.")
-        .child(
-            btn("ws-empty-request", "New request", "file-plus")
-                .on_click(cx.listener(|this, _, window, cx| this.new_request_in("", window, cx))),
-        )
-        .child(
-            btn("ws-empty-folder", "New folder", "folder-plus")
-                .on_click(cx.listener(|this, _, window, cx| this.new_top_folder(window, cx))),
-        )
-        .child(
-            btn("ws-empty-import", "Import…", "import").on_click(cx.listener(
-                |this, _, window, cx| {
-                    this.toggle_tool(crate::panels::host::Tool::Import, window, cx)
-                },
-            )),
-        )
-        .into_any_element()
 }

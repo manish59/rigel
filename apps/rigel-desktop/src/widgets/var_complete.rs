@@ -48,7 +48,7 @@ pub struct Source {
     /// Every visible variable (see `var_complete::variable_items`).
     pub vars: Vec<Item>,
     /// Where "Create variable" puts a new name (the active environment's
-    /// name, or "collection variables"); `None` hides that entry.
+    /// name, or "every environment"); `None` hides that entry.
     pub create_in: Option<String>,
 }
 
@@ -561,7 +561,7 @@ fn installed(cx: &App) -> Option<Entity<VarComplete>> {
 /// Short scope badge.
 pub fn scope_badge(scope: VarScope) -> &'static str {
     match scope {
-        VarScope::Local => "LOCAL",
+        VarScope::Local => "STEPS",
         VarScope::Data => "DATA",
         VarScope::Environment => "ENV",
         VarScope::Dynamic => "$",
@@ -570,8 +570,8 @@ pub fn scope_badge(scope: VarScope) -> &'static str {
 
 fn scope_word(scope: VarScope) -> &'static str {
     match scope {
-        VarScope::Local => "local",
-        VarScope::Data => "data",
+        VarScope::Local => "earlier steps",
+        VarScope::Data => "test data",
         VarScope::Environment => "environment",
         VarScope::Dynamic => "dynamic",
     }
@@ -827,5 +827,7 @@ mod tests {
     #[test]
     fn badges_name_every_scope() {
         assert_eq!(scope_badge(VarScope::Environment), "ENV");
+        assert_eq!(scope_badge(VarScope::Local), "STEPS");
+        assert_eq!(scope_word(VarScope::Local), "earlier steps");
     }
 }

@@ -62,15 +62,8 @@ pub fn request_var_names(r: &Request, url: &str) -> Vec<String> {
 }
 
 impl AppView {
-    fn layers_for<'a>(&'a self) -> Option<Layers<'a>> {
-        let ws = self.ws.as_ref()?;
-        Some(Layers {
-            run: &ws.run,
-            environment: ws
-                .active_env
-                .and_then(|i| ws.envs.get(i))
-                .map(|e| e.variables.as_slice()),
-        })
+    fn layers_for(&self) -> Option<Layers<'_>> {
+        self.var_layers()
     }
 
     /// What the `{{` autocomplete lists: every variable of every scope
@@ -197,8 +190,12 @@ impl AppView {
         let root = ws.root.clone();
         match target {
             VarScope::Local => {
+                // In memory only: never written to a file.
                 set(&mut ws.run);
-                self.toast(format!("{name} set for this session"), cx);
+                self.env_panel
+                    .run_from
+                    .insert(name.clone(), scope::RunFrom::Typed);
+                self.toast(typed_toast(&name), cx);
             }
             _ => {
                 let Some(ix) = ws.active_env else {
@@ -210,6 +207,7 @@ impl AppView {
                 };
                 let prev = set(&mut env.variables);
                 let env = env.clone();
+                let saved = saved_toast(&name, &env.name);
                 // A new key goes into every environment, empty (ADR 0030).
                 let others: Vec<rigel_model::Environment> = ws
                     .envs
@@ -241,7 +239,7 @@ impl AppView {
                         .await;
                     this.update(cx, |this, cx| {
                         let msg = match res {
-                            Ok(Ok(())) => "Saved to the environment".to_owned(),
+                            Ok(Ok(())) => saved,
                             Ok(Err(e)) => format!("Could not save: {e}"),
                             Err(e) => format!("Could not save: {e}"),
                         };
@@ -325,12 +323,13 @@ impl AppView {
                     .text_size(s(font::S))
                     .child(
                         div()
-                            .w(s(90.))
+                            .w(s(260.))
+                            .flex_none()
+                            .truncate()
                             .text_color(p.c(if h.winning { p.ok } else { p.faint }))
-                            .child(format!(
-                                "{}{}",
-                                scope::scope_label(h.scope),
-                                if h.winning { " (used)" } else { "" }
+                            .child(row_label(
+                                &scope::source_label(layers, h.scope, &name),
+                                h.winning,
                             )),
                     )
                     .child(
@@ -340,7 +339,11 @@ impl AppView {
                             .child(h.value.clone()),
                     )
             });
-            let has_env = self.ws.as_ref().is_some_and(|w| w.active_env.is_some());
+            let env_name = self
+                .ws
+                .as_ref()
+                .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
+                .map(|e| e.name.clone());
             let choice_chips: Vec<AnyElement> = self
                 .choices_of_var(&name)
                 .map(|(all, _)| {
@@ -372,22 +375,39 @@ impl AppView {
                         .collect()
                 })
                 .unwrap_or_default();
-            let btn = |id: &'static str, text: &'static str, scope: VarScope| {
-                crate::qa::idiv(id)
-                    .h(s(26.))
-                    .px(s(10.))
+            let save_env = env_name.map(|env| {
+                crate::qa::idiv("var-save-env")
                     .flex()
-                    .items_center()
+                    .flex_col()
+                    .py(s(4.))
+                    .px(s(10.))
                     .rounded(s(radius::M))
-                    .border_1()
-                    .border_color(p.c(p.border))
-                    .text_size(s(font::S))
-                    .text_color(p.c(p.text))
+                    .bg(p.c(p.accent))
+                    .text_color(p.c(p.on_accent))
                     .cursor_pointer()
-                    .hover(move |h| h.bg(p.c(p.raised)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.save_var(scope, cx)))
-                    .child(text)
-            };
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.save_var(VarScope::Environment, cx)),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::S))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(save_env_label(&env)),
+                    )
+                    .child(
+                        div()
+                            .text_size(s(font::XS))
+                            .opacity(0.85)
+                            .child(save_env_hint(&env)),
+                    )
+            });
+            let use_typed = crate::qa::idiv("var-save-run")
+                .text_size(s(font::S))
+                .text_color(p.c(p.accent))
+                .cursor_pointer()
+                .hover(|h| h.underline())
+                .on_click(cx.listener(|this, _, _, cx| this.save_var(VarScope::Local, cx)))
+                .child(USE_TYPED);
             div()
                 .flex()
                 .flex_col()
@@ -404,9 +424,10 @@ impl AppView {
                         .child(format!("{{{{{name}}}}}")),
                 )
                 .children((defs.is_empty()).then(|| {
-                    div().text_size(s(font::S)).text_color(p.c(p.err)).child(
-                        "Not defined. Enter a value: save it to the environment, or set it for this session.",
-                    )
+                    div()
+                        .text_size(s(font::S))
+                        .text_color(p.c(p.err))
+                        .child(NOT_DEFINED)
                 }))
                 .children(rows)
                 .children((!choice_chips.is_empty()).then(|| {
@@ -444,19 +465,10 @@ impl AppView {
                 .child(
                     div()
                         .flex()
-                        .gap(s(6.))
-                        .when(has_env, |d| {
-                            d.child(btn(
-                                "var-save-env",
-                                "Save to environment",
-                                VarScope::Environment,
-                            ))
-                        })
-                        .child(btn(
-                            "var-save-run",
-                            "Set for this session",
-                            VarScope::Local,
-                        )),
+                        .items_center()
+                        .gap(s(12.))
+                        .children(save_env)
+                        .child(use_typed),
                 )
         });
         Some(
@@ -473,9 +485,72 @@ impl AppView {
     }
 }
 
+/// The secondary action of the variable popup: keep the value in memory only.
+pub const USE_TYPED: &str = "Use until I close Rigel";
+
+/// The popup's line when no source defines the name.
+pub const NOT_DEFINED: &str =
+    "Not defined. Type a value, then save it to the environment or use it until you close Rigel.";
+
+/// The primary button: `Save to environment "staging"`.
+pub fn save_env_label(env: &str) -> String {
+    format!("Save to environment \"{env}\"")
+}
+
+/// The line under the primary button: where the value is kept.
+pub fn save_env_hint(env: &str) -> String {
+    format!("Kept in environments/{env}.toml; secrets go to the keychain")
+}
+
+/// Toast after saving to the environment.
+pub fn saved_toast(name: &str, env: &str) -> String {
+    format!("Saved {name} to environment \"{env}\"")
+}
+
+/// Toast after "Use until I close Rigel".
+pub fn typed_toast(name: &str) -> String {
+    format!("{name}: using this value until you close Rigel")
+}
+
+/// A source row of the popup; the one that wins is marked "in use".
+fn row_label(source: &str, winning: bool) -> String {
+    if winning {
+        format!("{source} \u{b7} in use")
+    } else {
+        source.to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_uses_the_two_words() {
+        assert_eq!(save_env_label("staging"), "Save to environment \"staging\"");
+        assert_eq!(
+            save_env_hint("staging"),
+            "Kept in environments/staging.toml; secrets go to the keychain"
+        );
+        assert_eq!(
+            saved_toast("order_id", "staging"),
+            "Saved order_id to environment \"staging\""
+        );
+        assert_eq!(
+            typed_toast("order_id"),
+            "order_id: using this value until you close Rigel"
+        );
+        assert_eq!(USE_TYPED, "Use until I close Rigel");
+        assert_eq!(
+            row_label("Environment: staging", true),
+            "Environment: staging \u{b7} in use"
+        );
+        for text in [NOT_DEFINED, USE_TYPED] {
+            for banned in ["session", "run value", "scope", "global", "runtime"] {
+                assert!(!text.contains(banned), "{banned} in {text}");
+            }
+        }
+    }
     use rigel_model::KeyValue;
 
     #[test]

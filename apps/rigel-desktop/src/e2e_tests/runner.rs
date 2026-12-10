@@ -59,6 +59,44 @@ fn run(
     })
 }
 
+/// A step uses a name no earlier step passes and the environment lacks: the runner asks
+/// before anything is sent ("`order_id` is used in step 2 but nothing gives it a value").
+#[gpui::test]
+async fn runner_names_a_value_nothing_gives(cx: &mut TestAppContext) {
+    let app = Fixture::start();
+    let mut c = Collection::new();
+    let first = c.request("create", "POST", "/echo", "", "");
+    c.request("get", "GET", "/echo?id={{order_id}}", "", "");
+    c.env("dev", &[("base", &app.url())]);
+    let coll = Arc::new(rigel_model::fs::load_collection(&c.dir).unwrap());
+    let dir = c.dir.clone();
+    let (view, vcx) = open_view(cx, move |_, _| {
+        RunnerView::new(coll, dir, rigel_engine::Trust::Full, Some("dev".into()))
+    });
+    view.update(vcx, |v, cx| {
+        v.e2e_configure(None, Some("dev"), 1, 0, false, None);
+        v.e2e_start(cx);
+    });
+    wait_until(vcx, "the question", |c| {
+        view.read_with(c, |v, _| !v.e2e_unset().is_empty())
+    });
+    assert_eq!(
+        view.read_with(vcx, |v, _| v.e2e_unset()),
+        vec![(
+            "`order_id` is used in step 2 but nothing gives it a value".to_owned(),
+            Some(first)
+        )]
+    );
+    assert!(app.requests().is_empty(), "nothing ran");
+    view.update(vcx, |v, cx| v.e2e_run_anyway(cx));
+    wait_until(vcx, "the run", |c| {
+        view.read_with(c, |v, _| {
+            !matches!(v.e2e_state().phase, RunPhase::Running | RunPhase::Idle)
+        })
+    });
+    assert_eq!(app.requests().len(), 2);
+}
+
 #[gpui::test]
 async fn runner_all_green_passes(cx: &mut TestAppContext) {
     let app = Fixture::start();
@@ -225,6 +263,8 @@ async fn run_folder_from_the_sidebar_menu(cx: &mut TestAppContext) {
         "name = \"y\"\nmethod = \"GET\"\nurl = \"http://127.0.0.1:9/y\"\n",
     );
     c.request("top", "GET", "/top", "", "");
+    // `{{base}}` has a value, so the missing-value check lets the run start.
+    c.env("local", &[("base", "http://127.0.0.1:9")]);
     let (view, vcx) = super::open_app(cx, &c.dir);
     wait_until(vcx, "the tree", |c| {
         view.read_with(c, |v, _| v.rows.iter().any(|r| r.path.as_ref() == "one"))

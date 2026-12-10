@@ -25,7 +25,7 @@ use super::import::{ImportEvent, ImportView};
 use super::inbox::InboxView;
 use super::load::{LoadContext, LoadView};
 use super::protocols::Protocols;
-use super::runner::RunnerView;
+use super::runner::{RunnerEvent, RunnerView};
 use super::runs::{RunsContext, RunsView};
 use super::safety::{SafetyEvent, SafetyView};
 use super::traffic::{
@@ -404,7 +404,7 @@ impl AppView {
             Tool::History => self.open_history(window, cx),
             Tool::Import => self.open_import(window, cx),
             Tool::Runner => self.open_runner(None, window, cx),
-            Tool::Export => self.open_with_collection(tool, None, window, cx),
+            Tool::Export => self.open_with_collection(tool, window, cx),
             Tool::Runs => self.open_runs(cx),
             Tool::Load => self.open_load(None, window, cx),
             Tool::Codegen => self.open_codegen(window, cx),
@@ -900,6 +900,26 @@ impl AppView {
         self.open_runner_on(target, window, cx);
     }
 
+    /// Open request `path` of whichever top-level folder has it (current one first): the
+    /// runner's "Pick a step to pass it".
+    fn open_step(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.ws.as_ref().map(|w| w.root.clone());
+        let others = self
+            .wsh
+            .view
+            .as_ref()
+            .map(|v| v.members.iter().map(|m| m.root.clone()).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let root = here
+            .into_iter()
+            .chain(others)
+            .find(|r| r.join(path).is_file());
+        if let Some(root) = root {
+            self.switch_folder(&root, cx);
+        }
+        self.open_request(path, window, cx);
+    }
+
     /// Open the Runner on `target`: the whole project, a top-level folder, a folder or a
     /// request (ADR 0035). Every top-level folder is loaded off the UI thread, so the
     /// picker can switch between them.
@@ -956,7 +976,7 @@ impl AppView {
         });
         cx.spawn_in(window, async move |this, cx| {
             let res = job.await.map_err(|e| e.to_string());
-            this.update_in(cx, |this, _window, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.tools.loading = false;
                 let loaded = match res {
                     Ok(l) => l,
@@ -979,7 +999,22 @@ impl AppView {
                     return;
                 };
                 this.close_tool(cx);
-                this.tools.runner = Some(cx.new(|_| runner));
+                let view = cx.new(|_| runner);
+                // The missing-value check's buttons (`RunnerEvent`).
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, ev: &RunnerEvent, window, cx| match ev {
+                        RunnerEvent::AddToEnvironment(name) => {
+                            this.create_variable(name, window, cx)
+                        }
+                        RunnerEvent::OpenStep(path) => {
+                            this.close_tool(cx);
+                            this.open_step(path, window, cx);
+                        }
+                    },
+                ));
+                this.tools.runner = Some(view);
                 this.tools.open = Some(Tool::Runner);
                 cx.notify();
             })
@@ -989,28 +1024,11 @@ impl AppView {
         cx.notify();
     }
 
-    /// Runner and Export need the whole collection: load it off the UI thread. The runner
-    /// starts on `folder` (`None`: the whole collection).
-    fn open_with_collection(
-        &mut self,
-        tool: Tool,
-        folder: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Export needs the whole current folder: load it off the UI thread.
+    fn open_with_collection(&mut self, tool: Tool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.ws.as_ref().map(|w| w.root.clone()) else {
             return;
         };
-        let env_name = self
-            .ws
-            .as_ref()
-            .and_then(|w| w.active_env.and_then(|i| w.envs.get(i)))
-            .map(|e| e.name.clone());
-        let trust = self
-            .ws
-            .as_ref()
-            .map(|w| w.trust.level())
-            .unwrap_or_default();
         self.tools.loading = true;
         let r2 = root.clone();
         let job = runtime().spawn_blocking(move || rigel_model::fs::load_collection(&r2));
@@ -1029,25 +1047,16 @@ impl AppView {
                     }
                 };
                 this.close_tool(cx);
-                if tool == Tool::Runner {
-                    let c = Arc::new(c);
-                    let view = cx.new(|_| RunnerView::new(c, root, trust, env_name));
-                    if folder.is_some() {
-                        view.update(cx, |v, cx| v.select_path(folder, cx));
-                    }
-                    this.tools.runner = Some(view);
-                } else {
-                    let view = cx.new(|_| ExportView::new(c));
-                    this.tools.sub = Some(cx.subscribe_in(
-                        &view,
-                        window,
-                        |this: &mut Self, _, _: &ExportEvent, window, cx| {
-                            window.focus(&this.focus);
-                            this.close_tool(cx);
-                        },
-                    ));
-                    this.tools.export = Some(view);
-                }
+                let view = cx.new(|_| ExportView::new(c));
+                this.tools.sub = Some(cx.subscribe_in(
+                    &view,
+                    window,
+                    |this: &mut Self, _, _: &ExportEvent, window, cx| {
+                        window.focus(&this.focus);
+                        this.close_tool(cx);
+                    },
+                ));
+                this.tools.export = Some(view);
                 this.tools.open = Some(tool);
                 cx.notify();
             })

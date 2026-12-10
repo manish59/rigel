@@ -167,7 +167,7 @@ impl ResponseView {
                                 .flex_none()
                                 .text_size(s(font::S))
                                 .text_color(p.c(p.faint))
-                                .child("for this session"),
+                                .child("for the next steps"),
                         ),
                 )
                 .child(
